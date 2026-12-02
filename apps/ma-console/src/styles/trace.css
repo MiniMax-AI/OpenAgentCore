@@ -1,0 +1,636 @@
+/* Distributed Trace & Topology Workbench — Soft Tactile UI */
+
+.trace-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  color: var(--ink);
+}
+
+/* Workbench Top Bar ------------------------------------------------------- */
+
+.trace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+.trace-toolbar-left,
+.trace-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.trace-session-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-id-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  background: var(--field);
+  border: 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms var(--ease-out-strong), color 140ms var(--ease-out-strong);
+}
+
+.trace-id-chip-btn:hover {
+  background: var(--hover-2);
+  color: var(--ink);
+}
+
+.trace-id-chip-action {
+  color: var(--accent-ink);
+  font-family: var(--font-sans);
+  font-weight: 500;
+}
+
+.trace-segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+}
+
+.trace-segmented button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  height: 24px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  transition: color 140ms var(--ease-out-strong), background-color 140ms var(--ease-out-strong), box-shadow 140ms var(--ease-out-strong);
+}
+
+.trace-segmented button.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.trace-btn-active {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  box-shadow: none;
+}
+
+/* Soft KPI Strip ---------------------------------------------------------- */
+
+.trace-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  background: var(--surface);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+@media (max-width: 960px) {
+  .trace-kpi-strip {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+}
+
+.trace-kpi-cell {
+  padding: 15px 18px;
+  min-width: 0;
+  border-right: 1px solid var(--line-soft);
+}
+
+.trace-kpi-cell:last-child {
+  border-right: 0;
+}
+
+.trace-kpi-cell.is-error-bg {
+  background: color-mix(in oklch, var(--red-tint) 65%, var(--surface));
+}
+
+.trace-kpi-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  margin-bottom: 4px;
+}
+
+.trace-kpi-value {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 30px;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.trace-kpi-value.is-error {
+  color: var(--red);
+}
+
+.trace-kpi-sub {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-crit-meter {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--meter-track);
+  overflow: hidden;
+}
+
+.trace-crit-meter-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--series-1);
+}
+
+/* Soft Frames ------------------------------------------------------------- */
+
+.trace-frame {
+  background: var(--surface);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.trace-frame-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.trace-frame-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.trace-count-badge {
+  padding: 0 8px;
+  line-height: 20px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: var(--field);
+  color: var(--ink-2);
+}
+
+.trace-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.trace-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trace-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+/* Service Mesh Topology SVG ----------------------------------------------- */
+
+.trace-topo-canvas-wrap {
+  padding: 12px 14px 14px;
+  background: var(--inset);
+  overflow-x: auto;
+}
+
+.trace-topo-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.trace-edge-flow {
+  stroke-dasharray: 5 5;
+  animation: traceEdgeFlow 1.8s linear infinite;
+}
+
+@keyframes traceEdgeFlow {
+  from { stroke-dashoffset: 20; }
+  to { stroke-dashoffset: 0; }
+}
+
+.trace-node-card {
+  cursor: pointer;
+  transition: opacity 160ms var(--ease-out-strong);
+}
+
+.trace-node-card.is-dimmed {
+  opacity: 0.32;
+}
+
+/* Filter Bar & 1-Click Zoom Controls -------------------------------------- */
+
+.trace-filters-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+
+.trace-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.trace-chip {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  color: var(--ink-2);
+  transition: background-color 140ms var(--ease-out-strong), color 140ms var(--ease-out-strong);
+}
+
+.trace-chip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.trace-chip.is-active {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.trace-chip.is-soft-outline {
+  background: var(--field);
+}
+
+.trace-search-input {
+  height: 28px;
+  min-width: 185px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-family: inherit;
+  transition: background-color 150ms var(--ease-out-strong), box-shadow 150ms var(--ease-out-strong);
+}
+
+.trace-search-input:focus {
+  outline: none;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px var(--accent-tint);
+}
+
+.trace-zoom-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.trace-zoom-badge {
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--ink-3);
+}
+
+/* Execution Waterfall ----------------------------------------------------- */
+
+.trace-waterfall-table {
+  max-height: 480px;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+
+.trace-wf-header,
+.trace-wf-row {
+  display: grid;
+  grid-template-columns: minmax(195px, 39%) minmax(180px, 1fr) 72px;
+  align-items: center;
+  gap: 12px;
+}
+
+.trace-wf-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--inset);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.trace-wf-ruler {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-wf-row {
+  margin: 2px 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out-strong);
+}
+
+.trace-wf-row:hover {
+  background: var(--hover);
+}
+
+.trace-wf-row.is-selected {
+  background: var(--accent-tint);
+}
+
+.trace-wf-row.is-error {
+  background: color-mix(in oklch, var(--red-tint) 70%, transparent);
+}
+
+.trace-wf-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding-right: 6px;
+}
+
+.trace-tree-toggle {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.trace-tree-toggle:hover {
+  background: var(--hover-2);
+  color: var(--ink);
+}
+
+.trace-svc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.trace-wf-title {
+  min-width: 84px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trace-wf-tag {
+  font-size: 10.5px;
+  padding: 0 7px;
+  line-height: 18px;
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.trace-wf-track {
+  position: relative;
+  height: 20px;
+  background: var(--meter-track);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.trace-wf-bar {
+  position: absolute;
+  top: 5px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  min-width: 6px;
+}
+
+.trace-wf-bar.is-critical {
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 45%, transparent);
+}
+
+.trace-wf-bar.is-error {
+  background: var(--red);
+}
+
+.trace-wf-dur-col {
+  text-align: right;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+/* Floating Rounded Span Inspector Drawer ---------------------------------- */
+
+.trace-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 18, 21, 0.28);
+  backdrop-filter: blur(4px);
+  z-index: 60;
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px;
+}
+
+.trace-drawer {
+  width: min(490px, 94vw);
+  height: 100%;
+  background: var(--surface);
+  border-radius: var(--radius-window);
+  color: var(--ink);
+  padding: 22px;
+  overflow-y: auto;
+  box-shadow: var(--shadow-overlay);
+}
+
+.trace-drawer-error-box {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--red-tint);
+  color: var(--red);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.trace-drawer-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.trace-kv-grid {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 8px 12px;
+  font-size: 12.5px;
+}
+
+.trace-kv-key {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.trace-kv-val {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-pre {
+  margin: 6px 0 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Traces Hub Two-Pane Layout ---------------------------------------------- */
+
+.trace-hub-layout {
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  min-width: 0;
+}
+
+@media (max-width: 1040px) {
+  .trace-hub-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.trace-session-list {
+  background: var(--inset);
+  border-radius: var(--radius-card);
+  padding: 10px;
+  max-height: 78vh;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.trace-session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  margin-bottom: 4px;
+  transition: background-color 140ms var(--ease-out-strong), box-shadow 140ms var(--ease-out-strong);
+}
+
+.trace-session-item:hover {
+  background: var(--hover);
+}
+
+.trace-session-item.is-active {
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+}
+
+.trace-session-main {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--ink);
+}
+
+.trace-session-open {
+  opacity: 0.45;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.trace-session-item:hover .trace-session-open,
+.trace-session-item.is-active .trace-session-open {
+  opacity: 1;
+}

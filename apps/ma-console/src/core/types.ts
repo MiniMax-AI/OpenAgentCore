@@ -1,0 +1,732 @@
+export interface HarnessSummary {
+  id: string;
+  version: string;
+  supported_protocols: string[];
+  supports_thinking: boolean;
+}
+
+export interface BootstrapConfig {
+  shell: 'standalone' | 'embedded';
+  base_path: string;
+  api_base: string;
+  console_api_base: string;
+  auth_mode: string;
+  allow_signup: boolean;
+  authenticated?: boolean;
+  brand: string;
+  harnesses?: HarnessSummary[];
+  automations_enabled?: boolean;
+  trace_ui_url?: string;
+}
+
+export interface UserInfo {
+  user_id: string;
+  email: string;
+  group_id: string;
+  session_ver: number;
+}
+
+export interface GroupInfo {
+  group_id: string;
+  group_name: string;
+  role: string;
+  status: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MeResponse {
+  user: UserInfo;
+  current_group_id: string;
+  role: string;
+  groups: GroupInfo[];
+}
+
+export interface GroupMember {
+  group_id: string;
+  user_id: string;
+  email: string;
+  role: string;
+  status: string;
+  created_at: number;
+}
+
+export interface APIKeyView {
+  key_id: string;
+  group_id: string;
+  created_by: string;
+  name: string;
+  key_prefix: string;
+  expires_at: number;
+  revoked_at: number;
+  created_at: number;
+}
+
+export interface APIKeyCreated {
+  key_id: string;
+  group_id: string;
+  name: string;
+  key_prefix: string;
+  api_key: string;
+  expires_at: number;
+  created_at: number;
+}
+
+export interface ModelConfig {
+  group_id: string;
+  model_alias: string;
+  provider_type: 'anthropic-messages' | 'openai-completions';
+  upstream_model: string;
+  base_url: string;
+  thinking_level: string;
+  headers?: Record<string, string>;
+  enabled: boolean;
+  has_api_key: boolean;
+  masked_api_key?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ModelConfigInput {
+  model_alias: string;
+  provider_type: 'anthropic-messages' | 'openai-completions';
+  upstream_model: string;
+  base_url?: string;
+  api_key?: string;
+  thinking_level?: string;
+  enabled?: boolean;
+}
+
+export interface EnvironmentNetworking {
+  type: 'unrestricted' | 'limited';
+  allowed_hosts?: string[];
+  allow_mcp_servers?: boolean;
+  allow_package_managers?: boolean;
+}
+
+export interface EnvironmentPackages {
+  apt?: string[];
+  cargo?: string[];
+  gem?: string[];
+  go?: string[];
+  npm?: string[];
+  pip?: string[];
+}
+
+export interface EnvironmentBuild {
+  type: 'environment_build';
+  id: string;
+  environment_id: string;
+  status: 'waiting' | 'building' | 'ready' | 'error';
+  provider: string;
+  build_spec?: Record<string, unknown>;
+  provider_ref?: Record<string, unknown>;
+  status_reason?: { message?: string; step?: string };
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+}
+
+export interface EnvironmentBuildLogs {
+  type: 'environment_build_logs';
+  id: string;
+  environment_id: string;
+  status: string;
+  logs: string;
+}
+
+export interface WebhookEndpoint {
+  type: 'webhook_endpoint';
+  id: string;
+  url: string;
+  description: string;
+  event_types: string[];
+  status: 'enabled' | 'disabled';
+  disabled_reason?: string;
+  failing_since_ms?: number;
+  secret?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  event_type: string;
+  endpoint_id: string;
+  url: string;
+  topic: string;
+  status: string;
+  attempts: number;
+  next_retry_at: number;
+  created_at: number;
+}
+
+export interface Environment {
+  type: 'environment';
+  id: string;
+  name: string;
+  description?: string;
+  kind?: string;
+  active_build_id?: string;
+  latest_build_id?: string;
+  config?: {
+    type?: 'cloud' | 'self_hosted' | string;
+    edge_pool?: string;
+    packages?: EnvironmentPackages;
+    networking?: EnvironmentNetworking;
+  };
+  networking: EnvironmentNetworking;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface AgentToolConfig {
+  name: string;
+  enabled?: boolean;
+  permission_policy?: { type: 'always_allow' | 'always_ask' };
+  allowed_domains?: string[];
+  blocked_domains?: string[];
+  max_content_tokens?: number;
+  url_sources?: Record<string, unknown>;
+  user_location?: Record<string, unknown>;
+}
+
+export interface AgentMCPServerDef {
+  type: 'url' | 'sse';
+  name: string;
+  url: string;
+  timeout_ms?: number;
+}
+
+export interface AgentToolDef {
+  type: string;
+  name?: string;
+  mcp_server_name?: string;
+  description?: string;
+  input_schema?: Record<string, unknown>;
+  default_config?: {
+    enabled?: boolean;
+    permission_policy?: { type: 'always_allow' | 'always_ask' };
+  };
+  configs?: AgentToolConfig[];
+}
+
+export interface Agent {
+  type: 'agent';
+  id: string;
+  version: number;
+  name: string;
+  description?: string;
+  model: string | { id: string; speed?: string; effort?: string };
+  harness?: { id: string; version?: string };
+  system?: string;
+  mcp_servers?: AgentMCPServerDef[];
+  tools?: AgentToolDef[];
+  skills?: AgentSkillRef[];
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface BudgetLimit {
+  type: 'limit';
+  max_list_cost?: { amount: string | number; currency: 'USD' };
+  max_active_seconds?: number;
+  max_tokens?: number;
+}
+
+export interface OutcomeEvaluation {
+  type: 'outcome_evaluation';
+  outcome_id: string;
+  description: string;
+  result: string;
+  iteration: number;
+  explanation: string | null;
+  completed_at: string | null;
+  rubric?: Record<string, unknown>;
+  max_iterations?: number;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_read_input_tokens?: number;
+  };
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SessionThread {
+  id: string;
+  type: 'session_thread';
+  session_id: string;
+  parent_thread_id: string | null;
+  agent?: Record<string, unknown>;
+  status: 'running' | 'idle' | 'rescheduling' | 'terminated';
+  stats?: {
+    active_seconds?: number;
+    duration_seconds?: number;
+    startup_seconds?: number;
+  } | null;
+  usage?: {
+    active_seconds?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_read_input_tokens?: number;
+  } | null;
+  workflow_run_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface RuntimeSegment {
+  id: string;
+  type: 'runtime_segment';
+  group_id: string;
+  session_id: string;
+  spec_tier: string;
+  started_at: string;
+  ended_at: string | null;
+  last_heartbeat_at: string;
+  active_ms: number;
+  close_reason: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+}
+
+export interface Session {
+  type: 'session';
+  id: string;
+  parent_session_id?: string | null;
+  agent?: Agent;
+  environment_id: string;
+  model_alias?: string;
+  status: 'idle' | 'running' | 'terminated';
+  title?: string | null;
+  metadata?: Record<string, unknown>;
+  resources?: SessionResource[];
+  budget?: BudgetLimit | null;
+  outcome_evaluations?: OutcomeEvaluation[];
+  stats?: {
+    active_seconds?: number;
+    duration_seconds?: number;
+  };
+  vault_ids?: string[];
+  usage?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface SessionEvent {
+  id: string;
+  type: string;
+  processed_at?: string;
+  content?: Array<{ type: string; text?: string; [k: string]: unknown }>;
+  thinking?: string;
+  name?: string;
+  input?: Record<string, unknown>;
+  tool_use_id?: string;
+  custom_tool_use_id?: string;
+  is_error?: boolean;
+  evaluated_permission?: string;
+  stop_reason?: {
+    type: string;
+    event_ids?: string[];
+  };
+  error?: {
+    type?: string;
+    message?: string;
+    retry_status?: { type?: string };
+  };
+  [k: string]: unknown;
+}
+
+export interface BannerAlert {
+  status: number;
+  type: string;
+  message: string;
+}
+
+export class APIRequestError extends Error {
+  status: number;
+  errorType: string;
+
+  constructor(status: number, errorType: string, message: string) {
+    super(message);
+    this.status = status;
+    this.errorType = errorType;
+  }
+}
+
+export interface AgentSkillRef {
+  type: 'custom' | 'anthropic';
+  skill_id: string;
+  version?: string | null;
+}
+
+export interface SkillHead {
+  id: string;
+  type: 'skill';
+  name?: string;
+  display_name: string;
+  latest_version_id: string;
+  source: { type: string };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SkillVersion {
+  id: string;
+  type: 'skill_version';
+  skill_id: string;
+  name: string;
+  description: string;
+  created_at: string;
+}
+
+export interface FileMetadata {
+  id: string;
+  type: 'file';
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  downloadable?: boolean;
+  created_at: string;
+  expires_at?: string | null;
+  scope?: { type: string; id: string } | null;
+}
+
+export interface Vault {
+  id: string;
+  type: 'vault';
+  display_name: string;
+  metadata: Record<string, string>;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VaultCredential {
+  id: string;
+  type: 'vault_credential';
+  vault_id: string;
+  display_name?: string | null;
+  auth: {
+    type: 'static_bearer' | 'environment_variable' | 'mcp_oauth';
+    mcp_server_url?: string;
+    secret_name?: string;
+    networking?: { type: 'unrestricted' | 'limited'; allowed_hosts?: string[] };
+    injection_location?: { header: boolean; body: boolean };
+    expires_at?: string | null;
+    needs_reauth?: boolean;
+    refresh_failures?: number;
+    scopes?: string;
+    refresh?: {
+      client_id?: string;
+      token_endpoint?: string;
+    };
+  };
+  metadata: Record<string, string>;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionFileResource {
+  id: string;
+  type: 'file';
+  file_id: string;
+  mount_path: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionMemoryStoreResource {
+  id: string;
+  type: 'memory_store';
+  memory_store_id: string;
+  access: 'read_write' | 'read_only';
+  name?: string;
+  description?: string;
+  instructions?: string;
+  mount_path: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionGitHubRepoResource {
+  id: string;
+  type: 'github_repository';
+  url: string;
+  mount_path: string;
+  checkout?: { type: string; name?: string; sha?: string };
+  has_authorization?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type SessionResource = SessionFileResource | SessionMemoryStoreResource | SessionGitHubRepoResource;
+
+export interface MemoryStore {
+  id: string;
+  type: 'memory_store';
+  name: string;
+  description: string;
+  metadata: Record<string, string>;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryEntry {
+  id: string;
+  type: 'memory';
+  memory_store_id: string;
+  path: string;
+  content: string | null;
+  content_size_bytes: number;
+  content_sha256: string;
+  memory_version_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryPrefix {
+  type: 'memory_prefix';
+  path: string;
+}
+
+export type MemoryListItem = MemoryEntry | MemoryPrefix;
+
+export interface MemoryActor {
+  type: 'session_actor' | 'api_actor' | 'user_actor' | 'service_account_actor';
+  session_id?: string;
+  api_key_id?: string;
+  user_id?: string;
+  service_account_id?: string;
+}
+
+export interface MemoryVersion {
+  id: string;
+  type: 'memory_version';
+  memory_id: string;
+  memory_store_id: string;
+  operation: 'created' | 'modified' | 'deleted';
+  path: string | null;
+  content: string | null;
+  content_size_bytes: number | null;
+  content_sha256: string | null;
+  created_by: MemoryActor;
+  redacted_at: string | null;
+  redacted_by: MemoryActor | null;
+  created_at: string;
+}
+
+export interface EdgeDispatcher {
+  id: string;
+  type: 'edge_dispatcher';
+  name: string;
+  status: 'active' | 'revoked';
+  labels?: Record<string, string>;
+  token?: string;
+  last_seen_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  revoked_at?: string | null;
+}
+
+export interface AutomationSessionParams {
+  agent: string | { id: string; version?: number };
+  environment_id: string;
+  title?: string;
+  [key: string]: unknown;
+}
+
+export interface AutomationInitialMessage {
+  type: 'user.message';
+  content: Array<{ type: string; text?: string; [key: string]: unknown }>;
+}
+
+export interface Automation {
+  id: string;
+  type: 'deployment';
+  name: string;
+  description?: string;
+  created_by_subject_id: string;
+  session_params: AutomationSessionParams;
+  initial_message: AutomationInitialMessage;
+  schedule_cron?: string;
+  schedule_timezone: string;
+  overlap_policy: 'forbid' | 'allow';
+  max_lateness_seconds: number;
+  webhook_endpoint_id?: string;
+  trigger_enabled: boolean;
+  trigger_secret?: string;
+  enabled: boolean;
+  status: 'active' | 'paused' | 'archived';
+  paused_reason?: string;
+  next_fire_at?: string | null;
+  next_fire_times?: string[];
+  last_session_id?: string;
+  last_run_id?: string;
+  last_run_status?: string;
+  archived_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  type: 'deployment_run';
+  deployment_id: string;
+  trigger_source: 'cron' | 'manual' | 'webhook' | 'channel';
+  fire_key: string;
+  planned_at: string;
+  dispatch_after: string;
+  status: 'pending' | 'dispatching' | 'succeeded' | 'failed' | 'skipped';
+  attempt: number;
+  session_id?: string;
+  input_event_id?: string;
+  reply_status?: string;
+  error_code?: string;
+  error_message?: string;
+  skip_reason?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateAutomationInput {
+  name: string;
+  description?: string;
+  session_params: AutomationSessionParams;
+  initial_message: AutomationInitialMessage;
+  schedule_cron?: string;
+  schedule_timezone?: string;
+  overlap_policy?: 'forbid' | 'allow';
+  webhook_endpoint_id?: string;
+  enable_trigger?: boolean;
+}
+
+export interface UpdateAutomationInput {
+  name?: string;
+  description?: string;
+  session_params?: AutomationSessionParams;
+  initial_message?: AutomationInitialMessage;
+  schedule_cron?: string;
+  schedule_timezone?: string;
+  overlap_policy?: 'forbid' | 'allow';
+  webhook_endpoint_id?: string;
+  rotate_trigger?: boolean;
+}
+
+export interface ChannelConnection {
+  id: string;
+  type: 'channel_connection';
+  provider: 'webhook' | 'feishu';
+  name: string;
+  config?: Record<string, unknown>;
+  secret?: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChannelBinding {
+  id: string;
+  type: 'channel_binding';
+  connection_id: string;
+  chat_id: string;
+  session_params: AutomationSessionParams;
+  session_mode: 'new_session' | 'reuse_session';
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VaultOAuthConnectResult {
+  type: string;
+  state: string;
+  authorization_url: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  client_id: string;
+  redirect_uri: string;
+  expires_at: number;
+}
+
+
+export interface TraceSummary {
+  total_duration_ms: number;
+  critical_path_ms: number;
+  turn_count: number;
+  llm_calls: number;
+  tool_calls: number;
+  sandbox_calls: number;
+  mcp_calls: number;
+  child_threads: number;
+  error_count: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface TraceTopologyNode {
+  id: string;
+  label: string;
+  layer: string | number;
+  count: number;
+  total_ms: number;
+  error_count: number;
+  status: string;
+}
+
+export interface TraceTopologyEdge {
+  from: string;
+  to: string;
+  protocol: string;
+  count: number;
+  avg_ms: number;
+  error_count: number;
+}
+
+export interface TraceSpan {
+  span_id: string;
+  parent_span_id?: string;
+  trace_id?: string;
+  service: string;
+  component: string;
+  kind: string;
+  name: string;
+  thread_id: string;
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  status: string;
+  is_critical_path: boolean;
+  model?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  input_preview?: string;
+  output_preview?: string;
+  attributes?: Record<string, string>;
+}
+
+export interface SessionTrace {
+  session_id: string;
+  session_status: string;
+  start_ms: number;
+  end_ms: number;
+  trace_ids: string[];
+  trace_ui_url_template?: string;
+  summary: TraceSummary;
+  nodes: TraceTopologyNode[];
+  edges: TraceTopologyEdge[];
+  spans: TraceSpan[];
+}

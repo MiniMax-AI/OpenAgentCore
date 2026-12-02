@@ -1,0 +1,251 @@
+// Command oac-dispatcher runs the standalone zero-MySQL Sandbox Dispatcher and Reconciler
+// for decoupled deployment Modes B, C, and D.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/dispatcher"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
+)
+
+func main() {
+	log.SetOutput(telemetry.NewScrubbingWriter(os.Stderr))
+	rpcURL := flag.String("rpc-url", os.Getenv("OAC_RPC_URL"), "Control Plane JSON-RPC URL (e.g. http://127.0.0.1:8081)")
+	internalKey := flag.String("internal-key", envFirst("OAC_EDGE_TOKEN", "OAC_INTERNAL_RPC_KEY"), "internal RPC key or Mode-D oac_edge_* bearer token")
+	workerPublicURL := flag.String("worker-public-url", os.Getenv("OAC_WORKER_PUBLIC_URL"), "Control Plane Worker RPC URL reachable from sandboxes (e.g. http://HOST_GATEWAY:8082/rpc)")
+	workerPort := flag.Int("worker-port", envInt("OAC_WORKER_PORT", 8082), "Control Plane Worker RPC TCP port")
+	stateFile := flag.String("state-file", envOr("OAC_DISPATCHER_STATE_FILE", "./oac-dispatcher-sandboxes.json"), "atomic local JSON file for desired sandbox state")
+	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional HTTP listen address exposing /healthz, /readyz, /metrics")
+	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox")
+	msbHome := flag.String("msb-home", envFirst("OAC_MSB_HOME", "MSB_HOME"), "optional microsandbox runtime home directory")
+	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
+	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
+	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary (for fake sandbox provider)")
+	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional harnesses/minimax-code directory for pre-staging worker.bundle.mjs")
+	workerBundlePath := flag.String("worker-bundle-path", os.Getenv("OAC_WORKER_BUNDLE_PATH"), "optional explicit path to worker.bundle.mjs")
+	ownerID := flag.String("owner-id", os.Getenv("OAC_DISPATCHER_OWNER_ID"), "optional explicit dispatcher owner ID")
+	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id scope filter")
+	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted)")
+	maxSandboxes := flag.Int("max-sandboxes", envInt("OAC_MAX_SANDBOXES", 0), "optional concurrent sandbox limit")
+	flag.Parse()
+
+	if strings.TrimSpace(*rpcURL) == "" {
+		log.Fatal("-rpc-url or OAC_RPC_URL is required")
+	}
+	pubURL := strings.TrimSpace(*workerPublicURL)
+	if pubURL == "" {
+		log.Fatal("-worker-public-url or OAC_WORKER_PUBLIC_URL is required")
+	}
+
+	tel := telemetry.New(telemetry.ConfigFromEnv("oac-dispatcher"))
+	provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider))
+
+	var prov contracts.SandboxProvider
+	switch provMode {
+	case "fake":
+		resolvedNode := strings.TrimSpace(*nodeBin)
+		if resolvedNode == "" {
+			resolvedNode, _ = exec.LookPath("node")
+		}
+		fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{NodeBinary: resolvedNode})
+		if err != nil {
+			log.Fatalf("init fake sandbox provider: %v", err)
+		}
+		defer fp.Close()
+		prov = fp
+	case "microsandbox":
+		arts := discoverWorkerArtifacts(*harnessDir, *workerBundlePath)
+		mp, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
+			MSBHome:           *msbHome,
+			DefaultImage:      *msbImage,
+			OutboundProxyAddr: *msbProxy,
+			WorkerArtifacts:   arts,
+		})
+		if err != nil {
+			log.Fatalf("init microsandbox provider: %v", err)
+		}
+		prov = mp
+	default:
+		log.Fatalf("unsupported -sandbox-provider %q (want fake|microsandbox)", *sandboxProvider)
+	}
+
+	table, err := dispatcher.NewFileSandboxTable(*stateFile, nil)
+	if err != nil {
+		log.Fatalf("init file sandbox table: %v", err)
+	}
+	rwq := dispatcher.NewRemoteWorkQueue(*rpcURL, *internalKey, nil)
+	scope := contracts.WorkPollScope{
+		GroupID:         strings.TrimSpace(*pollScopeGroup),
+		EnvironmentType: strings.TrimSpace(*pollScopeEnvType),
+	}
+	if strings.HasPrefix(strings.TrimSpace(*internalKey), "oac_edge_") && scope.EnvironmentType == "" {
+		scope.EnvironmentType = "self_hosted"
+	}
+
+	disp := dispatcher.NewWithStateStore(dispatcher.Config{
+		Owner:               strings.TrimSpace(*ownerID),
+		MaxSandboxes:        *maxSandboxes,
+		WorkerRPCURL:        pubURL,
+		WorkerPort:          *workerPort,
+		ImageRef:            *msbImage,
+		SkipWorkerPatch:     provMode == "microsandbox",
+		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
+		ProviderName:        provMode,
+		PollScope:           scope,
+		Telemetry:           tel,
+		RebuildReporter:     rwq.ReportDegradedRebuild,
+		MemorySyncer:        rwq,
+		WorkerStdout:        os.Stderr,
+		WorkerStderr:        os.Stderr,
+		OnError:             func(e error) { log.Printf("dispatcher error: %v", e) },
+	}, rwq, prov, table)
+
+	var metricsSrv *http.Server
+	if mAddr := strings.TrimSpace(*metricsAddr); mAddr != "" {
+		metricsSrv = startDispatcherHealthServer(mAddr, tel)
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		if err := disp.Start(runCtx); err != nil {
+			log.Printf("dispatcher exited: %v", err)
+		}
+	}()
+	log.Printf("oac-dispatcher started (provider=%s rpc=%s worker_url=%s state=%s scope=%s/%s)",
+		provMode, *rpcURL, pubURL, *stateFile, scope.GroupID, scope.EnvironmentType)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
+	runCancel()
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer drainCancel()
+	select {
+	case <-doneCh:
+	case <-drainCtx.Done():
+	}
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(drainCtx)
+	}
+	telCtx, telCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = tel.Shutdown(telCtx)
+	telCancel()
+}
+
+func startDispatcherHealthServer(addr string, tel *telemetry.Telemetry) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if tel == nil || !tel.MetricsEnabled || tel.Registry == nil {
+			http.NotFound(w, r)
+			return
+		}
+		tel.Registry.Handler().ServeHTTP(w, r)
+	})
+	srv := &http.Server{Addr: addr, Handler: mux}
+	go func() {
+		log.Printf("oac-dispatcher metrics/health listening on %s", addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("metrics serve error: %v", err)
+		}
+	}()
+	return srv
+}
+
+func discoverWorkerArtifacts(harnessDir, explicitBundle string) map[string]string {
+	out := map[string]string{}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return
+		}
+		sum := sha256.Sum256(raw)
+		out[hex.EncodeToString(sum[:])] = p
+	}
+	if p := strings.TrimSpace(explicitBundle); p != "" {
+		add(p)
+		return out
+	}
+	if hd := strings.TrimSpace(harnessDir); hd != "" {
+		add(filepath.Join(hd, "dist", "worker.bundle.mjs"))
+		return out
+	}
+	cwd, err := os.Getwd()
+	if err == nil {
+		dir := cwd
+		for {
+			cand := filepath.Join(dir, "harnesses", "minimax-code", "dist", "worker.bundle.mjs")
+			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+				add(cand)
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	if len(out) == 0 {
+		log.Printf("WARNING: worker.bundle.mjs not found locally; set -harness-dir or -worker-bundle-path if pre-staging microsandbox image fails")
+	}
+	return out
+}
+
+func envOr(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envFirst(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func envInt(k string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+var _ = fmt.Sprint

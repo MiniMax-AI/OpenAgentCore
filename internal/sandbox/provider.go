@@ -1,0 +1,147 @@
+// Package sandbox implements the SandboxProvider SPI (FakeSandboxProvider and
+// L0 MicroSandboxProvider), environment networking policy parsing, and optional
+// lifecycle extensions (VolumeEnsurer, SandboxLister) aligned with Managed Agents.
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+)
+
+var (
+	// ErrVolumeInUse indicates RemoveVolume was attempted while a VM still mounts it.
+	ErrVolumeInUse = errors.New("sandbox volume is still in use by an active instance")
+	// ErrSandboxNotFound indicates the target sandbox instance does not exist.
+	ErrSandboxNotFound = errors.New("sandbox instance not found")
+)
+
+// Capabilities advertises which SPI tier a SandboxProvider supports (L0 / L1 / L2).
+type Capabilities struct {
+	PersistentVolume bool `json:"persistent_volume"`
+	PauseResume      bool `json:"pause_resume"`
+	SnapshotRestore  bool `json:"snapshot_restore"`
+	WarmPool         bool `json:"warm_pool"`
+}
+
+// ListedSandbox represents a provider-side VM instance discovered by Reconciler.
+type ListedSandbox struct {
+	InstanceRef string            `json:"instance_ref"`
+	VolumeRef   string            `json:"volume_ref"`
+	State       string            `json:"state"`
+	Labels      map[string]string `json:"labels,omitempty"`
+}
+
+// CapabilityProvider may be implemented by SandboxProviders to report L0/L1/L2 support.
+type CapabilityProvider interface {
+	Capabilities() Capabilities
+}
+
+// ProviderNamer reports the stable provider identifier stored in sandboxes.provider.
+type ProviderNamer interface {
+	Name() string
+}
+
+// VolumeEnsurer creates or validates persistent named volumes prior to VM creation.
+type VolumeEnsurer interface {
+	EnsureVolume(ctx context.Context, volumeRef string, quotaMiB uint32) error
+}
+
+// SandboxLister enumerates provider-owned sandboxes for Reconciler orphan recovery.
+type SandboxLister interface {
+	List(ctx context.Context) ([]ListedSandbox, error)
+}
+
+// NetworkPolicyMode mirrors Managed Agents environment networking types.
+type NetworkPolicyMode string
+
+const (
+	NetworkModeLimited      NetworkPolicyMode = "limited"
+	NetworkModeUnrestricted NetworkPolicyMode = "unrestricted"
+)
+
+// ParsedNetworkPolicy is the normalized firewall/egress policy decoded from NetworkingJSON.
+type ParsedNetworkPolicy struct {
+	Type                 NetworkPolicyMode `json:"type"`
+	AllowedHosts         []string          `json:"allowed_hosts,omitempty"`
+	AllowMCPServers      bool              `json:"allow_mcp_servers,omitempty"`
+	AllowPackageManagers bool              `json:"allow_package_managers,omitempty"`
+}
+
+var defaultPackageManagerHosts = []string{
+	"registry.npmjs.org",
+	"pypi.org",
+	"files.pythonhosted.org",
+	"deb.debian.org",
+	"security.debian.org",
+}
+
+// ParseNetworkPolicy parses environment networking_json with fail-closed "limited" default.
+func ParseNetworkPolicy(raw contracts.RawJSON) (ParsedNetworkPolicy, error) {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return ParsedNetworkPolicy{Type: NetworkModeLimited}, nil
+	}
+	var doc struct {
+		Type                 string   `json:"type"`
+		AllowedHosts         []string `json:"allowed_hosts"`
+		AllowMCPServers      bool     `json:"allow_mcp_servers"`
+		AllowPackageManagers bool     `json:"allow_package_managers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return ParsedNetworkPolicy{}, fmt.Errorf("invalid networking JSON: %w", err)
+	}
+	mode := NetworkPolicyMode(strings.TrimSpace(doc.Type))
+	if mode == "" {
+		mode = NetworkModeLimited
+	}
+	if mode != NetworkModeLimited && mode != NetworkModeUnrestricted {
+		return ParsedNetworkPolicy{}, fmt.Errorf("unsupported networking type %q", doc.Type)
+	}
+	seen := make(map[string]struct{})
+	var hosts []string
+	addHost := func(h string) {
+		h = strings.TrimSpace(strings.ToLower(h))
+		if h == "" {
+			return
+		}
+		if _, ok := seen[h]; ok {
+			return
+		}
+		seen[h] = struct{}{}
+		hosts = append(hosts, h)
+	}
+	for _, h := range doc.AllowedHosts {
+		addHost(h)
+	}
+	if mode == NetworkModeLimited && doc.AllowPackageManagers {
+		for _, h := range defaultPackageManagerHosts {
+			addHost(h)
+		}
+	}
+	return ParsedNetworkPolicy{
+		Type:                 mode,
+		AllowedHosts:         hosts,
+		AllowMCPServers:      doc.AllowMCPServers,
+		AllowPackageManagers: doc.AllowPackageManagers,
+	}, nil
+}
+
+// ProviderCapabilities returns provider capabilities, defaulting to L0 persistent-volume only.
+func ProviderCapabilities(p contracts.SandboxProvider) Capabilities {
+	if cp, ok := p.(CapabilityProvider); ok {
+		return cp.Capabilities()
+	}
+	return Capabilities{PersistentVolume: true}
+}
+
+// ProviderName returns provider name or "unknown".
+func ProviderName(p contracts.SandboxProvider) string {
+	if np, ok := p.(ProviderNamer); ok {
+		return np.Name()
+	}
+	return "sandbox"
+}

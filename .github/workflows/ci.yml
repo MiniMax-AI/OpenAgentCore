@@ -1,0 +1,85 @@
+name: OpenAgentCore CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  hygiene-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.sum
+      - name: Architecture dependency & hygiene checks
+        run: |
+          if go list -deps ./cmd/oac-dispatcher | grep -E 'go-sql-driver/mysql|internal/store'; then
+            echo "cmd/oac-dispatcher must remain zero-MySQL"
+            exit 1
+          fi
+          python3 -m pip install --quiet pyyaml
+          bash scripts/ci-check.sh
+
+  console-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/ma-console/pnpm-lock.yaml
+      - name: Install Console dependencies
+        run: pnpm --dir apps/ma-console install --frozen-lockfile
+      - name: Typecheck & build Console SPA
+        run: |
+          pnpm --dir apps/ma-console typecheck
+          pnpm --dir apps/ma-console build
+
+  go-test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: oac_ci_root_password
+          MYSQL_DATABASE: oac
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -poac_ci_root_password"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.sum
+      - name: Go vet & multi-mode build check
+        run: |
+          go vet ./...
+          go build ./...
+          go build -tags microsandbox -o /tmp/oac-server ./cmd/oac-server
+          go build -tags microsandbox -o /tmp/oac-dispatcher ./cmd/oac-dispatcher
+          rm -f /tmp/oac-server /tmp/oac-dispatcher
+      - name: Go race tests (core packages backed by MySQL 8.0)
+        env:
+          OAC_TEST_MYSQL_DSN: "root:oac_ci_root_password@tcp(127.0.0.1:3306)/"
+        run: |
+          go test -race -count=1 \
+            ./internal/contracts \
+            ./internal/telemetry \
+            ./internal/policy \
+            ./internal/dispatcher \
+            ./internal/store \
+            ./internal/api \
+            ./internal/runner \
+            ./internal/webhooks

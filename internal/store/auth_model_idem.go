@@ -1,0 +1,1526 @@
+package store
+
+import (
+	"bytes"
+	"container/list"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/go-sql-driver/mysql"
+	"golang.org/x/crypto/scrypt"
+)
+
+// -----------------------------------------------------------------------------
+// ModelConfigStore (AES-256-GCM Two-Layer DEK Envelope Encryption)
+// -----------------------------------------------------------------------------
+
+type ModelConfigInput struct {
+	GroupID       string            `json:"group_id,omitempty"`
+	ModelAlias    string            `json:"model_alias"`
+	ProviderType  string            `json:"provider_type"` // "anthropic-messages" | "openai-completions"
+	UpstreamModel string            `json:"upstream_model"`
+	BaseURL       string            `json:"base_url,omitempty"`
+	APIKey        string            `json:"api_key"`
+	ThinkingLevel string            `json:"thinking_level,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Enabled       *bool             `json:"enabled,omitempty"`
+}
+
+type ModelConfigView struct {
+	GroupID       string            `json:"group_id"`
+	ModelAlias    string            `json:"model_alias"`
+	ProviderType  string            `json:"provider_type"`
+	UpstreamModel string            `json:"upstream_model"`
+	BaseURL       string            `json:"base_url"`
+	ThinkingLevel string            `json:"thinking_level"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Enabled       bool              `json:"enabled"`
+	HasAPIKey     bool              `json:"has_api_key"`
+	MaskedAPIKey  string            `json:"masked_api_key,omitempty"`
+	CreatedAt     int64             `json:"created_at"`
+	UpdatedAt     int64             `json:"updated_at"`
+}
+
+type ModelConfigStore struct {
+	db        *sql.DB
+	masterKey []byte
+	clock     func() int64
+}
+
+func NewModelConfigStore(db *sql.DB, masterKey []byte, clock func() int64) (*ModelConfigStore, error) {
+	if len(masterKey) != 32 {
+		return nil, fmt.Errorf("master encryption key must be exactly 32 bytes (got %d)", len(masterKey))
+	}
+	mk := make([]byte, 32)
+	copy(mk, masterKey)
+	return &ModelConfigStore{db: db, masterKey: mk, clock: clock}, nil
+}
+
+func (s *ModelConfigStore) nowMs(ctx context.Context) (int64, error) {
+	if s.clock != nil {
+		return s.clock(), nil
+	}
+	return queryDBNowMs(ctx, s.db)
+}
+
+func sealAESGCM(plaintext, key32, aad []byte) (string, error) {
+	if len(key32) != 32 {
+		return "", fmt.Errorf("encryption key must be 32 bytes")
+	}
+	block, err := aes.NewCipher(key32)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, plaintext, aad)
+	return base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func openAESGCM(b64 string, key32, aad []byte) ([]byte, error) {
+	if len(key32) != 32 {
+		return nil, fmt.Errorf("decryption key must be 32 bytes")
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key32)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	ns := gcm.NonceSize()
+	if len(raw) < ns+gcm.Overhead() {
+		return nil, fmt.Errorf("ciphertext too short")
+	}
+	return gcm.Open(nil, raw[:ns], raw[ns:], aad)
+}
+
+func maskSecret(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	if len(secret) <= 10 {
+		return "******"
+	}
+	return secret[:3] + "..." + secret[len(secret)-4:]
+}
+
+func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConfigInput) (*ModelConfigView, error) {
+	groupID = normGroup(groupID)
+	alias := strings.TrimSpace(in.ModelAlias)
+	if alias == "" {
+		return nil, &InvalidInputError{Message: "model_alias is required"}
+	}
+	if strings.TrimSpace(in.UpstreamModel) == "" {
+		return nil, &InvalidInputError{Message: "upstream_model is required"}
+	}
+	provider := strings.TrimSpace(in.ProviderType)
+	if provider == "" {
+		provider = string(contracts.ModelProtocolAnthropicMessages)
+	}
+	if provider != string(contracts.ModelProtocolAnthropicMessages) && provider != string(contracts.ModelProtocolOpenAICompletions) {
+		return nil, &InvalidInputError{Message: fmt.Sprintf("unsupported provider_type %q", provider)}
+	}
+	thinking := strings.TrimSpace(in.ThinkingLevel)
+	if thinking == "" {
+		thinking = "medium"
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+
+	var encDEK, apiKeyCipher string
+	if in.APIKey != "" {
+		dek := make([]byte, 32)
+		if _, err := rand.Read(dek); err != nil {
+			return nil, err
+		}
+		aad := []byte(groupID + ":" + alias)
+		var err error
+		encDEK, err = sealAESGCM(dek, s.masterKey, aad)
+		if err != nil {
+			return nil, err
+		}
+		apiKeyCipher, err = sealAESGCM([]byte(in.APIKey), dek, aad)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	headersJSON := "{}"
+	if len(in.Headers) > 0 {
+		hb, err := json.Marshal(in.Headers)
+		if err != nil {
+			return nil, err
+		}
+		headersJSON = string(hb)
+	}
+
+	now, err := s.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	enInt := 0
+	if enabled {
+		enInt = 1
+	}
+
+	if in.APIKey == "" {
+		// Preserve existing encrypted API key on metadata-only update if row exists.
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE model_configs
+			 SET provider_type = ?, upstream_model = ?, base_url = ?, thinking_level = ?,
+			     extra_headers_json = ?, enabled = ?, updated_at = ?
+			 WHERE group_id = ? AND model_alias = ?`,
+			provider, in.UpstreamModel, in.BaseURL, thinking, headersJSON, enInt, now, groupID, alias,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, &InvalidInputError{Message: "api_key is required when creating a model_config"}
+		}
+		return s.Get(ctx, groupID, alias)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO model_configs
+		 (group_id, model_alias, provider_type, upstream_model, base_url,
+		  encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
+		  enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON DUPLICATE KEY UPDATE
+		   provider_type = VALUES(provider_type),
+		   upstream_model = VALUES(upstream_model),
+		   base_url = VALUES(base_url),
+		   encrypted_dek_b64 = VALUES(encrypted_dek_b64),
+		   api_key_ciphertext_b64 = VALUES(api_key_ciphertext_b64),
+		   thinking_level = VALUES(thinking_level),
+		   extra_headers_json = VALUES(extra_headers_json),
+		   enabled = VALUES(enabled),
+		   updated_at = VALUES(updated_at)`,
+		groupID, alias, provider, in.UpstreamModel, in.BaseURL,
+		encDEK, apiKeyCipher, thinking, headersJSON, enInt, now, now,
+	); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, groupID, alias)
+}
+
+func (s *ModelConfigStore) scanRow(row interface{ Scan(...any) error }) (ModelConfigView, string, string, error) {
+	var v ModelConfigView
+	var encDEK, cipherKey string
+	var hdrRaw sql.NullString
+	var enInt int
+	err := row.Scan(
+		&v.GroupID, &v.ModelAlias, &v.ProviderType, &v.UpstreamModel, &v.BaseURL,
+		&encDEK, &cipherKey, &v.ThinkingLevel, &hdrRaw, &enInt, &v.CreatedAt, &v.UpdatedAt,
+	)
+	if err != nil {
+		return v, "", "", err
+	}
+	v.Enabled = enInt != 0
+	if hdrRaw.Valid && hdrRaw.String != "" && hdrRaw.String != "null" {
+		_ = json.Unmarshal([]byte(hdrRaw.String), &v.Headers)
+	}
+	v.HasAPIKey = cipherKey != "" && encDEK != ""
+	if v.HasAPIKey {
+		aad := []byte(v.GroupID + ":" + v.ModelAlias)
+		if dek, err := openAESGCM(encDEK, s.masterKey, aad); err == nil {
+			if plain, err := openAESGCM(cipherKey, dek, aad); err == nil {
+				v.MaskedAPIKey = maskSecret(string(plain))
+			}
+		}
+	}
+	return v, encDEK, cipherKey, nil
+}
+
+func (s *ModelConfigStore) Get(ctx context.Context, groupID, modelAlias string) (*ModelConfigView, error) {
+	groupID = normGroup(groupID)
+	v, _, _, err := s.scanRow(s.db.QueryRowContext(ctx,
+		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
+		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
+		        enabled, created_at, updated_at
+		 FROM model_configs WHERE group_id = ? AND model_alias = ?`,
+		groupID, modelAlias,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No model_config %s.", modelAlias))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+func (s *ModelConfigStore) List(ctx context.Context, groupID string) ([]ModelConfigView, error) {
+	groupID = normGroup(groupID)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
+		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
+		        enabled, created_at, updated_at
+		 FROM model_configs WHERE group_id = ? ORDER BY model_alias ASC`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelConfigView
+	for rows.Next() {
+		v, _, _, err := s.scanRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *ModelConfigStore) Delete(ctx context.Context, groupID, modelAlias string) error {
+	groupID = normGroup(groupID)
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM model_configs WHERE group_id = ? AND model_alias = ?`,
+		groupID, modelAlias,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No model_config %s.", modelAlias))
+	}
+	return nil
+}
+
+// ResolveDriverLLMConfig decrypts the enabled model_config for (groupID, modelAlias),
+// falling back to ("*", modelAlias) if present.
+func (s *ModelConfigStore) ResolveDriverLLMConfig(ctx context.Context, groupID, modelAlias string) (contracts.DriverLLMConfig, error) {
+	groupID = normGroup(groupID)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
+		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
+		        enabled, created_at, updated_at
+		 FROM model_configs
+		 WHERE (group_id = ? OR group_id = '*') AND model_alias = ? AND enabled = 1
+		 ORDER BY CASE WHEN group_id = ? THEN 0 ELSE 1 END ASC
+		 LIMIT 1`,
+		groupID, modelAlias, groupID,
+	)
+	if err != nil {
+		return contracts.DriverLLMConfig{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return contracts.DriverLLMConfig{}, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No enabled model_config for alias %q.", modelAlias))
+	}
+	v, encDEK, cipherKey, err := s.scanRow(rows)
+	if err != nil {
+		return contracts.DriverLLMConfig{}, err
+	}
+	aad := []byte(v.GroupID + ":" + v.ModelAlias)
+	dek, err := openAESGCM(encDEK, s.masterKey, aad)
+	if err != nil {
+		return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config DEK: %w", err)
+	}
+	plainKey, err := openAESGCM(cipherKey, dek, aad)
+	if err != nil {
+		return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config API key: %w", err)
+	}
+	return contracts.DriverLLMConfig{
+		BaseURL:       v.BaseURL,
+		APIKey:        string(plainKey),
+		Model:         v.UpstreamModel,
+		API:           contracts.ModelProtocol(v.ProviderType),
+		ThinkingLevel: v.ThinkingLevel,
+		Headers:       v.Headers,
+	}, nil
+}
+
+// -----------------------------------------------------------------------------
+// IdempotencyStore (24h TTL per group + method + path + key)
+// -----------------------------------------------------------------------------
+
+const idempotencyTTLMs int64 = 24 * 60 * 60 * 1000
+
+type IdempotencyBeginResult struct {
+	Acquired    bool
+	Replayed    bool
+	ClaimToken  string
+	StatusCode  int
+	ContentType string
+	Body        []byte
+}
+
+type IdempotencyStore struct {
+	db    *sql.DB
+	clock func() int64
+}
+
+func NewIdempotencyStore(db *sql.DB, clock func() int64) *IdempotencyStore {
+	return &IdempotencyStore{db: db, clock: clock}
+}
+
+func (s *IdempotencyStore) nowMs(ctx context.Context) (int64, error) {
+	if s.clock != nil {
+		return s.clock(), nil
+	}
+	return queryDBNowMs(ctx, s.db)
+}
+
+func newIdemClaimToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "idem_" + hex.EncodeToString(b[:]), nil
+}
+
+func (s *IdempotencyStore) Begin(ctx context.Context, groupID, method, path, key, reqSHA256 string) (*IdempotencyBeginResult, error) {
+	groupID = normGroup(groupID)
+	for attempt := 0; attempt < 3; attempt++ {
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return nil, err
+		}
+		committed := false
+
+		now, err := s.nowMs(ctx)
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM idempotency_keys
+			 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ?
+			   AND (expires_at <= ? OR (state = 'in_progress' AND created_at <= ?))`,
+			groupID, method, path, key, now, now-60_000,
+		); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+
+		claimToken, err := newIdemClaimToken()
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		expiresAt := now + idempotencyTTLMs
+		res, err := tx.ExecContext(ctx,
+			`INSERT IGNORE INTO idempotency_keys
+			 (group_id, method, path, idempotency_key, request_sha256, response_content_type, state, created_at, expires_at)
+			 VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)`,
+			groupID, method, path, key, reqSHA256, claimToken, now, expiresAt,
+		)
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err := tx.Commit(); err != nil {
+				_ = tx.Rollback()
+				return nil, err
+			}
+			committed = true
+			_ = committed
+			return &IdempotencyBeginResult{Acquired: true, ClaimToken: claimToken}, nil
+		}
+
+		var storedSHA, state, ctype string
+		var statusCode int
+		var respBody sql.NullString
+		err = tx.QueryRowContext(ctx,
+			`SELECT request_sha256, state, status_code, response_content_type, response_body
+			 FROM idempotency_keys
+			 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? FOR UPDATE`,
+			groupID, method, path, key,
+		).Scan(&storedSHA, &state, &statusCode, &ctype, &respBody)
+		if errors.Is(err, sql.ErrNoRows) {
+			_ = tx.Rollback()
+			continue // Concurrent Abort raced between INSERT IGNORE and SELECT FOR UPDATE; retry.
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		committed = true
+		_ = committed
+
+		if storedSHA != reqSHA256 {
+			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "Idempotency-Key reused with a different request payload.")
+		}
+		if state != "completed" {
+			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A request with this Idempotency-Key is currently in progress.")
+		}
+		return &IdempotencyBeginResult{
+			Replayed:    true,
+			StatusCode:  statusCode,
+			ContentType: ctype,
+			Body:        []byte(respBody.String),
+		}, nil
+	}
+	return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A request with this Idempotency-Key is currently in progress.")
+}
+
+func (s *IdempotencyStore) Complete(ctx context.Context, groupID, method, path, key string, statusCode int, contentType string, body []byte) error {
+	return s.CompleteClaimed(ctx, groupID, method, path, key, "", statusCode, contentType, body)
+}
+
+func (s *IdempotencyStore) CompleteClaimed(ctx context.Context, groupID, method, path, key, claimToken string, statusCode int, contentType string, body []byte) error {
+	groupID = normGroup(groupID)
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	if claimToken != "" {
+		_, err := s.db.ExecContext(ctx,
+			`UPDATE idempotency_keys
+			 SET state = 'completed', status_code = ?, response_content_type = ?, response_body = ?
+			 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? AND state = 'in_progress' AND response_content_type = ?`,
+			statusCode, contentType, string(body), groupID, method, path, key, claimToken,
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE idempotency_keys
+		 SET state = 'completed', status_code = ?, response_content_type = ?, response_body = ?
+		 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? AND state = 'in_progress'`,
+		statusCode, contentType, string(body), groupID, method, path, key,
+	)
+	return err
+}
+
+func (s *IdempotencyStore) Abort(ctx context.Context, groupID, method, path, key string) error {
+	return s.AbortClaimed(ctx, groupID, method, path, key, "")
+}
+
+func (s *IdempotencyStore) AbortClaimed(ctx context.Context, groupID, method, path, key, claimToken string) error {
+	groupID = normGroup(groupID)
+	if claimToken != "" {
+		_, err := s.db.ExecContext(ctx,
+			`DELETE FROM idempotency_keys
+			 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? AND state = 'in_progress' AND response_content_type = ?`,
+			groupID, method, path, key, claimToken,
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM idempotency_keys
+		 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? AND state = 'in_progress'`,
+		groupID, method, path, key,
+	)
+	return err
+}
+
+// -----------------------------------------------------------------------------
+// AuthContextMetadata & Pluggable AuthProviders (Builtin, StaticKey, HTTP)
+// -----------------------------------------------------------------------------
+
+type HTTPAuthRequestMeta struct {
+	Scheme   string              // "api_key" | "bearer" | "cookie"
+	Method   string
+	Path     string
+	ClientIP string
+	Headers  map[string][]string // already sanitized of forged identity headers
+}
+
+type authMetaContextKey struct{}
+
+func WithHTTPAuthMeta(ctx context.Context, meta HTTPAuthRequestMeta) context.Context {
+	return context.WithValue(ctx, authMetaContextKey{}, meta)
+}
+
+func HTTPAuthMetaFromContext(ctx context.Context) (HTTPAuthRequestMeta, bool) {
+	v, ok := ctx.Value(authMetaContextKey{}).(HTTPAuthRequestMeta)
+	return v, ok
+}
+
+func authErr401(msg string) *contracts.ValidationError {
+	return newValidationErr(http.StatusUnauthorized, contracts.ErrorTypeAuthentication, msg)
+}
+
+func authErr403(msg string) *contracts.ValidationError {
+	return newValidationErr(http.StatusForbidden, contracts.ErrorTypePermission, msg)
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// BuiltinAuthProvider implements local_users + local_groups + local_api_keys authentication.
+type BuiltinAuthProvider struct {
+	db          *sql.DB
+	tokenSecret []byte
+	tokenTTL    time.Duration
+	clock       func() int64
+}
+
+func NewBuiltinAuthProvider(db *sql.DB, tokenSecret []byte, clock func() int64) (*BuiltinAuthProvider, error) {
+	if len(tokenSecret) < 16 {
+		return nil, fmt.Errorf("builtin auth tokenSecret must be at least 16 bytes")
+	}
+	sec := make([]byte, len(tokenSecret))
+	copy(sec, tokenSecret)
+	return &BuiltinAuthProvider{
+		db:          db,
+		tokenSecret: sec,
+		tokenTTL:    7 * 24 * time.Hour,
+		clock:       clock,
+	}, nil
+}
+
+func (p *BuiltinAuthProvider) Name() string { return "builtin" }
+
+func (p *BuiltinAuthProvider) nowMs(ctx context.Context) (int64, error) {
+	if p.clock != nil {
+		return p.clock(), nil
+	}
+	return queryDBNowMs(ctx, p.db)
+}
+
+func hashPasswordScrypt(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	dk, err := scrypt.Key([]byte(password), salt, 16384, 8, 1, 32)
+	if err != nil {
+		return "", err
+	}
+	return "scrypt$" + hex.EncodeToString(salt) + "$" + hex.EncodeToString(dk), nil
+}
+
+func verifyPasswordScrypt(password, encoded string) bool {
+	parts := strings.Split(encoded, "$")
+	if len(parts) != 3 || parts[0] != "scrypt" {
+		return false
+	}
+	salt, err1 := hex.DecodeString(parts[1])
+	want, err2 := hex.DecodeString(parts[2])
+	if err1 != nil || err2 != nil || len(want) == 0 {
+		return false
+	}
+	got, err := scrypt.Key([]byte(password), salt, 16384, 8, 1, len(want))
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+type builtinSessionClaims struct {
+	UserID     string `json:"uid"`
+	Email      string `json:"email"`
+	SessionVer int    `json:"ver"`
+	ExpMs      int64  `json:"exp"`
+}
+
+func (p *BuiltinAuthProvider) mintSessionToken(claims builtinSessionClaims) (string, error) {
+	b, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(b)
+	mac := hmac.New(sha256.New, p.tokenSecret)
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	return "sess." + payload + "." + sig, nil
+}
+
+func (p *BuiltinAuthProvider) parseSessionToken(token string, nowMs int64) (*builtinSessionClaims, bool) {
+	if !strings.HasPrefix(token, "sess.") {
+		return nil, false
+	}
+	rest := strings.TrimPrefix(token, "sess.")
+	dot := strings.IndexByte(rest, '.')
+	if dot <= 0 {
+		return nil, false
+	}
+	payload, sigHex := rest[:dot], rest[dot+1:]
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return nil, false
+	}
+	mac := hmac.New(sha256.New, p.tokenSecret)
+	mac.Write([]byte(payload))
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, false
+	}
+	var claims builtinSessionClaims
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return nil, false
+	}
+	if claims.ExpMs > 0 && nowMs > claims.ExpMs {
+		return nil, false
+	}
+	return &claims, claims.UserID != ""
+}
+
+type BuiltinUserInfo struct {
+	UserID     string `json:"user_id"`
+	Email      string `json:"email"`
+	GroupID    string `json:"group_id"`
+	SessionVer int    `json:"session_ver"`
+}
+
+// CreateUser registers a local user + default workspace group and returns a signed session token.
+func (p *BuiltinAuthProvider) CreateUser(ctx context.Context, email, password, defaultGroupID string) (*BuiltinUserInfo, string, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || len(password) < 6 {
+		return nil, "", &InvalidInputError{Message: "valid email and password (min 6 chars) are required"}
+	}
+	hash, err := hashPasswordScrypt(password)
+	if err != nil {
+		return nil, "", err
+	}
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	userID := newRandomID("usr")
+	groupID := strings.TrimSpace(defaultGroupID)
+	if groupID == "" {
+		groupID = newRandomID("grp")
+	}
+
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, "", err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO local_users (user_id, email, password_hash, status, session_ver, created_at, updated_at)
+		 VALUES (?, ?, ?, 'active', 1, ?, ?)`,
+		userID, email, hash, now, now,
+	); err != nil {
+		var myErr *mysql.MySQLError
+		if errors.As(err, &myErr) && myErr.Number == 1062 {
+			return nil, "", newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "email already registered")
+		}
+		return nil, "", err
+	}
+	var grpExists int
+	if gErr := tx.QueryRowContext(ctx, `SELECT 1 FROM local_groups WHERE group_id = ? LIMIT 1 FOR UPDATE`, groupID).Scan(&grpExists); gErr == nil {
+		return nil, "", newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, fmt.Sprintf("group %s already exists", groupID))
+	} else if !errors.Is(gErr, sql.ErrNoRows) {
+		return nil, "", gErr
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO local_groups (group_id, user_id, group_name, role, status, created_at, updated_at)
+		 VALUES (?, ?, ?, 'owner', 'active', ?, ?)`,
+		groupID, userID, "Default Workspace", now, now,
+	); err != nil {
+		return nil, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, "", err
+	}
+	committed = true
+
+	tok, err := p.mintSessionToken(builtinSessionClaims{
+		UserID:     userID,
+		Email:      email,
+		SessionVer: 1,
+		ExpMs:      now + p.tokenTTL.Milliseconds(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return &BuiltinUserInfo{UserID: userID, Email: email, GroupID: groupID, SessionVer: 1}, tok, nil
+}
+
+func (p *BuiltinAuthProvider) Login(ctx context.Context, email, password string) (*BuiltinUserInfo, string, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var userID, hash, status string
+	var sessionVer int
+	err := p.db.QueryRowContext(ctx,
+		`SELECT user_id, password_hash, status, session_ver FROM local_users WHERE email = ?`,
+		email,
+	).Scan(&userID, &hash, &status, &sessionVer)
+	if errors.Is(err, sql.ErrNoRows) || !verifyPasswordScrypt(password, hash) {
+		return nil, "", authErr401("Invalid email or password.")
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if status != "active" {
+		return nil, "", authErr403("User account is disabled.")
+	}
+	var groupID string
+	_ = p.db.QueryRowContext(ctx,
+		`SELECT group_id FROM local_groups WHERE user_id = ? AND status = 'active' ORDER BY created_at ASC LIMIT 1`,
+		userID,
+	).Scan(&groupID)
+
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	tok, err := p.mintSessionToken(builtinSessionClaims{
+		UserID:     userID,
+		Email:      email,
+		SessionVer: sessionVer,
+		ExpMs:      now + p.tokenTTL.Milliseconds(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return &BuiltinUserInfo{UserID: userID, Email: email, GroupID: groupID, SessionVer: sessionVer}, tok, nil
+}
+
+func (p *BuiltinAuthProvider) BumpSessionVersion(ctx context.Context, userID string) error {
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = p.db.ExecContext(ctx,
+		`UPDATE local_users SET session_ver = session_ver + 1, updated_at = ? WHERE user_id = ?`,
+		now, userID,
+	)
+	return err
+}
+
+type BuiltinAPIKeyCreated struct {
+	KeyID     string `json:"key_id"`
+	GroupID   string `json:"group_id"`
+	Name      string `json:"name"`
+	KeyPrefix string `json:"key_prefix"`
+	PlainKey  string `json:"api_key"`
+	ExpiresAt int64  `json:"expires_at"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (p *BuiltinAuthProvider) CreateAPIKey(ctx context.Context, groupID, createdBy, name string, ttlMs int64) (*BuiltinAPIKeyCreated, error) {
+	groupID = normGroup(groupID)
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, err
+	}
+	plain := "oac_" + hex.EncodeToString(raw)
+	prefix := plain[:12]
+	digest := sha256Hex(plain)
+	keyID := newRandomID("key")
+	var expiresAt int64
+	if ttlMs > 0 {
+		expiresAt = now + ttlMs
+	}
+	if _, err := p.db.ExecContext(ctx,
+		`INSERT INTO local_api_keys (key_id, group_id, created_by, name, key_prefix, key_sha256, expires_at, revoked_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		keyID, groupID, createdBy, name, prefix, digest, expiresAt, now,
+	); err != nil {
+		return nil, err
+	}
+	return &BuiltinAPIKeyCreated{
+		KeyID:     keyID,
+		GroupID:   groupID,
+		Name:      name,
+		KeyPrefix: prefix,
+		PlainKey:  plain,
+		ExpiresAt: expiresAt,
+		CreatedAt: now,
+	}, nil
+}
+
+type BuiltinGroupInfo struct {
+	GroupID   string `json:"group_id"`
+	GroupName string `json:"group_name"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+type BuiltinGroupMemberView struct {
+	GroupID   string `json:"group_id"`
+	UserID    string `json:"user_id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type BuiltinAPIKeyView struct {
+	KeyID     string `json:"key_id"`
+	GroupID   string `json:"group_id"`
+	CreatedBy string `json:"created_by"`
+	Name      string `json:"name"`
+	KeyPrefix string `json:"key_prefix"`
+	ExpiresAt int64  `json:"expires_at"`
+	RevokedAt int64  `json:"revoked_at"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// GetUserProfile returns the active user info and all active workspace memberships.
+func (p *BuiltinAuthProvider) GetUserProfile(ctx context.Context, userID string) (*BuiltinUserInfo, []BuiltinGroupInfo, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, nil, authErr401("Missing user identity.")
+	}
+	var email, status string
+	var sessionVer int
+	err := p.db.QueryRowContext(ctx,
+		`SELECT email, status, session_ver FROM local_users WHERE user_id = ?`,
+		userID,
+	).Scan(&email, &status, &sessionVer)
+	if errors.Is(err, sql.ErrNoRows) || status != "active" {
+		return nil, nil, authErr401("User account not found or disabled.")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT group_id, group_name, role, status, created_at, updated_at
+		 FROM local_groups
+		 WHERE user_id = ? AND status = 'active'
+		 ORDER BY created_at ASC`,
+		userID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	groups := make([]BuiltinGroupInfo, 0, 4)
+	for rows.Next() {
+		var g BuiltinGroupInfo
+		if scanErr := rows.Scan(&g.GroupID, &g.GroupName, &g.Role, &g.Status, &g.CreatedAt, &g.UpdatedAt); scanErr != nil {
+			return nil, nil, scanErr
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	defaultGrp := ""
+	if len(groups) > 0 {
+		defaultGrp = groups[0].GroupID
+	}
+	return &BuiltinUserInfo{
+		UserID:     userID,
+		Email:      email,
+		GroupID:    defaultGrp,
+		SessionVer: sessionVer,
+	}, groups, nil
+}
+
+// CreateGroup creates a new workspace owned by userID.
+func (p *BuiltinAuthProvider) CreateGroup(ctx context.Context, userID, groupName string) (*BuiltinGroupInfo, error) {
+	userID = strings.TrimSpace(userID)
+	groupName = strings.TrimSpace(groupName)
+	if userID == "" {
+		return nil, authErr401("Missing user identity.")
+	}
+	if groupName == "" || len(groupName) > 128 {
+		return nil, &InvalidInputError{Message: "group name must be 1..128 characters"}
+	}
+	var status string
+	if err := p.db.QueryRowContext(ctx, `SELECT status FROM local_users WHERE user_id = ?`, userID).Scan(&status); errors.Is(err, sql.ErrNoRows) || status != "active" {
+		return nil, authErr401("User account not found or disabled.")
+	} else if err != nil {
+		return nil, err
+	}
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groupID := newRandomID("grp")
+	if _, err := p.db.ExecContext(ctx,
+		`INSERT INTO local_groups (group_id, user_id, group_name, role, status, created_at, updated_at)
+		 VALUES (?, ?, ?, 'owner', 'active', ?, ?)`,
+		groupID, userID, groupName, now, now,
+	); err != nil {
+		return nil, err
+	}
+	return &BuiltinGroupInfo{
+		GroupID:   groupID,
+		GroupName: groupName,
+		Role:      "owner",
+		Status:    "active",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, nil
+}
+
+// ListGroupMembers lists active members of a workspace ordered by join time.
+func (p *BuiltinAuthProvider) ListGroupMembers(ctx context.Context, groupID string) ([]BuiltinGroupMemberView, error) {
+	groupID = normGroup(groupID)
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT g.group_id, g.user_id, u.email, g.role, g.status, g.created_at
+		 FROM local_groups g
+		 INNER JOIN local_users u ON g.user_id = u.user_id
+		 WHERE g.group_id = ? AND g.status = 'active' AND u.status = 'active'
+		 ORDER BY g.created_at ASC`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	members := make([]BuiltinGroupMemberView, 0, 8)
+	for rows.Next() {
+		var m BuiltinGroupMemberView
+		if scanErr := rows.Scan(&m.GroupID, &m.UserID, &m.Email, &m.Role, &m.Status, &m.CreatedAt); scanErr != nil {
+			return nil, scanErr
+		}
+		members = append(members, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+// AddGroupMember invites an existing active user by email into groupID with role admin or member.
+func (p *BuiltinAuthProvider) AddGroupMember(ctx context.Context, groupID, email, role string) (*BuiltinGroupMemberView, error) {
+	groupID = normGroup(groupID)
+	email = strings.ToLower(strings.TrimSpace(email))
+	role = strings.ToLower(strings.TrimSpace(role))
+	if email == "" {
+		return nil, &InvalidInputError{Message: "email is required"}
+	}
+	if role != "admin" && role != "member" {
+		return nil, &InvalidInputError{Message: "role must be admin or member"}
+	}
+
+	var targetUserID, userStatus string
+	err := p.db.QueryRowContext(ctx,
+		`SELECT user_id, status FROM local_users WHERE email = ?`,
+		email,
+	).Scan(&targetUserID, &userStatus)
+	if errors.Is(err, sql.ErrNoRows) || userStatus != "active" {
+		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No active user with email %s.", email))
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var groupName string
+	err = p.db.QueryRowContext(ctx,
+		`SELECT group_name FROM local_groups WHERE group_id = ? AND status = 'active' ORDER BY created_at ASC LIMIT 1`,
+		groupID,
+	).Scan(&groupName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Workspace %s not found.", groupID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if groupName == "" {
+		groupName = "Workspace"
+	}
+
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.db.ExecContext(ctx,
+		`INSERT INTO local_groups (group_id, user_id, group_name, role, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, 'active', ?, ?)`,
+		groupID, targetUserID, groupName, role, now, now,
+	); err != nil {
+		var myErr *mysql.MySQLError
+		if errors.As(err, &myErr) && myErr.Number == 1062 {
+			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "user is already a member of this workspace")
+		}
+		return nil, err
+	}
+	return &BuiltinGroupMemberView{
+		GroupID:   groupID,
+		UserID:    targetUserID,
+		Email:     email,
+		Role:      role,
+		Status:    "active",
+		CreatedAt: now,
+	}, nil
+}
+
+// ListAPIKeys lists API keys belonging to groupID (never returning plaintext or hashes).
+func (p *BuiltinAuthProvider) ListAPIKeys(ctx context.Context, groupID string) ([]BuiltinAPIKeyView, error) {
+	groupID = normGroup(groupID)
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT key_id, group_id, created_by, name, key_prefix, expires_at, revoked_at, created_at
+		 FROM local_api_keys
+		 WHERE group_id = ?
+		 ORDER BY created_at DESC
+		 LIMIT 200`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := make([]BuiltinAPIKeyView, 0, 8)
+	for rows.Next() {
+		var k BuiltinAPIKeyView
+		if scanErr := rows.Scan(&k.KeyID, &k.GroupID, &k.CreatedBy, &k.Name, &k.KeyPrefix, &k.ExpiresAt, &k.RevokedAt, &k.CreatedAt); scanErr != nil {
+			return nil, scanErr
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+func (p *BuiltinAuthProvider) GetAPIKeyCreator(ctx context.Context, groupID, keyID string) (string, error) {
+	groupID = normGroup(groupID)
+	var createdBy string
+	err := p.db.QueryRowContext(ctx,
+		`SELECT created_by FROM local_api_keys WHERE key_id = ? AND group_id = ? AND revoked_at = 0`,
+		keyID, groupID,
+	).Scan(&createdBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No active API key %s.", keyID))
+	}
+	if err != nil {
+		return "", err
+	}
+	return createdBy, nil
+}
+
+func (p *BuiltinAuthProvider) RevokeAPIKey(ctx context.Context, groupID, keyID string) error {
+	groupID = normGroup(groupID)
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE local_api_keys SET revoked_at = ? WHERE key_id = ? AND group_id = ? AND revoked_at = 0`,
+		now, keyID, groupID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No active API key %s.", keyID))
+	}
+	return nil
+}
+
+func (p *BuiltinAuthProvider) Verify(ctx context.Context, credential string, explicitGroupID string) (*contracts.AuthPrincipal, *contracts.ValidationError) {
+	credential = strings.TrimSpace(credential)
+	if credential == "" {
+		return nil, authErr401("Missing authentication credential.")
+	}
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
+	}
+
+	// Path 1: signed user session token ("sess....")
+	if strings.HasPrefix(credential, "sess.") {
+		claims, ok := p.parseSessionToken(credential, now)
+		if !ok {
+			return nil, authErr401("Invalid or expired session token.")
+		}
+		var status string
+		var dbVer int
+		err := p.db.QueryRowContext(ctx,
+			`SELECT status, session_ver FROM local_users WHERE user_id = ?`,
+			claims.UserID,
+		).Scan(&status, &dbVer)
+		if errors.Is(err, sql.ErrNoRows) || status != "active" || dbVer != claims.SessionVer {
+			return nil, authErr401("Session token is no longer valid.")
+		}
+		if err != nil {
+			return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
+		}
+		var groupID, role string
+		if explicitGroupID != "" {
+			err = p.db.QueryRowContext(ctx,
+				`SELECT group_id, role FROM local_groups WHERE group_id = ? AND user_id = ? AND status = 'active'`,
+				explicitGroupID, claims.UserID,
+			).Scan(&groupID, &role)
+		} else {
+			err = p.db.QueryRowContext(ctx,
+				`SELECT group_id, role FROM local_groups WHERE user_id = ? AND status = 'active' ORDER BY created_at ASC LIMIT 1`,
+				claims.UserID,
+			).Scan(&groupID, &role)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, authErr403("Caller does not belong to the requested group.")
+		}
+		if err != nil {
+			return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
+		}
+		return &contracts.AuthPrincipal{
+			GroupID:   groupID,
+			SubjectID: claims.UserID,
+			TokenType: "session",
+			Attributes: map[string]string{
+				"role":  role,
+				"email": claims.Email,
+			},
+		}, nil
+	}
+
+	// Path 2: SHA-256 API key lookup
+	digest := sha256Hex(credential)
+	var keyID, groupID, createdBy string
+	var expiresAt, revokedAt int64
+	err = p.db.QueryRowContext(ctx,
+		`SELECT key_id, group_id, created_by, expires_at, revoked_at FROM local_api_keys WHERE key_sha256 = ?`,
+		digest,
+	).Scan(&keyID, &groupID, &createdBy, &expiresAt, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, authErr401("Invalid API key.")
+	}
+	if err != nil {
+		return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
+	}
+	if revokedAt != 0 || (expiresAt > 0 && now >= expiresAt) {
+		return nil, authErr401("API key is revoked or expired.")
+	}
+	if explicitGroupID != "" && explicitGroupID != groupID {
+		return nil, authErr403("API key is not authorized for the requested group.")
+	}
+	subj := createdBy
+	if subj == "" {
+		subj = keyID
+	}
+	return &contracts.AuthPrincipal{
+		GroupID:   groupID,
+		SubjectID: subj,
+		TokenID:   keyID,
+		TokenType: "api_key",
+		Attributes: map[string]string{
+			"role": "member",
+		},
+	}, nil
+}
+
+// StaticKeyAuthProvider verifies credentials against a configured static credential map.
+type StaticKeyAuthProvider struct {
+	keys map[string]contracts.AuthPrincipal
+}
+
+func NewStaticKeyAuthProvider(keys map[string]contracts.AuthPrincipal) *StaticKeyAuthProvider {
+	cp := make(map[string]contracts.AuthPrincipal, len(keys))
+	for k, v := range keys {
+		cp[k] = v
+	}
+	return &StaticKeyAuthProvider{keys: cp}
+}
+
+func (p *StaticKeyAuthProvider) Name() string { return "static-key" }
+
+func (p *StaticKeyAuthProvider) Verify(_ context.Context, credential string, _ string) (*contracts.AuthPrincipal, *contracts.ValidationError) {
+	credential = strings.TrimSpace(credential)
+	for k, principal := range p.keys {
+		if subtle.ConstantTimeCompare([]byte(credential), []byte(k)) == 1 {
+			out := principal
+			out.GroupID = normGroup(out.GroupID)
+			return &out, nil
+		}
+	}
+	return nil, authErr401("Invalid static API key.")
+}
+
+// HTTPAuthProvider implements spec/plugins/http-extension-contracts.yaml /auth/verify
+// with bounded LRU caching (respecting ttl_seconds) and singleflight deduplication.
+type HTTPAuthProvider struct {
+	endpoint   string
+	client     *http.Client
+	maxEntries int
+	clock      func() int64
+
+	mu    sync.Mutex
+	lru   *list.List
+	items map[string]*list.Element
+	calls map[string]*authFlight
+}
+
+type httpAuthCacheEntry struct {
+	cacheKey  string
+	expiresAt int64
+	principal *contracts.AuthPrincipal
+	valErr    *contracts.ValidationError
+}
+
+type authFlight struct {
+	done      chan struct{}
+	principal *contracts.AuthPrincipal
+	valErr    *contracts.ValidationError
+}
+
+func NewHTTPAuthProvider(endpoint string, client *http.Client, maxEntries int, clock func() int64) *HTTPAuthProvider {
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	if maxEntries <= 0 {
+		maxEntries = 4096
+	}
+	return &HTTPAuthProvider{
+		endpoint:   strings.TrimRight(endpoint, "/"),
+		client:     client,
+		maxEntries: maxEntries,
+		clock:      clock,
+		lru:        list.New(),
+		items:      make(map[string]*list.Element),
+		calls:      make(map[string]*authFlight),
+	}
+}
+
+func (p *HTTPAuthProvider) Name() string { return "http" }
+
+func (p *HTTPAuthProvider) nowMs() int64 {
+	if p.clock != nil {
+		return p.clock()
+	}
+	return time.Now().UnixMilli()
+}
+
+func (p *HTTPAuthProvider) cacheGet(key string, now int64) (*contracts.AuthPrincipal, *contracts.ValidationError, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	el, ok := p.items[key]
+	if !ok {
+		return nil, nil, false
+	}
+	ent := el.Value.(*httpAuthCacheEntry)
+	if now >= ent.expiresAt {
+		p.lru.Remove(el)
+		delete(p.items, key)
+		return nil, nil, false
+	}
+	p.lru.MoveToFront(el)
+	return ent.principal, ent.valErr, true
+}
+
+func (p *HTTPAuthProvider) cacheSet(key string, expiresAt int64, principal *contracts.AuthPrincipal, valErr *contracts.ValidationError) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if el, ok := p.items[key]; ok {
+		ent := el.Value.(*httpAuthCacheEntry)
+		ent.expiresAt = expiresAt
+		ent.principal = principal
+		ent.valErr = valErr
+		p.lru.MoveToFront(el)
+		return
+	}
+	el := p.lru.PushFront(&httpAuthCacheEntry{
+		cacheKey:  key,
+		expiresAt: expiresAt,
+		principal: principal,
+		valErr:    valErr,
+	})
+	p.items[key] = el
+	for p.lru.Len() > p.maxEntries {
+		back := p.lru.Back()
+		if back == nil {
+			break
+		}
+		p.lru.Remove(back)
+		delete(p.items, back.Value.(*httpAuthCacheEntry).cacheKey)
+	}
+}
+
+func (p *HTTPAuthProvider) Verify(ctx context.Context, credential string, explicitGroupID string) (*contracts.AuthPrincipal, *contracts.ValidationError) {
+	credential = strings.TrimSpace(credential)
+	if credential == "" {
+		return nil, authErr401("Missing authentication credential.")
+	}
+	meta, hasMeta := HTTPAuthMetaFromContext(ctx)
+	scheme := "api_key"
+	if hasMeta && meta.Scheme != "" {
+		scheme = meta.Scheme
+	}
+	cacheKey := scheme + "|" + sha256Hex(credential) + "|" + explicitGroupID
+	now := p.nowMs()
+	if pr, ve, hit := p.cacheGet(cacheKey, now); hit {
+		return pr, ve
+	}
+
+	p.mu.Lock()
+	if fl, inFlight := p.calls[cacheKey]; inFlight {
+		p.mu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.principal, fl.valErr
+		case <-ctx.Done():
+			return nil, authErr401("Authentication canceled.")
+		}
+	}
+	fl := &authFlight{done: make(chan struct{})}
+	p.calls[cacheKey] = fl
+	p.mu.Unlock()
+
+	defer func() {
+		p.mu.Lock()
+		delete(p.calls, cacheKey)
+		close(fl.done)
+		p.mu.Unlock()
+	}()
+
+	principal, valErr, ttlSec := p.callUpstream(ctx, credential, scheme, explicitGroupID, meta, hasMeta)
+	fl.principal = principal
+	fl.valErr = valErr
+	if ttlSec > 0 {
+		p.cacheSet(cacheKey, p.nowMs()+int64(ttlSec)*1000, principal, valErr)
+	}
+	return principal, valErr
+}
+
+func (p *HTTPAuthProvider) callUpstream(
+	ctx context.Context,
+	credential, scheme, explicitGroupID string,
+	meta HTTPAuthRequestMeta,
+	hasMeta bool,
+) (*contracts.AuthPrincipal, *contracts.ValidationError, int) {
+	method := "GET"
+	path := "/"
+	if hasMeta {
+		if meta.Method != "" {
+			method = meta.Method
+		}
+		if meta.Path != "" {
+			path = meta.Path
+		}
+	}
+	reqMap := map[string]any{
+		"credential": map[string]string{
+			"scheme": scheme,
+			"value":  credential,
+		},
+		"request": map[string]string{
+			"method":    method,
+			"path":      path,
+			"client_ip": meta.ClientIP,
+		},
+	}
+	if explicitGroupID != "" && scheme != "api_key" {
+		reqMap["group_id"] = explicitGroupID
+	}
+	if len(meta.Headers) > 0 {
+		reqMap["headers"] = meta.Headers
+	}
+	bodyBytes, err := json.Marshal(reqMap)
+	if err != nil {
+		return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error()), 0
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint+"/auth/verify", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error()), 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, newValidationErr(http.StatusBadGateway, contracts.ErrorTypeAPI, fmt.Sprintf("auth upstream error: %v", err)), 0
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, newValidationErr(http.StatusBadGateway, contracts.ErrorTypeAPI, err.Error()), 0
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, newValidationErr(http.StatusBadGateway, contracts.ErrorTypeAPI, fmt.Sprintf("auth upstream status %d", resp.StatusCode)), 0
+	}
+
+	var parsed struct {
+		Allow     bool   `json:"allow"`
+		GroupID   string `json:"group_id"`
+		Principal *struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"principal"`
+		Role       string            `json:"role"`
+		TTLSeconds int               `json:"ttl_seconds"`
+		Attributes map[string]string `json:"attributes"`
+		Status     int               `json:"status"`
+		Error      *struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return nil, newValidationErr(http.StatusBadGateway, contracts.ErrorTypeAPI, "invalid auth upstream response"), 0
+	}
+	if !parsed.Allow {
+		status := parsed.Status
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			status = http.StatusUnauthorized
+		}
+		errType := contracts.ErrorTypeAuthentication
+		errMsg := "Authentication failed."
+		if parsed.Error != nil {
+			if parsed.Error.Type != "" {
+				errType = contracts.APIErrorType(parsed.Error.Type)
+			}
+			if parsed.Error.Message != "" {
+				errMsg = parsed.Error.Message
+			}
+		}
+		ttl := parsed.TTLSeconds
+		if ttl <= 0 {
+			ttl = 5
+		}
+		return nil, newValidationErr(status, errType, errMsg), ttl
+	}
+	if parsed.GroupID == "" || parsed.Principal == nil || parsed.Principal.ID == "" {
+		return nil, newValidationErr(http.StatusBadGateway, contracts.ErrorTypeAPI, "incomplete allow response from auth upstream"), 0
+	}
+	if explicitGroupID != "" && explicitGroupID != parsed.GroupID {
+		return nil, authErr403("Credential is not authorized for the requested group."), 5
+	}
+	attrs := make(map[string]string, len(parsed.Attributes)+2)
+	for k, v := range parsed.Attributes {
+		attrs[k] = v
+	}
+	if parsed.Role != "" {
+		attrs["role"] = parsed.Role
+	}
+	return &contracts.AuthPrincipal{
+		GroupID:    parsed.GroupID,
+		SubjectID:  parsed.Principal.ID,
+		TokenType:  scheme,
+		Attributes: attrs,
+	}, nil, parsed.TTLSeconds
+}

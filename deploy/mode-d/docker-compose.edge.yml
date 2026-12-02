@@ -1,0 +1,18 @@
+# Mode D: Outbound-only Customer VPC Edge Dispatcher.
+# No inbound ports required; communicates outbound using tenant-scoped oac_edge_* token.
+# Defaults to OAC_SANDBOX_PROVIDER=fake for portable container startup; switch to microsandbox
+# when using a KVM binary built with -tags microsandbox and mounted MicroSandbox runtime.
+services:
+  edge-dispatcher:
+    build: ../..
+    command:
+      - oac-dispatcher
+      - -poll-scope-env-type=self_hosted
+      - -metrics-addr=:9091
+    env_file:
+      - ./edge-dispatcher.env
+    volumes:
+      - oac-edge-state:/var/lib/oac-edge
+
+volumes:
+  oac-edge-state:

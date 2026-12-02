@@ -1,0 +1,941 @@
+// Binary fake-harness is a standalone Go out-of-process Harness speaking the exact
+// bidirectional stdio JSON-RPC 2.0 Driver & AnswerPool protocol for multi-harness verification.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+)
+
+type rpcFrame struct {
+	JSONRPC string                  `json:"jsonrpc"`
+	ID      json.RawMessage         `json:"id,omitempty"`
+	Method  string                  `json:"method,omitempty"`
+	Params  json.RawMessage         `json:"params,omitempty"`
+	Result  any                     `json:"result,omitempty"`
+	Error   *contracts.JSONRPCError `json:"error,omitempty"`
+}
+
+type driveState struct {
+	scopeID   string
+	sessionID string
+	threadID  string
+	mu        sync.Mutex
+	cancelled bool
+	ringCh    chan contracts.Ring
+}
+
+var (
+	writeMu  sync.Mutex
+	nextID   atomic.Int64
+	pendMu   sync.Mutex
+	pending  = make(map[string]chan rpcFrame)
+	drvMu    sync.Mutex
+	drives   = make(map[string]*driveState)
+	hangPing atomic.Bool
+)
+
+func sendFrame(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	_, err = os.Stdout.Write(b)
+	return err
+}
+
+func callHost(ctx context.Context, method string, params any, out any) error {
+	idNum := nextID.Add(1)
+	idRaw := json.RawMessage(fmt.Sprintf("\"fh_%d\"", idNum))
+	idKey := string(idRaw)
+	ch := make(chan rpcFrame, 1)
+
+	pendMu.Lock()
+	pending[idKey] = ch
+	pendMu.Unlock()
+
+	if err := sendFrame(struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  any             `json:"params"`
+	}{
+		JSONRPC: "2.0",
+		ID:      idRaw,
+		Method:  method,
+		Params:  params,
+	}); err != nil {
+		pendMu.Lock()
+		delete(pending, idKey)
+		pendMu.Unlock()
+		return err
+	}
+
+	select {
+	case rep := <-ch:
+		if rep.Error != nil {
+			return &hostRPCError{err: rep.Error}
+		}
+		if out != nil && rep.Result != nil {
+			raw, err := json.Marshal(rep.Result)
+			if err != nil {
+				return err
+			}
+			if string(raw) != "null" {
+				return json.Unmarshal(raw, out)
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		pendMu.Lock()
+		delete(pending, idKey)
+		pendMu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func main() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var frame rpcFrame
+		if err := json.Unmarshal(line, &frame); err != nil {
+			continue
+		}
+		if frame.Method != "" {
+			go handleIncoming(frame)
+			continue
+		}
+		if len(frame.ID) > 0 {
+			idKey := string(frame.ID)
+			pendMu.Lock()
+			ch := pending[idKey]
+			delete(pending, idKey)
+			pendMu.Unlock()
+			if ch != nil {
+				ch <- frame
+			}
+		}
+	}
+}
+
+func handleIncoming(frame rpcFrame) {
+	var res any
+	var rpcErr *contracts.JSONRPCError
+
+	switch frame.Method {
+	case "ping":
+		if hangPing.Load() {
+			return
+		}
+		res = map[string]any{"ok": true}
+
+	case "cancel":
+		var p contracts.CancelParams
+		_ = json.Unmarshal(frame.Params, &p)
+		drvMu.Lock()
+		st := drives[p.ScopeID]
+		drvMu.Unlock()
+		if st == nil {
+			res = map[string]any{"cancelled": false}
+			break
+		}
+		if p.Reason != "" && os.Getenv("FAKE_HARNESS_HANG_CANCEL") == "1" {
+			return
+		}
+		st.mu.Lock()
+		st.cancelled = true
+		st.mu.Unlock()
+		select {
+		case st.ringCh <- contracts.Ring{SessionID: st.sessionID, ThreadID: st.threadID, Types: []string{"user.interrupt"}}:
+		default:
+		}
+		res = map[string]any{"cancelled": true}
+
+	case "ring":
+		var p contracts.RingParams
+		_ = json.Unmarshal(frame.Params, &p)
+		drvMu.Lock()
+		for id, st := range drives {
+			if (p.ScopeID != "" && id == p.ScopeID) || (p.ScopeID == "" && (p.Ring.SessionID == "" || st.sessionID == p.Ring.SessionID)) {
+				select {
+				case st.ringCh <- p.Ring:
+				default:
+				}
+			}
+		}
+		drvMu.Unlock()
+		res = map[string]any{"delivered": true}
+
+	case "drive":
+		var p contracts.DriveParams
+		if err := json.Unmarshal(frame.Params, &p); err != nil {
+			rpcErr = &contracts.JSONRPCError{Code: contracts.JSONRPCInvalidParams, Message: err.Error()}
+		} else {
+			out, err := runDrive(p)
+			if err != nil {
+				rpcErr = &contracts.JSONRPCError{Code: contracts.JSONRPCCodeOwnershipLost, Message: err.Error()}
+			} else {
+				res = out
+			}
+		}
+
+	case "submitCustomToolResult":
+		var p contracts.SubmitCustomToolResultParams
+		if err := json.Unmarshal(frame.Params, &p); err != nil {
+			rpcErr = &contracts.JSONRPCError{Code: contracts.JSONRPCInvalidParams, Message: err.Error()}
+		} else {
+			out, err := handleSubmitCustomToolResult(p)
+			if err != nil {
+				if he, ok := err.(*hostRPCError); ok && he.err != nil {
+					rpcErr = he.err
+				} else {
+					rpcErr = &contracts.JSONRPCError{Code: contracts.JSONRPCCodeToolCallClosed, Message: err.Error()}
+				}
+			} else {
+				res = out
+			}
+		}
+
+	default:
+		rpcErr = &contracts.JSONRPCError{Code: contracts.JSONRPCMethodNotFound, Message: "unknown method " + frame.Method}
+	}
+
+	if len(frame.ID) > 0 && string(frame.ID) != "null" {
+		_ = sendFrame(rpcFrame{
+			JSONRPC: "2.0",
+			ID:      frame.ID,
+			Result:  res,
+			Error:   rpcErr,
+		})
+	}
+}
+
+func handleSubmitCustomToolResult(p contracts.SubmitCustomToolResultParams) (contracts.SubmitCustomToolResultOutcome, error) {
+	ctx := context.Background()
+	ref := contracts.ThreadRef{SessionID: p.SessionID, ThreadID: p.ThreadID}
+	if ref.ThreadID == "" {
+		ref.ThreadID = contracts.MainThreadID
+	}
+	var body struct {
+		CustomToolUseID string            `json:"custom_tool_use_id"`
+		Content         contracts.RawJSON `json:"content"`
+		IsError         bool              `json:"is_error"`
+	}
+	if err := json.Unmarshal(p.Input, &body); err != nil || body.CustomToolUseID == "" {
+		return contracts.SubmitCustomToolResultOutcome{}, &hostRPCError{err: &contracts.JSONRPCError{
+			Code:    contracts.JSONRPCInvalidParams,
+			Message: "custom_tool_use_id is required",
+			Data:    json.RawMessage(`{"name":"InvalidInputError"}`),
+		}}
+	}
+
+	var head contracts.ThreadHead
+	_ = callHost(ctx, "answer.log.context", map[string]any{"ref": ref}, &head)
+	var useEv *contracts.StoredEvent
+	if err := callHost(ctx, "answer.log.toolUse", map[string]any{"sessionId": p.SessionID, "toolUseId": body.CustomToolUseID}, &useEv); err != nil {
+		return contracts.SubmitCustomToolResultOutcome{}, err
+	}
+	if useEv == nil {
+		return contracts.SubmitCustomToolResultOutcome{}, &hostRPCError{err: &contracts.JSONRPCError{
+			Code:    contracts.JSONRPCInvalidParams,
+			Message: fmt.Sprintf("unknown custom tool use %s", body.CustomToolUseID),
+			Data:    json.RawMessage(`{"name":"InvalidInputError"}`),
+		}}
+	}
+
+	var existingRes *contracts.StoredToolResult
+	_ = callHost(ctx, "answer.log.getToolResult", map[string]any{"sessionId": p.SessionID, "toolUseId": body.CustomToolUseID}, &existingRes)
+
+	var claimBytes contracts.RawJSON
+	if existingRes == nil {
+		b, _ := json.Marshal(map[string]any{
+			"result": map[string]any{
+				"type":     "tool_result",
+				"content":  body.Content,
+				"is_error": body.IsError,
+			},
+		})
+		claimBytes = contracts.RawJSON(b)
+	}
+	delivery := "tool_result"
+	if existingRes != nil {
+		delivery = "message"
+	}
+
+	var rec struct {
+		Delivery string `json:"delivery"`
+	}
+	err := callHost(ctx, "answer.log.recordClientToolResult", map[string]any{
+		"ref": ref,
+		"write": contracts.ClientToolResultWrite{
+			ToolUseID: body.CustomToolUseID,
+			Body:      p.Input,
+			Claim:     claimBytes,
+			Otherwise: "message",
+		},
+	}, &rec)
+	if err != nil {
+		return contracts.SubmitCustomToolResultOutcome{}, err
+	}
+	if rec.Delivery != "" {
+		delivery = rec.Delivery
+	}
+	return contracts.SubmitCustomToolResultOutcome{Delivery: delivery}, nil
+}
+
+func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
+	ctx := context.Background()
+	ref := contracts.ThreadRef{SessionID: p.SessionID, ThreadID: p.ThreadID}
+	if ref.ThreadID == "" {
+		ref.ThreadID = contracts.MainThreadID
+	}
+
+	st := &driveState{
+		scopeID:   p.ScopeID,
+		sessionID: p.SessionID,
+		threadID:  ref.ThreadID,
+		ringCh:    make(chan contracts.Ring, 16),
+	}
+	drvMu.Lock()
+	drives[p.ScopeID] = st
+	drvMu.Unlock()
+	defer func() {
+		drvMu.Lock()
+		delete(drives, p.ScopeID)
+		drvMu.Unlock()
+	}()
+
+	isCancelled := func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.cancelled
+	}
+
+	var head contracts.ThreadHead
+	if err := callHost(ctx, "runner.log.events.head", map[string]any{"scope_id": p.ScopeID, "ref": ref}, &head); err != nil {
+		return contracts.DriveResult{}, err
+	}
+	var unconsumed []contracts.StoredEvent
+	if err := callHost(ctx, "runner.log.unconsumedInputs", map[string]any{"scope_id": p.ScopeID, "ref": ref}, &unconsumed); err != nil {
+		return contracts.DriveResult{}, err
+	}
+	var ctxHead contracts.ContextHead
+	if err := callHost(ctx, "runner.log.context", map[string]any{"scope_id": p.ScopeID, "ref": ref}, &ctxHead); err != nil {
+		return contracts.DriveResult{}, err
+	}
+
+	afterInt := head.SettledSeq
+	if ctxHead.Revision > afterInt {
+		afterInt = ctxHead.Revision
+	}
+	var interrupts []contracts.StoredEvent
+	if err := callHost(ctx, "runner.log.events.read", map[string]any{
+		"scope_id": p.ScopeID,
+		"ref":      ref,
+		"opts":     contracts.EventQuery{Types: []string{"user.interrupt"}, AfterSeq: afterInt},
+	}, &interrupts); err == nil && len(interrupts) > 0 {
+		if err := callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events": []contracts.NewEvent{{
+				Type: "session.status_idle",
+				Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`),
+			}},
+			"opts": contracts.AppendOptions{},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		return contracts.DriveResult{Closed: true}, nil
+	}
+
+	promptText := extractLatestPrompt(unconsumed)
+	if promptText == "" && !hasSandboxToolResult(ctxHead.Records) {
+		promptText = extractLatestUserRecordText(ctxHead.Records)
+	}
+
+	if strings.Contains(promptText, "[directive:hang_cancel]") {
+		_ = callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events":   []contracts.NewEvent{{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}},
+			"opts":     contracts.AppendOptions{},
+		}, nil)
+		for {
+			time.Sleep(50 * time.Millisecond)
+			if isCancelled() && os.Getenv("FAKE_HARNESS_HANG_CANCEL") != "1" {
+				return contracts.DriveResult{Lost: true}, nil
+			}
+		}
+	}
+
+	if strings.Contains(promptText, "[directive:crash_always]") {
+		_ = callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events":   []contracts.NewEvent{{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}},
+			"opts":     contracts.AppendOptions{},
+		}, nil)
+		return contracts.DriveResult{Error: "simulated fatal driver crash"}, nil
+	}
+
+	if strings.Contains(promptText, "[directive:exit_process]") {
+		if head.Status != contracts.ThreadStatusRunning {
+			_ = callHost(ctx, "runner.writer.append", map[string]any{
+				"scope_id": p.ScopeID,
+				"ref":      ref,
+				"events":   []contracts.NewEvent{{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}},
+				"opts":     contracts.AppendOptions{},
+			}, nil)
+		}
+		time.Sleep(120 * time.Millisecond)
+		os.Exit(1)
+	}
+
+	if strings.Contains(promptText, "[directive:hang_ping]") {
+		if head.Status != contracts.ThreadStatusRunning {
+			_ = callHost(ctx, "runner.writer.append", map[string]any{
+				"scope_id": p.ScopeID,
+				"ref":      ref,
+				"events":   []contracts.NewEvent{{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}},
+				"opts":     contracts.AppendOptions{},
+			}, nil)
+		}
+		hangPing.Store(true)
+		for {
+			time.Sleep(200 * time.Millisecond)
+			if isCancelled() {
+				return contracts.DriveResult{Lost: true}, nil
+			}
+		}
+	}
+
+	if strings.Contains(promptText, "[directive:fail_always]") {
+		return contracts.DriveResult{Error: "upstream 400 deterministic error"}, nil
+	}
+
+	if head.Status != contracts.ThreadStatusRunning {
+		if err := callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events":   []contracts.NewEvent{{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}},
+			"opts":     contracts.AppendOptions{},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if err := callHost(ctx, "runner.log.context", map[string]any{"scope_id": p.ScopeID, "ref": ref}, &ctxHead); err != nil {
+			return contracts.DriveResult{}, err
+		}
+	}
+
+	rev := ctxHead.Revision
+	rev, err := foldResolvedPendingCalls(ctx, p.ScopeID, ref, ctxHead.Records, rev)
+	if err != nil {
+		return contracts.DriveResult{}, err
+	}
+	for _, in := range unconsumed {
+		inID := fmt.Sprintf("sevt_%d", in.Seq)
+		dk := contracts.DedupeInputUse(ref.ThreadID, inID)
+		rec, _ := json.Marshal(map[string]any{
+			"message_id": "msg-user-v1-" + inID,
+			"turn_id":    "turn_" + inID,
+			"message": map[string]any{
+				"role":      "user",
+				"content":   extractContentForContext(in),
+				"timestamp": in.CreatedAt,
+			},
+		})
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"input_event_id": inID,
+			"record":         json.RawMessage(rec),
+		})
+		var appended []contracts.StoredEvent
+		if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+			"scope_id":         p.ScopeID,
+			"ref":              ref,
+			"expectedRevision": rev,
+			"events": []contracts.NewEvent{{
+				Type:      in.Type,
+				Affects:   "context",
+				DedupeKey: dk,
+				Body:      contracts.RawJSON(bodyBytes),
+			}},
+		}, &appended); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if len(appended) > 0 {
+			rev = appended[len(appended)-1].Seq
+		}
+	}
+
+	if strings.Contains(promptText, "[directive:slow_hold]") {
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		for {
+			if isCancelled() {
+				return contracts.DriveResult{Lost: true}, nil
+			}
+			select {
+			case <-st.ringCh:
+				if isCancelled() {
+					return contracts.DriveResult{Lost: true}, nil
+				}
+			case <-timer.C:
+				return finishWithText(ctx, p, ref, rev, "hold completed")
+			}
+		}
+	}
+
+	if strings.Contains(promptText, "[directive:brief_hold]") {
+		timer := time.NewTimer(250 * time.Millisecond)
+		defer timer.Stop()
+		for {
+			if isCancelled() {
+				return contracts.DriveResult{Lost: true}, nil
+			}
+			select {
+			case <-st.ringCh:
+				if isCancelled() {
+					return contracts.DriveResult{Lost: true}, nil
+				}
+			case <-timer.C:
+				return finishWithText(ctx, p, ref, rev, "brief hold completed")
+			}
+		}
+	}
+
+	if strings.Contains(promptText, "[directive:sandbox_ask]") && !hasAssistantToolCall(ctxHead.Records) {
+		callID := "call_sb_" + p.ScopeID
+		tuBody, _ := json.Marshal(map[string]any{
+			"tool_use_id":          callID,
+			"name":                 "bash",
+			"input":                map[string]any{"command": "echo hi"},
+			"evaluated_permission": "ask",
+			"dispatch":             map[string]any{"result_timeout_ms": 60000},
+		})
+		if err := callHost(ctx, "runner.writer.requestTool", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"event": contracts.NewEvent{
+				Type:      "agent.tool_use",
+				DedupeKey: contracts.DedupeToolUse(callID),
+				ToolUseID: callID,
+				Body:      contracts.RawJSON(tuBody),
+			},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		rec, _ := json.Marshal(map[string]any{
+			"message_id": "msg-asst-" + callID,
+			"turn_id":    "turn_" + p.ScopeID,
+			"message": map[string]any{
+				"role": "assistant",
+				"content": []map[string]any{{
+					"type":      "toolCall",
+					"id":        callID,
+					"name":      "bash",
+					"arguments": map[string]any{"command": "echo hi"},
+				}},
+				"timestamp": time.Now().UnixMilli(),
+			},
+		})
+		msgBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(rec)})
+		var app []contracts.StoredEvent
+		if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+			"scope_id":         p.ScopeID,
+			"ref":              ref,
+			"expectedRevision": rev,
+			"events":           []contracts.NewEvent{{Type: "agent.message", Affects: "context", Body: contracts.RawJSON(msgBody)}},
+		}, &app); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if len(app) > 0 {
+			rev = app[len(app)-1].Seq
+		}
+		idleBody, _ := json.Marshal(map[string]any{
+			"stop_reason": map[string]any{
+				"type":      "requires_action",
+				"event_ids": []string{callID},
+			},
+		})
+		if err := callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events": []contracts.NewEvent{{
+				Type: "session.status_idle",
+				Body: contracts.RawJSON(idleBody),
+			}},
+			"opts": contracts.AppendOptions{},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		return contracts.DriveResult{Closed: true}, nil
+	}
+
+	if strings.Contains(promptText, "[directive:ask_user]") && len(ctxHead.Records) == 0 {
+		callID := "call_ask_" + p.ScopeID
+		tuBody, _ := json.Marshal(map[string]any{
+			"tool_use_id": callID,
+			"name":        "ask_user",
+			"input":       map[string]any{"question": "Confirm proceed?"},
+		})
+		if err := callHost(ctx, "runner.writer.requestTool", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"event": contracts.NewEvent{
+				Type:      "agent.custom_tool_use",
+				DedupeKey: contracts.DedupeToolUse(callID),
+				ToolUseID: callID,
+				Body:      contracts.RawJSON(tuBody),
+			},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		rec, _ := json.Marshal(map[string]any{
+			"message_id": "msg-asst-" + callID,
+			"turn_id":    "turn_" + p.ScopeID,
+			"message": map[string]any{
+				"role": "assistant",
+				"content": []map[string]any{{
+					"type":      "toolCall",
+					"id":        callID,
+					"name":      "ask_user",
+					"arguments": map[string]any{"question": "Confirm proceed?"},
+				}},
+				"timestamp": time.Now().UnixMilli(),
+			},
+		})
+		msgBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(rec)})
+		var app []contracts.StoredEvent
+		if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+			"scope_id":         p.ScopeID,
+			"ref":              ref,
+			"expectedRevision": rev,
+			"events":           []contracts.NewEvent{{Type: "agent.message", Affects: "context", Body: contracts.RawJSON(msgBody)}},
+		}, &app); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		askIdleBody, _ := json.Marshal(map[string]any{
+			"stop_reason": map[string]any{
+				"type":      "requires_action",
+				"event_ids": []string{callID},
+			},
+		})
+		if err := callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events": []contracts.NewEvent{{
+				Type: "session.status_idle",
+				Body: contracts.RawJSON(askIdleBody),
+			}},
+			"opts": contracts.AppendOptions{},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		return contracts.DriveResult{Yielded: true}, nil
+	}
+
+	replyText := "fake-harness reply: " + promptText
+	if len(unconsumed) == 0 && hasSandboxToolResult(ctxHead.Records) {
+		replyText = "sandbox ask completed"
+	}
+	if strings.HasPrefix(p.LLM.Model, "http-") && p.LLM.BaseURL != "" {
+		if txt, err := callRealMockLLM(ctx, p.LLM, promptText); err == nil && txt != "" {
+			replyText = txt
+		}
+	}
+	return finishWithText(ctx, p, ref, rev, replyText)
+}
+
+func finishWithText(ctx context.Context, p contracts.DriveParams, ref contracts.ThreadRef, rev int64, text string) (contracts.DriveResult, error) {
+	msgID := "msg-" + p.ScopeID
+	previewDelta, _ := json.Marshal(map[string]any{
+		"msg_id": msgID,
+		"index":  0,
+		"type":   "thinking_delta",
+		"delta":  "pondering step 1",
+	})
+	previewText, _ := json.Marshal(map[string]any{
+		"msg_id": msgID,
+		"index":  1,
+		"type":   "text_delta",
+		"delta":  text,
+	})
+	_ = callHost(ctx, "runner.previews.append", map[string]any{
+		"scope_id":  p.ScopeID,
+		"sessionId": p.SessionID,
+		"previews":  []contracts.RawJSON{contracts.RawJSON(previewDelta), contracts.RawJSON(previewText)},
+	}, nil)
+
+	rec, _ := json.Marshal(map[string]any{
+		"message_id": msgID,
+		"turn_id":    "turn_" + p.ScopeID,
+		"message": map[string]any{
+			"role": "assistant",
+			"content": []map[string]any{
+				{"type": "thinking", "thinking": "pondering step 1"},
+				{"type": "text", "text": text},
+			},
+			"timestamp": time.Now().UnixMilli(),
+		},
+	})
+	msgBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(rec)})
+	if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+		"scope_id":         p.ScopeID,
+		"ref":              ref,
+		"expectedRevision": rev,
+		"events": []contracts.NewEvent{{
+			Type:    "agent.message",
+			Affects: "context",
+			Body:    contracts.RawJSON(msgBody),
+		}},
+	}, nil); err != nil {
+		return contracts.DriveResult{}, err
+	}
+
+	if err := callHost(ctx, "runner.writer.append", map[string]any{
+		"scope_id": p.ScopeID,
+		"ref":      ref,
+		"events": []contracts.NewEvent{{
+			Type: "session.status_idle",
+			Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`),
+		}},
+		"opts": contracts.AppendOptions{},
+	}, nil); err != nil {
+		return contracts.DriveResult{}, err
+	}
+	return contracts.DriveResult{Closed: true}, nil
+}
+
+func extractLatestPrompt(unconsumed []contracts.StoredEvent) string {
+	var parts []string
+	for _, ev := range unconsumed {
+		var b struct {
+			Text    string `json:"text"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(ev.Body, &b) == nil {
+			if b.Text != "" {
+				parts = append(parts, b.Text)
+			}
+			for _, c := range b.Content {
+				if c.Text != "" {
+					parts = append(parts, c.Text)
+				}
+			}
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+func extractContentForContext(in contracts.StoredEvent) any {
+	var b struct {
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(in.Body, &b) == nil && len(b.Content) > 0 && string(b.Content) != "null" {
+		return json.RawMessage(b.Content)
+	}
+	return []map[string]any{{"type": "text", "text": b.Text}}
+}
+
+func callRealMockLLM(ctx context.Context, llm contracts.DriverLLMConfig, prompt string) (string, error) {
+	url := strings.TrimRight(llm.BaseURL, "/") + "/v1/messages"
+	payload, _ := json.Marshal(map[string]any{
+		"model":      llm.Model,
+		"max_tokens": 128,
+		"messages":   []map[string]any{{"role": "user", "content": prompt}},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(payload)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if llm.APIKey != "" {
+		req.Header.Set("x-api-key", llm.APIKey)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &parsed) == nil {
+		for _, c := range parsed.Content {
+			if c.Type == "text" && c.Text != "" {
+				return c.Text, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no text from llm")
+}
+
+func foldResolvedPendingCalls(ctx context.Context, scopeID string, ref contracts.ThreadRef, recs []contracts.LocatedRecord, rev int64) (int64, error) {
+	settled := map[string]bool{}
+	for _, lr := range recs {
+		var m struct {
+			Message struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"toolCallId"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lr.Record, &m) == nil && m.Message.Role == "toolResult" && m.Message.ToolCallID != "" {
+			settled[m.Message.ToolCallID] = true
+		}
+	}
+	for _, lr := range recs {
+		var m struct {
+			Message struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lr.Record, &m) != nil || m.Message.Role != "assistant" {
+			continue
+		}
+		for _, blk := range m.Message.Content {
+			if blk.Type != "toolCall" || blk.ID == "" || settled[blk.ID] {
+				continue
+			}
+			var res *contracts.StoredToolResult
+			if err := callHost(ctx, "runner.log.getToolResult", map[string]any{"scope_id": scopeID, "sessionId": ref.SessionID, "toolUseId": blk.ID}, &res); err != nil || res == nil {
+				continue
+			}
+			var rBody struct {
+				Content      json.RawMessage `json:"content"`
+				IsError      bool            `json:"isError"`
+				IsErrorSnake bool            `json:"is_error"`
+			}
+			_ = json.Unmarshal(res.Result, &rBody)
+			if len(rBody.Content) == 0 {
+				rBody.Content = json.RawMessage(`[{"type":"text","text":"done"}]`)
+			}
+			trRec, _ := json.Marshal(map[string]any{
+				"message_id": "msg-tr-" + blk.ID,
+				"turn_id":    "turn_" + scopeID,
+				"message": map[string]any{
+					"role":       "toolResult",
+					"toolCallId": blk.ID,
+					"toolName":   blk.Name,
+					"content":    rBody.Content,
+					"isError":    rBody.IsError || rBody.IsErrorSnake,
+					"timestamp":  time.Now().UnixMilli(),
+				},
+			})
+			evBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(trRec)})
+			var app []contracts.StoredEvent
+			if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+				"scope_id":         scopeID,
+				"ref":              ref,
+				"expectedRevision": rev,
+				"events":           []contracts.NewEvent{{Type: "agent.tool_result", Affects: "context", ToolUseID: blk.ID, Body: contracts.RawJSON(evBody)}},
+			}, &app); err != nil {
+				return rev, err
+			}
+			if len(app) > 0 {
+				rev = app[len(app)-1].Seq
+			}
+			settled[blk.ID] = true
+		}
+	}
+	return rev, nil
+}
+
+type hostRPCError struct {
+	err *contracts.JSONRPCError
+}
+
+func (e *hostRPCError) Error() string { return e.err.Message }
+
+func hasSandboxToolResult(recs []contracts.LocatedRecord) bool {
+	for _, lr := range recs {
+		var m struct {
+			Message struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"toolCallId"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lr.Record, &m) == nil && m.Message.Role == "toolResult" && strings.HasPrefix(m.Message.ToolCallID, "call_sb_") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractLatestUserRecordText(recs []contracts.LocatedRecord) string {
+	for i := len(recs) - 1; i >= 0; i-- {
+		var m struct {
+			Message struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(recs[i].Record, &m) == nil && m.Message.Role == "user" {
+			var parts []string
+			for _, c := range m.Message.Content {
+				if c.Text != "" {
+					parts = append(parts, c.Text)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, " | ")
+			}
+		}
+	}
+	return ""
+}
+
+func hasAssistantToolCall(recs []contracts.LocatedRecord) bool {
+	for _, lr := range recs {
+		var m struct {
+			Message struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lr.Record, &m) == nil && m.Message.Role == "assistant" {
+			for _, b := range m.Message.Content {
+				if b.Type == "toolCall" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

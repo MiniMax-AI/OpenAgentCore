@@ -1,0 +1,206 @@
+/* OpenAgentCore Design Tokens — soft tactile family system (Light & Dark) */
+:root {
+  color-scheme: light;
+
+  /* Soft near-white & warm neutral surfaces */
+  --page: oklch(0.988 0.002 250);
+  --canvas: oklch(0.968 0.003 250);
+  --surface: oklch(1 0 0);
+  --inset: oklch(0.976 0.002 250);
+  --hover: oklch(0.958 0.004 250);
+  --hover-2: oklch(0.938 0.006 250);
+  --field: oklch(0.956 0.003 255);
+
+  /* Ink ramp */
+  --ink: oklch(0.24 0.01 258);
+  --ink-2: oklch(0.49 0.012 262);
+  --ink-3: oklch(0.58 0.01 262);
+
+  /* Whisper-soft borders */
+  --line: oklch(0.918 0.004 260);
+  --line-strong: oklch(0.865 0.006 258);
+  --line-soft: oklch(0.954 0.003 260);
+  --frame-line: color-mix(in oklch, var(--ink) 7%, transparent);
+
+  /* Accent: OpenAgentCore Indigo */
+  --accent: oklch(0.54 0.16 274);
+  --accent-ink: oklch(0.47 0.16 274);
+  --accent-tint: oklch(0.956 0.024 274);
+  --accent-fg: #ffffff;
+
+  /* Semantic colors */
+  --green: oklch(0.58 0.13 158);
+  --green-tint: oklch(0.958 0.024 158);
+  --orange: oklch(0.66 0.14 62);
+  --orange-tint: oklch(0.966 0.03 68);
+  --red: oklch(0.58 0.175 24);
+  --red-tint: oklch(0.962 0.024 22);
+
+  /* Categorical data series */
+  --series-1: oklch(0.58 0.14 274);
+  --series-2: oklch(0.67 0.10 198);
+  --series-3: oklch(0.74 0.12 76);
+  --series-4: oklch(0.66 0.13 22);
+  --series-5: oklch(0.62 0.08 248);
+  --series-6: oklch(0.66 0.11 152);
+  --series-other: oklch(0.80 0.01 264);
+
+  /* Meters & status */
+  --meter-fill: color-mix(in srgb, var(--ink) 56%, transparent);
+  --meter-track: color-mix(in srgb, var(--ink) 6%, transparent);
+  --status-idle: oklch(0.72 0.008 260);
+  --status-running: var(--series-1);
+
+  /* Tooltips & overlays */
+  --tooltip-bg: oklch(0.25 0.01 260);
+  --tooltip-fg: oklch(0.98 0.002 250);
+  --tooltip-muted: oklch(0.75 0.008 260);
+  --tooltip-border: oklch(0.35 0.008 260);
+
+  /* Soft layered elevation */
+  --shadow-hairline: 0 0 0 1px var(--frame-line);
+  --shadow-btn: 0 0 0 1px var(--frame-line), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-card: 0 0 0 1px var(--frame-line), 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px rgba(15, 23, 42, 0.025);
+  --shadow-raised: 0 0 0 1px var(--frame-line), 0 4px 16px rgba(15, 23, 42, 0.06);
+  --shadow-overlay: 0 0 0 1px var(--frame-line), 0 18px 44px rgba(15, 23, 42, 0.14);
+
+  /* Tactile rounded geometry */
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-window: 14px;
+  --radius-pill: 999px;
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Official Typography */
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Aliases */
+  --bg: var(--page);
+  --surface-muted: var(--field);
+  --border: var(--line);
+  --border-strong: var(--line-strong);
+  --ink-secondary: var(--ink-2);
+  --ink-muted: var(--ink-3);
+  --accent-hover: var(--accent-ink);
+  --accent-soft: var(--accent-tint);
+  --success: var(--green);
+  --success-bg: var(--green-tint);
+  --warn: var(--orange);
+  --warn-bg: var(--orange-tint);
+  --danger: var(--red);
+  --danger-bg: var(--red-tint);
+  --radius: var(--radius-card);
+  --radius-sm: var(--radius-control);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --page: #0f1115;
+  --canvas: #161920;
+  --surface: #171a21;
+  --inset: #13161b;
+  --hover: #1f232c;
+  --hover-2: #262b36;
+  --field: #20242e;
+
+  --ink: oklch(0.955 0.004 250);
+  --ink-2: oklch(0.75 0.01 258);
+  --ink-3: oklch(0.64 0.012 260);
+
+  --line: #272b34;
+  --line-strong: #353b47;
+  --line-soft: #20242c;
+  --frame-line: oklch(1 0 0 / 8%);
+
+  --accent: oklch(0.73 0.125 274);
+  --accent-ink: oklch(0.81 0.105 274);
+  --accent-tint: oklch(0.73 0.125 274 / 15%);
+  --accent-fg: oklch(0.2 0.03 274);
+
+  --green: oklch(0.72 0.125 158);
+  --green-tint: oklch(0.72 0.125 158 / 14%);
+  --orange: oklch(0.76 0.125 65);
+  --orange-tint: oklch(0.76 0.125 65 / 14%);
+  --red: oklch(0.70 0.15 24);
+  --red-tint: oklch(0.70 0.15 24 / 15%);
+
+  --series-1: oklch(0.70 0.13 274);
+  --series-2: oklch(0.74 0.10 198);
+  --series-3: oklch(0.80 0.11 78);
+  --series-4: oklch(0.72 0.12 22);
+  --series-5: oklch(0.70 0.07 248);
+  --series-6: oklch(0.74 0.10 152);
+  --series-other: oklch(0.48 0.01 264);
+
+  --status-idle: #5e6370;
+  --tooltip-bg: #12151b;
+  --tooltip-border: #2a2f3a;
+
+  --shadow-hairline: 0 0 0 1px var(--frame-line);
+  --shadow-btn: 0 0 0 1px var(--frame-line), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-card: 0 0 0 1px var(--frame-line), 0 2px 6px rgba(0, 0, 0, 0.18), 0 6px 16px rgba(0, 0, 0, 0.14);
+  --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.11), 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.12), 0 18px 44px rgba(0, 0, 0, 0.48);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  caret-color: var(--accent);
+  scrollbar-color: var(--line-strong) transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-synthesis: none;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  line-height: 1.5;
+}
+
+::selection {
+  background: var(--accent-tint);
+  color: var(--ink);
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  background-clip: padding-box;
+  border: 2.5px solid transparent;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a {
+  cursor: pointer;
+}
+
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

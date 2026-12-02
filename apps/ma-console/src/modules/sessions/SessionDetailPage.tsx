@@ -1,0 +1,894 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SSEError, subscribeSessionStream } from '../../core/sse';
+import { APIRequestError, type BudgetLimit, type OutcomeEvaluation, type Session, type SessionEvent, type SessionThread } from '../../core/types';
+import { useAuth } from '../auth/AuthContext';
+import { DistributedTraceView } from '../traces/DistributedTraceView';
+
+interface PreviewState {
+  id: string;
+  type: 'agent.message' | 'agent.thinking';
+  text: string;
+}
+
+function renderTextBlocks(content: SessionEvent['content'] | string): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((blk) => {
+      if (blk.type === 'text' && typeof blk.text === 'string') return blk.text;
+      return JSON.stringify(blk);
+    })
+    .join('\n');
+}
+
+export const SessionDetailPage: React.FC<{
+  sessionId: string;
+  navigate: (subpath: string) => void;
+}> = ({ sessionId, navigate }) => {
+  const { api, config, currentGroupId, workspaceEpoch, onUnauthorized } = useAuth();
+  const [session, setSession] = useState<Session | null>(null);
+  const [events, setEvents] = useState<SessionEvent[]>([]);
+  const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
+  const [sseConnected, setSseConnected] = useState(false);
+  const [prompt, setPrompt] = useState('');
+  const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [activeTab, setActiveTab] = useState<'timeline' | 'threads' | 'outcomes' | 'budget' | 'trace'>('timeline');
+  const [threads, setThreads] = useState<SessionThread[]>([]);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [threadEvents, setThreadEvents] = useState<SessionEvent[]>([]);
+  const [outcomes, setOutcomes] = useState<OutcomeEvaluation[]>([]);
+  const [outDesc, setOutDesc] = useState('');
+  const [outRubric, setOutRubric] = useState('');
+  const [outMaxIter, setOutMaxIter] = useState('3');
+  const [budgetTokInput, setBudgetTokInput] = useState('');
+  const [budgetSecInput, setBudgetSecInput] = useState('');
+  const [budgetUsdInput, setBudgetUsdInput] = useState('');
+
+  const [actionBusy, setActionBusy] = useState(false);
+  const [inspectingThread, setInspectingThread] = useState(false);
+  const timelineRef = useRef<HTMLDivElement | null>(null);
+  const lastEventIdRef = useRef<string | undefined>(undefined);
+  const metaReqRef = useRef(0);
+  const threadReqRef = useRef(0);
+  const activeKeyRef = useRef(`${workspaceEpoch}:${sessionId}`);
+  activeKeyRef.current = `${workspaceEpoch}:${sessionId}`;
+
+  const loadAllSnapshotEvents = useCallback(async (): Promise<SessionEvent[]> => {
+    const out: SessionEvent[] = [];
+    const seen = new Set<string>();
+    let pageCursor: string | undefined = undefined;
+    for (let i = 0; i < 20; i += 1) {
+      const res = await api.listSessionEvents(sessionId, 500, pageCursor);
+      for (const ev of res.data || []) {
+        if (!ev.id || !seen.has(ev.id)) {
+          if (ev.id) seen.add(ev.id);
+          out.push(ev);
+        }
+      }
+      if (!res.next_page) break;
+      pageCursor = res.next_page;
+    }
+    return out;
+  }, [api, sessionId]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unsub: (() => void) | null = null;
+    let retryTimer: number | null = null;
+
+    metaReqRef.current += 1;
+    threadReqRef.current += 1;
+    setSession(null);
+    setEvents([]);
+    setPreviews({});
+    setThreads([]);
+    setSelectedThreadId(null);
+    setThreadEvents([]);
+    setOutcomes([]);
+    setActiveTab('timeline');
+    setOutDesc('');
+    setOutRubric('');
+    setOutMaxIter('3');
+    setBudgetTokInput('');
+    setBudgetSecInput('');
+    setBudgetUsdInput('');
+    setError('');
+    setActionBusy(false);
+    setInspectingThread(false);
+    setSending(false);
+    setSseConnected(false);
+    lastEventIdRef.current = undefined;
+
+    const connect = () => {
+      if (disposed) return;
+      unsub = subscribeSessionStream(sessionId, {
+        apiBase: config.api_base || '/v1',
+        groupId: currentGroupId,
+        lastEventId: lastEventIdRef.current,
+        onOpen: () => {
+          if (!disposed) setSseConnected(true);
+        },
+        onError: (err) => {
+          if (disposed) return;
+          setSseConnected(false);
+          if (err instanceof SSEError && err.status === 401) {
+            onUnauthorized();
+            return;
+          }
+          if (err instanceof SSEError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+            setError(err.message);
+            return;
+          }
+          retryTimer = window.setTimeout(connect, 1000);
+        },
+        onMessage: (msg) => {
+          if (disposed) return;
+          const evType = msg.event;
+          const data = msg.data;
+
+          if (evType === 'event_start') {
+            const evObj = (data.event || {}) as { id?: string; type?: string };
+            if (evObj.id && (evObj.type === 'agent.message' || evObj.type === 'agent.thinking')) {
+              const pType = evObj.type;
+              const pId = evObj.id;
+              setPreviews((prev) => ({
+                ...prev,
+                [pId]: prev[pId] || { id: pId, type: pType, text: '' },
+              }));
+            }
+            return;
+          }
+
+          if (evType === 'event_delta') {
+            const targetId = typeof data.event_id === 'string' ? data.event_id : '';
+            const delta = (data.delta || {}) as Record<string, unknown>;
+            if (!targetId) return;
+            let chunk = '';
+            const inferredType: PreviewState['type'] =
+              delta.type === 'thinking_delta' ? 'agent.thinking' : 'agent.message';
+            if (delta.type === 'content_delta') {
+              const content = (delta.content || {}) as Record<string, unknown>;
+              if (typeof content.text === 'string') chunk = content.text;
+            } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+              chunk = delta.thinking;
+            }
+            if (chunk) {
+              setPreviews((prev) => {
+                const cur = prev[targetId] || { id: targetId, type: inferredType, text: '' };
+                return {
+                  ...prev,
+                  [targetId]: { ...cur, text: cur.text + chunk },
+                };
+              });
+            }
+            return;
+          }
+
+          const settled = data as unknown as SessionEvent;
+          if (!settled.type) return;
+          if (msg.id) {
+            lastEventIdRef.current = msg.id;
+          } else if (settled.id) {
+            lastEventIdRef.current = settled.id;
+          }
+
+          setEvents((prev) => {
+            if (settled.id && prev.some((e) => e.id === settled.id)) {
+              return prev;
+            }
+            return [...prev, settled];
+          });
+
+          if (settled.id) {
+            setPreviews((prev) => {
+              if (!prev[settled.id]) return prev;
+              const copy = { ...prev };
+              delete copy[settled.id];
+              return copy;
+            });
+          }
+
+          if (settled.type === 'session.status_running') {
+            setSession((prev) => (prev ? { ...prev, status: 'running' } : prev));
+          } else if (settled.type === 'session.status_idle') {
+            setPreviews({});
+            setSession((prev) => (prev ? { ...prev, status: 'idle' } : prev));
+          } else if (settled.type === 'session.status_terminated') {
+            setPreviews({});
+            setSession((prev) => (prev ? { ...prev, status: 'terminated' } : prev));
+          }
+        },
+      });
+    };
+
+    (async () => {
+      try {
+        const [sessRes, list] = await Promise.all([
+          api.getSession(sessionId),
+          loadAllSnapshotEvents(),
+        ]);
+        if (disposed) return;
+        setSession(sessRes);
+        setEvents(list);
+        const lastSettled = [...list].reverse().find((e) => e.id && e.processed_at != null);
+        if (lastSettled?.id) {
+          lastEventIdRef.current = lastSettled.id;
+        }
+        connect();
+      } catch (err) {
+        if (!disposed) {
+          setError(err instanceof APIRequestError ? err.message : 'Failed to load session');
+        }
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      unsub?.();
+      setSseConnected(false);
+    };
+  }, [api, sessionId, config.api_base, currentGroupId, workspaceEpoch, loadAllSnapshotEvents, onUnauthorized]);
+
+  useEffect(() => {
+    const el = timelineRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [events.length, Object.keys(previews).length]);
+
+  const answeredToolUseIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of events) {
+      if ((ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') && typeof ev.tool_use_id === 'string') {
+        set.add(ev.tool_use_id);
+      }
+      if (ev.type === 'user.tool_confirmation' && typeof ev.tool_use_id === 'string') {
+        set.add(ev.tool_use_id);
+      }
+      if (ev.type === 'user.custom_tool_result' && typeof ev.custom_tool_use_id === 'string') {
+        set.add(ev.custom_tool_use_id);
+      }
+    }
+    return set;
+  }, [events]);
+
+  const requiresActionIds = useMemo(() => {
+    const lastIdle = [...events].reverse().find((e) => e.type === 'session.status_idle');
+    const ids = new Set<string>();
+    if (lastIdle?.stop_reason?.type === 'requires_action' && Array.isArray(lastIdle.stop_reason.event_ids)) {
+      for (const id of lastIdle.stop_reason.event_ids) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }, [events]);
+
+  const sendMessage = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const text = prompt.trim();
+    if (!text || sending) return;
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setSending(true);
+    setError('');
+    try {
+      await api.sendSessionEvents(sessionId, [
+        { type: 'user.message', content: [{ type: 'text', text }] },
+      ]);
+      if (reqKey !== activeKeyRef.current) return;
+      setPrompt('');
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to send message');
+    } finally {
+      if (reqKey === activeKeyRef.current) setSending(false);
+    }
+  };
+
+  const interrupt = async () => {
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setError('');
+    try {
+      await api.sendSessionEvents(sessionId, [{ type: 'user.interrupt' }]);
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to interrupt');
+    }
+  };
+
+  const confirmTool = async (toolUseId: string, result: 'allow' | 'deny') => {
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setError('');
+    try {
+      await api.sendSessionEvents(sessionId, [
+        { type: 'user.tool_confirmation', tool_use_id: toolUseId, result },
+      ]);
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to submit confirmation');
+    }
+  };
+
+  const submitCustomToolResult = async (customToolUseId: string) => {
+    const text = customReplies[customToolUseId] || '';
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setError('');
+    try {
+      await api.sendSessionEvents(sessionId, [
+        {
+          type: 'user.custom_tool_result',
+          custom_tool_use_id: customToolUseId,
+          content: [{ type: 'text', text }],
+        },
+      ]);
+      if (reqKey !== activeKeyRef.current) return;
+      setCustomReplies((prev) => {
+        const copy = { ...prev };
+        delete copy[customToolUseId];
+        return copy;
+      });
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to submit tool result');
+    }
+  };
+
+  const archiveSession = async () => {
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    try {
+      const updated = await api.archiveSession(sessionId);
+      if (reqKey !== activeKeyRef.current) return;
+      setSession(updated);
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to archive session');
+    }
+  };
+
+  const deleteSession = async () => {
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    try {
+      await api.deleteSession(sessionId);
+      if (reqKey !== activeKeyRef.current) return;
+      navigate('/sessions');
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to delete session');
+    }
+  };
+
+  const refreshG6Meta = useCallback(async () => {
+    const reqId = ++metaReqRef.current;
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    try {
+      const [sRes, tRes, oRes] = await Promise.all([
+        api.getSession(sessionId),
+        api.listSessionThreads(sessionId),
+        api.listSessionOutcomes(sessionId),
+      ]);
+      if (reqId !== metaReqRef.current || reqKey !== activeKeyRef.current) return;
+      setSession(sRes);
+      setThreads(tRes.data || []);
+      setOutcomes(oRes.data || sRes.outcome_evaluations || []);
+    } catch (err) {
+      if (reqId !== metaReqRef.current || reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to load session metadata');
+    }
+  }, [api, sessionId, workspaceEpoch]);
+
+  useEffect(() => {
+    void refreshG6Meta();
+  }, [refreshG6Meta, events.length]);
+
+  const inspectThread = async (tid: string) => {
+    const reqId = ++threadReqRef.current;
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setError('');
+    setSelectedThreadId(tid);
+    setThreadEvents([]);
+    setInspectingThread(true);
+    try {
+      const res = await api.listThreadEvents(sessionId, tid, 200);
+      if (reqId !== threadReqRef.current || reqKey !== activeKeyRef.current) return;
+      setThreadEvents(res.data || []);
+    } catch (err) {
+      if (reqId !== threadReqRef.current || reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to load thread events');
+    } finally {
+      if (reqId === threadReqRef.current && reqKey === activeKeyRef.current) setInspectingThread(false);
+    }
+  };
+
+  const archiveThread = async (tid: string) => {
+    if (actionBusy) return;
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setError('');
+    setActionBusy(true);
+    try {
+      await api.archiveSessionThread(sessionId, tid);
+      if (reqKey !== activeKeyRef.current) return;
+      await refreshG6Meta();
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to archive thread');
+    } finally {
+      if (reqKey === activeKeyRef.current) setActionBusy(false);
+    }
+  };
+
+  const defineOutcome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!outDesc.trim() || !outRubric.trim() || actionBusy) return;
+    const mi = Number(outMaxIter.trim());
+    if (!Number.isInteger(mi) || mi < 1 || mi > 20) {
+      setError('max_iterations must be an integer between 1 and 20.');
+      return;
+    }
+    const reqKey = `${workspaceEpoch}:${sessionId}`;
+    setError('');
+    setActionBusy(true);
+    try {
+      await api.sendSessionEvents(sessionId, [{
+        type: 'user.define_outcome',
+        description: outDesc.trim(),
+        rubric: { type: 'text', content: outRubric.trim() },
+        max_iterations: mi,
+      }]);
+      if (reqKey !== activeKeyRef.current) return;
+      setOutDesc('');
+      setOutRubric('');
+      await refreshG6Meta();
+    } catch (err) {
+      if (reqKey !== activeKeyRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to define outcome');
+    } finally {
+      if (reqKey === activeKeyRef.current) setActionBusy(false);
+    }
+  };
+
+  const updateBudget = async (remove = false) => {
+    if (actionBusy) return;
+    setError('');
+    try {
+      let budgetPayload: BudgetLimit | null = null;
+      if (!remove) {
+        if (!session?.budget) {
+          setError('Cannot add a budget to a session created without one (budget_create_only).');
+          return;
+        }
+        const tokStr = budgetTokInput.trim();
+        const secStr = budgetSecInput.trim();
+        const usdStr = budgetUsdInput.trim();
+        if (!tokStr && !secStr && !usdStr) {
+          setError('Specify at least one raised budget field (max_tokens, max_active_seconds, or max USD).');
+          return;
+        }
+        const limitObj: BudgetLimit = { type: 'limit' };
+        if (tokStr) {
+          const bTok = Number(tokStr);
+          if (!Number.isInteger(bTok) || bTok <= 0) {
+            setError('max_tokens must be a positive integer.');
+            return;
+          }
+          limitObj.max_tokens = bTok;
+        }
+        if (secStr) {
+          const bSec = Number(secStr);
+          if (!Number.isFinite(bSec) || bSec <= 0) {
+            setError('max_active_seconds must be a positive number.');
+            return;
+          }
+          limitObj.max_active_seconds = bSec;
+        }
+        if (usdStr) {
+          const bUsd = Number(usdStr);
+          if (!Number.isFinite(bUsd) || bUsd <= 0) {
+            setError('max USD must be a positive amount.');
+            return;
+          }
+          limitObj.max_list_cost = { amount: usdStr, currency: 'USD' };
+        }
+        budgetPayload = limitObj;
+      }
+      const reqKey = `${workspaceEpoch}:${sessionId}`;
+      setActionBusy(true);
+      const updated = await api.updateSession(sessionId, { budget: budgetPayload });
+      if (reqKey !== activeKeyRef.current) return;
+      setSession(updated);
+      setBudgetTokInput('');
+      setBudgetSecInput('');
+      setBudgetUsdInput('');
+    } catch (err) {
+      if (`${workspaceEpoch}:${sessionId}` === activeKeyRef.current) {
+        setError(err instanceof APIRequestError ? err.message : 'Failed to update budget');
+      }
+    } finally {
+      if (`${workspaceEpoch}:${sessionId}` === activeKeyRef.current) setActionBusy(false);
+    }
+  };
+
+  const isTerminated = !session || session.status === 'terminated' || !!session.archived_at;
+
+  return (
+    <div className={activeTab === 'timeline' ? 'session-layout' : ''}>
+      <div className="page-header" style={{ marginBottom: 12 }}>
+        <div>
+          <div className="row-gap">
+            <button type="button" className="btn btn-sm" onClick={() => navigate('/sessions')}>
+              Back
+            </button>
+            <h1 className="page-title">{session?.title || sessionId}</h1>
+            {session && (
+              <span data-testid="session-status-badge" className={`pill pill-${session.status}`}>
+                {session.status}
+              </span>
+            )}
+            <span className="pill pill-idle" data-testid="sse-status">
+              {sseConnected ? 'SSE live' : 'SSE connecting'}
+            </span>
+          </div>
+          <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
+            {sessionId}
+            {session?.agent ? ` · agent=${session.agent.name} v${session.agent.version}` : ''}
+            {session?.environment_id ? ` · env=${session.environment_id}` : ''}
+            {session?.parent_session_id ? ` · parent=${session.parent_session_id}` : ''}
+          </div>
+          {((session?.resources && session.resources.length > 0) || (session?.vault_ids && session.vault_ids.length > 0)) && (
+            <div className="row-gap" data-testid="session-attachments" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+              {(session?.resources || []).map((r) =>
+                r.type === 'memory_store' ? (
+                  <span key={r.id} className="pill pill-idle mono" title={r.memory_store_id}>
+                    memory ({r.access}): {r.mount_path}
+                  </span>
+                ) : r.type === 'github_repository' ? (
+                  <span key={r.id} className="pill pill-idle mono" title={r.url}>
+                    git: {r.mount_path}
+                  </span>
+                ) : (
+                  <span key={r.id} className="pill pill-idle mono" title={r.file_id}>
+                    file: {r.mount_path}
+                  </span>
+                ),
+              )}
+              {(session?.vault_ids || []).map((vid) => (
+                <span key={vid} className="pill pill-success mono">
+                  vault: {vid}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="page-actions">
+          <button
+            type="button"
+            data-testid="btn-interrupt-session"
+            className="btn btn-sm"
+            disabled={!session || session.status !== 'running'}
+            onClick={() => void interrupt()}
+          >
+            Interrupt
+          </button>
+          {!session?.archived_at && (
+            <button
+              type="button"
+              data-testid="btn-archive-current-session"
+              className="btn btn-sm"
+              onClick={() => void archiveSession()}
+            >
+              Archive
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="btn-delete-current-session"
+            className="btn btn-sm btn-danger"
+            onClick={() => void deleteSession()}
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      <div className="row-gap" style={{ marginBottom: 10 }}>
+        <button type="button" data-testid="tab-btn-timeline" className={`btn btn-sm ${activeTab === 'timeline' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('timeline')}>
+          Timeline
+        </button>
+        <button type="button" data-testid="tab-btn-threads" className={`btn btn-sm ${activeTab === 'threads' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('threads')}>
+          Threads ({threads.length})
+        </button>
+        <button type="button" data-testid="tab-btn-outcomes" className={`btn btn-sm ${activeTab === 'outcomes' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('outcomes')}>
+          Outcomes ({outcomes.length})
+        </button>
+        <button type="button" data-testid="tab-btn-budget" className={`btn btn-sm ${activeTab === 'budget' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('budget')}>
+          Budget & Stats
+        </button>
+        <button type="button" data-testid="tab-btn-trace" className={`btn btn-sm ${activeTab === 'trace' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('trace')}>
+          Trace & Topology
+        </button>
+      </div>
+
+      {activeTab === 'trace' && (
+        <div data-testid="tab-trace" style={{ marginBottom: 14 }}>
+          <DistributedTraceView
+            sessionId={sessionId}
+            isRunning={session?.status === 'running'}
+            navigate={navigate}
+          />
+        </div>
+      )}
+
+      {activeTab === 'threads' && (
+        <div className="timeline" data-testid="tab-threads">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Thread ID</th><th>Parent</th><th>Status</th><th>Active (s)</th><th>Tokens (in/out)</th><th>Actions</th></tr>
+              </thead>
+              <tbody>
+                {threads.map((th) => (
+                  <tr key={th.id} data-testid={`thread-row-${th.id}`}>
+                    <td className="mono">{th.id}</td>
+                    <td className="mono">{th.parent_thread_id || '—'}</td>
+                    <td><span className={`pill pill-${th.status === 'terminated' ? 'terminated' : th.status === 'running' ? 'running' : 'idle'}`}>{th.status}</span></td>
+                    <td className="mono">{(th.stats?.active_seconds ?? 0).toFixed(2)}</td>
+                    <td className="mono">{th.usage ? `${th.usage.input_tokens ?? 0} / ${th.usage.output_tokens ?? 0}` : '0 / 0'}</td>
+                    <td>
+                      <div className="row-gap">
+                        <button type="button" className="btn btn-sm" data-testid={`btn-inspect-thread-${th.id}`} disabled={inspectingThread && selectedThreadId === th.id} onClick={() => void inspectThread(th.id)}>Events</button>
+                        {th.id !== 'main' && th.status === 'idle' && (
+                          <button type="button" className="btn btn-sm" data-testid={`btn-archive-thread-${th.id}`} onClick={() => void archiveThread(th.id)}>Archive</button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {selectedThreadId && (
+            <div style={{ marginTop: 12 }} data-testid="thread-events-viewer">
+              <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                <strong className="mono">Thread Events: {selectedThreadId}</strong>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedThreadId(null)}>Close</button>
+              </div>
+              <pre className="pre-box">{JSON.stringify(threadEvents, null, 2)}</pre>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'outcomes' && (
+        <div className="timeline" data-testid="tab-outcomes">
+          <form onSubmit={defineOutcome} style={{ marginBottom: 16 }}>
+            <div className="field">
+              <label>Outcome Description</label>
+              <input data-testid="outcome-description" className="input" placeholder="Deliver verified report..." value={outDesc} onChange={(e) => setOutDesc(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Text Rubric</label>
+              <textarea data-testid="outcome-rubric" className="textarea" placeholder="Grading criteria..." value={outRubric} onChange={(e) => setOutRubric(e.target.value)} />
+            </div>
+            <div className="row-gap">
+              <input data-testid="outcome-max-iter" className="input" style={{ width: 90 }} type="number" min="1" max="20" value={outMaxIter} onChange={(e) => setOutMaxIter(e.target.value)} />
+              <button type="submit" data-testid="btn-define-outcome" className="btn btn-primary" disabled={isTerminated || actionBusy || !outDesc.trim() || !outRubric.trim()}>Define Outcome</button>
+            </div>
+          </form>
+          {outcomes.length === 0 ? (
+            <div className="empty-state">No outcomes defined yet.</div>
+          ) : (
+            outcomes.map((oc) => (
+              <div key={oc.outcome_id} className="msg-tool" data-testid={`outcome-card-${oc.outcome_id}`}>
+                <div className="row-gap" style={{ justifyContent: 'space-between' }}>
+                  <span><strong>{oc.outcome_id}</strong> · <span className={`pill ${oc.result === 'satisfied' ? 'pill-success' : oc.result === 'failed' || oc.result === 'max_iterations_reached' ? 'pill-terminated' : 'pill-idle'}`}>{oc.result}</span></span>
+                  <span className="mono">iter {oc.iteration} / {oc.max_iterations ?? 3}</span>
+                </div>
+                <div style={{ marginTop: 6 }}>{oc.description}</div>
+                {oc.explanation && <pre className="pre-box" style={{ marginTop: 6 }}>{oc.explanation}</pre>}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {activeTab === 'budget' && (
+        <div className="timeline" data-testid="tab-budget">
+          <div className="msg-tool">
+            <div><strong>Active Seconds:</strong> {(session?.stats?.active_seconds ?? 0).toFixed(2)}s · <strong>Duration:</strong> {(session?.stats?.duration_seconds ?? 0).toFixed(1)}s</div>
+            <div className="mono" style={{ marginTop: 6 }}>
+              <strong>Usage:</strong> {JSON.stringify(session?.usage || {})}
+            </div>
+            <div className="mono" style={{ marginTop: 6 }} data-testid="session-budget-json">
+              <strong>Current Budget:</strong> {session?.budget ? JSON.stringify(session.budget) : 'null (create-only)'}
+            </div>
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <div className="row-gap" style={{ gap: 8 }}>
+              <input data-testid="update-budget-tokens" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="1" placeholder="new max_tokens" value={budgetTokInput} onChange={(e) => setBudgetTokInput(e.target.value)} />
+              <input data-testid="update-budget-seconds" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder="new max_active_seconds" value={budgetSecInput} onChange={(e) => setBudgetSecInput(e.target.value)} />
+              <input data-testid="update-budget-usd" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder="new max USD" value={budgetUsdInput} onChange={(e) => setBudgetUsdInput(e.target.value)} />
+              <button type="button" data-testid="btn-update-budget" className="btn btn-primary" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(false)}>Raise Budget</button>
+              <button type="button" data-testid="btn-remove-budget" className="btn btn-danger" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(true)}>Remove Budget</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'timeline' && (
+      <div ref={timelineRef} className="timeline" data-testid="session-timeline">
+        {events.length === 0 && Object.keys(previews).length === 0 ? (
+          <div className="empty-state">No events yet</div>
+        ) : (
+          events.map((ev, idx) => {
+            const key = ev.id || `${ev.type}-${idx}`;
+            if (ev.type === 'user.message') {
+              return (
+                <div key={key} className="msg msg-user" data-testid="event-user-message">
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>User</div>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(ev.content)}</div>
+                </div>
+              );
+            }
+            if (ev.type === 'agent.message') {
+              return (
+                <div key={key} className="msg msg-agent" data-testid="event-agent-message">
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>Assistant</div>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(ev.content)}</div>
+                </div>
+              );
+            }
+            if (ev.type === 'agent.thinking') {
+              return (
+                <details key={key} className="msg-tool">
+                  <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Thinking</summary>
+                  <pre className="pre-box">{ev.thinking || '(redacted)'}</pre>
+                </details>
+              );
+            }
+            if (ev.type === 'agent.tool_use' || ev.type === 'agent.mcp_tool_use') {
+              const needsConfirm =
+                !answeredToolUseIds.has(ev.id) &&
+                (ev.evaluated_permission === 'ask' || requiresActionIds.has(ev.id));
+              return (
+                <div key={key} className="msg-tool" data-testid={`event-tool-use-${ev.name || 'tool'}`}>
+                  <div className="row-gap" style={{ justifyContent: 'space-between' }}>
+                    <strong>Tool Use: <span className="mono">{ev.name}</span></strong>
+                    <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.id}</span>
+                  </div>
+                  <pre className="pre-box">{JSON.stringify(ev.input || {}, null, 2)}</pre>
+                  {needsConfirm && (
+                    <div className="row-gap" style={{ marginTop: 10 }}>
+                      <button
+                        type="button"
+                        data-testid={`btn-allow-${ev.id}`}
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void confirmTool(ev.id, 'allow')}
+                      >
+                        Allow
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`btn-deny-${ev.id}`}
+                        className="btn btn-sm btn-danger"
+                        onClick={() => void confirmTool(ev.id, 'deny')}
+                      >
+                        Deny
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            if (ev.type === 'agent.custom_tool_use') {
+              const pending = !answeredToolUseIds.has(ev.id);
+              return (
+                <div key={key} className="msg-tool" data-testid={`event-custom-tool-${ev.name || 'custom'}`}>
+                  <div className="row-gap" style={{ justifyContent: 'space-between' }}>
+                    <strong>Custom Tool Request: <span className="mono">{ev.name}</span></strong>
+                    <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.id}</span>
+                  </div>
+                  <pre className="pre-box">{JSON.stringify(ev.input || {}, null, 2)}</pre>
+                  {pending && (
+                    <div className="row-gap" style={{ marginTop: 10 }}>
+                      <input
+                        className="input"
+                        placeholder="Enter custom tool JSON/text response..."
+                        value={customReplies[ev.id] || ''}
+                        onChange={(e) => setCustomReplies((prev) => ({ ...prev, [ev.id]: e.target.value }))}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void submitCustomToolResult(ev.id)}
+                      >
+                        Submit Result
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            if (ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') {
+              return (
+                <div key={key} className="msg-tool" data-testid="event-tool-result">
+                  <div className="row-gap" style={{ justifyContent: 'space-between' }}>
+                    <span>
+                      <strong>Tool Result</strong>{' '}
+                      <span className={`pill ${ev.is_error ? 'pill-terminated' : 'pill-success'}`}>
+                        {ev.is_error ? 'error' : 'ok'}
+                      </span>
+                    </span>
+                    <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.tool_use_id}</span>
+                  </div>
+                  <pre className="pre-box">{renderTextBlocks(ev.content)}</pre>
+                </div>
+              );
+            }
+            if (ev.type === 'session.error') {
+              return (
+                <div key={key} className="alert alert-error" style={{ marginBottom: 0 }}>
+                  <span>
+                    <strong>Session Error ({ev.error?.type || 'error'}):</strong> {ev.error?.message || 'Unknown error'}
+                  </span>
+                </div>
+              );
+            }
+            if (ev.type === 'session.status_running' || ev.type === 'session.status_idle' || ev.type === 'session.status_terminated') {
+              return (
+                <div key={key} className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
+                  {ev.type}{ev.stop_reason?.type ? ` (${ev.stop_reason.type})` : ''}
+                </div>
+              );
+            }
+            return (
+              <div key={key} className="msg-system mono">
+                {ev.type}: {JSON.stringify(ev)}
+              </div>
+            );
+          })
+        )}
+
+        {Object.values(previews).map((p) => (
+          <div key={p.id} className="msg msg-agent" style={{ opacity: 0.85 }}>
+            <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>
+              {p.type === 'agent.thinking' ? 'Thinking (streaming...)' : 'Assistant (streaming...)'}
+            </div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{p.text || '...'}</div>
+          </div>
+        ))}
+      </div>
+      )}
+
+      {activeTab === 'timeline' && (
+      <form className="composer" onSubmit={sendMessage}>
+        <textarea
+          aria-label="Message input"
+          data-testid="session-composer"
+          className="textarea"
+          disabled={isTerminated || sending}
+          placeholder={isTerminated ? 'Session is archived or terminated.' : 'Send a prompt to the agent (Enter to send, Shift+Enter for newline)...'}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void sendMessage();
+            }
+          }}
+        />
+        <button
+          type="submit"
+          data-testid="btn-send-message"
+          className="btn btn-primary"
+          disabled={isTerminated || sending || !prompt.trim()}
+        >
+          {sending ? 'Sending...' : 'Send'}
+        </button>
+      </form>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,13 @@
+**/node_modules
+**/package-lock.json
+**/vendor/
+**/.msb-home/
+*.so
+*.env
+*.pw
+**/bin/
+harnesses/*/dist/
+apps/ma-console/dist/
+pnpm-lock.yaml
+!apps/ma-console/pnpm-lock.yaml
+dist/

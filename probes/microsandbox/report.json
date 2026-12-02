@@ -1,0 +1,106 @@
+{
+  "recorded_at": "2026-11-30T18:24:51Z",
+  "image": "node:22-bookworm-slim",
+  "sdk_version": "0.7.11",
+  "boot": {
+    "boot_ms": 585,
+    "libkrunfw_path": "/work/.msb-home/lib/libkrunfw.so.5.6.1",
+    "msb_path": "/work/.msb-home/bin/msb",
+    "node_uname": "v22.23.1\n6.12.113",
+    "origin": "home"
+  },
+  "stdin_secret": {
+    "leaks": [],
+    "len": 56,
+    "sha256_match": true,
+    "surfaces": [
+      "self_env",
+      "self_environ",
+      "self_cmdline",
+      "parent_environ",
+      "parent_cmdline"
+    ]
+  },
+  "volume_patch": {
+    "gen1_setup": "root_target=/workspace/.home events_target=/workspace/.ma/events/sesn_g0 mnt_mode=755",
+    "gen2_verified": {
+      "cursor": "c5_0",
+      "ephemeral_exists": false,
+      "events_link": "/workspace/.ma/events/sesn_g0",
+      "home_marker": "home-marker",
+      "project": "proj-v1",
+      "root_link": "/workspace/.home",
+      "tmp_marker": "tmp-marker"
+    },
+    "remove_while_in_use": {
+      "error": "invalid config: volume \"g0-vol-1796063091-f67a2a\" is attached to active sandbox \"g0-gen1-1796063091-f67a2a\"",
+      "kind": "InvalidConfig",
+      "rejected": true
+    },
+    "removed_after_vm_stop": true,
+    "volume_name": "g0-vol-1796063091-f67a2a"
+  },
+  "network": {
+    "admin_port": 42443,
+    "result": {
+      "admin": {
+        "connected": false,
+        "reason": "ECONNREFUSED"
+      },
+      "allowedSubdomainHttp": {
+        "body": "subdomain-allowed-ok",
+        "ok": true,
+        "status": 200
+      },
+      "blockedApexHttp": {
+        "body": "{\"code\":\"network_policy_denied\",\"domain\":\"example.com\",\"message\":\"Request blocked by network policy.\"}",
+        "ok": true,
+        "status": 403
+      },
+      "blockedDomainHttp": {
+        "body": "{\"code\":\"network_policy_denied\",\"domain\":\"notallowed.org\",\"message\":\"Request blocked by network policy.\"}",
+        "ok": true,
+        "status": 403
+      },
+      "blockedPublicHttp": {
+        "body": "{\"code\":\"network_policy_denied\",\"domain\":\"1.1.1.1\",\"message\":\"Request blocked by network policy.\"}",
+        "ok": true,
+        "status": 403
+      },
+      "blockedPublicTcp80": {
+        "connected": true
+      },
+      "blockedRawTcp": {
+        "connected": false,
+        "reason": "ECONNREFUSED"
+      },
+      "directProxyPortRes": {
+        "connected": false,
+        "reason": "ECONNREFUSED"
+      },
+      "gateway": "172.16.0.5",
+      "metadataRes": {
+        "connected": false,
+        "reason": "ECONNREFUSED"
+      },
+      "mysql": {
+        "connected": false,
+        "reason": "ECONNREFUSED"
+      },
+      "proxy_seen_targets": [
+        "CONNECT 93.184.216.35:80"
+      ],
+      "worker": {
+        "body": "worker-ok",
+        "ok": true,
+        "status": 200
+      }
+    },
+    "worker_port": 39513
+  },
+  "proxy_network": {
+    "isolated_with_proxy": true,
+    "proxy_port": "10801",
+    "stdout": "{\"ok\":true,\"guestProxyPort\":{\"connected\":false,\"reason\":\"ECONNREFUSED\"},\"adminRes\":{\"connected\":false,\"reason\":\"ECONNREFUSED\"},\"metaRes\":{\"connected\":false,\"reason\":\"ECONNREFUSED\"},\"publicDenyRes\":{\"ok\":true,\"status\":403,\"body\":\"{\\\"code\\\":\\\"network_policy_denied\\\",\\\"domain\\\":\\\"1.1.1.1\\\",\\\"message\\\":\\\"Request blocked by network policy.\\\"}\"}}"
+  }
+}

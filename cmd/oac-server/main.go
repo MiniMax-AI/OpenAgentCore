@@ -1,0 +1,1071 @@
+// Command oac-server starts the OpenAgentCore HTTP/SSE Control Plane, Internal RPC,
+// dedicated Sandbox Worker RPC listener, stateless Runner, and optional Mode-A Dispatcher.
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/automation"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/config"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/policy"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/webhooks"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/dispatcher"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/runner"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
+)
+
+func main() {
+	log.SetOutput(telemetry.NewScrubbingWriter(os.Stderr))
+	addr := flag.String("addr", ":8080", "public HTTP/SSE listen address")
+	rpcAddr := flag.String("rpc-addr", "127.0.0.1:8081", "internal control RPC listen address")
+	workerAddr := flag.String("worker-addr", "127.0.0.1:8082", "dedicated sandbox worker RPC listen address")
+	workerPublicURL := flag.String("worker-public-url", "", "worker RPC URL passed to sandbox workers (defaults to http://<worker-addr>/rpc)")
+	dsn := flag.String("dsn", os.Getenv("OAC_MYSQL_DSN"), "MySQL 8.0 DSN")
+	fakeHarnessBin := flag.String("fake-harness-bin", os.Getenv("OAC_FAKE_HARNESS_BIN"), "optional fake-harness binary for development testing")
+	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional path to harnesses/minimax-code directory")
+	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary")
+	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox")
+	msbHome := flag.String("msb-home", envOr("OAC_MSB_HOME", os.Getenv("MSB_HOME")), "optional microsandbox runtime home directory")
+	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
+	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
+	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
+	consoleDir := flag.String("console-dir", os.Getenv("OAC_CONSOLE_DIR"), "optional path to built Console SPA directory (index.html + assets)")
+	role := flag.String("role", envOr("OAC_ROLE", "all"), "process role: all | control-plane | runner | dispatcher")
+	runnerOwnerID := flag.String("runner-owner-id", os.Getenv("OAC_RUNNER_OWNER_ID"), "optional unique owner ID for runner claims")
+	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional dedicated HTTP listen address for /metrics, /healthz, /readyz")
+	rpcURL := flag.String("rpc-url", os.Getenv("OAC_RPC_URL"), "Control Plane internal RPC URL when -role=dispatcher")
+	internalKeyFlag := flag.String("internal-key", envOr("OAC_INTERNAL_RPC_KEY", os.Getenv("OAC_EDGE_TOKEN")), "internal RPC key or edge token when -role=dispatcher")
+	stateFile := flag.String("state-file", envOr("OAC_DISPATCHER_STATE_FILE", "./oac-dispatcher-sandboxes.json"), "local sandbox state JSON path when -role=dispatcher")
+	dispatcherWebhookURL := flag.String("dispatcher-webhook-url", os.Getenv("OAC_DISPATCHER_WEBHOOK_URL"), "optional HTTP POST webhook URL notified on sandbox demand")
+	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id filter for dispatcher polling")
+	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
+	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
+	flag.Parse()
+
+	rMode := strings.ToLower(strings.TrimSpace(*role))
+	switch rMode {
+	case "all", "control-plane", "runner", "dispatcher":
+	default:
+		log.Fatalf("unsupported -role %q (want all|control-plane|runner|dispatcher)", *role)
+	}
+	var maCfg *config.Config
+	if cpPath := strings.TrimSpace(*configPath); cpPath != "" {
+		var cfgErr error
+		maCfg, cfgErr = config.LoadFile(cpPath)
+		if cfgErr != nil {
+			log.Fatalf("load config %s: %v", cpPath, cfgErr)
+		}
+		log.Printf("loaded ma.yaml config from %s", cpPath)
+	}
+	tel := telemetry.New(applyTelemetryConfig(maCfg, telemetry.ConfigFromEnv("oac-server-" + rMode)))
+
+	if rMode == "dispatcher" {
+		if strings.TrimSpace(*rpcURL) == "" {
+			log.Fatal("-rpc-url or OAC_RPC_URL is required when -role=dispatcher")
+		}
+		runDispatcherRole(dispatcherRoleConfig{
+			RPCURL:           *rpcURL,
+			InternalKey:      *internalKeyFlag,
+			WorkerAddr:       *workerAddr,
+			WorkerPublicURL:  *workerPublicURL,
+			StateFile:        *stateFile,
+			MetricsAddr:      *metricsAddr,
+			SandboxProvider:  *sandboxProvider,
+			MSBHome:          *msbHome,
+			MSBImage:         *msbImage,
+			MSBProxy:         *msbProxy,
+			NodeBin:          *nodeBin,
+			HarnessDir:       *harnessDir,
+			PollScopeGroup:   *pollScopeGroup,
+			PollScopeEnvType: *pollScopeEnvType,
+			Telemetry:        tel,
+		})
+		return
+	}
+
+	if *dsn == "" {
+		log.Fatal("-dsn or OAC_MYSQL_DSN is required")
+	}
+
+	ctx := context.Background()
+	db, err := store.OpenMySQL(ctx, *dsn)
+	if err != nil {
+		log.Fatalf("open mysql: %v", err)
+	}
+	defer db.Close()
+
+	if err := store.ApplySchema(ctx, db); err != nil {
+		log.Fatalf("apply schema: %v", err)
+	}
+
+	masterKey, tokenSecret, workSecret, internalKey, err := resolveServerSecrets(*dataDir)
+	if err != nil {
+		log.Fatalf("resolve server secrets: %v", err)
+	}
+
+	es := store.NewEventStore(db, nil)
+	bell := store.NewLocalDoorbell()
+	previews := store.NewMemoryPreviewChannel()
+
+	harnesses, err := harness.NewRegistry()
+	if err != nil {
+		log.Fatalf("harness registry: %v", err)
+	}
+	if mcodeDecl, mErr := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
+		HarnessDir: *harnessDir,
+		NodeBinary: *nodeBin,
+	}); mErr == nil {
+		if err := harnesses.Register(mcodeDecl); err != nil {
+			log.Fatalf("register minimax-code harness: %v", err)
+		}
+		log.Printf("registered harness %s@%s", mcodeDecl.ID, mcodeDecl.Version)
+	} else if *harnessDir != "" {
+		log.Fatalf("load minimax-code harness from %s: %v", *harnessDir, mErr)
+	}
+	if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") != "0" {
+		mcodeBin, mcodeErr := harness.ResolveMcodeBinary("")
+		if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" || mcodeErr == nil {
+			if cliDecl, cliErr := harness.MiniMaxCodeCLIDeclaration(harness.MiniMaxCodeCLIOptions{
+				NodeBinary: *nodeBin,
+				McodeBin:   mcodeBin,
+			}); cliErr == nil {
+				if err := harnesses.Register(cliDecl); err != nil {
+					log.Fatalf("register minimax-code-cli harness: %v", err)
+				}
+				log.Printf("registered harness %s@%s", cliDecl.ID, cliDecl.Version)
+			} else if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" {
+				log.Fatalf("load minimax-code-cli harness: %v", cliErr)
+			}
+		}
+	}
+	if *fakeHarnessBin != "" {
+		fakeSHA, err := harness.FileSHA256(*fakeHarnessBin)
+		if err != nil {
+			fakeSHA = stringsRepeat64('0')
+		}
+		if err := harnesses.Register(contracts.HarnessDeclaration{
+			ID:                              "default",
+			Version:                         "1",
+			DriverCommand:                   []string{*fakeHarnessBin},
+			WorkerArtifactPath:              *fakeHarnessBin,
+			WorkerArtifactSHA256:            fakeSHA,
+			SupportedProtocols:              []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
+			SupportsResumeByCallID:          true,
+			HarnessHandledCustomToolResults: true,
+			SupportsThinking:                true,
+		}); err != nil {
+			log.Fatalf("register fake harness: %v", err)
+		}
+	}
+
+	agents := store.NewAgentRegistry(db, nil)
+	skills := store.NewSkillRegistry(db, nil)
+	envs := store.NewEnvironmentStore(db, nil)
+
+	var sl *store.MySQLSessionLog
+	var sessions *store.SessionMetadataStore
+	sl = store.NewSessionLog(es, store.SessionLogOptions{
+		Doorbell: bell,
+		IdempotentToolsForSession: func(c context.Context, sessionID string) map[string]struct{} {
+			if sessions == nil {
+				return nil
+			}
+			routing, err := sessions.GetSessionRouting(c, sessionID)
+			if err != nil {
+				return nil
+			}
+			decl, ok := harnesses.Get(routing.HarnessID, routing.HarnessVersion)
+			if !ok {
+				return nil
+			}
+			return decl.IdempotentSandboxTools
+		},
+	})
+	blobDir := ""
+	if strings.TrimSpace(*dataDir) != "" {
+		blobDir = *dataDir + "/files"
+	}
+	fileStore, err := store.NewFileStore(db, blobDir, nil)
+	if err != nil {
+		log.Fatalf("file store: %v", err)
+	}
+	vaultStore, err := store.NewVaultStore(db, masterKey, nil)
+	if err != nil {
+		log.Fatalf("vault store: %v", err)
+	}
+	vaultOAuthCfg, voErr := resolveVaultOAuthConfig(maCfg)
+	if voErr != nil {
+		log.Fatalf("vault oauth config: %v", voErr)
+	}
+	vaultStore.SetOAuthConfig(vaultOAuthCfg)
+	if rMode == "all" || rMode == "control-plane" {
+		vaultStore.StartOAuthRefreshLoop(ctx, vaultOAuthCfg.RefreshInterval)
+		defer vaultStore.Close()
+	}
+
+	memStore := store.NewMemoryStore(db, nil)
+
+	sessions = store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetFileStore(fileStore)
+	sessions.SetVaultStore(vaultStore)
+	sessions.SetMemoryStore(memStore)
+	sessions.SetSkillRegistry(skills)
+	sessions.SetHarnessResolver(func(id, ver string) (string, string, error) {
+		d, err := harnesses.MustGet(id, ver)
+		return d.ID, d.Version, err
+	})
+
+	rq := store.NewRunQueue(db, es, bell, store.RunQueueOptions{})
+	wq := store.NewWorkQueue(db, es, sl, bell, store.WorkQueueOptions{
+		WorkSecret: workSecret,
+		Vaults:     vaultStore,
+		MasterKey:  masterKey,
+		Skills:     skills,
+		Telemetry:  tel,
+		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
+			return harnesses.Get(id, ver)
+		},
+	})
+
+	models, err := store.NewModelConfigStore(db, masterKey, nil)
+	if err != nil {
+		log.Fatalf("model config store: %v", err)
+	}
+	idem := store.NewIdempotencyStore(db, nil)
+	builtinAuth, err := store.NewBuiltinAuthProvider(db, tokenSecret, nil)
+	if err != nil {
+		log.Fatalf("builtin auth: %v", err)
+	}
+
+	cb := harness.HostCallbacks{
+		Log:      sl,
+		Agents:   agents,
+		Skills:   skills,
+		Previews: previews,
+		GroupOf: func(c context.Context, sessionID string) (string, error) {
+			info, err := sessions.GetSessionRouting(c, sessionID)
+			if err != nil {
+				return "", err
+			}
+			return info.GroupID, nil
+		},
+		SessionSystemSuffix: func(c context.Context, sessionID string) string {
+			info, err := sessions.GetSessionRouting(c, sessionID)
+			if err != nil {
+				return ""
+			}
+			return sessions.RenderSessionSystemSuffix(c, info.GroupID, sessionID)
+		},
+		SessionNetworking: func(c context.Context, sessionID string) (contracts.RawJSON, error) {
+			return sessions.GetSessionNetworking(c, sessionID)
+		},
+		ReadFileText: func(c context.Context, groupID, fileID string) (string, error) {
+			_, data, err := fileStore.OpenFileContent(c, groupID, fileID)
+			if err != nil {
+				return "", err
+			}
+			if !utf8.Valid(data) {
+				return "", &store.InvalidInputError{Message: fmt.Sprintf("File %s must be valid UTF-8 text", fileID)}
+			}
+			if len(data) > store.MaxRubricTextBytes {
+				return "", &store.InvalidInputError{Message: fmt.Sprintf("File %s exceeds maximum text rubric size", fileID)}
+			}
+			return string(data), nil
+		},
+		VerifyMainLease: func(c context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error) {
+			return sl.Holds(c, ref, ownership)
+		},
+		ResolveMCPHeaders: func(c context.Context, sessionID, serverURL string) (map[string]string, error) {
+			allowed, aerr := sessions.IsMCPAllowedForSession(c, sessionID)
+			if aerr != nil {
+				return nil, aerr
+			}
+			if !allowed {
+				return nil, fmt.Errorf("MCP servers are disabled by environment networking policy")
+			}
+			info, err := sessions.GetSessionRouting(c, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			rec, err := sessions.GetSession(c, info.GroupID, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			var vIDs []string
+			if len(rec.VaultIDsJSON) > 0 {
+				_ = json.Unmarshal(rec.VaultIDsJSON, &vIDs)
+			}
+			return vaultStore.ResolveMCPHeaders(c, info.GroupID, vIDs, serverURL)
+		},
+	}
+	safetyRev, safetyErr := buildSafetyReviewer(maCfg)
+	if safetyErr != nil {
+		log.Fatalf("safety reviewer: %v", safetyErr)
+	}
+	if safetyRev != nil {
+		cb.ReviewSafetyEvents = func(c context.Context, groupID, sessionID string, evs []contracts.NewEvent) ([]contracts.NewEvent, error) {
+			return policy.ReviewOutputEvents(c, safetyRev, groupID, sessionID, evs)
+		}
+	}
+	var driverPool *harness.DriverPool
+	if rMode == "all" || rMode == "runner" {
+		driverPool = harness.NewDriverPool(harnesses, cb, nil)
+		defer driverPool.CloseAll()
+		warmCtx, warmCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := driverPool.Warmup(warmCtx, harnesses.List()...); err != nil {
+			warmCancel()
+			log.Fatalf("warmup driver pool: %v", err)
+		}
+		warmCancel()
+	}
+	answerPool := harness.NewAnswerPool(harnesses, cb, nil)
+
+	edgeDispatchers := store.NewEdgeDispatcherStore(db)
+	rpcSrv := api.NewRPCServer(db, es, sl, bell, previews, agents, skills, rq, workSecret)
+	rpcSrv.WorkQueue = wq
+	rpcSrv.EdgeDispatchers = edgeDispatchers
+	rpcSrv.Memory = memStore
+	rpcSrv.Telemetry = tel
+	rpcSrv.InternalKey = internalKey
+	// TestFacade intentionally omitted in production binary.
+
+	workerRPCSrv := api.NewWorkerRPCServer(db, es, sl, bell, wq, workSecret)
+	workerRPCSrv.Telemetry = tel
+
+	var consoleHandler http.Handler
+	if resolvedConsoleDir, cErr := resolveConsoleDir(*consoleDir); cErr != nil {
+		log.Fatalf("console dir: %v", cErr)
+	} else if resolvedConsoleDir != "" {
+		consoleHandler = api.NewConsoleSPAHandler(os.DirFS(resolvedConsoleDir))
+		log.Printf("serving Console UI at /ma/ from %s", resolvedConsoleDir)
+	}
+
+	outbox := store.NewOutboxStore(db)
+	es.SetOutbox(outbox)
+	agents.SetOutbox(outbox)
+	skills.SetOutbox(outbox)
+	envs.SetOutbox(outbox)
+	fileStore.SetOutbox(outbox)
+	vaultStore.SetOutbox(outbox)
+	memStore.SetOutbox(outbox)
+	sessions.SetOutbox(outbox)
+	_ = sessions.SetMasterKey(masterKey)
+	rq.SetOutbox(outbox)
+	usageSegs := store.NewUsageSegmentStore(db)
+	usageSegs.SetOutbox(outbox)
+
+	whEndpoints, err := store.NewWebhookEndpointStore(db, masterKey)
+	if err != nil {
+		log.Fatalf("webhook endpoint store: %v", err)
+	}
+	envBuildDir := ""
+	if strings.TrimSpace(*dataDir) != "" {
+		envBuildDir = filepath.Join(strings.TrimSpace(*dataDir), "env-builds")
+	}
+	envBuilds := store.NewEnvironmentBuildStore(db, &store.DefaultLocalTemplateBuilder{
+		ProviderName: *sandboxProvider,
+		ArtifactDir:  envBuildDir,
+	}, outbox)
+	defer envBuilds.Close()
+
+	whCfg, whErr := resolveWebhooksConfig(maCfg, tel)
+	if whErr != nil {
+		log.Fatalf("webhooks config: %v", whErr)
+	}
+	whDisp := webhooks.NewDispatcher(outbox, whEndpoints, whCfg)
+	var whCancel context.CancelFunc
+	whActive := false
+	if rMode == "all" || rMode == "control-plane" {
+		var whCtx context.Context
+		whCtx, whCancel = context.WithCancel(context.Background())
+		whDisp.Start(whCtx)
+		whActive = true
+	}
+
+	guardEntries := buildGuardEntries(maCfg)
+	limQPS, limMaxRun, limMaxSSE, limMaxStorage, limErr := resolveLimitsConfig(maCfg)
+	if limErr != nil {
+		log.Fatalf("limits config: %v", limErr)
+	}
+	activeAuth, cpBuiltinAuth, authErr := buildAuthProvider(maCfg, builtinAuth)
+	if authErr != nil {
+		log.Fatalf("auth provider: %v", authErr)
+	}
+	policyEng := &policy.Engine{
+		Limits: policy.NewLimiter(policy.LimitsConfig{
+			DefaultQPS:              limQPS,
+			MaxRunningSessions:      limMaxRun,
+			MaxConcurrentSSE:        limMaxSSE,
+			MaxStorageBytesPerGroup: limMaxStorage,
+			RunningSessionCounter: func(c context.Context, groupID string) (int, error) {
+				var cnt int
+				err := db.QueryRowContext(c,
+					`SELECT COUNT(*) FROM session_metadata sm
+					 JOIN sessions s ON sm.session_id = s.session_id AND s.thread_id = 'main'
+					 WHERE sm.group_id = ? AND sm.deleted_at IS NULL AND sm.archived_at IS NULL
+					   AND s.status IN ('running', 'yielded')`,
+					groupID,
+				).Scan(&cnt)
+				return cnt, err
+			},
+			GroupStorageBytesFunc: func(c context.Context, groupID string) (int64, error) {
+				var total int64
+				err := db.QueryRowContext(c,
+					`SELECT COALESCE(SUM(size_bytes), 0) FROM files WHERE group_id = ? AND deleted_at IS NULL`,
+					groupID,
+				).Scan(&total)
+				return total, err
+			},
+		}),
+		Guards:         policy.NewGuardChain(guardEntries),
+		SafetyReviewer: safetyRev,
+	}
+
+	traceUIURL := strings.TrimSpace(os.Getenv("OAC_TRACE_UI_URL"))
+	if traceUIURL == "" && maCfg != nil {
+		traceUIURL = strings.TrimSpace(maCfg.Telemetry.TraceUIURL)
+	}
+	cp := &api.ControlPlane{
+		TraceUIURL:       traceUIURL,
+		UsageSegments:    usageSegs,
+		Events:           es,
+		Log:              sl,
+		Doorbell:         bell,
+		Previews:         previews,
+		Agents:           agents,
+		Skills:           skills,
+		Files:            fileStore,
+		Vaults:           vaultStore,
+		Memory:           memStore,
+		Envs:             envs,
+		Sessions:         sessions,
+		WebhookEndpoints: whEndpoints,
+		Outbox:           outbox,
+		EnvBuilds:        envBuilds,
+		Policy:           policyEng,
+		Models:           models,
+		Idempotency:      idem,
+		BuiltinAuth:      cpBuiltinAuth,
+		Auth:             activeAuth,
+		DB:               db,
+		WorkQueue:        wq,
+		EdgeDispatchers:  edgeDispatchers,
+		Telemetry:        tel,
+		InternalKey:      []byte(internalKey),
+		Harnesses:        harnesses,
+		AnswerPool:       answerPool,
+		ConsoleHandler:   consoleHandler,
+	}
+	autoEnabled, autoCfg := resolveAutomationsConfig(maCfg, whCfg.AllowPrivateIPs)
+	var autoEngine *automation.Engine
+	if autoEnabled {
+		autoStore := automation.NewStore(db, outbox, masterKey, autoCfg)
+		autoEngine = automation.NewEngine(autoStore, cp.NewSessionInvoker())
+		cp.Automations = autoStore
+		cp.AutomationEngine = autoEngine
+		defer autoEngine.Stop()
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	var run *runner.Runner
+	if rMode == "all" || rMode == "runner" {
+		run = runner.New(runner.Config{OwnerID: strings.TrimSpace(*runnerOwnerID)}, es, rq, bell, sessions, agents, models, harnesses, driverPool)
+		run.SetUsageSegments(usageSegs)
+		run.SetTelemetry(tel)
+		go func() {
+			if err := run.Start(runCtx); err != nil {
+				log.Printf("runner exited: %v", err)
+			}
+		}()
+		log.Printf("runner started (role=%s owner=%s)", rMode, strings.TrimSpace(*runnerOwnerID))
+	}
+
+	// Background WorkQueue lease sweep ensures expired workers increment generation
+	// and close stale non-idempotent calls even if no Dispatcher poll is active.
+	if rMode == "all" || rMode == "control-plane" {
+		if autoEngine != nil {
+			autoEngine.Start(runCtx)
+			log.Printf("automation scheduler & channel engine started (min_interval=%ds max_per_group=%d)", autoCfg.MinIntervalSeconds, autoCfg.MaxPerGroup)
+		}
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					if _, err := wq.Sweep(runCtx, 0); err != nil && runCtx.Err() == nil {
+						log.Printf("work queue sweep error: %v", err)
+					}
+				}
+			}
+		}()
+		if whURL := strings.TrimSpace(*dispatcherWebhookURL); whURL != "" {
+			startDispatcherWebhookPush(runCtx, bell, whURL, internalKey)
+		}
+	}
+
+	var dispCancel context.CancelFunc
+	dispDone := make(chan struct{})
+	closeDispDone := true
+	if provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider)); rMode == "all" && provMode != "" && provMode != "none" {
+		var prov contracts.SandboxProvider
+		switch provMode {
+		case "fake":
+			fp, fErr := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{NodeBinary: *nodeBin})
+			if fErr != nil {
+				log.Fatalf("init fake sandbox provider: %v", fErr)
+			}
+			defer fp.Close()
+			prov = fp
+		case "microsandbox":
+			arts := map[string]string{}
+			if d, ok := harnesses.Get(harness.MiniMaxCodeHarnessID, ""); ok {
+				arts[d.WorkerArtifactSHA256] = d.WorkerArtifactPath
+			}
+			mp, mErr := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
+				MSBHome:           *msbHome,
+				DefaultImage:      *msbImage,
+				OutboundProxyAddr: *msbProxy,
+				WorkerArtifacts:   arts,
+			})
+			if mErr != nil {
+				log.Fatalf("init microsandbox provider: %v", mErr)
+			}
+			prov = mp
+		default:
+			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox)", *sandboxProvider)
+		}
+
+		wHost, portStr, splitErr := net.SplitHostPort(*workerAddr)
+		wPort, portErr := strconv.Atoi(portStr)
+		pubURL := strings.TrimSpace(*workerPublicURL)
+		if pubURL == "" {
+			if splitErr != nil || portErr != nil || wPort <= 0 {
+				log.Fatalf("-worker-public-url is required when -worker-addr %q lacks a valid port", *workerAddr)
+			}
+			if provMode == "microsandbox" {
+				if wHost == "127.0.0.1" || wHost == "localhost" || wHost == "::1" {
+					log.Fatalf("-worker-addr=%s is loopback-only and unreachable from microsandbox VMs; use :%d or specify -worker-public-url", *workerAddr, wPort)
+				}
+				pubURL = fmt.Sprintf("http://HOST_GATEWAY:%d/rpc", wPort)
+			} else {
+				hostPort := *workerAddr
+				if strings.HasPrefix(hostPort, ":") {
+					hostPort = "127.0.0.1" + hostPort
+				}
+				pubURL = "http://" + hostPort + "/rpc"
+			}
+		}
+
+		dispCtx, dCancel := context.WithCancel(context.Background())
+		dispCancel = dCancel
+		closeDispDone = false
+		disp := dispatcher.New(dispatcher.Config{
+			WorkerRPCURL:    pubURL,
+			WorkerPort:      wPort,
+			ImageRef:        *msbImage,
+			SkipWorkerPatch:     provMode == "microsandbox",
+		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
+			ProviderName:    provMode,
+			PollScope:       contracts.WorkPollScope{GroupID: strings.TrimSpace(*pollScopeGroup), EnvironmentType: strings.TrimSpace(*pollScopeEnvType)},
+			Telemetry:       tel,
+			RebuildReporter: wq.ReportDegradedRebuild,
+			MemorySyncer:    memStore,
+			WorkerStdout:    os.Stderr,
+			WorkerStderr:    os.Stderr,
+			OnError:         func(e error) { log.Printf("dispatcher error: %v", e) },
+		}, wq, prov, dispatcher.NewSandboxTable(db, nil))
+		workerRPCSrv.OnToolResult = disp.SyncSessionMemories
+		go func() {
+			defer close(dispDone)
+			if err := disp.Start(dispCtx); err != nil {
+				log.Printf("dispatcher exited: %v", err)
+			}
+		}()
+		log.Printf("mode-A dispatcher started (provider=%s worker_url=%s)", provMode, pubURL)
+	}
+	if closeDispDone {
+		close(dispDone)
+	}
+
+	srvBaseCtx, srvBaseCancel := context.WithCancel(context.Background())
+	defer srvBaseCancel()
+
+	var srv, rpcHTTP, workerHTTP, metricsHTTP *http.Server
+	if rMode == "all" || rMode == "control-plane" {
+		srv = &http.Server{
+			Addr:        *addr,
+			Handler:     cp.Handler(),
+			BaseContext: func(net.Listener) context.Context { return srvBaseCtx },
+		}
+		rpcHTTP = &http.Server{
+			Addr:    *rpcAddr,
+			Handler: rpcSrv,
+		}
+		workerHTTP = &http.Server{
+			Addr:    *workerAddr,
+			Handler: workerRPCSrv,
+		}
+		go func() {
+			log.Printf("oac-server (%s) public listening on %s", rMode, *addr)
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("http serve: %v", err)
+			}
+		}()
+		go func() {
+			log.Printf("oac-server (%s) internal RPC listening on %s", rMode, *rpcAddr)
+			if err := rpcHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("rpc serve: %v", err)
+			}
+		}()
+		go func() {
+			log.Printf("oac-server (%s) worker RPC listening on %s", rMode, *workerAddr)
+			if err := workerHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("worker rpc serve: %v", err)
+			}
+		}()
+	}
+	if mAddr := strings.TrimSpace(*metricsAddr); mAddr != "" {
+		metricsHTTP = startServerMetricsEndpoint(mAddr, db, tel)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
+	shutdownBudget := time.Duration(contracts.DefaultGracefulShutdownBudgetMs) * time.Millisecond
+	sCtx, sCancel := context.WithTimeout(context.Background(), shutdownBudget)
+	defer sCancel()
+
+	runCancel()
+	if run != nil {
+		_ = run.Shutdown(sCtx)
+	}
+
+	// Reserve a bounded cleanup window so Dispatcher wq.Stop/VM teardown and HTTP
+	// shutdown complete even if Runner.Shutdown consumed the full drain budget.
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cleanCancel()
+	if dispCancel != nil {
+		dispCancel()
+		select {
+		case <-dispDone:
+		case <-cleanCtx.Done():
+		}
+	}
+	srvBaseCancel()
+	answerPool.Close()
+	if srv != nil {
+		_ = srv.Shutdown(cleanCtx)
+	}
+	if rpcHTTP != nil {
+		_ = rpcHTTP.Shutdown(cleanCtx)
+	}
+	if workerHTTP != nil {
+		_ = workerHTTP.Shutdown(cleanCtx)
+	}
+	if whCancel != nil {
+		whCancel()
+	}
+	if whActive {
+		whDisp.Close()
+	}
+	if metricsHTTP != nil {
+		_ = metricsHTTP.Shutdown(cleanCtx)
+	}
+	telCtx, telCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = tel.Shutdown(telCtx)
+	telCancel()
+	_ = fmt.Sprintf("") // keep fmt import used if conditional branches change
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func deriveOrRandom32(raw string) []byte {
+	if raw != "" {
+		sum := sha256.Sum256([]byte(raw))
+		return sum[:]
+	}
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return b
+}
+
+func stringsRepeat64(c byte) string {
+	b := make([]byte, 64)
+	for i := range b {
+		b[i] = c
+	}
+	return string(b)
+}
+
+type persistedSecrets struct {
+	MasterKeyHex   string `json:"master_key_hex"`
+	TokenSecretHex string `json:"token_secret_hex"`
+	WorkSecretHex  string `json:"work_secret_hex"`
+	InternalRPCKey string `json:"internal_rpc_key"`
+}
+
+func resolveServerSecrets(dataDir string) (masterKey, tokenSecret, workSecret []byte, internalRPCKey string, err error) {
+	var stored persistedSecrets
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir != "" {
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			return nil, nil, nil, "", err
+		}
+		secPath := filepath.Join(dataDir, "secrets.json")
+		dirty := false
+		if raw, rErr := os.ReadFile(secPath); rErr == nil {
+			if jErr := json.Unmarshal(raw, &stored); jErr != nil {
+				return nil, nil, nil, "", fmt.Errorf("parse %s: %w", secPath, jErr)
+			}
+		} else if !errors.Is(rErr, os.ErrNotExist) {
+			return nil, nil, nil, "", rErr
+		} else {
+			dirty = true
+		}
+
+		ensureHex32 := func(cur string) ([]byte, string) {
+			if b, dErr := hex.DecodeString(strings.TrimSpace(cur)); dErr == nil && len(b) == 32 {
+				return b, strings.TrimSpace(cur)
+			}
+			dirty = true
+			b := deriveOrRandom32("")
+			return b, hex.EncodeToString(b)
+		}
+		masterKey, stored.MasterKeyHex = ensureHex32(stored.MasterKeyHex)
+		tokenSecret, stored.TokenSecretHex = ensureHex32(stored.TokenSecretHex)
+		workSecret, stored.WorkSecretHex = ensureHex32(stored.WorkSecretHex)
+		if strings.TrimSpace(stored.InternalRPCKey) == "" {
+			dirty = true
+			stored.InternalRPCKey = hex.EncodeToString(deriveOrRandom32(""))
+		}
+		internalRPCKey = strings.TrimSpace(stored.InternalRPCKey)
+
+		if dirty {
+			out, mErr := json.MarshalIndent(stored, "", "  ")
+			if mErr != nil {
+				return nil, nil, nil, "", mErr
+			}
+			tmpFile, tErr := os.CreateTemp(dataDir, "secrets.json.*.tmp")
+			if tErr != nil {
+				return nil, nil, nil, "", tErr
+			}
+			tmpName := tmpFile.Name()
+			_ = os.Chmod(tmpName, 0o600)
+			if _, wErr := tmpFile.Write(out); wErr != nil {
+				_ = tmpFile.Close()
+				_ = os.Remove(tmpName)
+				return nil, nil, nil, "", wErr
+			}
+			if cErr := tmpFile.Close(); cErr != nil {
+				_ = os.Remove(tmpName)
+				return nil, nil, nil, "", cErr
+			}
+			if rErr := os.Rename(tmpName, secPath); rErr != nil {
+				_ = os.Remove(tmpName)
+				return nil, nil, nil, "", rErr
+			}
+		} else {
+			_ = os.Chmod(secPath, 0o600)
+		}
+	} else {
+		if os.Getenv("OAC_MASTER_KEY") == "" || os.Getenv("OAC_TOKEN_SECRET") == "" || os.Getenv("OAC_WORK_SECRET") == "" {
+			log.Printf("WARNING: -data-dir not set and explicit secret env vars missing; using ephemeral keys (sessions/keys/models will not survive restart)")
+		}
+		masterKey = deriveOrRandom32("")
+		tokenSecret = deriveOrRandom32("")
+		workSecret = deriveOrRandom32("")
+		internalRPCKey = hex.EncodeToString(deriveOrRandom32(""))
+	}
+
+	if v := os.Getenv("OAC_MASTER_KEY"); v != "" {
+		masterKey = deriveOrRandom32(v)
+	}
+	if v := os.Getenv("OAC_TOKEN_SECRET"); v != "" {
+		tokenSecret = deriveOrRandom32(v)
+	}
+	if v := os.Getenv("OAC_WORK_SECRET"); v != "" {
+		workSecret = deriveOrRandom32(v)
+	}
+	if v := os.Getenv("OAC_INTERNAL_RPC_KEY"); v != "" {
+		internalRPCKey = v
+	}
+	return masterKey, tokenSecret, workSecret, internalRPCKey, nil
+}
+
+func hasConsoleIndex(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && !st.IsDir()
+}
+
+func resolveConsoleDir(explicit string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit != "" {
+		if !hasConsoleIndex(explicit) {
+			return "", fmt.Errorf("index.html not found in console dir %q", explicit)
+		}
+		return explicit, nil
+	}
+	candidates := []string{
+		filepath.Join(".", "apps", "ma-console", "dist"),
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "console")))
+	}
+	for _, c := range candidates {
+		if hasConsoleIndex(c) {
+			return c, nil
+		}
+	}
+	return "", nil
+}
+
+
+type dispatcherRoleConfig struct {
+	RPCURL           string
+	InternalKey      string
+	WorkerAddr       string
+	WorkerPublicURL  string
+	StateFile        string
+	MetricsAddr      string
+	SandboxProvider  string
+	MSBHome          string
+	MSBImage         string
+	MSBProxy         string
+	NodeBin          string
+	HarnessDir       string
+	PollScopeGroup   string
+	PollScopeEnvType string
+	Telemetry        *telemetry.Telemetry
+}
+
+func runDispatcherRole(cfg dispatcherRoleConfig) {
+	provMode := strings.ToLower(strings.TrimSpace(cfg.SandboxProvider))
+	if provMode == "" || provMode == "none" {
+		provMode = "microsandbox"
+	}
+	var prov contracts.SandboxProvider
+	switch provMode {
+	case "fake":
+		fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{NodeBinary: cfg.NodeBin})
+		if err != nil {
+			log.Fatalf("init fake sandbox provider: %v", err)
+		}
+		defer fp.Close()
+		prov = fp
+	case "microsandbox":
+		arts := map[string]string{}
+		if d, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
+			HarnessDir: cfg.HarnessDir,
+			NodeBinary: cfg.NodeBin,
+		}); err == nil {
+			arts[d.WorkerArtifactSHA256] = d.WorkerArtifactPath
+		}
+		mp, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
+			MSBHome:           cfg.MSBHome,
+			DefaultImage:      cfg.MSBImage,
+			OutboundProxyAddr: cfg.MSBProxy,
+			WorkerArtifacts:   arts,
+		})
+		if err != nil {
+			log.Fatalf("init microsandbox provider: %v", err)
+		}
+		prov = mp
+	default:
+		log.Fatalf("unsupported -sandbox-provider %q for dispatcher role", cfg.SandboxProvider)
+	}
+
+	_, portStr, splitErr := net.SplitHostPort(cfg.WorkerAddr)
+	wPort, portErr := strconv.Atoi(portStr)
+	pubURL := strings.TrimSpace(cfg.WorkerPublicURL)
+	if pubURL == "" {
+		if splitErr != nil || portErr != nil || wPort <= 0 {
+			log.Fatalf("-worker-public-url is required when -worker-addr %q lacks a valid port", cfg.WorkerAddr)
+		}
+		if provMode == "microsandbox" {
+			pubURL = fmt.Sprintf("http://HOST_GATEWAY:%d/rpc", wPort)
+		} else {
+			hostPort := cfg.WorkerAddr
+			if strings.HasPrefix(hostPort, ":") {
+				hostPort = "127.0.0.1" + hostPort
+			}
+			pubURL = "http://" + hostPort + "/rpc"
+		}
+	}
+
+	table, err := dispatcher.NewFileSandboxTable(cfg.StateFile, nil)
+	if err != nil {
+		log.Fatalf("file sandbox table: %v", err)
+	}
+	rwq := dispatcher.NewRemoteWorkQueue(cfg.RPCURL, cfg.InternalKey, nil)
+	scope := contracts.WorkPollScope{
+		GroupID:         strings.TrimSpace(cfg.PollScopeGroup),
+		EnvironmentType: strings.TrimSpace(cfg.PollScopeEnvType),
+	}
+	if strings.HasPrefix(strings.TrimSpace(cfg.InternalKey), "oac_edge_") && scope.EnvironmentType == "" {
+		scope.EnvironmentType = "self_hosted"
+	}
+	disp := dispatcher.NewWithStateStore(dispatcher.Config{
+		WorkerRPCURL:        pubURL,
+		WorkerPort:          wPort,
+		ImageRef:            cfg.MSBImage,
+		SkipWorkerPatch:     provMode == "microsandbox",
+		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
+		ProviderName:        provMode,
+		PollScope:           scope,
+		Telemetry:           cfg.Telemetry,
+		RebuildReporter:     rwq.ReportDegradedRebuild,
+		MemorySyncer:        rwq,
+		WorkerStdout:        os.Stderr,
+		WorkerStderr:        os.Stderr,
+		OnError:             func(e error) { log.Printf("dispatcher error: %v", e) },
+	}, rwq, prov, table)
+
+	var metricsHTTP *http.Server
+	if mAddr := strings.TrimSpace(cfg.MetricsAddr); mAddr != "" {
+		metricsHTTP = startServerMetricsEndpoint(mAddr, nil, cfg.Telemetry)
+	}
+
+	dCtx, dCancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		if err := disp.Start(dCtx); err != nil {
+			log.Printf("dispatcher exited: %v", err)
+		}
+	}()
+	log.Printf("oac-server dispatcher role started (provider=%s rpc=%s worker_url=%s)", provMode, cfg.RPCURL, pubURL)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
+	dCancel()
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cleanCancel()
+	select {
+	case <-doneCh:
+	case <-cleanCtx.Done():
+	}
+	if metricsHTTP != nil {
+		_ = metricsHTTP.Shutdown(cleanCtx)
+	}
+	telCtx, telCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = cfg.Telemetry.Shutdown(telCtx)
+	telCancel()
+}
+
+func startServerMetricsEndpoint(addr string, db *sql.DB, tel *telemetry.Telemetry) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if db != nil {
+			pCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			err := db.PingContext(pCtx)
+			cancel()
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("mysql unavailable\n"))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if tel == nil || !tel.MetricsEnabled || tel.Registry == nil {
+			http.NotFound(w, r)
+			return
+		}
+		tel.Registry.Handler().ServeHTTP(w, r)
+	})
+	srv := &http.Server{Addr: addr, Handler: mux}
+	go func() {
+		log.Printf("metrics/health endpoint listening on %s", addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("metrics serve error: %v", err)
+		}
+	}()
+	return srv
+}
+
+func startDispatcherWebhookPush(ctx context.Context, bell contracts.Doorbell, webhookURL, internalKey string) {
+	ch, unsub, err := bell.Subscribe(ctx)
+	if err != nil {
+		return
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	go func() {
+		defer unsub()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ring, ok := <-ch:
+				if !ok {
+					return
+				}
+				if ring.SandboxPending <= 0 || ring.SessionID == "" {
+					continue
+				}
+				payload, _ := json.Marshal(map[string]any{
+					"session_id":      ring.SessionID,
+					"thread_id":       ring.ThreadID,
+					"sandbox_pending": ring.SandboxPending,
+				})
+				reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, webhookURL, bytes.NewReader(payload))
+				if err == nil {
+					req.Header.Set("Content-Type", "application/json")
+					if internalKey != "" {
+						req.Header.Set("Authorization", "Bearer "+internalKey)
+					}
+					resp, err := client.Do(req)
+					if err == nil {
+						resp.Body.Close()
+					}
+				}
+				cancel()
+			}
+		}
+	}()
+}

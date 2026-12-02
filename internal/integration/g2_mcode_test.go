@@ -1,0 +1,907 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+)
+
+func sseAnthropicChunks(items []map[string]any) string {
+	var sb strings.Builder
+	for _, item := range items {
+		b, _ := json.Marshal(item["data"])
+		fmt.Fprintf(&sb, "event: %s\ndata: %s\n\n", item["event"], b)
+	}
+	return sb.String()
+}
+
+func sseAnthropicText(text string) string {
+	return sseAnthropicChunks([]map[string]any{
+		{"event": "message_start", "data": map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_txt", "type": "message", "role": "assistant", "content": []any{}, "model": "claude-test", "stop_reason": nil, "stop_sequence": nil, "usage": map[string]any{"input_tokens": 8, "output_tokens": 2}}}},
+		{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}}},
+		{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": text}}},
+		{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 0}},
+		{"event": "message_delta", "data": map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 4}}},
+		{"event": "message_stop", "data": map[string]any{"type": "message_stop"}},
+	})
+}
+
+func sseAnthropicThinkingAndText(thinking, text string) string {
+	return sseAnthropicChunks([]map[string]any{
+		{"event": "message_start", "data": map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_think", "type": "message", "role": "assistant", "content": []any{}, "model": "claude-test", "stop_reason": nil, "stop_sequence": nil, "usage": map[string]any{"input_tokens": 8, "output_tokens": 2}}}},
+		{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "thinking", "thinking": ""}}},
+		{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "thinking_delta", "thinking": thinking}}},
+		{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "signature_delta", "signature": "sig_g2_1"}}},
+		{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 0}},
+		{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "text", "text": ""}}},
+		{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 1, "delta": map[string]any{"type": "text_delta", "text": text}}},
+		{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 1}},
+		{"event": "message_delta", "data": map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 9}}},
+		{"event": "message_stop", "data": map[string]any{"type": "message_stop"}},
+	})
+}
+
+func sseAnthropicToolUse(id, name string, input any) string {
+	rawIn, _ := json.Marshal(input)
+	return sseAnthropicChunks([]map[string]any{
+		{"event": "message_start", "data": map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_tool", "type": "message", "role": "assistant", "content": []any{}, "model": "claude-test", "stop_reason": nil, "stop_sequence": nil, "usage": map[string]any{"input_tokens": 8, "output_tokens": 2}}}},
+		{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}}}},
+		{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(rawIn)}}},
+		{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 0}},
+		{"event": "message_delta", "data": map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 6}}},
+		{"event": "message_stop", "data": map[string]any{"type": "message_stop"}},
+	})
+}
+
+type scriptedAnthropicServer struct {
+	srv                *httptest.Server
+	mu                 sync.Mutex
+	sawThinkingParam   atomic.Bool
+	sawSkillCatalog    atomic.Bool
+	steerTurnEntered   chan struct{}
+	interruptEntered   chan struct{}
+	preemptEntered     chan struct{}
+	failThenRecover    atomic.Int32
+	stopCh             chan struct{}
+}
+
+func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
+	t.Helper()
+	s := &scriptedAnthropicServer{
+		steerTurnEntered: make(chan struct{}, 4),
+		interruptEntered: make(chan struct{}, 4),
+		preemptEntered:   make(chan struct{}, 4),
+		stopCh:           make(chan struct{}),
+	}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodyStr := string(body)
+
+		var reqMap map[string]any
+		_ = json.Unmarshal(body, &reqMap)
+		if reqMap["thinking"] != nil {
+			s.sawThinkingParam.Store(true)
+		}
+		if strings.Contains(bodyStr, "g2-demo-skill") && strings.Contains(bodyStr, "Skill description for G2 verification") {
+			s.sawSkillCatalog.Store(true)
+		}
+
+		// Inspect whether last message contains a tool_result.
+		msgs, _ := reqMap["messages"].([]any)
+		var lastUserText string
+		var hasToolResult bool
+		for _, m := range msgs {
+			mm, _ := m.(map[string]any)
+			if mm["role"] == "user" {
+				if arr, ok := mm["content"].([]any); ok {
+					for _, blk := range arr {
+						bm, _ := blk.(map[string]any)
+						switch bm["type"] {
+						case "text":
+							lastUserText += " " + fmt.Sprint(bm["text"])
+						case "tool_result":
+							hasToolResult = true
+							lastUserText += " " + fmt.Sprint(bm["content"])
+						}
+					}
+				} else if str, ok := mm["content"].(string); ok {
+					lastUserText += " " + str
+				}
+			}
+		}
+
+		writeSSE := func(payload string) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, payload)
+		}
+
+		if strings.Contains(r.URL.Path, "chat/completions") {
+			chunks := []string{
+				`data: {"id":"cmpl_1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`,
+				`data: {"id":"cmpl_1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"openai protocol ok"},"finish_reason":null}]}`,
+				`data: {"id":"cmpl_1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`data: [DONE]`,
+			}
+			writeSSE(strings.Join(chunks, "\n\n") + "\n\n")
+			return
+		}
+
+		switch {
+		case strings.Contains(bodyStr, "[g2:4xx-until-turn2]"):
+			if !strings.Contains(bodyStr, "[g2:recover-now]") {
+				s.failThenRecover.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"deterministic 400 model error"}}`)
+				return
+			}
+			writeSSE(sseAnthropicText("recovered after retries_exhausted"))
+
+		case strings.Contains(bodyStr, "[g2:5xx-exhaust]"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"transient 500 upstream failure"}}`)
+			return
+
+		case strings.Contains(bodyStr, "[g2:slow-preempt]"):
+			select {
+			case s.preemptEntered <- struct{}{}:
+			default:
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_slow\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n")
+				f.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-s.stopCh:
+			case <-time.After(10 * time.Second):
+			}
+
+		case strings.Contains(bodyStr, "[g2:interrupt-slow]"):
+			select {
+			case s.interruptEntered <- struct{}{}:
+			default:
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_int\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n")
+				f.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-s.stopCh:
+			case <-time.After(10 * time.Second):
+			}
+
+		case strings.Contains(bodyStr, "[g2:steer-part1]"):
+			if strings.Contains(bodyStr, "[g2:steer-part2]") {
+				writeSSE(sseAnthropicText("steered ack part1+part2"))
+				return
+			}
+			select {
+			case s.steerTurnEntered <- struct{}{}:
+			default:
+			}
+			time.Sleep(250 * time.Millisecond)
+			writeSSE(sseAnthropicText("steer part1 done"))
+
+		case strings.Contains(bodyStr, "[g2:ask-sync]") && !hasToolResult:
+			writeSSE(sseAnthropicToolUse("tu_ask_sync_1", "ask_user", map[string]any{
+				"async": false,
+				"steps": []map[string]any{{
+					"id":       "env_step",
+					"question": "Pick target?",
+					"options": []map[string]any{
+						{"id": "staging", "label": "Staging"},
+						{"id": "prod", "label": "Prod"},
+					},
+				}},
+			}))
+
+		case strings.Contains(bodyStr, "[g2:ask-sync]") && hasToolResult:
+			writeSSE(sseAnthropicText("sync ask resolved: " + strings.TrimSpace(lastUserText)))
+
+		case strings.Contains(bodyStr, "[g2:ask-async]") && !strings.Contains(bodyStr, "ask_async_late_msg"):
+			if !strings.Contains(bodyStr, "tu_ask_async_1") {
+				writeSSE(sseAnthropicToolUse("tu_ask_async_1", "ask_user", map[string]any{
+					"async": true,
+					"steps": []map[string]any{{
+						"id":       "mode_step",
+						"question": "Continue async?",
+						"options": []map[string]any{
+							{"id": "yes", "label": "Yes"},
+							{"id": "no", "label": "No"},
+						},
+					}},
+				}))
+				return
+			}
+			writeSSE(sseAnthropicText("async ack"))
+
+		case strings.Contains(bodyStr, "[g2:ask-dismiss]") && !strings.Contains(bodyStr, "tu_ask_dismiss_1"):
+			writeSSE(sseAnthropicToolUse("tu_ask_dismiss_1", "ask_user", map[string]any{
+				"async": true,
+				"steps": []map[string]any{{
+					"id":       "d_step",
+					"question": "Dismiss check?",
+					"options": []map[string]any{
+						{"id": "opt1", "label": "One"},
+					},
+				}},
+			}))
+
+		case strings.Contains(bodyStr, "[g2:custom-tool]") && !hasToolResult:
+			writeSSE(sseAnthropicToolUse("tu_cust_1", "lookup_weather", map[string]any{"city": "Hangzhou"}))
+
+		case strings.Contains(bodyStr, "[g2:custom-tool]") && hasToolResult:
+			writeSSE(sseAnthropicText("weather result: sunny"))
+
+		case strings.Contains(bodyStr, "[g2:confirm-deny]") && !hasToolResult:
+			writeSSE(sseAnthropicToolUse("tu_bash_deny_1", "bash", map[string]any{"command": "rm -rf /tmp/x"}))
+
+		case strings.Contains(bodyStr, "[g2:confirm-deny]") && hasToolResult:
+			writeSSE(sseAnthropicText("observed tool denial"))
+
+		case strings.Contains(bodyStr, "[g2:turn2]"):
+			writeSSE(sseAnthropicText("turn two complete"))
+
+		case strings.Contains(bodyStr, "[g2:thinking]"):
+			writeSSE(sseAnthropicThinkingAndText("deep reasoning chain", "final thinking answer"))
+
+		default:
+			writeSSE(sseAnthropicText("plain text ok"))
+		}
+	}))
+	t.Cleanup(func() {
+		close(s.stopCh)
+		s.srv.Close()
+	})
+	return s
+}
+
+func TestG2MiniMaxCodeFullBehaviorMatrix(t *testing.T) {
+	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	if err != nil {
+		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+	}
+	st := newTestStack(t, nil, decl)
+	llm := newScriptedAnthropicServer(t)
+	ctx := context.Background()
+
+	const grp = "g2-group"
+	const keyName = "g2-key"
+	u, _, err := st.builtin.CreateUser(ctx, "g2@test.local", "pass123456", grp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := st.builtin.CreateAPIKey(ctx, grp, u.UserID, keyName, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
+		ModelAlias:    "mcode-mock",
+		ProviderType:  "anthropic-messages",
+		UpstreamModel: "claude-test",
+		BaseURL:       llm.srv.URL,
+		APIKey:        "sk-mock-g2",
+		ThinkingLevel: "medium",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := ak.PlainKey
+
+	code, _, envResp, envRaw := httpJSON(t, "POST", st.srv.URL+"/cma/v1/environments?beta=true", key, nil, map[string]any{
+		"name":   "g2-env",
+		"config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "limited"}},
+	})
+	if code != 200 {
+		t.Fatalf("create env %d: %s", code, envRaw)
+	}
+	envID := envResp["id"].(string)
+
+	createAgent := func(name string, extra map[string]any) string {
+		body := map[string]any{
+			"name":    name,
+			"harness": map[string]any{"id": decl.ID, "version": decl.Version},
+			"model":   map[string]any{"id": "mcode-mock"},
+			"tools": []map[string]any{
+				{"type": "agent_toolset_20260401"},
+				{
+					"type":         "custom",
+					"name":         "lookup_weather",
+					"description":  "Lookup weather",
+					"input_schema": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}},
+				},
+			},
+		}
+		for k, v := range extra {
+			body[k] = v
+		}
+		c, _, resp, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, body)
+		if c != 200 {
+			t.Fatalf("create agent %s failed %d: %s", name, c, raw)
+		}
+		return resp["id"].(string)
+	}
+	agID := createAgent("mcode-agent", nil)
+	askConfirmAgID := createAgent("mcode-ask-agent", map[string]any{
+		"tools": []map[string]any{{
+			"type":           "agent_toolset_20260401",
+			"default_config": map[string]any{"enabled": true, "permission_policy": map[string]any{"type": "always_ask"}},
+		}},
+	})
+
+	createSession := func(agentID, title string) string {
+		c, _, resp, raw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", key, nil, map[string]any{
+			"agent": agentID, "environment_id": envID, "title": title,
+		})
+		if c != 200 {
+			t.Fatalf("create session %s %d: %s", title, c, raw)
+		}
+		return resp["id"].(string)
+	}
+	waitTurnAfter := func(sid string, minSeq int64) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			h, err := st.es.Head(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+			if err == nil && h != nil && h.LastSeq > minSeq && h.Status == contracts.ThreadStatusIdle {
+				// Ensure latest event is not an unprocessed user.message waiting to be claimed.
+				lim := 2
+				evs, rErr := st.es.Read(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{AfterSeq: h.LastSeq - 1, Limit: &lim})
+				if rErr == nil && len(evs) > 0 {
+					last := evs[len(evs)-1]
+					if last.Type == "session.status_idle" {
+						return
+					}
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		h, _ := st.es.Head(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+		_, _, _, raw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=asc", key, nil, nil)
+		t.Fatalf("timed out waiting for turn idle on %s (minSeq=%d head=%+v): %s", sid, minSeq, h, raw)
+	}
+	headSeq := func(sid string) int64 {
+		h, err := st.es.Head(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+		if err != nil || h == nil {
+			return 0
+		}
+		return h.LastSeq
+	}
+	postMsg := func(sid, text string) {
+		c, _, _, raw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sid+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": text}}}},
+		})
+		if c != 200 {
+			t.Fatalf("post msg %d: %s", c, raw)
+		}
+	}
+
+	// 1. Plain text + multi-turn + thinking dialect projection (/v1 vs /cma/v1).
+	t.Run("PlainTextMultiTurnAndThinkingProjection", func(t *testing.T) {
+		sid := createSession(agID, "plain-think")
+		seq := headSeq(sid)
+		postMsg(sid, "[g2:thinking]")
+		waitTurnAfter(sid, seq)
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+
+		if !llm.sawThinkingParam.Load() {
+			t.Fatalf("expected thinking_level forwarded to mock Anthropic server")
+		}
+		_, _, _, v1Raw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=asc", key, nil, nil)
+		_, _, _, cmaRaw := httpJSON(t, "GET", st.srv.URL+"/cma/v1/sessions/"+sid+"/events?beta=true&order=asc", key, nil, nil)
+		if !strings.Contains(v1Raw, "agent.thinking") || !strings.Contains(v1Raw, "deep reasoning chain") {
+			t.Fatalf("expected agent.thinking in /v1 events: %s", v1Raw)
+		}
+		if !strings.Contains(cmaRaw, "final thinking answer") {
+			t.Fatalf("expected final answer in /cma/v1 events: %s", cmaRaw)
+		}
+		if strings.Contains(cmaRaw, "deep reasoning chain") {
+			t.Fatalf("expected CMA dialect to strip thinking text vs /v1 MA dialect, got: %s", cmaRaw)
+		}
+
+		seq2 := headSeq(sid)
+		postMsg(sid, "[g2:turn2]")
+		waitTurnAfter(sid, seq2)
+		_, _, _, ev2 := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(ev2, "turn two complete") {
+			t.Fatalf("expected turn 2 reply, got: %s", ev2)
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+	})
+
+	// 2. AskUser via AnswerPool (sync valid/400/409 + async new_message + dismissed).
+	t.Run("AskUserAnswerPoolMatrix", func(t *testing.T) {
+		// Sync ask_user
+		sidSync := createSession(agID, "ask-sync")
+		sSeq := headSeq(sidSync)
+		postMsg(sidSync, "[g2:ask-sync]")
+		waitTurnAfter(sidSync, sSeq)
+
+		_, _, _, evRaw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidSync+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(evRaw, `"tu_ask_sync_1"`) {
+			t.Fatalf("expected agent.custom_tool_use tu_ask_sync_1, got: %s", evRaw)
+		}
+
+		// Invalid step/option must return 400.
+		badPayload, _ := json.Marshal(map[string]any{
+			"answers": []map[string]any{{"stepId": "unknown_step", "selectedOptionIds": []string{"x"}, "selectedOther": false}},
+		})
+		badCode, _, _, badRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidSync+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{
+				"type":               "user.custom_tool_result",
+				"custom_tool_use_id": "tu_ask_sync_1",
+				"content":            []map[string]any{{"type": "text", "text": string(badPayload)}},
+			}},
+		})
+		if badCode != 400 {
+			t.Fatalf("expected 400 for invalid ask_user answer, got %d: %s", badCode, badRaw)
+		}
+
+		// Valid answer -> 200, resumes turn, duplicate -> 409.
+		sSeq2 := headSeq(sidSync)
+		okPayload, _ := json.Marshal(map[string]any{
+			"answers": []map[string]any{{"stepId": "env_step", "selectedOptionIds": []string{"staging"}, "selectedOther": false}},
+		})
+		okReq := map[string]any{
+			"events": []map[string]any{{
+				"type":               "user.custom_tool_result",
+				"custom_tool_use_id": "tu_ask_sync_1",
+				"content":            []map[string]any{{"type": "text", "text": string(okPayload)}},
+			}},
+		}
+		okCode, _, _, okRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidSync+"/events", key, nil, okReq)
+		if okCode != 200 {
+			t.Fatalf("expected 200 for valid ask_user answer, got %d: %s", okCode, okRaw)
+		}
+		dupCode, _, _, dupRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidSync+"/events", key, nil, okReq)
+		if dupCode != 409 {
+			t.Fatalf("expected 409 for duplicate ask_user answer, got %d: %s", dupCode, dupRaw)
+		}
+
+		waitTurnAfter(sidSync, sSeq2)
+		_, _, _, doneEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidSync+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(doneEv, "sync ask resolved:") {
+			t.Fatalf("expected sync ask resolution message, got: %s", doneEv)
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidSync, ThreadID: "main"})
+
+		// Async ask_user + late user.message -> late answer converted to message.
+		sidAsync := createSession(agID, "ask-async")
+		aSeq := headSeq(sidAsync)
+		postMsg(sidAsync, "[g2:ask-async]")
+		waitTurnAfter(sidAsync, aSeq)
+		latePayload, _ := json.Marshal(map[string]any{
+			"answers": []map[string]any{{"stepId": "mode_step", "selectedOptionIds": []string{"yes"}, "selectedOther": false}},
+		})
+		lateCode, _, _, lateRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidAsync+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{
+				"type":               "user.custom_tool_result",
+				"custom_tool_use_id": "tu_ask_async_1",
+				"content":            []map[string]any{{"type": "text", "text": string(latePayload)}},
+			}},
+		})
+		if lateCode != 200 {
+			t.Fatalf("expected 200 for late async ask_user answer, got %d: %s", lateCode, lateRaw)
+		}
+		waitSessionStatus(t, st, key, sidAsync, "idle")
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidAsync, ThreadID: "main"})
+
+		// Sync ask_user interrupted by user.message -> late answer after new_message converts cleanly (200).
+		sidLateSync := createSession(agID, "ask-sync-late")
+		lSeq := headSeq(sidLateSync)
+		postMsg(sidLateSync, "[g2:ask-sync]")
+		waitTurnAfter(sidLateSync, lSeq)
+		lSeq2 := headSeq(sidLateSync)
+		postMsg(sidLateSync, "actually never mind that question")
+		waitTurnAfter(sidLateSync, lSeq2)
+		lPay, _ := json.Marshal(map[string]any{
+			"answers": []map[string]any{{"stepId": "env_step", "selectedOptionIds": []string{"prod"}, "selectedOther": false}},
+		})
+		lCode, _, _, lRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidLateSync+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{
+				"type":               "user.custom_tool_result",
+				"custom_tool_use_id": "tu_ask_sync_1",
+				"content":            []map[string]any{{"type": "text", "text": string(lPay)}},
+			}},
+		})
+		if lCode != 200 {
+			t.Fatalf("expected 200 converting late sync ask_user after new_message, got %d: %s", lCode, lRaw)
+		}
+		waitTurnAfter(sidLateSync, lSeq2+1)
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidLateSync, ThreadID: "main"})
+
+		// Late dismissed:true is dropped cleanly without error.
+		sidDismiss := createSession(agID, "ask-dismiss")
+		dSeq := headSeq(sidDismiss)
+		postMsg(sidDismiss, "[g2:ask-dismiss]")
+		waitTurnAfter(sidDismiss, dSeq)
+		disPayload, _ := json.Marshal(map[string]any{"dismissed": true})
+		disCode, _, _, disRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidDismiss+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{
+				"type":               "user.custom_tool_result",
+				"custom_tool_use_id": "tu_ask_dismiss_1",
+				"content":            []map[string]any{{"type": "text", "text": string(disPayload)}},
+			}},
+		})
+		if disCode != 200 {
+			t.Fatalf("expected 200 for dismissed ask_user, got %d: %s", disCode, disRaw)
+		}
+		waitSessionStatus(t, st, key, sidDismiss, "idle")
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidDismiss, ThreadID: "main"})
+	})
+
+	// 3. Custom tool & tool_confirmation deny.
+	t.Run("CustomToolAndToolConfirmationDeny", func(t *testing.T) {
+		sidCustom := createSession(agID, "custom-tool")
+		cSeq := headSeq(sidCustom)
+		postMsg(sidCustom, "[g2:custom-tool]")
+		waitTurnAfter(sidCustom, cSeq)
+		cSeq2 := headSeq(sidCustom)
+		cCode, _, _, cRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidCustom+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{
+				"type":               "user.custom_tool_result",
+				"custom_tool_use_id": "tu_cust_1",
+				"content":            []map[string]any{{"type": "text", "text": "sunny 24C"}},
+			}},
+		})
+		if cCode != 200 {
+			t.Fatalf("submit custom_tool_result failed %d: %s", cCode, cRaw)
+		}
+		waitTurnAfter(sidCustom, cSeq2)
+		_, _, _, cEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidCustom+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(cEv, "weather result: sunny") {
+			t.Fatalf("expected custom tool continuation, got: %s", cEv)
+		}
+		// Duplicate custom_tool_result must propagate ToolCallClosedError with Ref and ToolUseID intact.
+		dupIn, _ := json.Marshal(map[string]any{
+			"type":               "user.custom_tool_result",
+			"custom_tool_use_id": "tu_cust_1",
+			"content":            []map[string]any{{"type": "text", "text": "duplicate"}},
+		})
+		_, dupErr := st.answerPool.SubmitCustomToolResult(ctx, decl, contracts.SubmitCustomToolResultParams{
+			SessionID: sidCustom,
+			ThreadID:  contracts.MainThreadID,
+			Input:     contracts.RawJSON(dupIn),
+		})
+		var closedErr *store.ToolCallClosedError
+		if !errors.As(dupErr, &closedErr) || closedErr.ToolUseID != "tu_cust_1" || closedErr.Ref.SessionID != sidCustom {
+			t.Fatalf("expected ToolCallClosedError{SessionID:%s ToolUseID:tu_cust_1}, got err=%v (%+v)", sidCustom, dupErr, closedErr)
+		}
+
+		// Tool confirmation deny on always_ask sandbox agent
+		sidConf := createSession(askConfirmAgID, "confirm-deny")
+		confSeq := headSeq(sidConf)
+		postMsg(sidConf, "[g2:confirm-deny]")
+		waitTurnAfter(sidConf, confSeq)
+		confSeq2 := headSeq(sidConf)
+		dCode, _, _, dRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidConf+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{
+				"type":         "user.tool_confirmation",
+				"tool_use_id":  "tu_bash_deny_1",
+				"result":       "deny",
+				"deny_message": "blocked by user policy",
+			}},
+		})
+		if dCode != 200 {
+			t.Fatalf("deny confirmation failed %d: %s", dCode, dRaw)
+		}
+		waitTurnAfter(sidConf, confSeq2)
+		_, _, _, dEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidConf+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(dEv, "observed tool denial") {
+			t.Fatalf("expected LLM response after denial, got: %s", dEv)
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCustom, ThreadID: "main"})
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidConf, ThreadID: "main"})
+	})
+
+	// 4. Steering & user.interrupt & <100ms cancel preemption without harming co-tenant.
+	t.Run("SteeringInterruptAndCancelPreemption", func(t *testing.T) {
+		sidSteer := createSession(agID, "steer")
+		postMsg(sidSteer, "[g2:steer-part1]")
+		select {
+		case <-llm.steerTurnEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for steer turn1")
+		}
+		postMsg(sidSteer, "[g2:steer-part2]")
+		waitSessionStatus(t, st, key, sidSteer, "idle")
+		_, _, _, sEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidSteer+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(sEv, "steered ack part1+part2") {
+			t.Fatalf("expected mid-turn steering to deliver part2 in turn iteration, got: %s", sEv)
+		}
+		if idleCnt := strings.Count(sEv, `"session.status_idle"`); idleCnt != 1 {
+			t.Fatalf("expected single session.status_idle proving mid-turn steering without extra turn, got %d: %s", idleCnt, sEv)
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidSteer, ThreadID: "main"})
+
+		// user.interrupt mid-stream
+		sidInt := createSession(agID, "interrupt")
+		postMsg(sidInt, "[g2:interrupt-slow]")
+		select {
+		case <-llm.interruptEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for slow interrupt turn")
+		}
+		iCode, _, _, iRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidInt+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{"type": "user.interrupt"}},
+		})
+		if iCode != 200 {
+			t.Fatalf("post user.interrupt %d: %s", iCode, iRaw)
+		}
+		waitSessionStatus(t, st, key, sidInt, "idle")
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidInt, ThreadID: "main"})
+
+		// Direct DriverProcess active-scope <100ms cancel preemption check while co-tenant keeps working.
+		sidPreempt := createSession(agID, "preempt-direct")
+		sidCoTenant := createSession(agID, "cotenant-direct")
+		preemptRef := contracts.ThreadRef{SessionID: sidPreempt, ThreadID: "main"}
+		claim, err := st.rq.ClaimThread(ctx, preemptRef, "g2-direct-test", 10_000)
+		if err != nil || claim == nil {
+			t.Fatalf("ClaimThread: claim=%v err=%v", claim, err)
+		}
+		if _, err := st.sl.PostMessage(ctx, preemptRef, contracts.RawJSON(`[{"type":"text","text":"[g2:slow-preempt]"}]`)); err != nil {
+			t.Fatal(err)
+		}
+		dp, err := st.driverPool.Acquire(ctx, decl, sidPreempt, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		driveResCh := make(chan contracts.DriveResult, 1)
+		driveErrCh := make(chan error, 1)
+		scopeID := fmt.Sprintf("scope_active_%d", time.Now().UnixNano())
+		binding := harness.ScopeBinding{
+			ScopeID:   scopeID,
+			GroupID:   grp,
+			Ref:       preemptRef,
+			Ownership: contracts.Ownership{Kind: contracts.OwnershipThread, Generation: claim.Epoch},
+		}
+		go func() {
+			res, dErr := dp.Drive(ctx, binding, contracts.DriveParams{
+				ScopeID:         scopeID,
+				SessionID:       sidPreempt,
+				ThreadID:        "main",
+				HoldMs:          10_000,
+				ResultTimeoutMs: 30_000,
+				LLM: contracts.DriverLLMConfig{
+					BaseURL: llm.srv.URL,
+					APIKey:  "sk-mock-g2",
+					Model:   "claude-test",
+					API:     contracts.ModelProtocolAnthropicMessages,
+				},
+			})
+			driveErrCh <- dErr
+			driveResCh <- res
+		}()
+		select {
+		case <-llm.preemptEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for direct slow-preempt stream")
+		}
+		c1 := time.Now()
+		if err := dp.Cancel(ctx, scopeID, "preempt_active"); err != nil {
+			t.Fatalf("active dp.Cancel failed: %v", err)
+		}
+		if dt := time.Since(c1); dt > 100*time.Millisecond {
+			t.Fatalf("active dp.Cancel took %v (>100ms)", dt)
+		}
+		dErr := <-driveErrCh
+		dRes := <-driveResCh
+		if dErr != nil || !dRes.Lost {
+			t.Fatalf("expected active cancelled Drive to return Lost=true cleanly, got res=%+v err=%v", dRes, dErr)
+		}
+		// Delete preempted session before releasing lease so Runner does not re-claim slow-preempt.
+		_, _, _, _ = httpJSON(t, "DELETE", st.srv.URL+"/v1/sessions/"+sidPreempt, key, nil, nil)
+		_ = st.rq.Release(ctx, preemptRef, claim.Epoch, contracts.RunReleaseOptions{ResetAttempts: true})
+
+		// Co-tenant running in the same shared DriverProcess must succeed unharmed.
+		coSeq := headSeq(sidCoTenant)
+		postMsg(sidCoTenant, "co-tenant hello")
+		waitTurnAfter(sidCoTenant, coSeq)
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCoTenant, ThreadID: "main"})
+	})
+
+	// 5. Deterministic 4xx exhaustion + subsequent turn recovery.
+	t.Run("Deterministic4xxRetriesExhaustedAndRecovery", func(t *testing.T) {
+		sidErr := createSession(agID, "err-4xx")
+		postMsg(sidErr, "[g2:4xx-until-turn2]")
+		waitRetriesExhausted(t, st, key, sidErr)
+		waitSessionStatus(t, st, key, sidErr, "idle")
+
+		errSeq := headSeq(sidErr)
+		postMsg(sidErr, "[g2:recover-now]")
+		waitTurnAfter(sidErr, errSeq)
+		_, _, _, evs := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidErr+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(evs, "recovered after retries_exhausted") {
+			t.Fatalf("expected recovery after retries_exhausted, got: %s", evs)
+		}
+		if calls := llm.failThenRecover.Load(); calls != 1 {
+			t.Fatalf("expected deterministic 400 to fail fast without 3 retries, got %d LLM calls", calls)
+		}
+
+		// 500 errors retry up to Runner MaxAttempts (3) and settle as retries_exhausted with last_error.
+		sid5xx := createSession(agID, "err-5xx")
+		postMsg(sid5xx, "[g2:5xx-exhaust]")
+		waitRetriesExhausted(t, st, key, sid5xx)
+		waitSessionStatus(t, st, key, sid5xx, "idle")
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidErr, ThreadID: "main"})
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid5xx, ThreadID: "main"})
+	})
+
+	// 6. OpenAI-Completions protocol parity.
+	t.Run("OpenAICompletionsProtocol", func(t *testing.T) {
+		if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
+			ModelAlias:    "mcode-openai",
+			ProviderType:  "openai-completions",
+			UpstreamModel: "gpt-test",
+			BaseURL:       llm.srv.URL,
+			APIKey:        "sk-openai-mock",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		oaiAgID := createAgent("mcode-openai-agent", map[string]any{
+			"model": map[string]any{"id": "mcode-openai"},
+		})
+		sidOAI := createSession(oaiAgID, "openai-protocol")
+		oSeq := headSeq(sidOAI)
+		postMsg(sidOAI, "hello openai completions")
+		waitTurnAfter(sidOAI, oSeq)
+		_, _, _, evRaw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidOAI+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(evRaw, "openai protocol ok") {
+			t.Fatalf("expected openai-completions turn completion, got: %s", evRaw)
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidOAI, ThreadID: "main"})
+	})
+
+	// 7. Agent with registered skill triggers runner.skills.getSkills via host.skills.registry.
+	t.Run("SkillsRegistryAndHostWiring", func(t *testing.T) {
+		if err := st.skills.PutSkill(ctx, grp, contracts.SkillRecord{
+			Name:        "g2-demo-skill",
+			Version:     "1",
+			Description: "Skill description for G2 verification",
+			SkillMd:     "# G2 Demo Skill\nUse carefully.",
+		}); err != nil {
+			t.Fatalf("PutSkill: %v", err)
+		}
+		skillHead, err := st.agents.CreateOrUpdateAgent(ctx, grp, "", nil, func(agentID string, version int64) (contracts.RawJSON, error) {
+			b, err := json.Marshal(map[string]any{
+				"id":      agentID,
+				"version": version,
+				"name":    "mcode-skill-agent",
+				"harness": map[string]any{"id": decl.ID, "version": decl.Version},
+				"model":   map[string]any{"id": "mcode-mock"},
+				"tools":   []map[string]any{{"type": "agent_toolset_20260401"}},
+				"skills":  []map[string]any{{"name": "g2-demo-skill", "version": "1"}},
+			})
+			return contracts.RawJSON(b), err
+		})
+		if err != nil {
+			t.Fatalf("CreateOrUpdateAgent skill agent: %v", err)
+		}
+		sidSkill := createSession(skillHead.AgentID, "skill-session")
+		seq := headSeq(sidSkill)
+		postMsg(sidSkill, "[g2:turn2]")
+		waitTurnAfter(sidSkill, seq)
+		if !llm.sawSkillCatalog.Load() {
+			t.Fatalf("expected driver host.skills.registry to resolve g2-demo-skill into system prompt catalog")
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidSkill, ThreadID: "main"})
+	})
+}
+
+func TestG2RealModelSmoke(t *testing.T) {
+	if os.Getenv("OAC_REAL_LLM_TEST") != "1" {
+		t.Skip("set OAC_REAL_LLM_TEST=1 to run real-model G2 verification")
+	}
+	baseURL := strings.TrimSpace(os.Getenv("MA_INFERENCE__BASE_URL"))
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("OAC_REAL_BASE_URL"))
+	}
+	apiKey := strings.TrimSpace(os.Getenv("MA_INFERENCE__API_KEY"))
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(os.Getenv("OAC_REAL_API_KEY"))
+	}
+	modelID := strings.TrimSpace(os.Getenv("MA_INFERENCE__DEFAULT_MODEL"))
+	if modelID == "" {
+		modelID = strings.TrimSpace(os.Getenv("OAC_REAL_MODEL"))
+	}
+	if baseURL == "" || apiKey == "" || modelID == "" {
+		t.Fatalf("missing MA_INFERENCE__BASE_URL / API_KEY / DEFAULT_MODEL in env")
+	}
+
+	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	if err != nil {
+		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+	}
+	st := newTestStack(t, []string{"NODE_USE_ENV_PROXY=1"}, decl)
+	ctx := context.Background()
+
+	const grp = "g2-real"
+	u, _, err := st.builtin.CreateUser(ctx, "real@test.local", "pass123456", grp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := st.builtin.CreateAPIKey(ctx, grp, u.UserID, "real-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
+		ModelAlias:    modelID,
+		ProviderType:  "anthropic-messages",
+		UpstreamModel: modelID,
+		BaseURL:       baseURL,
+		APIKey:        apiKey,
+		ThinkingLevel: "low",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := ak.PlainKey
+
+	c, _, envResp, envRaw := httpJSON(t, "POST", st.srv.URL+"/cma/v1/environments?beta=true", key, nil, map[string]any{
+		"name":   "real-env",
+		"config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "limited"}},
+	})
+	if c != 200 {
+		t.Fatalf("create env %d: %s", c, envRaw)
+	}
+	c, _, agResp, agRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
+		"name":    "RealAgent",
+		"harness": map[string]any{"id": decl.ID, "version": decl.Version},
+		"model":   map[string]any{"id": modelID},
+		"tools":   []map[string]any{{"type": "agent_toolset_20260401"}},
+	})
+	if c != 200 {
+		t.Fatalf("create agent %d: %s", c, agRaw)
+	}
+	c, _, sResp, sRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", key, nil, map[string]any{
+		"agent": agResp["id"], "environment_id": envResp["id"], "title": "real-smoke",
+	})
+	if c != 200 {
+		t.Fatalf("create session %d: %s", c, sRaw)
+	}
+	sid := sResp["id"].(string)
+
+	c, _, _, mRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sid+"/events", key, nil, map[string]any{
+		"events": []map[string]any{{
+			"type":    "user.message",
+			"content": []map[string]any{{"type": "text", "text": "Reply with the exact word OAC_G2_OK and nothing else."}},
+		}},
+	})
+	if c != 200 {
+		t.Fatalf("post real msg %d: %s", c, mRaw)
+	}
+
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _, m, _ := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid, key, nil, nil)
+		if m["status"] == "idle" {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	_, _, _, evRaw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=asc", key, nil, nil)
+	if !strings.Contains(evRaw, "OAC_G2_OK") {
+		t.Fatalf("expected OAC_G2_OK in real-model output, got: %s", evRaw)
+	}
+	assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+}

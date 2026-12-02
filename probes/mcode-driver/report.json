@@ -1,0 +1,16 @@
+{
+  "cancel_slow_llm_ms": 53,
+  "cancel_tool_hold_ms": 62,
+  "concurrent_ping_ms": 0,
+  "driver_cancel_llm_ms": 51,
+  "driver_cancel_tool_ms": 62,
+  "plain_closed": true,
+  "post_cancel_closed": true,
+  "recorded_at": "2026-11-30T18:26:57Z",
+  "submit_custom_tool": {
+    "dup_error": "ToolCallClosedError",
+    "invalid_error": "InvalidInputError",
+    "late_dismissed": "dropped",
+    "valid_delivery": "tool_result"
+  }
+}

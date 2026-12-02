@@ -1,0 +1,85 @@
+# Mode C: 3-tier decoupled deployment:
+#   1. oac-server -role=control-plane
+#   2. oac-server -role=runner (horizontally scalable)
+#   3. oac-dispatcher (zero MySQL dependency)
+# Defaults to OAC_SANDBOX_PROVIDER=fake + fake-harness for portable Docker Compose startup;
+# for MicroSandbox KVM, build with -tags microsandbox + FFI runtime, pass /dev/kvm, and mount OAC_MSB_HOME.
+services:
+  mysql:
+    image: mysql:8.0
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-oac_dev_root}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-oac}"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  control-plane:
+    build: ../..
+    command:
+      - oac-server
+      - -role=control-plane
+      - -addr=:8080
+      - -rpc-addr=:8081
+      - -worker-addr=:8082
+    environment:
+      OAC_MYSQL_DSN: "root:${MYSQL_ROOT_PASSWORD:-oac_dev_root}@tcp(mysql:3306)/${MYSQL_DATABASE:-oac}?parseTime=true&multiStatements=true"
+      OAC_FAKE_HARNESS_BIN: "${OAC_FAKE_HARNESS_BIN:-/usr/local/bin/fake-harness}"
+      OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY:-change-me-internal-rpc-key}"
+      OAC_MASTER_KEY: "${OAC_MASTER_KEY:-change-me-master-key}"
+      OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET:-change-me-token-secret}"
+      OAC_WORK_SECRET: "${OAC_WORK_SECRET:-change-me-work-secret}"
+      OTEL_METRICS_EXPORTER: "prometheus"
+      OTEL_SERVICE_NAME: "oac-control-plane"
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  runner:
+    build: ../..
+    command:
+      - oac-server
+      - -role=runner
+      - -metrics-addr=:9090
+    environment:
+      OAC_MYSQL_DSN: "root:${MYSQL_ROOT_PASSWORD:-oac_dev_root}@tcp(mysql:3306)/${MYSQL_DATABASE:-oac}?parseTime=true&multiStatements=true"
+      OAC_FAKE_HARNESS_BIN: "${OAC_FAKE_HARNESS_BIN:-/usr/local/bin/fake-harness}"
+      OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY:-change-me-internal-rpc-key}"
+      OAC_MASTER_KEY: "${OAC_MASTER_KEY:-change-me-master-key}"
+      OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET:-change-me-token-secret}"
+      OAC_WORK_SECRET: "${OAC_WORK_SECRET:-change-me-work-secret}"
+      OTEL_METRICS_EXPORTER: "prometheus"
+      OTEL_SERVICE_NAME: "oac-runner"
+    depends_on:
+      control-plane:
+        condition: service_started
+
+  dispatcher:
+    build: ../..
+    command:
+      - oac-dispatcher
+      - -rpc-url=http://control-plane:8081
+      - -worker-public-url=http://control-plane:8082/rpc
+      - -worker-port=8082
+      - -sandbox-provider=${OAC_SANDBOX_PROVIDER:-fake}
+      - -metrics-addr=:9091
+      - -state-file=/var/lib/oac-dispatcher/sandboxes.json
+    environment:
+      OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY:-change-me-internal-rpc-key}"
+      OTEL_METRICS_EXPORTER: "prometheus"
+      OTEL_SERVICE_NAME: "oac-dispatcher"
+    volumes:
+      - oac-dispatcher-state:/var/lib/oac-dispatcher
+    depends_on:
+      control-plane:
+        condition: service_started
+
+volumes:
+  oac-dispatcher-state:

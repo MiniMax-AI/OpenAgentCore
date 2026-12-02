@@ -1,0 +1,712 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  APIRequestError,
+  type MemoryEntry,
+  type MemoryStore,
+  type MemoryVersion,
+} from '../../core/types';
+import { useAuth } from '../auth/AuthContext';
+
+function formatActor(actor: MemoryVersion['created_by']): string {
+  if (!actor) return 'system';
+  if (actor.type === 'session_actor') return `session:${actor.session_id || '-'}`;
+  if (actor.type === 'user_actor') return `user:${actor.user_id || '-'}`;
+  if (actor.type === 'service_account_actor') return `svc:${actor.service_account_id || '-'}`;
+  return `api:${actor.api_key_id || '-'}`;
+}
+
+export const MemoryStoresPage: React.FC = () => {
+  const { api, workspaceEpoch } = useAuth();
+  const [stores, setStores] = useState<MemoryStore[]>([]);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  // Store modal (create or edit)
+  const [storeModalOpen, setStoreModalOpen] = useState(false);
+  const [editingStore, setEditingStore] = useState<MemoryStore | null>(null);
+  const [storeName, setStoreName] = useState('');
+  const [storeDesc, setStoreDesc] = useState('');
+  const [storeMeta, setStoreMeta] = useState('{}');
+  const [savingStore, setSavingStore] = useState(false);
+  const [storeFormErr, setStoreFormErr] = useState('');
+
+  // Selected store + memories + versions
+  const [selectedStore, setSelectedStore] = useState<MemoryStore | null>(null);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [versions, setVersions] = useState<MemoryVersion[]>([]);
+  const [detailTab, setDetailTab] = useState<'memories' | 'versions'>('memories');
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // Memory modal (create or edit)
+  const [memModalOpen, setMemModalOpen] = useState(false);
+  const [editingMem, setEditingMem] = useState<MemoryEntry | null>(null);
+  const [memPath, setMemPath] = useState('/notes/fact.md');
+  const [memContent, setMemContent] = useState('');
+  const [savingMem, setSavingMem] = useState(false);
+  const [memFormErr, setMemFormErr] = useState('');
+
+  const listReqRef = useRef(0);
+  const detailReqRef = useRef(0);
+  const epochRef = useRef(workspaceEpoch);
+
+  const closeStoreModal = () => {
+    setStoreModalOpen(false);
+    setEditingStore(null);
+    setStoreName('');
+    setStoreDesc('');
+    setStoreMeta('{}');
+    setStoreFormErr('');
+  };
+
+  const closeMemModal = () => {
+    setMemModalOpen(false);
+    setEditingMem(null);
+    setMemPath('/notes/fact.md');
+    setMemContent('');
+    setMemFormErr('');
+  };
+
+  useEffect(() => {
+    epochRef.current = workspaceEpoch;
+    setSelectedStore(null);
+    setMemories([]);
+    setVersions([]);
+    setDetailTab('memories');
+    setDetailLoading(false);
+    setError('');
+    setSavingStore(false);
+    setSavingMem(false);
+    closeStoreModal();
+    closeMemModal();
+    detailReqRef.current += 1;
+  }, [workspaceEpoch]);
+
+  const loadStores = useCallback(async () => {
+    const reqId = ++listReqRef.current;
+    const opEpoch = epochRef.current;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.listMemoryStores(includeArchived, 100);
+      if (reqId !== listReqRef.current || opEpoch !== epochRef.current) return;
+      const list = res.data || [];
+      setStores(list);
+      setSelectedStore((prev) => (prev ? list.find((s) => s.id === prev.id) || null : null));
+    } catch (err) {
+      if (reqId !== listReqRef.current || opEpoch !== epochRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to load memory stores');
+    } finally {
+      if (reqId === listReqRef.current && opEpoch === epochRef.current) setLoading(false);
+    }
+  }, [api, includeArchived, workspaceEpoch]);
+
+  useEffect(() => {
+    void loadStores();
+  }, [loadStores]);
+
+  const loadStoreDetails = useCallback(
+    async (storeId: string) => {
+      const reqId = ++detailReqRef.current;
+      const opEpoch = epochRef.current;
+      setDetailLoading(true);
+      setError('');
+      try {
+        const allMems: MemoryEntry[] = [];
+        let mPage: string | undefined;
+        for (let i = 0; i < 50; i += 1) {
+          const memRes = await api.listMemories(storeId, { view: 'full', page: mPage, limit: 20 });
+          if (reqId !== detailReqRef.current || opEpoch !== epochRef.current) return;
+          for (const it of memRes.data || []) {
+            if (it.type === 'memory') allMems.push(it);
+          }
+          if (!memRes.next_page) break;
+          mPage = memRes.next_page;
+        }
+
+        const allVers: MemoryVersion[] = [];
+        let vPage: string | undefined;
+        for (let i = 0; i < 50; i += 1) {
+          const verRes = await api.listMemoryVersions(storeId, { view: 'full', page: vPage, limit: 20 });
+          if (reqId !== detailReqRef.current || opEpoch !== epochRef.current) return;
+          allVers.push(...(verRes.data || []));
+          if (!verRes.next_page) break;
+          vPage = verRes.next_page;
+        }
+
+        setMemories(allMems);
+        setVersions(allVers);
+      } catch (err) {
+        if (reqId !== detailReqRef.current || opEpoch !== epochRef.current) return;
+        setError(err instanceof APIRequestError ? err.message : 'Failed to load store contents');
+      } finally {
+        if (reqId === detailReqRef.current && opEpoch === epochRef.current) setDetailLoading(false);
+      }
+    },
+    [api],
+  );
+
+  const selectStore = (st: MemoryStore) => {
+    setSelectedStore(st);
+    setDetailTab('memories');
+    void loadStoreDetails(st.id);
+  };
+
+  const openCreateStore = () => {
+    setEditingStore(null);
+    setStoreName('');
+    setStoreDesc('');
+    setStoreMeta('{}');
+    setStoreFormErr('');
+    setStoreModalOpen(true);
+  };
+
+  const openEditStore = (st: MemoryStore) => {
+    setEditingStore(st);
+    setStoreName(st.name);
+    setStoreDesc(st.description || '');
+    setStoreMeta(JSON.stringify(st.metadata || {}, null, 2));
+    setStoreFormErr('');
+    setStoreModalOpen(true);
+  };
+
+  const submitStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!storeName.trim()) {
+      setStoreFormErr('Store name is required.');
+      return;
+    }
+    const parsedMeta: Record<string, string> = {};
+    if (storeMeta.trim()) {
+      try {
+        const obj = JSON.parse(storeMeta);
+        if (!obj || Array.isArray(obj) || typeof obj !== 'object') {
+          throw new Error('Metadata must be a JSON object');
+        }
+        for (const [k, v] of Object.entries(obj)) {
+          if (typeof v !== 'string') {
+            throw new Error(`Metadata value for "${k}" must be a string`);
+          }
+          parsedMeta[k] = v;
+        }
+      } catch (err) {
+        setStoreFormErr(err instanceof Error ? err.message : 'Invalid metadata JSON');
+        return;
+      }
+    }
+    const opEpoch = epochRef.current;
+    setSavingStore(true);
+    setStoreFormErr('');
+    try {
+      if (editingStore) {
+        const metaPatch: Record<string, string | null> = { ...parsedMeta };
+        for (const oldKey of Object.keys(editingStore.metadata || {})) {
+          if (!(oldKey in parsedMeta)) {
+            metaPatch[oldKey] = null;
+          }
+        }
+        const updated = await api.updateMemoryStore(editingStore.id, {
+          name: storeName.trim(),
+          description: storeDesc,
+          metadata: metaPatch,
+        });
+        if (opEpoch !== epochRef.current) return;
+        setSelectedStore((prev) => (prev?.id === editingStore.id ? updated : prev));
+      } else {
+        const created = await api.createMemoryStore({
+          name: storeName.trim(),
+          description: storeDesc || undefined,
+          metadata: parsedMeta,
+        });
+        if (opEpoch !== epochRef.current) return;
+        setSelectedStore(created);
+        setMemories([]);
+        setVersions([]);
+      }
+      closeStoreModal();
+      await loadStores();
+    } catch (err) {
+      if (opEpoch !== epochRef.current) return;
+      setStoreFormErr(err instanceof APIRequestError ? err.message : 'Failed to save store');
+    } finally {
+      if (opEpoch === epochRef.current) setSavingStore(false);
+    }
+  };
+
+  const handleArchiveStore = async (st: MemoryStore) => {
+    const opEpoch = epochRef.current;
+    setError('');
+    try {
+      await api.archiveMemoryStore(st.id);
+      if (opEpoch !== epochRef.current) return;
+      await loadStores();
+    } catch (err) {
+      if (opEpoch !== epochRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to archive memory store');
+    }
+  };
+
+  const handleDeleteStore = async (st: MemoryStore) => {
+    const opEpoch = epochRef.current;
+    setError('');
+    try {
+      await api.deleteMemoryStore(st.id);
+      if (opEpoch !== epochRef.current) return;
+      if (selectedStore?.id === st.id) {
+        setSelectedStore(null);
+        setMemories([]);
+        setVersions([]);
+      }
+      await loadStores();
+    } catch (err) {
+      if (opEpoch !== epochRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to delete memory store');
+    }
+  };
+
+  const openCreateMem = () => {
+    setEditingMem(null);
+    setMemPath('/notes/fact.md');
+    setMemContent('');
+    setMemFormErr('');
+    setMemModalOpen(true);
+  };
+
+  const openEditMem = (m: MemoryEntry) => {
+    setEditingMem(m);
+    setMemPath(m.path);
+    setMemContent(m.content || '');
+    setMemFormErr('');
+    setMemModalOpen(true);
+  };
+
+  const submitMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStore) return;
+    if (!memPath.trim().startsWith('/')) {
+      setMemFormErr('Memory path must start with "/".');
+      return;
+    }
+    const targetStoreId = selectedStore.id;
+    const opEpoch = epochRef.current;
+    setSavingMem(true);
+    setMemFormErr('');
+    try {
+      if (editingMem) {
+        await api.updateMemory(targetStoreId, editingMem.id, {
+          path: memPath.trim(),
+          content: memContent,
+          precondition: {
+            type: 'content_sha256',
+            content_sha256: editingMem.content_sha256,
+          },
+        });
+      } else {
+        await api.createMemory(targetStoreId, {
+          path: memPath.trim(),
+          content: memContent,
+        });
+      }
+      if (opEpoch !== epochRef.current) return;
+      closeMemModal();
+      await loadStoreDetails(targetStoreId);
+    } catch (err) {
+      if (opEpoch !== epochRef.current) return;
+      setMemFormErr(err instanceof APIRequestError ? err.message : 'Failed to save memory');
+    } finally {
+      if (opEpoch === epochRef.current) setSavingMem(false);
+    }
+  };
+
+  const handleDeleteMemory = async (m: MemoryEntry) => {
+    if (!selectedStore) return;
+    const targetStoreId = selectedStore.id;
+    const opEpoch = epochRef.current;
+    setError('');
+    try {
+      await api.deleteMemory(targetStoreId, m.id, m.content_sha256);
+      if (opEpoch !== epochRef.current) return;
+      await loadStoreDetails(targetStoreId);
+    } catch (err) {
+      if (opEpoch !== epochRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to delete memory');
+    }
+  };
+
+  const handleRedactVersion = async (v: MemoryVersion) => {
+    if (!selectedStore) return;
+    const targetStoreId = selectedStore.id;
+    const opEpoch = epochRef.current;
+    setError('');
+    try {
+      await api.redactMemoryVersion(targetStoreId, v.id);
+      if (opEpoch !== epochRef.current) return;
+      await loadStoreDetails(targetStoreId);
+    } catch (err) {
+      if (opEpoch !== epochRef.current) return;
+      setError(err instanceof APIRequestError ? err.message : 'Failed to redact memory version');
+    }
+  };
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Memory Stores</h1>
+          <div style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
+            Persistent workspace knowledge mounted at /mnt/memory/&lt;slug&gt; with optimistic locking and audit versions.
+          </div>
+        </div>
+        <div className="page-actions">
+          <label className="check-row" style={{ marginRight: 8 }}>
+            <input
+              type="checkbox"
+              data-testid="memory-include-archived"
+              checked={includeArchived}
+              onChange={(e) => setIncludeArchived(e.target.checked)}
+            />
+            <span>Show archived</span>
+          </label>
+          <button
+            type="button"
+            data-testid="btn-create-memory-store"
+            className="btn btn-primary"
+            onClick={openCreateStore}
+          >
+            New Memory Store
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error" data-testid="memory-error">{error}</div>}
+
+      <div className="card">
+        {loading ? (
+          <div className="empty-state">Loading memory stores...</div>
+        ) : stores.length === 0 ? (
+          <div className="empty-state">No memory stores</div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Description</th>
+                  <th>Status</th>
+                  <th>Updated</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stores.map((st) => {
+                  const isSel = selectedStore?.id === st.id;
+                  return (
+                    <tr key={st.id} style={isSel ? { background: 'var(--bg-subtle, rgba(255,255,255,0.03))' } : undefined}>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid={`select-memory-store-${st.id}`}
+                          onClick={() => selectStore(st)}
+                          style={{ fontWeight: 600 }}
+                        >
+                          {st.name}
+                        </button>
+                        <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>{st.id}</div>
+                      </td>
+                      <td>{st.description || <span style={{ color: 'var(--ink-muted)' }}>—</span>}</td>
+                      <td>
+                        <span className={`pill ${st.archived_at ? 'pill-warn' : 'pill-idle'}`}>
+                          {st.archived_at ? 'archived' : 'active'}
+                        </span>
+                      </td>
+                      <td className="mono" style={{ fontSize: 12 }}>{st.updated_at}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
+                          {!st.archived_at && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              data-testid={`edit-memory-store-${st.id}`}
+                              onClick={() => openEditStore(st)}
+                            >
+                              Edit
+                            </button>
+                          )}
+                          {!st.archived_at && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              data-testid={`archive-memory-store-${st.id}`}
+                              onClick={() => void handleArchiveStore(st)}
+                            >
+                              Archive
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            data-testid={`delete-memory-store-${st.id}`}
+                            onClick={() => void handleDeleteStore(st)}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selectedStore && (
+        <div className="card" data-testid="memory-store-detail" style={{ marginTop: 16 }}>
+          <div className="page-header" style={{ marginBottom: 12 }}>
+            <div>
+              <h2 className="card-title" style={{ margin: 0 }}>{selectedStore.name}</h2>
+              <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
+                {selectedStore.id} {selectedStore.archived_at ? '· archived (read-only except delete)' : ''}
+              </div>
+            </div>
+            <div className="row-gap">
+              <button
+                type="button"
+                data-testid="tab-memories"
+                className={`btn btn-sm ${detailTab === 'memories' ? 'btn-primary' : ''}`}
+                onClick={() => setDetailTab('memories')}
+              >
+                Memories ({memories.length})
+              </button>
+              <button
+                type="button"
+                data-testid="tab-memory-versions"
+                className={`btn btn-sm ${detailTab === 'versions' ? 'btn-primary' : ''}`}
+                onClick={() => setDetailTab('versions')}
+              >
+                Versions ({versions.length})
+              </button>
+              {!selectedStore.archived_at && (
+                <button
+                  type="button"
+                  data-testid="btn-create-memory"
+                  className="btn btn-sm btn-primary"
+                  onClick={openCreateMem}
+                >
+                  New Memory
+                </button>
+              )}
+            </div>
+          </div>
+
+          {detailLoading ? (
+            <div className="empty-state">Loading store contents...</div>
+          ) : detailTab === 'memories' ? (
+            memories.length === 0 ? (
+              <div className="empty-state">No memories in this store yet.</div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Path</th>
+                      <th>Content Preview</th>
+                      <th>SHA-256</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {memories.map((m) => (
+                      <tr key={m.id}>
+                        <td className="mono">{m.path}</td>
+                        <td>
+                          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', maxHeight: 80, overflowY: 'auto', fontSize: 12 }}>
+                            {m.content ?? ''}
+                          </pre>
+                        </td>
+                        <td className="mono" style={{ fontSize: 11 }}>{m.content_sha256.slice(0, 12)}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
+                            {!selectedStore.archived_at && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                data-testid={`edit-memory-${m.id}`}
+                                onClick={() => openEditMem(m)}
+                              >
+                                Edit
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              data-testid={`delete-memory-${m.id}`}
+                              onClick={() => void handleDeleteMemory(m)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : versions.length === 0 ? (
+            <div className="empty-state">No audit versions recorded yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Version ID</th>
+                    <th>Op</th>
+                    <th>Path</th>
+                    <th>Actor</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {versions.map((v) => (
+                    <tr key={v.id}>
+                      <td className="mono" style={{ fontSize: 12 }}>{v.id}</td>
+                      <td><span className="pill pill-idle">{v.operation}</span></td>
+                      <td className="mono">{v.path ?? <span style={{ color: 'var(--ink-muted)' }}>[redacted]</span>}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>{formatActor(v.created_by)}</td>
+                      <td>
+                        {v.redacted_at ? (
+                          <span className="pill pill-warn">redacted</span>
+                        ) : (
+                          <span className="pill pill-idle">active</span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {!v.redacted_at && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            data-testid={`redact-version-${v.id}`}
+                            onClick={() => void handleRedactVersion(v)}
+                          >
+                            Redact
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {storeModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal">
+            <h2 className="modal-title">{editingStore ? 'Edit Memory Store' : 'Create Memory Store'}</h2>
+            <form onSubmit={(e) => void submitStore(e)}>
+              <div className="field">
+                <label htmlFor="ms-name">Name</label>
+                <input
+                  id="ms-name"
+                  data-testid="memory-store-name-input"
+                  className="input"
+                  value={storeName}
+                  onChange={(e) => setStoreName(e.target.value)}
+                  placeholder="Project Knowledge"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ms-desc">Description</label>
+                <input
+                  id="ms-desc"
+                  data-testid="memory-store-desc-input"
+                  className="input"
+                  value={storeDesc}
+                  onChange={(e) => setStoreDesc(e.target.value)}
+                  placeholder="Persistent architecture decisions"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ms-meta">Metadata JSON</label>
+                <textarea
+                  id="ms-meta"
+                  data-testid="memory-store-meta-input"
+                  className="textarea mono"
+                  rows={3}
+                  value={storeMeta}
+                  onChange={(e) => setStoreMeta(e.target.value)}
+                />
+              </div>
+              {storeFormErr && <div className="alert alert-error">{storeFormErr}</div>}
+              <div className="modal-footer">
+                <button type="button" className="btn" onClick={closeStoreModal} disabled={savingStore}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  data-testid="btn-save-memory-store"
+                  className="btn btn-primary"
+                  disabled={savingStore}
+                >
+                  {savingStore ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {memModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal">
+            <h2 className="modal-title">{editingMem ? 'Edit Memory' : 'Create Memory'}</h2>
+            <form onSubmit={(e) => void submitMemory(e)}>
+              <div className="field">
+                <label htmlFor="mem-path">Path</label>
+                <input
+                  id="mem-path"
+                  data-testid="memory-path-input"
+                  className="input mono"
+                  value={memPath}
+                  onChange={(e) => setMemPath(e.target.value)}
+                  placeholder="/notes/fact.md"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="mem-content">Content (UTF-8, max 100 KiB)</label>
+                <textarea
+                  id="mem-content"
+                  data-testid="memory-content-input"
+                  className="textarea mono"
+                  rows={8}
+                  value={memContent}
+                  onChange={(e) => setMemContent(e.target.value)}
+                />
+              </div>
+              {memFormErr && <div className="alert alert-error">{memFormErr}</div>}
+              <div className="modal-footer">
+                <button type="button" className="btn" onClick={closeMemModal} disabled={savingMem}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  data-testid="btn-save-memory"
+                  className="btn btn-primary"
+                  disabled={savingMem}
+                >
+                  {savingMem ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
