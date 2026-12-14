@@ -88,10 +88,29 @@ jobs:
             ./internal/sandbox \
             ./cmd/...
 
+  # What a new user does, on amd64: build the image, install it with oac, sign up, send a
+  # message that runs a command in a Docker sandbox, uninstall.
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.sum
+      - name: Docker sandbox provider against the real Engine
+        run: OAC_DOCKER_TEST=1 go test -count=1 -run TestDockerRealDaemon ./internal/sandbox
+      - name: Build the core image and the oac command
+        run: |
+          docker build -t openagentcore:ci .
+          go build -o "$RUNNER_TEMP/oac" ./cmd/oac
+      - name: Install, first message, uninstall
+        run: scripts/install-smoke.sh "$RUNNER_TEMP/oac" openagentcore:ci
+
   # The one status branch protection requires. It passes only when every job above did.
   check:
     if: always()
-    needs: [hygiene-gate, console-ui, go-test]
+    needs: [hygiene-gate, console-ui, go-test, install]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to succeed
