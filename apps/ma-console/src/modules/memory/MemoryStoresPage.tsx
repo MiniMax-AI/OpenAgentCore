@@ -401,7 +401,7 @@ export const MemoryStoresPage: React.FC = () => {
                 {stores.map((st) => {
                   const isSel = selectedStore?.id === st.id;
                   return (
-                    <tr key={st.id} style={isSel ? { background: 'var(--bg-subtle, rgba(255,255,255,0.03))' } : undefined}>
+                    <tr key={st.id} style={isSel ? { background: 'var(--hover)' } : undefined}>
                       <td>
                         <button
                           type="button"
@@ -420,7 +420,7 @@ export const MemoryStoresPage: React.FC = () => {
                           {st.archived_at ? 'archived' : 'active'}
                         </span>
                       </td>
-                      <td className="mono" style={{ fontSize: 12 }}>{st.updated_at}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>{new Date(st.updated_at).toLocaleString()}</td>
                       <td style={{ textAlign: 'right' }}>
                         <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
                           {!st.archived_at && (

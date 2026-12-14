@@ -582,7 +582,7 @@ export const EnvironmentsPage: React.FC = () => {
               </tbody>
             </table>
             {selectedLogs && (
-              <pre data-testid="env-build-logs-pre" className="mono" style={{ marginTop: 12, padding: 10, background: 'var(--bg-muted)', borderRadius: 6, maxHeight: 180, overflowY: 'auto', fontSize: 12 }}>
+              <pre data-testid="env-build-logs-pre" className="mono" style={{ marginTop: 12, padding: 10, background: 'var(--inset)', borderRadius: 6, maxHeight: 180, overflowY: 'auto', fontSize: 12 }}>
                 {selectedLogs.logs || '(empty logs)'}
               </pre>
             )}
