@@ -1,91 +1,172 @@
-# Deployment Modes & Observability Guide
+# Deployment modes
 
-OpenAgentCore supports four deployment topologies using the same `oac-server` and `oac-dispatcher` binaries.
+OpenAgentCore is two binaries. `oac-server` runs one or more roles, chosen with `-role`.
+`oac-dispatcher` is the dispatcher on its own, built without the MySQL driver.
 
----
+| Role | What it does | Needs MySQL |
+|---|---|---|
+| `control-plane` | Serves the API and Console, the internal RPC and the worker RPC; delivers webhooks | yes |
+| `runner` | Claims agent turns and runs them through a harness | yes |
+| `dispatcher` | Creates sandboxes and starts a worker in each | no |
+| `all` (default) | Control plane and runner; also a dispatcher when `-sandbox-provider` is not `none` | yes |
 
-## Mode Matrix
+The four modes below are ways of splitting these roles across processes. The commands show
+the flags that define each mode; run a binary with `-h` to list all of them. A process that
+needs MySQL reads the DSN from `OAC_MYSQL_DSN` or `-dsn`.
 
-### Mode A — Single Process (`all`)
-Control Plane, Runner, and Dispatcher run inside one `oac-server` process:
+`oac install` ([`install.md`](./install.md)) sets up Mode A in a container.
+
+## Listeners
+
+A control plane opens three ports:
+
+| Flag | Default | Who connects |
+|---|---|---|
+| `-addr` | `:8080` | API clients and the Console |
+| `-rpc-addr` | `127.0.0.1:8081` | Dispatchers in other processes |
+| `-worker-addr` | `127.0.0.1:8082` | Workers inside sandboxes |
+
+The last two default to loopback. Bind them to a reachable address when dispatchers or
+sandboxes run elsewhere, and keep them off the public internet.
+
+## Secrets
+
+All `oac-server` processes of one deployment must share `OAC_MASTER_KEY`, `OAC_TOKEN_SECRET`,
+`OAC_WORK_SECRET` and `OAC_INTERNAL_RPC_KEY`. A dispatcher needs `OAC_INTERNAL_RPC_KEY` only.
+
+A variable that is not set is read from `secrets.json` in `-data-dir`, which the server
+creates on first start. With neither, the server makes up new keys at every start and
+stored model keys become unreadable.
+
+## Sandbox providers
+
+`-sandbox-provider` selects how a dispatcher runs sandboxes.
+
+| Value | Sandbox | Notes |
+|---|---|---|
+| `docker` | One container per session | Needs the Docker socket. Limits are listed in [`install.md`](./install.md#docker-on-the-same-machine) |
+| `microsandbox` | One microVM per session | Linux amd64 with `/dev/kvm`, and a binary built with the `microsandbox` tag; see [`mode-a-install.md`](./mode-a-install.md) |
+| `fake` | A local process, no isolation | For tests |
+| `none` | No dispatcher in this process | `oac-server` only, and its default |
+
+`oac-dispatcher` defaults to `microsandbox`, so pass the provider explicitly.
+
+Docker flags: `-docker-image` (default `node:22-bookworm-slim`), `-docker-network`,
+`-docker-runtime`, `-docker-socket`, and `-docker-scope`, a name that must differ between
+deployments sharing a Docker host. `-sandbox-idle` stops a sandbox after that long without a
+command; `/workspace` is kept. The default `0` never stops it.
+
+## Mode A: one process
 
 ```bash
-oac-server \
-  -role=all \
-  -sandbox-provider=microsandbox \
-  -addr=:8080 \
-  -rpc-addr=127.0.0.1:8081 \
-  -worker-addr=:8082 \
-  -data-dir=/var/lib/oac
+oac-server -role=all -sandbox-provider=docker \
+  -addr=:8080 -worker-addr=:8082 -data-dir=/var/lib/oac
 ```
 
-### Mode B — Control + Runner (`oac-server`) + Standalone `oac-dispatcher`
-Keep Control Plane and Runner co-located while isolating VM orchestration into `oac-dispatcher` (zero MySQL access). See [`deploy/mode-b/docker-compose.yml`](../deploy/mode-b/docker-compose.yml).
+`-worker-addr` must not be loopback here, because sandboxes connect to it.
+
+## Mode B: server and a separate dispatcher
+
+The server keeps the control plane and runner. The dispatcher runs on a host that has no
+database access. Compose example: [`deploy/mode-b/`](../deploy/mode-b/).
 
 ```bash
-# Node 1 (MySQL access required)
-oac-server -role=all -sandbox-provider=none -addr=:8080 -rpc-addr=:8081 -worker-addr=:8082
+# Server
+oac-server -role=all -sandbox-provider=none \
+  -addr=:8080 -rpc-addr=:8081 -worker-addr=:8082
 
-# Node 2 (zero MySQL dependency)
-oac-dispatcher \
+# Dispatcher
+oac-dispatcher -sandbox-provider=docker \
   -rpc-url=http://oac-server:8081 \
-  -worker-public-url=http://oac-server:8082/rpc \
-  -worker-port=8082 \
-  -sandbox-provider=microsandbox \
-  -state-file=/var/lib/oac-dispatcher/sandboxes.json \
-  -metrics-addr=:9091
+  -worker-public-url=http://oac-server:8082/rpc -worker-port=8082 \
+  -state-file=/var/lib/oac-dispatcher/sandboxes.json
 ```
 
-### Mode C — Three-Tier Decoupled Control Plane + Runner Pool + Dispatcher
-Scale stateless Runner pools independently from the Control Plane gateway and Sandbox Dispatcher. See [`deploy/mode-c/docker-compose.yml`](../deploy/mode-c/docker-compose.yml).
+`-worker-public-url` is the address sandboxes use to reach the server's worker RPC. The
+dispatcher keeps its list of sandboxes in `-state-file`; put it on a disk that survives
+restarts.
+
+## Mode C: control plane, runners and dispatchers apart
+
+Compose example: [`deploy/mode-c/`](../deploy/mode-c/).
 
 ```bash
-# Tier 1: Control Plane API / RPC / Outbox
 oac-server -role=control-plane -addr=:8080 -rpc-addr=:8081 -worker-addr=:8082
 
-# Tier 2: Stateless Runner pool (scale N instances with unique owner IDs)
-oac-server -role=runner -runner-owner-id=runner-1 -metrics-addr=:9090
+oac-server -role=runner -metrics-addr=:9090
 
-# Tier 3: Zero-MySQL Dispatcher
-oac-dispatcher -rpc-url=http://control-plane:8081 -worker-public-url=http://control-plane:8082/rpc -worker-port=8082 -poll-scope-env-type=cloud
+oac-dispatcher -sandbox-provider=docker \
+  -rpc-url=http://control-plane:8081 \
+  -worker-public-url=http://control-plane:8082/rpc -worker-port=8082
 ```
 
-Ensure `OAC_MASTER_KEY`, `OAC_TOKEN_SECRET`, `OAC_WORK_SECRET`, and `OAC_INTERNAL_RPC_KEY` match across Control Plane and Runner processes.
+Start as many runners and dispatchers as you need. Each claims work through a lease in
+MySQL, and writes from a process that has lost its lease are refused. A runner names itself
+at random unless `-runner-owner-id` is set.
 
-### Mode D — Cloud Control Plane + Outbound-Only Tenant VPC Edge Dispatcher
-Execute tools inside a customer's private VPC without inbound firewall holes or cross-tenant visibility. See [`deploy/mode-d/`](../deploy/mode-d/).
+## Mode D: a dispatcher inside a private network
 
-1. **Create an edge dispatcher credential** (token `oac_edge_...` is returned once):
+An edge dispatcher runs tool calls inside a network the control plane cannot reach. It only
+makes outbound connections and sees only the sessions of one group. Files:
+[`deploy/mode-d/`](../deploy/mode-d/).
+
+1. Create a credential. The `token` field (`oac_edge_...`) is returned once.
+
    ```bash
    curl -sS -X POST https://control-plane.example.com/v1/edge_dispatchers \
-     -H "x-api-key: $API_KEY" \
-     -H "Content-Type: application/json" \
+     -H "x-api-key: $API_KEY" -H "Content-Type: application/json" \
      -d '{"name":"vpc-prod"}'
    ```
-2. **Create a `self_hosted` environment**:
+
+2. Create an environment of type `self_hosted`.
+
    ```bash
    curl -sS -X POST https://control-plane.example.com/v1/environments \
-     -H "x-api-key: $API_KEY" \
-     -H "Content-Type: application/json" \
+     -H "x-api-key: $API_KEY" -H "Content-Type: application/json" \
      -d '{"name":"vpc-prod","config":{"type":"self_hosted"}}'
    ```
-3. **Run `oac-dispatcher` in the tenant VPC** with `OAC_EDGE_TOKEN=oac_edge_...` (automatically pins `PollScope.EnvironmentType = "self_hosted"`, and the Control Plane enforces `group_id` + `self_hosted` on every RPC and `/v1/work/{id}/sandbox-spec` request).
-4. **Revoke access immediately** at any time via `DELETE /v1/edge_dispatchers/{dispatcher_id}`.
 
----
+3. Start `oac-dispatcher` in the private network with `OAC_EDGE_TOKEN` set to the token,
+   and `-rpc-url` and `-worker-public-url` pointing at the control plane's internal RPC and
+   worker RPC listeners. Both must be reachable from that network; put TLS in front of them.
 
-## Observability (`OTEL_*` & Health Endpoints)
+4. To revoke the credential, call `DELETE /v1/edge_dispatchers/{id}`. It stops working at
+   once.
 
-- **Health & Readiness**:
-  - `GET /healthz`: process liveness (`200`).
-  - `GET /readyz`: verifies MySQL reachability (`2s` ping timeout) on DB-backed servers (`503 {"status":"not_ready","error":"mysql unavailable"}` when unreachable).
-- **Prometheus Metrics (`GET /metrics`)**:
-  - Disabled (`404`) unless `OTEL_METRICS_EXPORTER=prometheus`.
-  - Exposes golden metrics (`ma_server_http_request_duration_ms`, `ma_server_http_request_total`, `ma_server_turn_queue_duration_ms`, `ma_server_turn_takeover_total`, `ma_server_outbox_dlq_total`, `ma_dispatcher_sandbox_ready_duration_ms`, `ma_dispatcher_orphan_reconciled_total`, `ma_dispatcher_rebuild_total`) with bounded route/tool cardinality.
-- **Cluster Map (`GET /v1/cluster`, Console → Cluster)**:
-  - Every control plane, runner, and dispatcher refreshes a row in `cluster_instances` about every `5s`; an instance is reported `down` after `20s` without a heartbeat (unless it still holds an unexpired lease) and its row is dropped after `120s`. A clean shutdown removes the row at once.
-  - The response lists instances with their current load (leases held), the caller's group's sandboxes that have not stopped, registered harnesses, and whether MySQL and `/metrics` are available. Instances are deployment-wide: set `OAC_CLUSTER_ADMIN_GROUPS` (comma-separated group IDs) on the control plane to limit the map to operator groups; everyone else gets `403`. Unset, every signed-in caller sees it.
-  - `run_claims` and `work_claims` record which runner and dispatcher claimed each turn and sandbox, so `GET /v1/sessions/{id}/trace` names them in the `owner` attribute of turn and work spans.
-- **Distributed Tracing**:
-  - Propagates incoming W3C `traceparent` headers across HTTP APIs, Runner turns, `RemoteWorkQueue` RPCs, and persists active trace context in `events.trace_ctx`.
-  - Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) and `OTEL_TRACES_SAMPLER_ARG` (default `0.1`) to enable asynchronous OTLP/HTTP JSON span export. When unconfigured, zero outbound OTLP traffic is generated.
+With an edge token the dispatcher is given only sessions of the token's group that use a
+`self_hosted` environment, and the control plane refuses anything else it asks for.
+
+A dispatcher without an edge token takes every session, `self_hosted` ones included. If you
+run both kinds, start the others with `-poll-scope-env-type=cloud`.
+
+## Health, metrics and traces
+
+**Health.** The public port serves `GET /healthz` and `GET /readyz`. `/readyz` returns `503`
+when MySQL does not answer a ping within two seconds. A runner or dispatcher has no public
+port; give it `-metrics-addr` to serve the same paths. A standalone dispatcher's `/readyz`
+checks nothing.
+
+**Metrics.** `GET /metrics` returns Prometheus metrics when `OTEL_METRICS_EXPORTER=prometheus`
+is set, and `404` otherwise. It is served without authentication, on the public port and on
+`-metrics-addr`. Metric names start with `ma_server_` and `ma_dispatcher_`; they are defined
+in `internal/telemetry/metrics.go`.
+
+**Cluster map.** `GET /v1/cluster`, shown in Console > Cluster, lists every control plane,
+runner and dispatcher with the number of leases it holds, plus the caller's group's sandboxes
+that have not stopped.
+
+- Each process refreshes its row about every 5 seconds. It is reported `down` after 20
+  seconds without a refresh, unless it still holds an unexpired lease, and dropped after 120
+  seconds. A clean shutdown removes the row at once.
+- Every signed-in caller sees the map. To limit it, set `OAC_CLUSTER_ADMIN_GROUPS` on the
+  control plane to a comma-separated list of group IDs; other callers get `403`.
+
+`GET /v1/sessions/{id}/trace` names the runner and dispatcher that handled each turn and
+sandbox.
+
+**Traces.** Incoming W3C `traceparent` headers are carried through API requests, runner
+turns and dispatcher RPCs. To export spans as OTLP/HTTP JSON, set
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). `OTEL_TRACES_SAMPLER_ARG`
+sets the sampling ratio, `0.1` by default. Nothing is sent when no endpoint is set.
+[`deploy/observability/`](../deploy/observability/) has a collector, Jaeger, Prometheus and
+Grafana to try this with.
