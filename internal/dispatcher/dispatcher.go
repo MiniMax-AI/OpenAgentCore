@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -480,6 +481,14 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if err != nil {
 		handoffCancel()
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, err))
+		// Retrying cannot help, so hand the reason to the session instead of leaving it running.
+		if wf, ok := d.wq.(contracts.WorkFailer); ok && errors.Is(err, sandbox.ErrUnsupported) {
+			fCtx, fCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if fErr := wf.Fail(fCtx, work.WorkID, work.Secret, "The sandbox could not be started: "+err.Error()); fErr != nil {
+				d.reportErr(fmt.Errorf("fail work (%s): %w", work.WorkID, fErr))
+			}
+			fCancel()
+		}
 		cleanupVM(sbName, "failed", err.Error())
 		return
 	}

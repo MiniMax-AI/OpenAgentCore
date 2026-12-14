@@ -161,6 +161,12 @@ func (q *RemoteWorkQueue) Stop(ctx context.Context, workID, token string) (bool,
 	return stopped, nil
 }
 
+// Fail satisfies contracts.WorkFailer over HTTP JSON-RPC.
+func (q *RemoteWorkQueue) Fail(ctx context.Context, workID, token, reason string) error {
+	_, err := q.callRPC(ctx, "queue.fail", newRPCRequestID(), workID, token, reason)
+	return err
+}
+
 func (q *RemoteWorkQueue) Sweep(ctx context.Context, nowMs int64) ([]string, error) {
 	return nil, errors.New("RemoteWorkQueue does not expose Sweep")
 }

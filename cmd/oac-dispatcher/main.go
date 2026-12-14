@@ -34,10 +34,16 @@ func main() {
 	workerPort := flag.Int("worker-port", envInt("OAC_WORKER_PORT", 8082), "Control Plane Worker RPC TCP port")
 	stateFile := flag.String("state-file", envOr("OAC_DISPATCHER_STATE_FILE", "./oac-dispatcher-sandboxes.json"), "atomic local JSON file for desired sandbox state")
 	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional HTTP listen address exposing /healthz, /readyz, /metrics")
-	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox")
+	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox | docker")
 	msbHome := flag.String("msb-home", envFirst("OAC_MSB_HOME", "MSB_HOME"), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
+	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
+	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
+	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
+	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
+	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
+	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary (for fake sandbox provider)")
 	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional harnesses/minimax-code directory for pre-staging worker.bundle.mjs")
 	workerBundlePath := flag.String("worker-bundle-path", os.Getenv("OAC_WORKER_BUNDLE_PATH"), "optional explicit path to worker.bundle.mjs")
@@ -59,6 +65,7 @@ func main() {
 	provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider))
 
 	var prov contracts.SandboxProvider
+	imageRef := *msbImage
 	switch provMode {
 	case "fake":
 		resolvedNode := strings.TrimSpace(*nodeBin)
@@ -83,8 +90,21 @@ func main() {
 			log.Fatalf("init microsandbox provider: %v", err)
 		}
 		prov = mp
+	case "docker":
+		dp, err := sandbox.NewDockerProvider(sandbox.DockerConfig{
+			Socket:       *dockerSocket,
+			DefaultImage: *dockerImage,
+			Network:      *dockerNetwork,
+			Runtime:      *dockerRuntime,
+			Scope:        *dockerScope,
+		})
+		if err != nil {
+			log.Fatalf("init docker sandbox provider: %v", err)
+		}
+		prov = dp
+		imageRef = *dockerImage
 	default:
-		log.Fatalf("unsupported -sandbox-provider %q (want fake|microsandbox)", *sandboxProvider)
+		log.Fatalf("unsupported -sandbox-provider %q (want fake|microsandbox|docker)", *sandboxProvider)
 	}
 
 	table, err := dispatcher.NewFileSandboxTable(*stateFile, nil)
@@ -101,11 +121,12 @@ func main() {
 	}
 
 	disp := dispatcher.NewWithStateStore(dispatcher.Config{
+		WorkerIdleMs:        sandboxIdle.Milliseconds(),
 		Owner:               strings.TrimSpace(*ownerID),
 		MaxSandboxes:        *maxSandboxes,
 		WorkerRPCURL:        pubURL,
 		WorkerPort:          *workerPort,
-		ImageRef:            *msbImage,
+		ImageRef:            imageRef,
 		SkipWorkerPatch:     provMode == "microsandbox",
 		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
 		ProviderName:        provMode,

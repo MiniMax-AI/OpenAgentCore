@@ -1488,6 +1488,13 @@ type WorkQueue interface {
 	ConfirmDeleted(ctx context.Context, sessionID string) error
 }
 
+// WorkFailer is an optional extension of WorkQueue for work whose sandbox can never be
+// created: Fail answers the session's open sandbox tool calls with reason as an error
+// and stops the work item, so the turn ends instead of being polled again forever.
+type WorkFailer interface {
+	Fail(ctx context.Context, workID, token, reason string) error
+}
+
 // -----------------------------------------------------------------------------
 // Pluggable Control-Plane AuthProvider
 // -----------------------------------------------------------------------------

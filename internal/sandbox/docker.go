@@ -1,0 +1,822 @@
+package sandbox
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+)
+
+const (
+	defaultDockerImage     = "node:22-bookworm-slim"
+	defaultDockerSocket    = "/var/run/docker.sock"
+	defaultDockerMemoryMiB = 1024
+	defaultDockerCPUs      = 1
+	dockerPidsLimit        = 4096
+	dockerStopTimeoutSec   = 2
+	dockerManagedLabel     = "oac.managed"
+	dockerVolumeLabel      = "oac.volume"
+	dockerScopeLabel       = "oac.scope"
+	dockerExecMarkerEnv    = "OAC_EXEC_ID"
+)
+
+// dockerKillScript kills every process that inherited the exec marker. The Engine
+// has no exec-kill API and exec inspect reports a host PID, which is useless inside
+// the container's PID namespace, so processes are found by their environment.
+// tr comes first because busybox grep stops reading environ at the first NUL.
+const dockerKillScript = `m="` + dockerExecMarkerEnv + `=$1"
+while :; do
+  hit=0
+  for p in /proc/[0-9]*; do
+    if tr '\0' '\n' 2>/dev/null <"$p/environ" | grep -qxF "$m" && kill -9 "${p#/proc/}" 2>/dev/null; then hit=1; fi
+  done
+  [ "$hit" = 1 ] || break
+done`
+
+// DockerConfig configures DockerProvider (one container per sandbox + a named volume).
+type DockerConfig struct {
+	Socket       string // unix socket path; empty falls back to DOCKER_HOST, then /var/run/docker.sock
+	DefaultImage string
+	Network      string // empty means Docker's default bridge
+	Runtime      string // e.g. runsc for gVisor; empty means the daemon default
+	// Scope names the deployment these sandboxes belong to. The daemon is shared by the
+	// whole host, and reconciliation removes sandboxes it does not recognise, so two
+	// deployments on one host must not see each other's.
+	Scope string
+	// Dial replaces the unix-socket dialer so tests can point at an httptest server.
+	Dial func(ctx context.Context) (net.Conn, error)
+}
+
+// DockerProvider implements contracts.SandboxProvider on the Docker Engine HTTP API
+// for hosts without KVM. Isolation is whatever the container runtime gives.
+type DockerProvider struct {
+	cfg  DockerConfig
+	dial func(ctx context.Context) (net.Conn, error)
+	http *http.Client
+}
+
+var (
+	_ contracts.SandboxProvider = (*DockerProvider)(nil)
+	_ CapabilityProvider        = (*DockerProvider)(nil)
+	_ ProviderNamer             = (*DockerProvider)(nil)
+	_ VolumeEnsurer             = (*DockerProvider)(nil)
+	_ SandboxLister             = (*DockerProvider)(nil)
+)
+
+func NewDockerProvider(cfg DockerConfig) (*DockerProvider, error) {
+	if cfg.DefaultImage == "" {
+		cfg.DefaultImage = defaultDockerImage
+	}
+	if cfg.Scope == "" {
+		cfg.Scope = "default"
+	}
+	dial := cfg.Dial
+	if dial == nil {
+		socket := cfg.Socket
+		if socket == "" {
+			socket = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
+		}
+		if socket == "" {
+			socket = defaultDockerSocket
+		}
+		socket = strings.TrimPrefix(socket, "unix://")
+		if strings.Contains(socket, "://") {
+			return nil, fmt.Errorf("the docker provider needs a unix socket, got %q", socket)
+		}
+		dial = func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socket)
+		}
+	}
+	p := &DockerProvider{
+		cfg:  cfg,
+		dial: dial,
+		http: &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
+		}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.call(ctx, http.MethodGet, "/_ping", nil, nil); err != nil {
+		return nil, fmt.Errorf("reach docker daemon: %w", err)
+	}
+	return p, nil
+}
+
+func (p *DockerProvider) Name() string { return "docker" }
+
+func (p *DockerProvider) Capabilities() Capabilities {
+	return Capabilities{PersistentVolume: true}
+}
+
+type dockerError struct {
+	Status  int
+	Message string
+}
+
+func (e *dockerError) Error() string {
+	return fmt.Sprintf("docker API %d: %s", e.Status, e.Message)
+}
+
+func dockerStatus(err error) int {
+	var de *dockerError
+	if errors.As(err, &de) {
+		return de.Status
+	}
+	return 0
+}
+
+func readDockerError(resp *http.Response) error {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	msg := strings.TrimSpace(string(raw))
+	var doc struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &doc) == nil && doc.Message != "" {
+		msg = doc.Message
+	}
+	if msg == "" {
+		msg = http.StatusText(resp.StatusCode)
+	}
+	return &dockerError{Status: resp.StatusCode, Message: msg}
+}
+
+// send issues one Engine API request; body is nil, an io.Reader carrying a tar
+// stream, or a value to JSON-encode. Statuses >= 400 come back as *dockerError.
+func (p *DockerProvider) send(ctx context.Context, method, apiPath string, body any) (*http.Response, error) {
+	var rd io.Reader
+	contentType := "application/json"
+	switch b := body.(type) {
+	case nil:
+	case io.Reader:
+		rd, contentType = b, "application/x-tar"
+	default:
+		raw, err := json.Marshal(b)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+apiPath, rd)
+	if err != nil {
+		return nil, err
+	}
+	if rd != nil {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		return nil, readDockerError(resp)
+	}
+	return resp, nil
+}
+
+func (p *DockerProvider) call(ctx context.Context, method, apiPath string, body, out any) error {
+	resp, err := p.send(ctx, method, apiPath, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// EnsureVolume ignores quotaMiB: Docker's local volume driver has no portable quota.
+func (p *DockerProvider) EnsureVolume(ctx context.Context, volumeRef string, _ uint32) error {
+	return p.call(ctx, http.MethodPost, "/volumes/create", map[string]any{
+		"Name":   sanitizeSandboxName(volumeRef),
+		"Labels": map[string]string{dockerManagedLabel: "true", dockerScopeLabel: p.cfg.Scope},
+	}, nil)
+}
+
+type dockerMount struct {
+	Type   string
+	Source string
+	Target string
+}
+
+type dockerHostConfig struct {
+	Init        bool
+	Mounts      []dockerMount
+	Memory      int64
+	NanoCpus    int64
+	PidsLimit   int64
+	SecurityOpt []string
+	ExtraHosts  []string
+	Runtime     string `json:",omitempty"`
+	NetworkMode string `json:",omitempty"`
+}
+
+type dockerCreateBody struct {
+	Image      string
+	Entrypoint []string
+	WorkingDir string
+	Labels     map[string]string
+	HostConfig dockerHostConfig
+}
+
+func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
+	pol, err := ParseNetworkPolicy(opts.NetworkingJSON)
+	if err != nil {
+		return nil, err
+	}
+	if pol.Type != NetworkModeUnrestricted {
+		return nil, unsupportedError("the docker provider cannot enforce a limited network policy; use an unrestricted environment or the microsandbox provider")
+	}
+	if opts.OutboundProxyAddr != "" {
+		return nil, unsupportedError("the docker provider cannot route sandbox traffic through an outbound proxy; use the microsandbox provider")
+	}
+	// microsandbox keeps secret values on the host and substitutes them on the network
+	// path; a container would have to hold the real value, so refuse instead.
+	if len(opts.Secrets) > 0 {
+		return nil, unsupportedError("the docker provider cannot keep vault secrets out of the sandbox; use the microsandbox provider")
+	}
+
+	volName := opts.VolumeName
+	if volName == "" {
+		volName = "vol-" + opts.SessionID
+	}
+	volName = sanitizeSandboxName(volName)
+	if err := p.EnsureVolume(ctx, volName, 0); err != nil {
+		return nil, fmt.Errorf("ensure volume %s: %w", volName, err)
+	}
+
+	name := sanitizeSandboxName(opts.SandboxName)
+	if opts.SandboxName == "" {
+		name = sanitizeSandboxName(fmt.Sprintf("oac-%s-g%d-a%d", opts.SessionID, opts.Generation, opts.Attempt))
+	}
+	image := opts.ImageRef
+	if image == "" {
+		image = p.cfg.DefaultImage
+	}
+	mem := opts.MemoryMiB
+	if mem == 0 {
+		mem = defaultDockerMemoryMiB
+	}
+	cpus := opts.CPUs
+	if cpus == 0 {
+		cpus = defaultDockerCPUs
+	}
+
+	labels := maps.Clone(opts.Labels)
+	if labels == nil {
+		labels = make(map[string]string, 4)
+	}
+	labels[dockerManagedLabel] = "true"
+	labels[dockerScopeLabel] = p.cfg.Scope
+	labels["oac.session_id"] = opts.SessionID
+	labels["oac.generation"] = strconv.FormatInt(opts.Generation, 10)
+	labels[dockerVolumeLabel] = volName
+
+	body := dockerCreateBody{
+		Image: image,
+		// Entrypoint rather than Cmd so an image entrypoint cannot replace the keep-alive process.
+		Entrypoint: []string{"sleep", "infinity"},
+		WorkingDir: "/workspace",
+		Labels:     labels,
+		HostConfig: dockerHostConfig{
+			Init:        true,
+			Mounts:      []dockerMount{{Type: "volume", Source: volName, Target: "/workspace"}},
+			Memory:      int64(mem) << 20,
+			NanoCpus:    int64(cpus) * 1_000_000_000,
+			PidsLimit:   dockerPidsLimit,
+			SecurityOpt: []string{"no-new-privileges"},
+			ExtraHosts:  []string{"host.docker.internal:host-gateway"},
+			Runtime:     p.cfg.Runtime,
+			NetworkMode: p.cfg.Network,
+		},
+	}
+	createPath := "/containers/create?name=" + url.QueryEscape(name)
+	err = p.call(ctx, http.MethodPost, createPath, body, nil)
+	if dockerStatus(err) == http.StatusNotFound {
+		if pErr := p.pullImage(ctx, image); pErr != nil {
+			return nil, fmt.Errorf("pull image %s: %w", image, pErr)
+		}
+		err = p.call(ctx, http.MethodPost, createPath, body, nil)
+	}
+	patched := false
+	if dockerStatus(err) == http.StatusConflict {
+		// The name is taken, so this is a retry of the same generation/attempt: reuse
+		// the container. One that never started is from a Create that died half-way
+		// and still needs its patches.
+		existing, iErr := p.Inspect(ctx, name)
+		if iErr != nil {
+			return nil, fmt.Errorf("inspect existing container %s: %w", name, iErr)
+		}
+		patched, err = existing.State != "created", nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create container %s: %w", name, err)
+	}
+
+	// Patches go in before start: the Engine writes them from the host side, which
+	// also works for runtimes (gVisor) that do not see later host-side rootfs writes.
+	if !patched {
+		err = p.uploadRootfs(ctx, name, opts)
+	}
+	if err == nil {
+		err = p.call(ctx, http.MethodPost, "/containers/"+name+"/start", nil, nil)
+	}
+	if err != nil {
+		if !patched {
+			// A half-initialised container must not be reused by a later retry.
+			rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = p.Remove(rmCtx, name)
+			cancel()
+		}
+		return nil, fmt.Errorf("initialise container %s: %w", name, err)
+	}
+	return &contracts.SandboxInstance{InstanceRef: name, VolumeRef: volName, State: "running"}, nil
+}
+
+func (p *DockerProvider) pullImage(ctx context.Context, image string) error {
+	q := url.Values{"fromImage": {image}}
+	// Without a tag or digest the Engine would pull every tag of the repository.
+	if !strings.Contains(image, "@") && !strings.Contains(image[strings.LastIndex(image, "/")+1:], ":") {
+		q.Set("tag", "latest")
+	}
+	resp, err := p.send(ctx, http.MethodPost, "/images/create?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	// The pull only finishes once the progress stream ends, and failures arrive inside it.
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var msg struct {
+			Error string `json:"error"`
+		}
+		if err := dec.Decode(&msg); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if msg.Error != "" {
+			return errors.New(msg.Error)
+		}
+	}
+}
+
+type dockerTarEntry struct {
+	hdr  tar.Header
+	data []byte
+	src  string // host file streamed at upload time
+}
+
+// uploadRootfs applies the same rootfs layout microsandbox builds from patches
+// (plus the persistent /workspace dirs it creates after boot) as one tar upload.
+func (p *DockerProvider) uploadRootfs(ctx context.Context, name string, opts contracts.SandboxCreateOptions) error {
+	patches := append([]contracts.RootfsPatch{
+		{Kind: contracts.PatchMkdir, Path: "/mnt/session"},
+		{Kind: contracts.PatchMkdir, Path: "/opt/oac"},
+		{Kind: contracts.PatchSymlink, Target: "/workspace/.home", Link: "/root", Replace: true},
+		{Kind: contracts.PatchSymlink, Target: "/workspace/.ma/events/" + opts.SessionID, Link: "/mnt/session/events", Replace: true},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.home"},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.tmp"},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.ma/events/" + opts.SessionID},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.ma/exec-log/" + opts.SessionID},
+	}, opts.Patches...)
+
+	made := make(map[string]bool)
+	exists := func(guest string) (bool, error) {
+		if made[path.Dir(guest)] {
+			return false, nil
+		}
+		err := p.call(ctx, http.MethodHead, "/containers/"+name+"/archive?path="+url.QueryEscape(guest), nil, nil)
+		if dockerStatus(err) == http.StatusNotFound {
+			return false, nil
+		}
+		return err == nil, err
+	}
+
+	now := time.Now()
+	entries := make([]dockerTarEntry, 0, len(patches))
+	for _, pt := range patches {
+		guest := pt.Path
+		if pt.Kind == contracts.PatchSymlink {
+			guest = pt.Link
+		}
+		guest = path.Clean("/" + guest)
+		if guest == "/" {
+			return fmt.Errorf("%s patch has no path", pt.Kind)
+		}
+		e := dockerTarEntry{hdr: tar.Header{Name: guest[1:], Mode: int64(pt.Mode), ModTime: now}}
+		if e.hdr.Mode == 0 {
+			e.hdr.Mode = 0o644
+		}
+		switch pt.Kind {
+		case contracts.PatchMkdir:
+			// A dir entry for an existing directory would reset its mode and owner
+			// (think /tmp), so only directories that are really missing are sent.
+			if made[guest] {
+				continue
+			}
+			found, err := exists(guest)
+			if err != nil {
+				return fmt.Errorf("stat %s: %w", guest, err)
+			}
+			if found {
+				continue
+			}
+			made[guest] = true
+			e.hdr.Typeflag = tar.TypeDir
+			if pt.Mode == 0 {
+				e.hdr.Mode = 0o755
+			}
+		case contracts.PatchSymlink:
+			e.hdr.Typeflag, e.hdr.Linkname, e.hdr.Mode = tar.TypeSymlink, pt.Target, 0o777
+		case contracts.PatchText:
+			e.data = []byte(pt.Content)
+			if len(pt.RawBytes) > 0 {
+				e.data = pt.RawBytes
+			}
+			e.hdr.Typeflag, e.hdr.Size = tar.TypeReg, int64(len(e.data))
+		case contracts.PatchCopyFile:
+			st, err := os.Stat(pt.Src)
+			if err != nil {
+				return fmt.Errorf("copy_file patch %s: %w", guest, err)
+			}
+			e.src = pt.Src
+			e.hdr.Typeflag, e.hdr.Size = tar.TypeReg, st.Size()
+		default:
+			return fmt.Errorf("the docker provider does not support patch kind %q", pt.Kind)
+		}
+		if pt.Kind != contracts.PatchMkdir && !pt.Replace {
+			found, err := exists(guest)
+			if err != nil {
+				return fmt.Errorf("stat %s: %w", guest, err)
+			}
+			if found {
+				return fmt.Errorf("%s patch: %s already exists and replace is not set", pt.Kind, guest)
+			}
+		}
+		entries = append(entries, e)
+	}
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() { pw.CloseWithError(writeDockerTar(pw, entries)) }()
+	if err := p.call(ctx, http.MethodPut, "/containers/"+name+"/archive?path=/", pr, nil); err != nil {
+		return fmt.Errorf("upload rootfs patches: %w", err)
+	}
+	return nil
+}
+
+func writeDockerTar(w io.Writer, entries []dockerTarEntry) error {
+	tw := tar.NewWriter(w)
+	for i := range entries {
+		e := &entries[i]
+		if err := tw.WriteHeader(&e.hdr); err != nil {
+			return err
+		}
+		if e.src == "" {
+			if _, err := tw.Write(e.data); err != nil {
+				return err
+			}
+			continue
+		}
+		f, err := os.Open(e.src)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(tw, f)
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("copy %s: %w", e.src, err)
+		}
+	}
+	return tw.Close()
+}
+
+type dockerExecHandle struct {
+	p         *DockerProvider
+	container string
+	marker    string
+	conn      net.Conn
+	closeOnce sync.Once
+	done      chan struct{}
+	exitCode  int
+	err       error
+}
+
+func (h *dockerExecHandle) Wait(ctx context.Context) (int, error) {
+	select {
+	case <-h.done:
+		return h.exitCode, h.err
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	}
+}
+
+func (h *dockerExecHandle) closeConn() {
+	h.closeOnce.Do(func() { _ = h.conn.Close() })
+}
+
+func (h *dockerExecHandle) Kill(ctx context.Context) error {
+	select {
+	case <-h.done:
+		return nil
+	default:
+	}
+	var created struct{ Id string }
+	err := h.p.call(ctx, http.MethodPost, "/containers/"+h.container+"/exec", map[string]any{
+		"Cmd": []string{"sh", "-c", dockerKillScript, "sh", h.marker},
+	}, &created)
+	if err == nil {
+		err = h.p.call(ctx, http.MethodPost, "/exec/"+created.Id+"/start", map[string]any{"Detach": true}, nil)
+	}
+	if err == nil {
+		select {
+		case <-h.done:
+			return nil
+		case <-time.After(2 * time.Second):
+		}
+	}
+	// Dropping the stream makes Wait return even when the kill could not run
+	// (container already stopped) or something else still holds the output open.
+	h.closeConn()
+	if st := dockerStatus(err); st == http.StatusNotFound || st == http.StatusConflict {
+		return nil
+	}
+	return err
+}
+
+func (h *dockerExecHandle) Close() error {
+	select {
+	case <-h.done:
+	default:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = h.Kill(ctx)
+		cancel()
+	}
+	h.closeConn()
+	return nil
+}
+
+// demuxDockerStream splits Docker's multiplexed stream (8-byte header: stream
+// type, 3 zero bytes, big-endian length) into stdout/stderr until it ends.
+func demuxDockerStream(r io.Reader, stdout, stderr io.Writer) {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	var hdr [8]byte
+	for {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return
+		}
+		if hdr[0] > 2 || hdr[1]|hdr[2]|hdr[3] != 0 {
+			// Not a frame: the Engine reports a failed exec start (e.g. command
+			// not found) as plain text on the already-hijacked stream.
+			_, _ = stderr.Write(hdr[:])
+			_, _ = io.Copy(stderr, r)
+			return
+		}
+		w := stdout
+		if hdr[0] == 2 {
+			w = stderr
+		}
+		if _, err := io.CopyN(w, r, int64(binary.BigEndian.Uint32(hdr[4:]))); err != nil {
+			return
+		}
+	}
+}
+
+func (h *dockerExecHandle) pump(execID string, br *bufio.Reader, stdout, stderr io.Writer) {
+	defer close(h.done)
+	defer h.closeConn()
+	demuxDockerStream(br, stdout, stderr)
+
+	// The stream can end a moment before the Engine records the exit, so poll briefly.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i := 0; ; i++ {
+		var info struct {
+			Running  bool
+			ExitCode *int
+		}
+		if err := h.p.call(ctx, http.MethodGet, "/exec/"+execID+"/json", nil, &info); err != nil {
+			h.exitCode, h.err = -1, fmt.Errorf("inspect exec: %w", err)
+			return
+		}
+		if !info.Running && info.ExitCode != nil {
+			h.exitCode = *info.ExitCode
+			return
+		}
+		if i >= 20 {
+			h.exitCode, h.err = -1, errors.New("exec stream ended before the process exited")
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// hijack starts an attached exec and returns the raw connection once the Engine
+// has switched protocols; ctx only bounds the handshake.
+func (p *DockerProvider) hijack(ctx context.Context, apiPath string) (net.Conn, *bufio.Reader, error) {
+	conn, err := p.dial(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	req, err := http.NewRequest(http.MethodPost, "http://docker"+apiPath, strings.NewReader(`{"Detach":false,"Tty":false}`))
+	if err == nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "tcp")
+		err = req.Write(conn)
+	}
+	br := bufio.NewReader(conn)
+	var resp *http.Response
+	if err == nil {
+		resp, err = http.ReadResponse(br, req)
+	}
+	if err == nil && resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
+		err = readDockerError(resp)
+	}
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return conn, br, nil
+}
+
+func (p *DockerProvider) ExecStream(ctx context.Context, instanceRef string, spec contracts.ExecStreamSpec, stdout, stderr io.Writer) (contracts.ExecHandle, error) {
+	name := sanitizeSandboxName(instanceRef)
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
+	}
+	marker := hex.EncodeToString(rnd[:])
+	env := []string{dockerExecMarkerEnv + "=" + marker}
+	for k, v := range spec.Env {
+		env = append(env, k+"="+v)
+	}
+	var created struct{ Id string }
+	err := p.call(ctx, http.MethodPost, "/containers/"+name+"/exec", map[string]any{
+		"AttachStdin":  len(spec.StdinData) > 0,
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Cmd":          append([]string{spec.Cmd}, spec.Args...),
+		"Env":          env,
+		"WorkingDir":   spec.Cwd,
+	}, &created)
+	if st := dockerStatus(err); st == http.StatusNotFound || st == http.StatusConflict {
+		// 409 is a container that exists but is not running, which microsandbox also reports as gone.
+		return nil, fmt.Errorf("%w: %v", ErrSandboxNotFound, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	conn, br, err := p.hijack(ctx, "/exec/"+created.Id+"/start")
+	if err != nil {
+		return nil, fmt.Errorf("start exec: %w", err)
+	}
+	h := &dockerExecHandle{p: p, container: name, marker: marker, conn: conn, done: make(chan struct{})}
+	// Reading starts before stdin is written so a chatty process cannot deadlock the write.
+	go h.pump(created.Id, br, stdout, stderr)
+
+	if len(spec.StdinData) > 0 {
+		stop := context.AfterFunc(ctx, h.closeConn)
+		_, err := conn.Write(spec.StdinData)
+		if err == nil {
+			// Half-close is how the Engine learns stdin hit EOF while output keeps flowing.
+			if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+				err = cw.CloseWrite()
+			} else {
+				err = errors.New("connection cannot half-close stdin")
+			}
+		}
+		if !stop() && err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			_ = h.Close()
+			return nil, fmt.Errorf("write exec stdin: %w", err)
+		}
+	}
+	return h, nil
+}
+
+func (p *DockerProvider) Stop(ctx context.Context, instanceRef string) error {
+	name := sanitizeSandboxName(instanceRef)
+	err := p.call(ctx, http.MethodPost, "/containers/"+name+"/stop?t="+strconv.Itoa(dockerStopTimeoutSec), nil, nil)
+	if dockerStatus(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (p *DockerProvider) Remove(ctx context.Context, instanceRef string) error {
+	// v=true also drops anonymous volumes an image may declare; the named /workspace volume stays.
+	err := p.call(ctx, http.MethodDelete, "/containers/"+sanitizeSandboxName(instanceRef)+"?force=true&v=true", nil, nil)
+	if dockerStatus(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (p *DockerProvider) RemoveVolume(ctx context.Context, volumeRef string) error {
+	err := p.call(ctx, http.MethodDelete, "/volumes/"+sanitizeSandboxName(volumeRef), nil, nil)
+	switch dockerStatus(err) {
+	case http.StatusNotFound:
+		return nil
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %v", ErrVolumeInUse, err)
+	}
+	return err
+}
+
+// dockerState maps Docker container states onto the vocabulary microsandbox reports.
+func dockerState(s string) string {
+	switch s {
+	case "exited":
+		return "stopped"
+	case "dead":
+		return "crashed"
+	case "restarting":
+		return "starting"
+	case "removing":
+		return "draining"
+	}
+	return s
+}
+
+func (p *DockerProvider) Inspect(ctx context.Context, instanceRef string) (*contracts.SandboxInstance, error) {
+	var info struct {
+		Name   string
+		State  struct{ Status string }
+		Config struct {
+			Labels map[string]string
+		}
+	}
+	err := p.call(ctx, http.MethodGet, "/containers/"+sanitizeSandboxName(instanceRef)+"/json", nil, &info)
+	if dockerStatus(err) == http.StatusNotFound {
+		return nil, ErrSandboxNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &contracts.SandboxInstance{
+		InstanceRef: strings.TrimPrefix(info.Name, "/"),
+		VolumeRef:   info.Config.Labels[dockerVolumeLabel],
+		State:       dockerState(info.State.Status),
+	}, nil
+}
+
+func (p *DockerProvider) List(ctx context.Context) ([]ListedSandbox, error) {
+	var items []struct {
+		Names  []string
+		State  string
+		Labels map[string]string
+	}
+	filters, _ := json.Marshal(map[string][]string{"label": {dockerManagedLabel + "=true", dockerScopeLabel + "=" + p.cfg.Scope}})
+	q := url.Values{"all": {"true"}, "filters": {string(filters)}}
+	if err := p.call(ctx, http.MethodGet, "/containers/json?"+q.Encode(), nil, &items); err != nil {
+		return nil, err
+	}
+	out := make([]ListedSandbox, 0, len(items))
+	for _, it := range items {
+		if len(it.Names) == 0 {
+			continue
+		}
+		out = append(out, ListedSandbox{
+			InstanceRef: strings.TrimPrefix(it.Names[0], "/"),
+			VolumeRef:   it.Labels[dockerVolumeLabel],
+			State:       dockerState(it.State),
+			Labels:      it.Labels,
+		})
+	}
+	return out, nil
+}

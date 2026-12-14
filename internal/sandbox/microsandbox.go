@@ -128,28 +128,6 @@ func (m *MicroSandboxProvider) RegisterWorkerArtifact(sha256Hex, hostPath string
 	m.mu.Unlock()
 }
 
-func sanitizeMSBName(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-			b.WriteRune(r)
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		case r == '_':
-			b.WriteByte('-')
-		}
-		if b.Len() >= 120 {
-			break
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		out = "oac-sbx"
-	}
-	return out
-}
-
 func isAlreadyExistsError(err error) bool {
 	var mErr *microsandbox.Error
 	if errors.As(err, &mErr) && (mErr.Kind == microsandbox.ErrVolumeAlreadyExists || mErr.Kind == microsandbox.ErrSandboxAlreadyExists) {
@@ -169,7 +147,7 @@ func isNotFoundError(err error) bool {
 }
 
 func (m *MicroSandboxProvider) EnsureVolume(ctx context.Context, volumeRef string, quotaMiB uint32) error {
-	volName := sanitizeMSBName(volumeRef)
+	volName := sanitizeSandboxName(volumeRef)
 	if quotaMiB == 0 {
 		quotaMiB = m.cfg.DefaultVolumeQuotaMiB
 	}
@@ -253,14 +231,14 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 	if volName == "" {
 		volName = "vol-" + opts.SessionID
 	}
-	msbVolName := sanitizeMSBName(volName)
+	msbVolName := sanitizeSandboxName(volName)
 	if err := m.EnsureVolume(ctx, msbVolName, 0); err != nil {
 		return nil, fmt.Errorf("ensure volume %s: %w", msbVolName, err)
 	}
 
-	vmName := sanitizeMSBName(opts.SandboxName)
+	vmName := sanitizeSandboxName(opts.SandboxName)
 	if opts.SandboxName == "" {
-		vmName = sanitizeMSBName(fmt.Sprintf("oac-%s-g%d-a%d", opts.SessionID, opts.Generation, opts.Attempt))
+		vmName = sanitizeSandboxName(fmt.Sprintf("oac-%s-g%d-a%d", opts.SessionID, opts.Generation, opts.Attempt))
 	}
 
 	image := opts.ImageRef
@@ -518,7 +496,7 @@ func (w *msbExecHandle) Close() error {
 }
 
 func (m *MicroSandboxProvider) ExecStream(ctx context.Context, instanceRef string, spec contracts.ExecStreamSpec, stdout, stderr io.Writer) (contracts.ExecHandle, error) {
-	msbName := sanitizeMSBName(instanceRef)
+	msbName := sanitizeSandboxName(instanceRef)
 	m.mu.Lock()
 	rec, ok := m.vms[msbName]
 	if !ok {
@@ -626,7 +604,7 @@ func (m *MicroSandboxProvider) ExecStream(ctx context.Context, instanceRef strin
 }
 
 func (m *MicroSandboxProvider) Stop(ctx context.Context, instanceRef string) error {
-	msbName := sanitizeMSBName(instanceRef)
+	msbName := sanitizeSandboxName(instanceRef)
 	m.mu.Lock()
 	rec, ok := m.vms[msbName]
 	if !ok {
@@ -672,7 +650,7 @@ func (m *MicroSandboxProvider) Stop(ctx context.Context, instanceRef string) err
 }
 
 func (m *MicroSandboxProvider) Remove(ctx context.Context, instanceRef string) error {
-	msbName := sanitizeMSBName(instanceRef)
+	msbName := sanitizeSandboxName(instanceRef)
 	_ = m.Stop(ctx, msbName)
 	m.mu.Lock()
 	delete(m.vms, msbName)
@@ -686,7 +664,7 @@ func (m *MicroSandboxProvider) Remove(ctx context.Context, instanceRef string) e
 }
 
 func (m *MicroSandboxProvider) RemoveVolume(ctx context.Context, volumeRef string) error {
-	volName := sanitizeMSBName(volumeRef)
+	volName := sanitizeSandboxName(volumeRef)
 	err := microsandbox.RemoveVolume(ctx, volName)
 	if err == nil || isNotFoundError(err) {
 		return nil
@@ -702,7 +680,7 @@ func (m *MicroSandboxProvider) RemoveVolume(ctx context.Context, volumeRef strin
 }
 
 func (m *MicroSandboxProvider) Inspect(ctx context.Context, instanceRef string) (*contracts.SandboxInstance, error) {
-	msbName := sanitizeMSBName(instanceRef)
+	msbName := sanitizeSandboxName(instanceRef)
 	sh, err := microsandbox.GetSandbox(ctx, msbName)
 	if err != nil {
 		if isNotFoundError(err) {

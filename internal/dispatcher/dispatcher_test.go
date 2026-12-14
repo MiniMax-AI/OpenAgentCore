@@ -426,3 +426,48 @@ func TestDispatcherShutdownStopsWorkQueueImmediately(t *testing.T) {
 		t.Fatalf("expected immediate stopped state & gen>=2 after shutdown, got %+v", ins[0])
 	}
 }
+
+// failRecorder is a queue that only expects Fail; any other call panics on the nil embed.
+type failRecorder struct {
+	contracts.WorkQueue
+	calls [][3]string
+}
+
+func (f *failRecorder) Fail(_ context.Context, workID, token, reason string) error {
+	f.calls = append(f.calls, [3]string{workID, token, reason})
+	return nil
+}
+
+type refusingProvider struct {
+	contracts.SandboxProvider
+	err error
+}
+
+func (p refusingProvider) Create(context.Context, contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
+	return nil, p.err
+}
+func (p refusingProvider) Stop(context.Context, string) error   { return nil }
+func (p refusingProvider) Remove(context.Context, string) error { return nil }
+
+func TestDispatcherFailsWorkOnlyWhenSandboxIsUnsupported(t *testing.T) {
+	work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x"}
+	run := func(createErr error) [][3]string {
+		table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wq := &failRecorder{}
+		NewWithStateStore(Config{}, wq, refusingProvider{err: createErr}, table).handleWorkItem(context.Background(), work)
+		return wq.calls
+	}
+
+	calls := run(fmt.Errorf("no limited networking here: %w", sandbox.ErrUnsupported))
+	want := [3]string{work.WorkID, work.Secret, "The sandbox could not be started: no limited networking here: " + sandbox.ErrUnsupported.Error()}
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("unsupported sandbox: Fail calls = %q, want exactly %q", calls, want)
+	}
+
+	if calls := run(errors.New("engine unreachable")); len(calls) != 0 {
+		t.Fatalf("a retryable Create error must not fail the work, got %q", calls)
+	}
+}

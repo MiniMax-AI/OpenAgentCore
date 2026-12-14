@@ -49,10 +49,16 @@ func main() {
 	fakeHarnessBin := flag.String("fake-harness-bin", os.Getenv("OAC_FAKE_HARNESS_BIN"), "optional fake-harness binary for development testing")
 	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional path to harnesses/minimax-code directory")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary")
-	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox")
+	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox | docker")
 	msbHome := flag.String("msb-home", envOr("OAC_MSB_HOME", os.Getenv("MSB_HOME")), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
+	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
+	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
+	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
+	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
+	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
+	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
 	consoleDir := flag.String("console-dir", os.Getenv("OAC_CONSOLE_DIR"), "optional path to built Console SPA directory (index.html + assets)")
 	role := flag.String("role", envOr("OAC_ROLE", "all"), "process role: all | control-plane | runner | dispatcher")
@@ -66,6 +72,13 @@ func main() {
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
 	flag.Parse()
+	dockerCfg := sandbox.DockerConfig{
+		Socket:       *dockerSocket,
+		DefaultImage: *dockerImage,
+		Network:      *dockerNetwork,
+		Runtime:      *dockerRuntime,
+		Scope:        *dockerScope,
+	}
 
 	rMode := strings.ToLower(strings.TrimSpace(*role))
 	switch rMode {
@@ -99,6 +112,8 @@ func main() {
 			MSBHome:          *msbHome,
 			MSBImage:         *msbImage,
 			MSBProxy:         *msbProxy,
+			Docker:           dockerCfg,
+			SandboxIdle:      *sandboxIdle,
 			NodeBin:          *nodeBin,
 			HarnessDir:       *harnessDir,
 			PollScopeGroup:   *pollScopeGroup,
@@ -356,6 +371,7 @@ func main() {
 
 	workerRPCSrv := api.NewWorkerRPCServer(db, es, sl, bell, wq, workSecret)
 	workerRPCSrv.Telemetry = tel
+	rpcSrv.WorkFailer = workerRPCSrv
 
 	var consoleHandler http.Handler
 	if resolvedConsoleDir, cErr := resolveConsoleDir(*consoleDir); cErr != nil {
@@ -552,6 +568,7 @@ func main() {
 	closeDispDone := true
 	if provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider)); rMode == "all" && provMode != "" && provMode != "none" {
 		var prov contracts.SandboxProvider
+		imageRef := *msbImage
 		switch provMode {
 		case "fake":
 			fp, fErr := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{NodeBinary: *nodeBin})
@@ -575,8 +592,15 @@ func main() {
 				log.Fatalf("init microsandbox provider: %v", mErr)
 			}
 			prov = mp
+		case "docker":
+			dp, dErr := sandbox.NewDockerProvider(dockerCfg)
+			if dErr != nil {
+				log.Fatalf("init docker sandbox provider: %v", dErr)
+			}
+			prov = dp
+			imageRef = dockerCfg.DefaultImage
 		default:
-			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox)", *sandboxProvider)
+			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox|docker)", *sandboxProvider)
 		}
 
 		wHost, portStr, splitErr := net.SplitHostPort(*workerAddr)
@@ -586,11 +610,11 @@ func main() {
 			if splitErr != nil || portErr != nil || wPort <= 0 {
 				log.Fatalf("-worker-public-url is required when -worker-addr %q lacks a valid port", *workerAddr)
 			}
-			if provMode == "microsandbox" {
+			if provMode == "microsandbox" || provMode == "docker" {
 				if wHost == "127.0.0.1" || wHost == "localhost" || wHost == "::1" {
-					log.Fatalf("-worker-addr=%s is loopback-only and unreachable from microsandbox VMs; use :%d or specify -worker-public-url", *workerAddr, wPort)
+					log.Fatalf("-worker-addr=%s is loopback-only and unreachable from %s sandboxes; use :%d or specify -worker-public-url", *workerAddr, provMode, wPort)
 				}
-				pubURL = fmt.Sprintf("http://HOST_GATEWAY:%d/rpc", wPort)
+				pubURL = fmt.Sprintf("http://%s:%d/rpc", sandboxHostAlias(provMode), wPort)
 			} else {
 				hostPort := *workerAddr
 				if strings.HasPrefix(hostPort, ":") {
@@ -604,9 +628,10 @@ func main() {
 		dispCancel = dCancel
 		closeDispDone = false
 		disp := dispatcher.New(dispatcher.Config{
+			WorkerIdleMs:    sandboxIdle.Milliseconds(),
 			WorkerRPCURL:    pubURL,
 			WorkerPort:      wPort,
-			ImageRef:        *msbImage,
+			ImageRef:        imageRef,
 			SkipWorkerPatch:     provMode == "microsandbox",
 		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
 			ProviderName:    provMode,
@@ -617,7 +642,7 @@ func main() {
 			WorkerStdout:    os.Stderr,
 			WorkerStderr:    os.Stderr,
 			OnError:         func(e error) { log.Printf("dispatcher error: %v", e) },
-		}, wq, prov, dispatcher.NewSandboxTable(db, nil))
+		}, localWorkQueue{wq, workerRPCSrv}, prov, dispatcher.NewSandboxTable(db, nil))
 		workerRPCSrv.OnToolResult = disp.SyncSessionMemories
 		dispOwner = disp.Owner()
 		go func() {
@@ -891,6 +916,23 @@ func resolveConsoleDir(explicit string) (string, error) {
 }
 
 
+// sandboxHostAlias is the name a sandbox uses to reach this host. Docker gets
+// host.docker.internal (the provider maps it to the host gateway) because on
+// Docker Desktop the default gateway the worker would resolve is not the host.
+func sandboxHostAlias(provMode string) string {
+	if provMode == "docker" {
+		return "host.docker.internal"
+	}
+	return "HOST_GATEWAY"
+}
+
+// localWorkQueue is the in-process dispatcher's queue: the MySQL queue plus WorkFailer,
+// which the worker RPC server implements because failing work answers its tool calls.
+type localWorkQueue struct {
+	*store.MySQLWorkQueue
+	contracts.WorkFailer
+}
+
 type dispatcherRoleConfig struct {
 	RPCURL           string
 	InternalKey      string
@@ -902,6 +944,8 @@ type dispatcherRoleConfig struct {
 	MSBHome          string
 	MSBImage         string
 	MSBProxy         string
+	Docker           sandbox.DockerConfig
+	SandboxIdle      time.Duration
 	NodeBin          string
 	HarnessDir       string
 	PollScopeGroup   string
@@ -915,6 +959,7 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		provMode = "microsandbox"
 	}
 	var prov contracts.SandboxProvider
+	imageRef := cfg.MSBImage
 	switch provMode {
 	case "fake":
 		fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{NodeBinary: cfg.NodeBin})
@@ -941,6 +986,13 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 			log.Fatalf("init microsandbox provider: %v", err)
 		}
 		prov = mp
+	case "docker":
+		dp, err := sandbox.NewDockerProvider(cfg.Docker)
+		if err != nil {
+			log.Fatalf("init docker sandbox provider: %v", err)
+		}
+		prov = dp
+		imageRef = cfg.Docker.DefaultImage
 	default:
 		log.Fatalf("unsupported -sandbox-provider %q for dispatcher role", cfg.SandboxProvider)
 	}
@@ -952,8 +1004,8 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		if splitErr != nil || portErr != nil || wPort <= 0 {
 			log.Fatalf("-worker-public-url is required when -worker-addr %q lacks a valid port", cfg.WorkerAddr)
 		}
-		if provMode == "microsandbox" {
-			pubURL = fmt.Sprintf("http://HOST_GATEWAY:%d/rpc", wPort)
+		if provMode == "microsandbox" || provMode == "docker" {
+			pubURL = fmt.Sprintf("http://%s:%d/rpc", sandboxHostAlias(provMode), wPort)
 		} else {
 			hostPort := cfg.WorkerAddr
 			if strings.HasPrefix(hostPort, ":") {
@@ -976,9 +1028,10 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		scope.EnvironmentType = "self_hosted"
 	}
 	disp := dispatcher.NewWithStateStore(dispatcher.Config{
+		WorkerIdleMs:        cfg.SandboxIdle.Milliseconds(),
 		WorkerRPCURL:        pubURL,
 		WorkerPort:          wPort,
-		ImageRef:            cfg.MSBImage,
+		ImageRef:            imageRef,
 		SkipWorkerPatch:     provMode == "microsandbox",
 		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
 		ProviderName:        provMode,

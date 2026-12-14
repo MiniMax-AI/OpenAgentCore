@@ -544,6 +544,43 @@ func (s *WorkerRPCServer) dispatch(ctx context.Context, method string, params []
 	}
 }
 
+// Fail implements contracts.WorkFailer for a work item whose sandbox can never be created.
+// It does what the item's worker would: answer every open sandbox tool call, here with
+// reason as an error result, then stop the item. A repeat call, or one for an item that
+// is no longer current, does nothing.
+func (s *WorkerRPCServer) Fail(ctx context.Context, workID, token, reason string) error {
+	claims, ok := store.VerifyWorkToken(s.WorkSecret, token)
+	if !ok || store.WorkID(claims.SessionID, claims.Generation) != workID {
+		return &store.PermissionError{Message: "invalid work token"}
+	}
+	if cur, err := s.verifyWorkCurrent(ctx, claims); err != nil || !cur {
+		return err
+	}
+	threads, err := s.Log.Events().ThreadIDs(ctx, claims.SessionID)
+	if err != nil {
+		return err
+	}
+	open, _, err := s.collectOpenSandboxTools(ctx, claims.SessionID, threads)
+	if err != nil {
+		return err
+	}
+	result, err := json.Marshal(map[string]any{
+		"content":  []map[string]string{{"type": "text", "text": reason}},
+		"is_error": true,
+	})
+	if err != nil {
+		return err
+	}
+	for _, o := range open {
+		id, _ := json.Marshal(o.ToolUseID)
+		if _, err := s.dispatch(ctx, "sandbox.submitResult", []json.RawMessage{id, result}, claims, token); err != nil {
+			return err
+		}
+	}
+	_, err = s.dispatch(ctx, "work.stop", nil, claims, token)
+	return err
+}
+
 func (s *WorkerRPCServer) collectOpenSandboxTools(ctx context.Context, sessionID string, orderedThreads []string) ([]SandboxOpenToolUse, []contracts.SandboxDeliveryCall, error) {
 	type timedOpen struct {
 		at   int64

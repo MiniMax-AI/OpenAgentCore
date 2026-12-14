@@ -44,6 +44,7 @@ var writeRPCMethods = map[string]bool{
 var workQueueWriteMethods = map[string]bool{
 	"queue.ack":                  true,
 	"queue.stop":                 true,
+	"queue.fail":                 true,
 	"queue.confirmDeleted":       true,
 	"work.reportDegradedRebuild": true,
 	"memory.syncFromSession":     true,
@@ -53,6 +54,7 @@ var edgeAllowedRPCMethods = map[string]bool{
 	"queue.poll":                 true,
 	"queue.ack":                  true,
 	"queue.stop":                 true,
+	"queue.fail":                 true,
 	"queue.inspect":              true,
 	"queue.pendingDeletes":       true,
 	"queue.confirmDeleted":       true,
@@ -272,6 +274,7 @@ type RPCServer struct {
 	Skills      contracts.SkillRegistry
 	RunQueue    *store.MySQLRunQueue
 	WorkQueue       *store.MySQLWorkQueue
+	WorkFailer      contracts.WorkFailer // serves queue.fail; nil leaves the verb unmounted
 	EdgeDispatchers *store.EdgeDispatcherStore
 	Memory          *store.MemoryStore
 	Telemetry       *telemetry.Telemetry
@@ -969,6 +972,27 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 			return nil, err
 		}
 		return s.WorkQueue.Stop(ctx, workID, tok)
+
+	case "queue.fail":
+		if s.WorkFailer == nil {
+			return nil, &rpcMethodNotFoundError{Method: method}
+		}
+		workID, err := decodeArg[string](params, 0, true)
+		if err != nil {
+			return nil, err
+		}
+		tok, err := decodeArg[string](params, 1, true)
+		if err != nil {
+			return nil, err
+		}
+		reason, err := decodeArg[string](params, 2, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.assertEdgeSessionScope(ctx, edge, workID); err != nil {
+			return nil, err
+		}
+		return nil, s.WorkFailer.Fail(ctx, workID, tok, reason)
 
 	case "queue.inspect":
 		if s.WorkQueue == nil {

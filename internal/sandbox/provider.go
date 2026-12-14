@@ -1,4 +1,4 @@
-// Package sandbox implements the SandboxProvider SPI (FakeSandboxProvider and
+// Package sandbox implements the SandboxProvider SPI (FakeSandboxProvider, DockerProvider and
 // L0 MicroSandboxProvider), environment networking policy parsing, and optional
 // lifecycle extensions (VolumeEnsurer, SandboxLister) aligned with Managed Agents.
 package sandbox
@@ -18,7 +18,16 @@ var (
 	ErrVolumeInUse = errors.New("sandbox volume is still in use by an active instance")
 	// ErrSandboxNotFound indicates the target sandbox instance does not exist.
 	ErrSandboxNotFound = errors.New("sandbox instance not found")
+	// ErrUnsupported indicates the provider can never run the sandbox as specified,
+	// so retrying Create cannot help.
+	ErrUnsupported = errors.New("sandbox not supported by this provider")
 )
+
+// unsupportedError reads as its own message and unwraps to ErrUnsupported.
+type unsupportedError string
+
+func (e unsupportedError) Error() string { return string(e) }
+func (e unsupportedError) Unwrap() error { return ErrUnsupported }
 
 // Capabilities advertises which SPI tier a SandboxProvider supports (L0 / L1 / L2).
 type Capabilities struct {
@@ -144,4 +153,27 @@ func ProviderName(p contracts.SandboxProvider) string {
 		return np.Name()
 	}
 	return "sandbox"
+}
+
+// sanitizeSandboxName reduces a ref to the lowercase [a-z0-9-] names providers accept.
+func sanitizeSandboxName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + ('a' - 'A'))
+		case r == '_':
+			b.WriteByte('-')
+		}
+		if b.Len() >= 120 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		out = "oac-sbx"
+	}
+	return out
 }
