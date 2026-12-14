@@ -160,7 +160,7 @@ export const TracesPage: React.FC<{
                   onClick={() => selectSession(s.id)}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, width: '100%' }}>
-                    <span style={{ fontWeight: 600, fontSize: 12.5, lineHeight: '17px', textAlign: 'left' }} title={s.title || s.id}>
+                    <span style={{ fontWeight: 600, fontSize: 12.5, lineHeight: '17px', textAlign: 'left', minWidth: 0, overflowWrap: 'anywhere' }} title={s.title || s.id}>
                       {s.title || s.id}
                     </span>
                     <span className={`pill pill-${s.status === 'terminated' ? 'terminated' : s.status === 'running' ? 'running' : 'idle'}`} style={{ flexShrink: 0 }}>
