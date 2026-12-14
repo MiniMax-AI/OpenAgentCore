@@ -230,7 +230,7 @@ export const AgentsPage: React.FC = () => {
         try {
           parsed = JSON.parse(customToolsJson);
         } catch {
-          throw new Error('Custom tools JSON must be valid JSON array.');
+          throw new Error('Custom tools JSON must be a valid JSON array.');
         }
         if (!Array.isArray(parsed)) {
           throw new Error('Custom tools JSON must be an array.');
@@ -477,7 +477,7 @@ export const AgentsPage: React.FC = () => {
                     checked={enableToolset}
                     onChange={(e) => setEnableToolset(e.target.checked)}
                   />
-                  Enable agent_toolset_20260401
+                  Built-in tools (agent_toolset_20260401)
                 </label>
                 {enableToolset && (
                   <div className="field">
@@ -594,9 +594,9 @@ export const AgentsPage: React.FC = () => {
                 )}
               </div>
               <div className="field">
-                <label>Skills (optional custom skills attached to agent)</label>
+                <label>Skills (optional)</label>
                 {skillsList.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>No skills uploaded in workspace.</div>
+                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>No skills in this workspace yet. Upload one on the Skills page.</div>
                 ) : (
                   <div className="col-gap" style={{ maxHeight: 140, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {skillsList.map((sk) => {

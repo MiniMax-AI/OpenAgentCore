@@ -199,7 +199,7 @@ export const ModelsPage: React.FC = () => {
                   className="input"
                   required
                   disabled={!!editingAlias}
-                  placeholder="default or MiniMax-M2.1"
+                  placeholder="default"
                   value={alias}
                   onChange={(e) => setAlias(e.target.value)}
                 />
@@ -241,7 +241,7 @@ export const ModelsPage: React.FC = () => {
                   data-testid="mc-upstream"
                   className="input"
                   required
-                  placeholder="claude-sonnet-4-20250514"
+                  placeholder="MiniMax-M2.7"
                   value={upstreamModel}
                   onChange={(e) => setUpstreamModel(e.target.value)}
                 />

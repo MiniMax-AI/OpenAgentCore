@@ -56,7 +56,7 @@ export const FilesPage: React.FC = () => {
     if (ttlSeconds.trim() !== '') {
       const parsed = Number(ttlSeconds.trim());
       if (!Number.isInteger(parsed) || parsed <= 0) {
-        setFormError('expires_in_seconds must be a positive integer.');
+        setFormError('Expiry must be a positive whole number of seconds.');
         return;
       }
       ttl = parsed;

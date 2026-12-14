@@ -47,7 +47,7 @@ const FRIENDLY_SERVICE_LABELS: Record<string, string> = {
   'mcp-server': 'MCP Server',
   'web-fetch': 'Web Fetch',
   'oac-dispatcher': 'Dispatcher',
-  'microvm-worker': 'MicroVM',
+  'microvm-worker': 'Sandbox',
   subagent: 'Subagents',
 };
 
@@ -527,7 +527,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
 
   const hopsBreakdown = trace
     ? [
-        trace.summary.sandbox_calls > 0 ? `${trace.summary.sandbox_calls} vm` : null,
+        trace.summary.sandbox_calls > 0 ? `${trace.summary.sandbox_calls} sandbox` : null,
         trace.summary.mcp_calls > 0 ? `${trace.summary.mcp_calls} mcp` : null,
         trace.summary.tool_calls > 0 ? plural(trace.summary.tool_calls, 'tool') : null,
       ]

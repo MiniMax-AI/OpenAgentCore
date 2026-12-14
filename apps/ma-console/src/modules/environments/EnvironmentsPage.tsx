@@ -369,8 +369,8 @@ export const EnvironmentsPage: React.FC = () => {
                   value={envType}
                   onChange={(e) => setEnvType(e.target.value as 'cloud' | 'self_hosted')}
                 >
-                  <option value="cloud">cloud (Platform managed sandbox pool)</option>
-                  <option value="self_hosted">self_hosted (VPC Edge Dispatcher)</option>
+                  <option value="cloud">cloud (sandboxes run by this installation)</option>
+                  <option value="self_hosted">self_hosted (sandboxes run by an edge dispatcher)</option>
                 </select>
               </div>
               {envType === 'self_hosted' && (
@@ -440,7 +440,7 @@ export const EnvironmentsPage: React.FC = () => {
                 </label>
               </div>
               <div className="field">
-                <label>Declarative Packages (optional, triggers async template build)</label>
+                <label>Packages to preinstall (optional; starts a build in the background)</label>
                 <div className="row-gap" style={{ gap: 8 }}>
                   <input
                     data-testid="env-pkg-apt"
@@ -533,7 +533,7 @@ export const EnvironmentsPage: React.FC = () => {
             </div>
             {modalError && <div data-testid="env-builds-modal-error" className="alert alert-error">{modalError}</div>}
             <div className="mono" style={{ fontSize: 12, marginBottom: 8 }}>
-              active_build_id: {buildsModalEnv.active_build_id || '(none)'}
+              Active build: {buildsModalEnv.active_build_id || '(none)'}
             </div>
             <table data-testid="env-builds-table">
               <thead>

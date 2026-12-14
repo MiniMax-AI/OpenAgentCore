@@ -352,9 +352,9 @@ export const MemoryStoresPage: React.FC = () => {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Memory Stores</h1>
+          <h1 className="page-title">Memory</h1>
           <div style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
-            Persistent workspace knowledge mounted at /mnt/memory/&lt;slug&gt; with optimistic locking and audit versions.
+            Notes that agents keep between sessions. A store attached to a session is mounted under /mnt/memory/.
           </div>
         </div>
         <div className="page-actions">
@@ -365,7 +365,7 @@ export const MemoryStoresPage: React.FC = () => {
               checked={includeArchived}
               onChange={(e) => setIncludeArchived(e.target.checked)}
             />
-            <span>Show archived</span>
+            <span>Include archived</span>
           </label>
           <button
             type="button"
@@ -563,7 +563,7 @@ export const MemoryStoresPage: React.FC = () => {
                 <thead>
                   <tr>
                     <th>Version ID</th>
-                    <th>Op</th>
+                    <th>Operation</th>
                     <th>Path</th>
                     <th>Actor</th>
                     <th>Status</th>

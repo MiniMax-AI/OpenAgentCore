@@ -58,7 +58,7 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Usage Segments</h1>
+          <h1 className="page-title">Usage</h1>
           <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }} data-testid="usage-total-active">
             Total Active Runtime: {(totalActiveMs / 1000).toFixed(2)}s ({totalActiveMs} ms)
           </div>
@@ -68,7 +68,7 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
             data-testid="usage-session-filter"
             className="input mono"
             style={{ width: 220 }}
-            placeholder="Filter session_id..."
+            placeholder="Filter by session ID"
             value={sessionFilter}
             onChange={(e) => setSessionFilter(e.target.value)}
           />
