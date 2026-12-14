@@ -1454,9 +1454,12 @@ func TestG1PoisonPillLivenessAndGracefulShutdown(t *testing.T) {
 	if !strings.Contains(healthyEvs, "brief hold completed") || !strings.Contains(healthyEvs, "_1_iso:") {
 		t.Fatalf("expected co-tenant healthy session to complete in-place via _1_iso after shared driver exit, got: %s", healthyEvs)
 	}
-	var attHealthy int
-	if err := stA.db.QueryRow(`SELECT attempts FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, healthySID).Scan(&attHealthy); err != nil {
-		t.Fatal(err)
+	// The lease is released just after the thread turns idle, so the counter is read until it settles.
+	attHealthy := -1
+	for aDeadline := time.Now().Add(3 * time.Second); attHealthy != 0 && time.Now().Before(aDeadline); time.Sleep(20 * time.Millisecond) {
+		if err := stA.db.QueryRow(`SELECT attempts FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, healthySID).Scan(&attHealthy); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if attHealthy != 0 {
 		t.Fatalf("expected healthy co-tenant attempts reset to 0, got %d", attHealthy)
