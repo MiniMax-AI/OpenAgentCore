@@ -88,14 +88,14 @@ func TestDialectUpdateHTTPMethods(t *testing.T) {
 func TestRouteAndFieldGates(t *testing.T) {
 	newlyMounted := []string{"/webhook_endpoints", "/webhooks/evt"}
 	for _, p := range newlyMounted {
-		if contracts.IsPhase1UnmountedRoute(p) {
-			t.Fatalf("expected %s to be mounted in G6.5", p)
+		if contracts.IsUnmountedRoute(p) {
+			t.Fatalf("expected %s to be mounted", p)
 		}
 	}
 	mounted := []string{"/agents", "/environments", "/sessions", "/sessions/sesn_1/events", "/sessions/sesn_1/archive", "/skills", "/files", "/vaults", "/memory_stores", "/usage/segments", "/sessions/sesn_1/outcomes", "/sessions/sesn_1/threads", "/sessions/sesn_1/threads/t1"}
 	for _, p := range mounted {
-		if contracts.IsPhase1UnmountedRoute(p) {
-			t.Fatalf("expected %s to be mounted in Phase 1", p)
+		if contracts.IsUnmountedRoute(p) {
+			t.Fatalf("expected %s to be mounted", p)
 		}
 	}
 
@@ -190,7 +190,7 @@ func TestRouteAndFieldGates(t *testing.T) {
 
 	for _, bad := range []string{`{}`, `{"events":null}`, `{"events":[]}`, `{"events":[{"type":"user.define_outcome","description":"d"}]}`, `{"events":[{"type":"bad.event"}]}`} {
 		if err := contracts.ValidateSendEventsRequest([]byte(bad)); err == nil {
-			t.Fatalf("expected send events %s to be rejected in Phase 1", bad)
+			t.Fatalf("expected send events %s to be rejected", bad)
 		}
 	}
 	if err := contracts.ValidateSendEventsRequest([]byte(`{"events":[{"type":"user.message"}]}`)); err != nil {
@@ -364,7 +364,7 @@ func TestSchemaSQLAgainstLiveMySQL8(t *testing.T) {
 		t.Fatalf("apply schema.sql: %v", err)
 	}
 
-	// 1. Verify all 17 Phase-1 tables exist with InnoDB & utf8mb4_bin.
+	// 1. Verify the core tables exist with InnoDB & utf8mb4_bin.
 	expectedTables := []string{
 		"session_metadata", "sessions", "events", "run_leases", "work",
 		"sandboxes", "environments", "agent_heads", "agents", "session_agents",

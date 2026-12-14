@@ -1,4 +1,4 @@
--- schema.sql: Phase-1 MySQL 8.0 canonical schema for OpenAgentCore.
+-- schema.sql: MySQL 8.0 canonical schema for OpenAgentCore.
 -- Rules:
 --   1. ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin (zero physical FKs).
 --   2. Every connection runs with SET SESSION transaction_isolation = 'READ-COMMITTED'.

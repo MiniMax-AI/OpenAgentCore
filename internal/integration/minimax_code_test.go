@@ -811,7 +811,7 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 
 func TestRealModelSmoke(t *testing.T) {
 	if os.Getenv("OAC_REAL_LLM_TEST") != "1" {
-		t.Skip("set OAC_REAL_LLM_TEST=1 to run real-model G2 verification")
+		t.Skip("set OAC_REAL_LLM_TEST=1 to run real-model verification")
 	}
 	baseURL := strings.TrimSpace(os.Getenv("MA_INFERENCE__BASE_URL"))
 	if baseURL == "" {

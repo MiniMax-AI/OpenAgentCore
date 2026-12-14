@@ -1,4 +1,4 @@
-// Package contracts freezes the Phase-1 HTTP/SSE, storage, locking, queue,
+// Package contracts freezes the HTTP/SSE, storage, locking, queue,
 // harness stdio Driver, sandbox Worker, and SandboxProvider boundaries for
 // OpenAgentCore.
 package contracts
@@ -24,7 +24,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// SchemaSQL is the canonical Phase-1 MySQL 8.0 DDL schema.
+// SchemaSQL is the canonical MySQL 8.0 DDL schema.
 //
 //go:embed schema.sql
 var SchemaSQL string
@@ -57,7 +57,7 @@ const (
 // MainThreadID is the canonical thread identifier for a session's root thread.
 const MainThreadID = "main"
 
-// Phase-1 timing and lease defaults (milliseconds).
+// Timing and lease defaults (milliseconds).
 const (
 	DefaultSandboxResultTimeoutMs   int64 = 120_000
 	DefaultHoldMs                   int64 = 30_000
@@ -136,15 +136,15 @@ func ValidateResourceUpdateMethod(dialect Dialect, method string) (int, *APIErro
 	}
 }
 
-// Phase-1 unmounted routes return 404 not_found_error regardless of payload.
-// G6.5 mounted /webhook_endpoints and /webhooks, so none remain unmounted.
-var phase1UnmountedPrefixes []string
+// Unmounted routes return 404 not_found_error regardless of payload.
+// /webhook_endpoints and /webhooks are mounted now, so none remain unmounted.
+var unmountedPrefixes []string
 
-// IsPhase1UnmountedRoute reports whether a dialect-stripped path is intentionally deferred
+// IsUnmountedRoute reports whether a dialect-stripped path is intentionally deferred
 // and must return 404 not_found_error.
-func IsPhase1UnmountedRoute(strippedPath string) bool {
+func IsUnmountedRoute(strippedPath string) bool {
 	p := "/" + strings.TrimLeft(strippedPath, "/")
-	for _, prefix := range phase1UnmountedPrefixes {
+	for _, prefix := range unmountedPrefixes {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}
@@ -163,7 +163,7 @@ func IsGraderThreadID(threadID string) bool {
 // custom tool or confirmation is answered after closure.
 const ToolCallClosedErrorType = ErrorTypeInvalidRequest
 
-// Phase-1 request validators reject Phase-2 fields with 400 invalid_request_error
+// Request validators reject unsupported fields with 400 invalid_request_error
 // at the northbound API layer rather than dropping them silently.
 
 type ValidationError struct {
@@ -215,7 +215,7 @@ type createAgentCheck struct {
 	Harness     *HarnessRef     `json:"harness"`
 }
 
-// ValidateCreateAgentRequest enforces Phase-1 strict rejection of Phase-2 Agent fields.
+// ValidateCreateAgentRequest strictly rejects unsupported Agent fields.
 func ValidateCreateAgentRequest(dialect Dialect, raw []byte) error {
 	return validateAgentRequest(dialect, raw, true)
 }
@@ -979,7 +979,7 @@ func ValidateSessionMutableState(archivedAt, deletedAt *int64) error {
 	return nil
 }
 
-// ValidateSendEventsRequest rejects Phase-2 client event types in Phase 1.
+// ValidateSendEventsRequest rejects unsupported client event types.
 func ValidateSendEventsRequest(raw []byte) error {
 	if !json.Valid(raw) {
 		return err400("request body must be valid JSON")
@@ -1710,7 +1710,7 @@ var SANDBOX_METHODS = []string{
 }
 
 // -----------------------------------------------------------------------------
-// SandboxProvider Interface (Phase 1: MicroSandbox L0)
+// SandboxProvider Interface
 // -----------------------------------------------------------------------------
 
 type MountPatchKind string
@@ -1779,7 +1779,7 @@ type SandboxProvider interface {
 	RemoveVolume(ctx context.Context, volumeRef string) error
 	Inspect(ctx context.Context, instanceRef string) (*SandboxInstance, error)
 }
-// Webhook constants and contract validators (G6.5).
+// Webhook constants and contract validators.
 const (
 	WebhookStatusEnabled  = "enabled"
 	WebhookStatusDisabled = "disabled"
