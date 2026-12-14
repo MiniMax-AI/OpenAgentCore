@@ -1,61 +1,84 @@
-# OpenAgentCore Mode-A Installation & Operations Guide
+# Build and run from source
 
-Mode-A packages OpenAgentCore as a single self-hosted binary (`oac-server`) serving:
-- **Public REST/SSE Control Plane**: `/cma/v1/*`, `/v1/*`, `/v1/console/*`, `/healthz`
-- **Standalone Console Web UI (`SHELL=standalone`)**: `/ma/` (root `/` redirects to `/ma/`)
-- **Loopback Internal RPC**: dedicated `-rpc-addr` listener (`POST /` or `/rpc`, never exposed on public `:8080`)
-- **Dedicated Sandbox Worker RPC**: `/rpc` (listening separately for MicroSandbox VM callbacks)
-- **Built-in Runner + Mode-A Dispatcher**: backed by MySQL 8.0 and MicroSandbox (`L0` persistent `/workspace` volume)
+[`install.md`](./install.md) is the usual way to run OpenAgentCore. Build from source to work
+on the code, or to get MicroSandbox support, which the released image does not include.
 
-## 1. Prerequisites
+`scripts/install-mode-a.sh` builds the Console, the worker bundle, `oac-server` and
+`oac-dispatcher`, and puts them in one directory with a control script. The result is
+Mode A of [`deployment-modes.md`](./deployment-modes.md): one process on this machine.
 
-- Linux x86_64 host with `/dev/kvm` enabled (for `microsandbox`) or `-sandbox-provider fake` for local development
-- MySQL 8.0 (`utf8mb4` / `utf8mb4_bin`; sample Compose file at `deploy/mode-a/docker-compose.mysql.yml`)
-- Go 1.25+, Node.js 22+, and `pnpm` (for building `apps/ma-console`)
-- MicroSandbox cached artifacts in `OAC_CACHE_DIR` (when installing with `microsandbox`)
+## Requirements
 
-Start a local MySQL 8.0 instance if you do not have one yet:
+- Linux
+- Go 1.25 or newer, Node.js 22 or newer, and `pnpm`
+- MySQL 8.0
+
+If you have no MySQL, this starts one on port 33306:
 
 ```bash
 docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
 ```
 
-## 2. Clean Installation
+It listens on all interfaces with the root password `oac_dev_password`. Set
+`OAC_MYSQL_ROOT_PASSWORD` first on a machine others can reach.
 
-Run the installer targeting a clean directory (for example `./dist/mode-a` or `/opt/oac`):
+## Build
 
 ```bash
-OAC_INSTALL_DIR=./dist/mode-a \
-OAC_MYSQL_DSN='root:oac_dev_password@tcp(127.0.0.1:33306)/oac' \
-OAC_SANDBOX_PROVIDER=microsandbox \
-bash scripts/install-mode-a.sh
+OAC_SANDBOX_PROVIDER=docker bash scripts/install-mode-a.sh
 ```
 
-The installer builds:
-1. `harnesses/minimax-code/dist/worker.bundle.mjs`
-2. `apps/ma-console` static bundle into `<INSTALL_DIR>/console/`
-3. `oac-server` into `<INSTALL_DIR>/bin/oac-server`
-4. Control script `<INSTALL_DIR>/bin/oac-ctl` and initial `0600` `<INSTALL_DIR>/config.env`
+| Variable | Default | Meaning |
+|---|---|---|
+| `OAC_SANDBOX_PROVIDER` | `microsandbox` | `docker`, `microsandbox`, `fake` or `none` |
+| `OAC_INSTALL_DIR` | `dist/mode-a` in the repository | Where the build goes |
+| `OAC_MYSQL_DSN` | `root:oac_dev_password@tcp(127.0.0.1:33306)/oac` | Matches the Compose file above |
+| `OAC_ADDR` | `127.0.0.1:8080` | Address of the Console and API |
 
-On first start, `oac-server` applies the database schema and persists 32-byte encryption/signing secrets in `<INSTALL_DIR>/data/secrets.json` (`0600`), so session cookies, `model_configs` keys, and worker HMAC tokens survive server restarts. Explicit `OAC_MASTER_KEY`, `OAC_TOKEN_SECRET`, `OAC_WORK_SECRET`, and `OAC_INTERNAL_RPC_KEY` environment variables override persisted secrets when provided.
+- `docker` runs each session's commands in a container. Your account must be able to use
+  the Docker socket. The limits are listed in
+  [`install.md`](./install.md#docker-on-the-same-machine).
+- `microsandbox` needs extra files; see [MicroSandbox](#microsandbox) below.
+- `fake` runs commands as plain processes on this machine with no isolation. Use it only
+  for development.
+- `none` builds a server without sandboxes.
 
-## 3. Lifecycle Commands
+The installation directory holds:
+
+| Path | Content |
+|---|---|
+| `bin/` | `oac-server`, `oac-dispatcher` and the control script `oac-ctl` |
+| `console/`, `harnesses/` | The Console and the `minimax-code` harness |
+| `config.env` | Settings, read by `oac-ctl` |
+| `data/` | `secrets.json`, uploaded files, the log and the PID file |
+
+`config.env` is written once. Running the script again rebuilds everything else and keeps
+your settings; edit the file and restart to change them.
+
+On first start the server creates the database tables and writes its keys to
+`data/secrets.json`. Back that file up with the database: it decrypts the stored model keys.
+
+## Run
 
 ```bash
-./dist/mode-a/bin/oac-ctl start
+./dist/mode-a/bin/oac-ctl start      # returns once the server answers /healthz
 ./dist/mode-a/bin/oac-ctl status
 ./dist/mode-a/bin/oac-ctl health
+./dist/mode-a/bin/oac-ctl logs 100   # last 100 log lines
 ./dist/mode-a/bin/oac-ctl restart
-./dist/mode-a/bin/oac-ctl logs 100
 ./dist/mode-a/bin/oac-ctl stop
 ```
 
-## 4. Console & Official SDK Quickstart
+Open `http://127.0.0.1:8080/ma/` and create an account. The Console then takes you through
+connecting a model, creating an agent and sending the first message.
 
-1. Open `http://127.0.0.1:8080/ma/` and create an account.
-2. Add a provider under **Model Configs** (e.g., `default` alias pointing to your Anthropic-compatible or OpenAI-compatible endpoint).
-3. Create an **Environment**, create an **Agent** bound to `minimax-code`, and launch a live **Session**.
-4. Under **Account & Keys**, mint an `oac_...` API key and connect with `@anthropic-ai/sdk`:
+Sign-up closes once that first account exists. To let more people register, add
+`OAC_ALLOW_SIGNUP=true` to `config.env` and restart.
+
+## Use the API
+
+Create an API key under **Account & Keys** in the Console. The `/cma/v1` API works with the
+Anthropic SDK:
 
 ```ts
 import Anthropic from '@anthropic-ai/sdk';
@@ -65,3 +88,43 @@ const client = new Anthropic({
   baseURL: 'http://127.0.0.1:8080/cma',
 });
 ```
+
+## MicroSandbox
+
+MicroSandbox runs each sandbox as a microVM. It needs Linux on amd64 with `/dev/kvm`, a C
+compiler, and two files from the `oac-v0.7.11-2` release of the SDK fork that `go.mod` pins:
+
+```bash
+mkdir -p ~/.oac/cache && cd ~/.oac/cache
+base=https://github.com/SaladDay/microsandbox/releases/download/oac-v0.7.11-2
+curl -fLO "$base/libmicrosandbox_go_ffi-linux-amd64.so"
+curl -fLO "$base/microsandbox-linux-x86_64.tar.gz"
+```
+
+Then, in the repository:
+
+```bash
+OAC_SANDBOX_PROVIDER=microsandbox \
+OAC_FFI_CACHE=~/.oac/cache/libmicrosandbox_go_ffi-linux-amd64.so \
+OAC_MSB_ARCHIVE=~/.oac/cache/microsandbox-linux-x86_64.tar.gz \
+bash scripts/install-mode-a.sh
+```
+
+The script checks the library's SHA-256, builds both binaries with the `microsandbox` tag,
+and unpacks the runtime into `msb-home/` in the installation directory. During the build it
+creates a `vendor/` directory and removes it again.
+
+If `MSB_OCI_IMAGE_DIR` names a directory with an OCI image layout, the script loads it into
+the runtime as the sandbox image, `node:22-bookworm-slim` unless `OAC_MSB_IMAGE` says
+otherwise.
+
+### A separate dispatcher
+
+The build also produces `bin/oac-dispatcher` with MicroSandbox support, for the setup in
+[`install.md`](./install.md#somewhere-else). Start it with `-sandbox-provider=microsandbox`
+and `-msb-home=<installation directory>/msb-home`, and with `LD_LIBRARY_PATH` set to
+`msb-home/lib`, as `oac-ctl` does for the server.
+
+The microVM firewall lets a sandbox reach the dispatcher's own host on `-worker-port` and
+refuses other private addresses (`buildNetworkConfig` in `internal/sandbox/microsandbox.go`).
+Check that sandboxes can reach the address you pass as `-worker-public-url`.
