@@ -168,12 +168,12 @@ export const WebhooksPage: React.FC = () => {
       {error && <div className="alert alert-error">{error}</div>}
 
       {revealedSecret && (
-        <div className="card" data-testid="webhook-secret-reveal" style={{ marginBottom: 16, borderColor: 'var(--accent)' }}>
+        <div className="card" data-testid="webhook-secret-reveal">
           <div style={{ fontWeight: 600, marginBottom: 6 }}>
             Signing Secret Created for <span className="mono">{revealedSecret.id}</span> (shown once — save now)
           </div>
           <div className="row-gap">
-            <code data-testid="webhook-secret-value" className="mono" style={{ padding: '4px 8px', background: 'var(--bg-muted)', borderRadius: 4 }}>
+            <code data-testid="webhook-secret-value" className="mono" style={{ padding: '4px 8px', background: 'var(--inset)', borderRadius: 4 }}>
               {revealedSecret.secret}
             </code>
             <button
