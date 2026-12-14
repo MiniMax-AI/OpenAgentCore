@@ -184,13 +184,13 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	clock := func() int64 { return time.Now().UnixMilli() + nowOffset.Load() }
 
 	st := newTestStack(t, nil, decl)
-	// Override SessionLog with deterministic clock & idempotent tool set for G3 tests,
+	// Override SessionLog with deterministic clock & idempotent tool set for these tests,
 	// or wire WorkerRPCServer/WorkQueue onto st.db/es/sl/bell directly!
 	_ = st.cancelRun
 	st.cancelRun()
 	_ = st.runner.Shutdown(context.Background())
 
-	// Replace es/sl/rq/runner with configured short HoldMs/ResultTimeoutMs + idempotentFn for fast G3 tests.
+	// Replace es/sl/rq/runner with configured short HoldMs/ResultTimeoutMs + idempotentFn for fast tests.
 	es := store.NewEventStore(st.db, clock)
 	sl := store.NewSessionLog(es, store.SessionLogOptions{
 		Doorbell: st.bell,
@@ -433,7 +433,7 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 			t.Fatalf("expected main.cursor file, got %q err=%v", string(b), err)
 		}
 
-		// Assert Head == RebuildHead on G3 tool loop.
+		// Assert Head == RebuildHead on the tool loop.
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
 
 		// Verify submitResult rejects an unreleased ask-gated tool call before user.tool_confirmation.

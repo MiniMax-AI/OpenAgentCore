@@ -593,12 +593,12 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 		t.Fatalf("expected 200 on valid x-internal-key, got %d %s", okRPC, okRaw)
 	}
 
-	// 2. Phase-1 400 & CMA 405 gates + public /console/signup ignores caller group_id + CreateUser 409 on duplicate group.
+	// 2. Unsupported-field 400 & CMA 405 gates + public /console/signup ignores caller group_id + CreateUser 409 on duplicate group.
 	code, _, _, _ := httpJSON(t, "POST", st.srv.URL+"/cma/v1/agents", keyA, nil, map[string]any{
 		"name": "bad", "model": map[string]any{"id": "m1"}, "plugins": []string{"p1"},
 	})
 	if code != 400 {
-		t.Fatalf("expected 400 on Phase-2 agent skills field, got %d", code)
+		t.Fatalf("expected 400 on unsupported agent field, got %d", code)
 	}
 	code, _, _, _ = httpJSON(t, "PATCH", st.srv.URL+"/cma/v1/agents/"+agentID, keyA, nil, map[string]any{"name": "x"})
 	if code != 405 {
