@@ -51,7 +51,7 @@ jobs:
           MYSQL_ROOT_PASSWORD: oac_ci_root_password
           MYSQL_DATABASE: oac
         ports:
-          - 3306:3306
+          - 33306:3306
         options: >-
           --health-cmd="mysqladmin ping -h localhost -poac_ci_root_password"
           --health-interval=5s
@@ -70,10 +70,12 @@ jobs:
           go build -tags microsandbox -o /tmp/oac-server ./cmd/oac-server
           go build -tags microsandbox -o /tmp/oac-dispatcher ./cmd/oac-dispatcher
           rm -f /tmp/oac-server /tmp/oac-dispatcher
+      # The tests find the database the way they do on a developer machine: root on
+      # 127.0.0.1:33306 with the password in this file.
       - name: Go race tests (core packages backed by MySQL 8.0)
-        env:
-          OAC_TEST_MYSQL_DSN: "root:oac_ci_root_password@tcp(127.0.0.1:3306)/"
         run: |
+          mkdir -p ~/.config/openagentcore
+          echo oac_ci_root_password > ~/.config/openagentcore/mysql-test.pw
           go test -race -count=1 \
             ./internal/contracts \
             ./internal/telemetry \
