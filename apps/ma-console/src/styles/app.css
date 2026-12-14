@@ -858,10 +858,17 @@ tbody tr:hover td {
     text-align: left;
   }
 
+  /* The session header is tall on a phone, so the page scrolls and the timeline keeps a usable height. */
   .session-layout {
-    height: calc(100vh - 72px);
-    height: calc(100dvh - 72px);
-    min-height: 460px;
+    height: auto;
+    min-height: calc(100vh - 72px);
+    min-height: calc(100dvh - 72px);
+  }
+
+  .session-layout .timeline {
+    min-height: 240px;
+    max-height: 70vh;
+    max-height: 70dvh;
   }
 
   .timeline {
