@@ -28,7 +28,10 @@ function toolCallView(input: unknown): { target?: string; body?: string } {
   if (input && typeof input === 'object') {
     const fields = input as Record<string, unknown>;
     const names = Object.keys(fields);
-    if (typeof fields.command === 'string' && names.length === 1) return { body: `$ ${fields.command}` };
+    // Models often add a description or a timeout beside the command; neither is worth the JSON.
+    if (typeof fields.command === 'string' && names.every((k) => ['command', 'description', 'timeout'].includes(k))) {
+      return { body: `$ ${fields.command}` };
+    }
     const pathKey = ['path', 'file_path'].find((k) => typeof fields[k] === 'string');
     if (pathKey && names.every((k) => k === pathKey || k === 'content')) {
       return { target: fields[pathKey] as string, body: typeof fields.content === 'string' ? fields.content : undefined };
