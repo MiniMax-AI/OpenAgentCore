@@ -351,7 +351,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	provName := sandbox.ProviderName(d.provider)
 	caps := sandbox.ProviderCapabilities(d.provider)
 
-	// Pre-create template readiness gate (Feishu Doc §8): reject non-ready/missing builds before Create.
+	// Reject an environment build that is missing or not ready before creating the sandbox.
 	if work.Spec.EnvironmentBuildID != "" && work.Spec.EnvironmentBuildStatus != "ready" {
 		msg := fmt.Sprintf("template_not_ready: build %s status=%s", work.Spec.EnvironmentBuildID, work.Spec.EnvironmentBuildStatus)
 		d.reportErr(fmt.Errorf("%s", msg))

@@ -1,4 +1,4 @@
-// Package dispatcher implements the Feishu-aligned Sandbox Dispatcher and Reconciler.
+// Package dispatcher implements the sandbox dispatcher and its reconciler.
 // By architecture invariant, this package ONLY writes/reads the `sandboxes` table and
 // communicates with Control Plane strictly through contracts.WorkQueue and RebuildReporter.
 package dispatcher

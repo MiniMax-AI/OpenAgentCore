@@ -86,19 +86,6 @@ func TestDialectUpdateHTTPMethods(t *testing.T) {
 }
 
 func TestRouteAndFieldGates(t *testing.T) {
-	newlyMounted := []string{"/webhook_endpoints", "/webhooks/evt"}
-	for _, p := range newlyMounted {
-		if contracts.IsUnmountedRoute(p) {
-			t.Fatalf("expected %s to be mounted", p)
-		}
-	}
-	mounted := []string{"/agents", "/environments", "/sessions", "/sessions/sesn_1/events", "/sessions/sesn_1/archive", "/skills", "/files", "/vaults", "/memory_stores", "/usage/segments", "/sessions/sesn_1/outcomes", "/sessions/sesn_1/threads", "/sessions/sesn_1/threads/t1"}
-	for _, p := range mounted {
-		if contracts.IsUnmountedRoute(p) {
-			t.Fatalf("expected %s to be mounted", p)
-		}
-	}
-
 	validAgent := []byte(`{"name":"a1","model":"m1","tools":[{"type":"agent_toolset_20260401"}]}`)
 	if err := contracts.ValidateCreateAgentRequest(contracts.DialectCMA, validAgent); err != nil {
 		t.Fatalf("unexpected valid agent failure: %v", err)

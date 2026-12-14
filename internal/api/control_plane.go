@@ -464,12 +464,6 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 		sub = "/"
 	}
 
-	// Strict 404 unmounted route gates (single source of truth in contracts).
-	if contracts.IsUnmountedRoute(sub) {
-		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, fmt.Sprintf("Route %s is not available in Phase 1.", sub)))
-		return
-	}
-
 	segs := strings.Split(strings.TrimPrefix(sub, "/"), "/")
 	if len(segs) == 0 || segs[0] == "" {
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "route not found"))

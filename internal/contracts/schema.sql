@@ -682,7 +682,7 @@ CREATE TABLE IF NOT EXISTS `channel_session_mappings` (
   KEY `idx_csm_session` (`session_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- 16. MCP OAuth PKCE States & Client Registrations & Vault Audit (Feishu Doc §9)
+-- 16. MCP OAuth PKCE States & Client Registrations & Vault Audit
 CREATE TABLE IF NOT EXISTS `vault_oauth_states` (
   `id`                      BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `state_hash`              CHAR(64) NOT NULL DEFAULT '',

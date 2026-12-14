@@ -68,7 +68,7 @@ oac-server -role=all -sandbox-provider=docker \
 ## Mode B: server and a separate dispatcher
 
 The server keeps the control plane and runner. The dispatcher runs on a host that has no
-database access. Compose example: [`deploy/mode-b/`](../deploy/mode-b/).
+database access.
 
 ```bash
 # Server

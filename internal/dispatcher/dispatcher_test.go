@@ -235,7 +235,7 @@ func TestDispatcherOwnsOnlySandboxesTable(t *testing.T) {
 		txt := string(data)
 		for _, forbidden := range []string{"FROM events", "INTO events", "FROM sessions", "UPDATE sessions", "FROM work", "UPDATE work", "FROM session_metadata", "FROM run_leases"} {
 			if strings.Contains(txt, forbidden) {
-				t.Fatalf("%s violates Feishu Dispatcher table boundary (%s)", fname, forbidden)
+				t.Fatalf("%s reaches past the dispatcher table boundary (%s)", fname, forbidden)
 			}
 		}
 	}
