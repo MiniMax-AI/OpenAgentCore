@@ -115,7 +115,7 @@ func TestDockerSandboxIsOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"/var/run/docker.sock:/var/run/docker.sock", "-sandbox-provider=docker", "-docker-network=oac-core_sandbox", "-docker-scope=oac-core", "-sandbox-idle=30m", "networks: [default, sandbox]", "-worker-public-url=http://server:8082/rpc", "group_add:"} {
+	for _, want := range []string{"/var/run/docker.sock:/var/run/docker.sock", "-sandbox-provider=docker", "-docker-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-docker-network=oac-core_sandbox", "-docker-scope=oac-core", "-sandbox-idle=30m", "networks: [default, sandbox]", "-worker-public-url=http://server:8082/rpc", "group_add:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compose file lacks %q:\n%s", want, text)
 		}

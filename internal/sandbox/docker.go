@@ -239,6 +239,7 @@ type dockerHostConfig struct {
 type dockerCreateBody struct {
 	Image      string
 	Entrypoint []string
+	User       string
 	WorkingDir string
 	Labels     map[string]string
 	HostConfig dockerHostConfig
@@ -301,6 +302,8 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 		Image: image,
 		// Entrypoint rather than Cmd so an image entrypoint cannot replace the keep-alive process.
 		Entrypoint: []string{"sleep", "infinity"},
+		// The agent installs packages and owns /root, whatever user the image defaults to.
+		User:       "root",
 		WorkingDir: "/workspace",
 		Labels:     labels,
 		HostConfig: dockerHostConfig{

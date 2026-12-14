@@ -68,7 +68,9 @@ needs to run a command or edit a file waits until a sandbox is attached.
 ### Docker on the same machine
 
 Set `OAC_SANDBOX=docker` in `.env` and run `oac apply`, or install with `--sandbox docker`.
-Each session then runs its commands in a container of its own.
+Each session then runs its commands in a container of its own, started from the core image:
+Debian with Python 3, Node.js and npm, git and curl. The agent is root inside it and can
+install more. To start from another image, set `OAC_SANDBOX_IMAGE`; it must contain Node.js 22.
 
 - `/workspace` is a volume that lasts as long as the session. Everything else in the
   container is reset when the sandbox is replaced, which happens after 30 minutes without
@@ -97,7 +99,8 @@ It ships in the same image:
      <image> oac-dispatcher \
        -rpc-url=http://<core host>:8081 \
        -worker-public-url=http://<core host>:8082/rpc -worker-port=8082 \
-       -sandbox-provider=docker -docker-scope=<a name for this dispatcher> -sandbox-idle=30m
+       -sandbox-provider=docker -docker-image=<image> \
+       -docker-scope=<a name for this dispatcher> -sandbox-idle=30m
    ```
 
 The dispatcher finds waiting sessions on its own, including ones that started before it

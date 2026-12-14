@@ -29,8 +29,7 @@ import (
 var version = "dev"
 
 const (
-	imageRepo    = "ghcr.io/minimax-ai/openagentcore/core"
-	sandboxImage = "node:22-bookworm-slim"
+	imageRepo = "ghcr.io/minimax-ai/openagentcore/core"
 	// project is the Compose project of the one core a Docker host can hold. It is passed to
 	// every compose call, so neither the shell nor an edited .env can point oac elsewhere.
 	project      = "oac-core"
@@ -267,15 +266,6 @@ func apply(home string) error {
 		// Compose would create a directory at a missing bind-mount source.
 		if _, err := os.Stat(dockerSocket); err != nil {
 			return fmt.Errorf("OAC_SANDBOX=docker needs the Docker socket at %s, which is not there. Rootless and remote Docker are not supported", dockerSocket)
-		}
-		// Fetched now so the first session does not wait for it.
-		if exec.Command("docker", "image", "inspect", sandboxImage).Run() != nil {
-			fmt.Println("Pulling the sandbox image", sandboxImage)
-			pull := exec.Command("docker", "pull", "--quiet", sandboxImage)
-			pull.Stdout, pull.Stderr = os.Stdout, os.Stderr
-			if err := pull.Run(); err != nil {
-				return fmt.Errorf("could not pull the sandbox image %s", sandboxImage)
-			}
 		}
 	}
 	if err := compose(home, "up", "-d", "--wait", "--remove-orphans"); err != nil {
@@ -640,6 +630,9 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"# Sandbox on this machine. docker: each session's commands run in a container here,",
 		"# and the server is given access to the Docker socket. Empty: none.",
 		"OAC_SANDBOX=",
+		"# Image the sandboxes start from. It must contain Node.js 22. Empty: the core image,",
+		"# which has Python 3, Node.js with npm, git and curl.",
+		"OAC_SANDBOX_IMAGE=",
 		"",
 		"# Sign-up closes once the first account exists. true keeps it open to anyone who",
 		"# can reach the Console.",
