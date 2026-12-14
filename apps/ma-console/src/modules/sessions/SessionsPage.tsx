@@ -120,7 +120,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
         .map(([fileId, cfg]) => {
           const mp = cfg.mountPath.trim();
           if (mp && (!mp.startsWith('/mnt/session/uploads/') || mp.split('/').includes('..') || mp === '/mnt/session/uploads/')) {
-            throw new Error(`Invalid mount_path "${mp}": must reside cleanly under /mnt/session/uploads/`);
+            throw new Error(`Invalid mount path "${mp}": it must be a file path under /mnt/session/uploads/`);
           }
           return {
             type: 'file' as const,
@@ -286,7 +286,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                     {s.title && <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 3 }}>{s.id}</div>}
                     {s.parent_session_id && (
                       <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-                        helper of {s.parent_session_id}
+                        child of {s.parent_session_id}
                       </div>
                     )}
                   </td>
@@ -344,7 +344,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submit}>
               <div className="field">
-                <label htmlFor="sess-parent">Parent Session ID (optional helper)</label>
+                <label htmlFor="sess-parent">Parent Session ID (optional)</label>
                 <input
                   id="sess-parent"
                   data-testid="session-parent-id"
@@ -355,7 +355,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                 />
               </div>
               <div className="field">
-                <label>Budget Limit (optional, create-only)</label>
+                <label>Budget Limit (optional; cannot be added later)</label>
                 <div className="row-gap" style={{ gap: 8 }}>
                   <input
                     data-testid="session-budget-tokens"

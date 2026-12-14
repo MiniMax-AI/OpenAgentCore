@@ -381,7 +381,7 @@ export const EdgeDispatchersPage: React.FC = () => {
               <div className="modal-footer">
                 <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>Cancel</button>
                 <button type="submit" data-testid="btn-submit-edge" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Registering...' : 'Create Token'}
+                  {saving ? 'Registering...' : 'Register'}
                 </button>
               </div>
             </form>

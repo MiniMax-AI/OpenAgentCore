@@ -56,8 +56,8 @@ export const GROUP_ABOUT: Record<GroupId, string> = {
   log: 'An append-only event log in MySQL, the single source of truth. Queues and leases live here too.',
   runner: 'Stateless workers. A runner claims the lease for a session, then drives the harness through the agent loop. Add or remove instances freely.',
   model: 'The model APIs that runners call.',
-  disp: 'Owns sandbox lifecycle: claims work from the control plane, creates and reclaims microVMs. It can also run inside a customer network.',
-  sandbox: 'One isolated microVM per session. The agent’s commands run inside and results go back over Worker RPC.',
+  disp: 'Owns sandbox lifecycle: claims work from the control plane, creates and reclaims sandboxes. It can also run inside a private network as an edge dispatcher.',
+  sandbox: 'One isolated sandbox per session: a Docker container by default, a microVM with the microsandbox provider. The agent’s commands run inside and results go back over Worker RPC.',
   tools: 'Outside services the agent reaches through MCP or custom tools.',
   obs: 'Health checks, metrics and traces reported by every component.',
 };

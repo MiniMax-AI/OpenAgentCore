@@ -474,7 +474,7 @@ export const AutomationsPage: React.FC<{
             <tr>
               <th>Name</th>
               <th>Schedule</th>
-              <th>Next Fire</th>
+              <th>Next Run</th>
               <th>Status</th>
               <th>Last Run</th>
               <th>Actions</th>
@@ -733,7 +733,7 @@ export const AutomationsPage: React.FC<{
               {previewError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)', marginBottom: 8 }}>{previewError}</div>}
               {previewTimes.length > 0 && (
                 <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 10 }}>
-                  Next 3 firings: {previewTimes.join(' | ')}
+                  Next 3 runs: {previewTimes.join(' | ')}
                 </div>
               )}
               <div className="row-gap">

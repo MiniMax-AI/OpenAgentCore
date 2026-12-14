@@ -359,7 +359,7 @@ export const SessionDetailPage: React.FC<{
     }
   };
 
-  const refreshG6Meta = useCallback(async () => {
+  const refreshMeta = useCallback(async () => {
     const reqId = ++metaReqRef.current;
     const reqKey = `${workspaceEpoch}:${sessionId}`;
     try {
@@ -379,8 +379,8 @@ export const SessionDetailPage: React.FC<{
   }, [api, sessionId, workspaceEpoch]);
 
   useEffect(() => {
-    void refreshG6Meta();
-  }, [refreshG6Meta, events.length]);
+    void refreshMeta();
+  }, [refreshMeta, events.length]);
 
   const inspectThread = async (tid: string) => {
     const reqId = ++threadReqRef.current;
@@ -409,7 +409,7 @@ export const SessionDetailPage: React.FC<{
     try {
       await api.archiveSessionThread(sessionId, tid);
       if (reqKey !== activeKeyRef.current) return;
-      await refreshG6Meta();
+      await refreshMeta();
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
       setError(err instanceof APIRequestError ? err.message : 'Failed to archive thread');
@@ -439,7 +439,7 @@ export const SessionDetailPage: React.FC<{
       if (reqKey !== activeKeyRef.current) return;
       setOutDesc('');
       setOutRubric('');
-      await refreshG6Meta();
+      await refreshMeta();
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
       setError(err instanceof APIRequestError ? err.message : 'Failed to define outcome');
@@ -455,7 +455,7 @@ export const SessionDetailPage: React.FC<{
       let budgetPayload: BudgetLimit | null = null;
       if (!remove) {
         if (!session?.budget) {
-          setError('Cannot add a budget to a session created without one (budget_create_only).');
+          setError('This session was created without a budget, and one cannot be added later.');
           return;
         }
         const tokStr = budgetTokInput.trim();
@@ -526,7 +526,7 @@ export const SessionDetailPage: React.FC<{
               </span>
             )}
             <span className="pill pill-idle" data-testid="sse-status">
-              {sseConnected ? 'SSE live' : 'SSE connecting'}
+              {sseConnected ? 'Live' : 'Connecting...'}
             </span>
           </div>
           <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
@@ -607,7 +607,7 @@ export const SessionDetailPage: React.FC<{
           Budget & Stats
         </button>
         <button type="button" data-testid="tab-btn-trace" className={`btn btn-sm ${activeTab === 'trace' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('trace')}>
-          Trace & Topology
+          Trace & Map
         </button>
       </div>
 
@@ -702,7 +702,7 @@ export const SessionDetailPage: React.FC<{
               <strong>Usage:</strong> {JSON.stringify(session?.usage || {})}
             </div>
             <div className="mono" style={{ marginTop: 6 }} data-testid="session-budget-json">
-              <strong>Current Budget:</strong> {session?.budget ? JSON.stringify(session.budget) : 'null (create-only)'}
+              <strong>Current Budget:</strong> {session?.budget ? JSON.stringify(session.budget) : 'none (a budget can only be set when the session is created)'}
             </div>
           </div>
           <div style={{ marginTop: 12 }}>

@@ -238,7 +238,7 @@ export const SkillsPage: React.FC = () => {
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label="Upload Skill">
             <div className="modal-header">
-              <h2 className="modal-title">Upload Custom Skill</h2>
+              <h2 className="modal-title">Upload Skill</h2>
               <button type="button" className="btn btn-sm" onClick={closeCreate}>Close</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
@@ -266,7 +266,7 @@ export const SkillsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="sk-files">Upload Files (flat selection under slug; overrides inline SKILL.md)</label>
+                <label htmlFor="sk-files">Files (optional; used instead of the SKILL.md below)</label>
                 <input
                   id="sk-files"
                   data-testid="skill-file-input"
@@ -288,7 +288,7 @@ export const SkillsPage: React.FC = () => {
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={closeCreate}>Cancel</button>
                 <button type="submit" data-testid="skill-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Uploading...' : 'Create Skill'}
+                  {saving ? 'Uploading...' : 'Upload Skill'}
                 </button>
               </div>
             </form>

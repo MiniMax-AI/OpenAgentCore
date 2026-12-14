@@ -328,7 +328,7 @@ export const VaultsPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Vaults &amp; Credentials</h1>
+        <h1 className="page-title">Vaults</h1>
         <div className="page-actions">
           <label className="check-row">
             <input
@@ -454,7 +454,7 @@ export const VaultsPage: React.FC = () => {
                   <th>Name</th>
                   <th>ID</th>
                   <th>Type</th>
-                  <th>Scope (Redacted)</th>
+                  <th>Scope</th>
                   <th>Status</th>
                   <th>Actions</th>
                 </tr>
@@ -714,7 +714,7 @@ export const VaultsPage: React.FC = () => {
             {oauthErr && <div className="alert alert-error">{oauthErr}</div>}
             {oauthResult && (
               <div className="alert alert-success" data-testid="oauth-connect-result" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
-                <div>PKCE Authorization URL generated (valid 10m):</div>
+                <div>Authorization link (valid for 10 minutes):</div>
                 {isSafeHttpUrl(oauthResult.authorization_url) ? (
                   <a href={oauthResult.authorization_url} target="_blank" rel="noreferrer" className="mono" style={{ wordBreak: 'break-all' }}>
                     {oauthResult.authorization_url}
@@ -785,7 +785,7 @@ export const VaultsPage: React.FC = () => {
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={closeOAuthModal}>Close</button>
                 <button type="submit" data-testid="oauth-submit" className="btn btn-primary" disabled={oauthConnecting}>
-                  {oauthConnecting ? 'Discovering...' : 'Start OAuth PKCE'}
+                  {oauthConnecting ? 'Starting...' : 'Start OAuth'}
                 </button>
               </div>
             </form>

@@ -258,7 +258,7 @@ export const WebhooksPage: React.FC = () => {
 
       {deliveries.length > 0 && (
         <div className="card">
-          <h2 style={{ fontSize: 15, marginTop: 0 }}>In-Flight / Pending Outbox Deliveries</h2>
+          <h2 style={{ fontSize: 15, marginTop: 0 }}>Pending Deliveries</h2>
           <table data-testid="webhook-deliveries-table">
             <thead>
               <tr>
@@ -300,7 +300,7 @@ export const WebhooksPage: React.FC = () => {
                   data-testid="webhook-url-input"
                   className="input mono"
                   required
-                  placeholder="https://example.com/webhooks/cma"
+                  placeholder="https://example.com/webhooks/oac"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                 />

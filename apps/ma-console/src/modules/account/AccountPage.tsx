@@ -100,7 +100,7 @@ export const AccountPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Account, Workspaces & API Keys</h1>
+        <h1 className="page-title">Account & Keys</h1>
       </div>
 
       {error && <div className="alert alert-error" data-testid="account-error">{error}</div>}
@@ -140,7 +140,7 @@ export const AccountPage: React.FC = () => {
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Group ID</th>
+                <th>Workspace ID</th>
                 <th>Role</th>
                 <th>Status</th>
               </tr>
