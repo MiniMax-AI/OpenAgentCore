@@ -19,8 +19,11 @@ const nowMsSQL = "CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS SIGNED)"
 // and safe pooled MySQL settings on every new connection.
 func NormalizeMySQLDSN(dsn string) string {
 	sep := "?"
-	idx := strings.IndexByte(dsn, '?')
+	// Parameters start at the first '?' after the database name; one before the last
+	// '/' belongs to the password.
+	idx := strings.IndexByte(dsn[strings.LastIndexByte(dsn, '/')+1:], '?')
 	if idx >= 0 {
+		idx += strings.LastIndexByte(dsn, '/') + 1
 		sep = "&"
 		base := dsn[:idx]
 		q, err := url.ParseQuery(dsn[idx+1:])
