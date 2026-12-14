@@ -162,6 +162,6 @@ data: ${JSON.stringify(ev)}
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const srv = await startScriptedLLM({ port: Number(process.env.PORT ?? 0) });
+  const srv = await startScriptedLLM({ port: Number(process.env.PORT ?? 0), host: process.env.HOST });
   console.log(JSON.stringify({ url: srv.url, port: srv.port }));
 }
