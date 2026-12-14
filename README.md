@@ -45,7 +45,7 @@ For full operator details, see [`docs/deployment-modes.md`](./docs/deployment-mo
 ## Install
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.1/install.sh | bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash
 ```
 
 Needs Docker. Installs the core only (server and MySQL) and prints the Console address, where three steps lead to the first agent reply. Sandboxes and other components are attached afterwards; to let agents run commands in Docker containers on the same machine from the start, end the command with `| bash -s -- --sandbox docker` instead. See [`docs/install.md`](./docs/install.md).

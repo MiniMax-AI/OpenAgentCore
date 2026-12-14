@@ -44,7 +44,7 @@ OpenAgentCore 是一套面向长时运行、多工具调用场景的 Agent 控�
 ## 安装
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.1/install.sh | bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash
 ```
 
 需要 Docker。只安装 core（server 和 MySQL），完成后输出 Console 地址，在 Console 里三步就能收到第一条 agent 回复。沙箱等其他组件装好后再接入；想一开始就让 agent 在本机的 Docker 容器里执行命令，把结尾换成 `| bash -s -- --sandbox docker`。详见 [`docs/install.md`](./docs/install.md)。

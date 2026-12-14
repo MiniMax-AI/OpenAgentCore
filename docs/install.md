@@ -15,7 +15,7 @@ first is installed.
 ## Install
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.1/install.sh | bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash
 ```
 
 The script downloads the `oac` command for your machine, checks it against the release
@@ -26,7 +26,7 @@ agent and sending the first message.
 Flags go after `bash -s --`:
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.1/install.sh | bash -s -- --web-port 9000
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash -s -- --web-port 9000
 ```
 
 | Flag | Default | Meaning |
