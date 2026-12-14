@@ -1,84 +1,69 @@
-<div align="center">
+# OpenAgentCore
 
-![OpenAgentCore — One core. Many agents.](docs/assets/openagentcore-banner.webp)
-
-开源、可自部署的 OpenAI Agents API。用官方 OpenAI SDK，在你自己的机器上用你自己的模型运行 Codex、Claude Code 或 MiniMax Code。
+Managed Agents 的开源实现。定义一次 Agent，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。
 
 [![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
-[官网](https://openagentcore.dev/zh/) · [文档](https://openagentcore.dev/zh/docs/getting-started/) · [快速开始](#快速开始) · [参与贡献](CONTRIBUTING.md)
-
 [English](README.md) · **简体中文**
 
-</div>
+![Console 里的一个会话](docs/assets/console-session.png)
 
-![部署概览](docs/assets/console-overview-zh.webp)
-
-- **与 OpenAI 相同的 API。** 设置 `OPENAI_BASE_URL` 后，[官方 OpenAI SDK](https://developers.openai.com/api/docs/libraries)或直接的 HTTP 调用无需改动即可使用。
-- **你的 Agent，你的模型。** 每个 Session 原生运行 Codex、Claude Code 或 MiniMax Code，使用你配置的模型提供商，与在本机运行一致。详见 [Harness 能力](https://openagentcore.dev/zh/contracts/agents-api/harness-capabilities)。
-- **计算会休眠，工作区会保留。** 在 microsandbox 上（每个工作区都保存在独立存储中），空闲沙箱释放计算资源，并在兼容节点上带着文件恢复。E2B 会就地暂停空闲沙箱。你自己的 Linux、macOS 或 Windows 机器同样可以运行 Session。详见[沙箱提供商协议](https://openagentcore.dev/zh/docs/sandbox-provider)。
-- **部件可替换。** 沙箱提供商、工作区文件系统、Harness 和模型提供商都通过[既定协议](AGENTS.md#protocols-at-every-boundary)接入。
+- **会话不会丢。** 会话的每个事件都存在 MySQL 里。服务重启后会话继续，运行中可以打断或追加消息，随时可以回读或流式订阅。
+- **每个会话一个沙箱。** 命令和文件修改在容器里执行，`/workspace` 比容器活得久。沙箱空闲后会被停掉，文件保留。
+- **用你自己的模型。** 支持 Anthropic Messages 和 OpenAI Chat Completions 两种协议的任意地址，包括 Ollama 这类本地模型。
+- **一个容器起步，加进程扩容。** 控制面、Runner 和沙箱调度器是同一个程序的不同角色，之间只共享数据库。
 
 ## 快速开始
 
-在 Linux 或 macOS 上，按[前置条件](https://openagentcore.dev/zh/docs/getting-started/install#prerequisites)准备好 Docker 后，安装 Core、Web 和 PostgreSQL：
+在装有 [Docker](https://docs.docker.com/engine/install/) 的 Linux 上：
 
-```sh
-curl -fsSL https://openagentcore.dev/install.sh | bash
+```bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash -s -- --sandbox docker
 ```
 
-在 Windows 上，使用 PowerShell：
+这会启动服务和 MySQL，并打印 Console 地址。打开它，创建账号，按三步走：接入模型、创建 Agent、发第一条消息。去掉 `-s -- --sandbox docker` 就是不带沙箱安装，Agent 能对话和调用 MCP 工具，但不能执行命令。参数、升级和卸载见[安装文档](docs/install.md)。
 
-```powershell
-irm https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.ps1 | iex
+同一个 Agent 也可以通过 API 调用。在 **Account & Keys** 里创建一个 key，然后：
+
+```bash
+OAC=http://localhost:8080
+KEY=<你的 API key>
+
+AGENT=$(curl -s "$OAC/v1/agents" -H "x-api-key: $KEY" | jq -r '.data[0].id')
+ENVIRONMENT=$(curl -s "$OAC/v1/environments" -H "x-api-key: $KEY" | jq -r '.data[0].id')
+
+SESSION=$(curl -s "$OAC/v1/sessions" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "agent": "'"$AGENT"'",
+  "environment_id": "'"$ENVIRONMENT"'",
+  "initial_events": [{"type": "user.message", "content": [{"type": "text", "text": "Write a haiku to /workspace/haiku.txt, then read it back."}]}]
+}' | jq -r .id)
+
+curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[] | "\(.type)  \(.content[0].text // "")"'
 ```
 
-在 Web 中，用安装程序输出的 Core 密钥登录，配置公共地址，设置默认模型，签发项目 API 密钥，并添加沙箱容量（节点、E2B 或 OpenSandbox）。每一步见[安装 Core 和 Web](https://openagentcore.dev/zh/docs/getting-started/install)。
+再执行一次最后一条命令可以看到会话的进展，也可以在 Console 里打开它。
 
-然后用 OpenAI SDK 调用，将 `OPENAI_BASE_URL` 设为你的 API 基础地址（`https://core.example/v1`），`OPENAI_API_KEY` 设为项目 API 密钥：
+## 组成
 
-```python
-from openai import OpenAI
+| 部分 | 做什么 |
+| --- | --- |
+| 控制面 | 提供 API 和 Console，把每个事件写进 MySQL |
+| Runner | 驱动每个运行中会话的 Agent 循环，调用模型 |
+| 调度器 | 会话需要沙箱时启动一个，用完后清理 |
+| 沙箱 | 执行会话的命令，把结果报回去 |
 
-client = OpenAI()  # reads OPENAI_BASE_URL and OPENAI_API_KEY
-session = client.beta.agents.sessions.create(
-    environment={"type": "openai_hosted"},
-    input="Create /workspace/hello.txt with a short greeting, then describe it.",
-    extra_body={"agent": {"x_agents_core": {"harness": "codex"}}},
-)
-print(session.id)
-```
-
-[运行第一个 Session](https://openagentcore.dev/zh/docs/getting-started/quickstart)会等待结果并读回。
-
-## 工作原理
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-  <img alt="OpenAgentCore 架构" src="docs/assets/architecture.svg">
-</picture>
-
-应用和管理员使用以下 Core API：
-
-| API | 路径 | 调用方 |
-| --- | --- | --- |
-| **[Agents API](https://openagentcore.dev/zh/docs/api/public-agent-api)** | `/v1` | 你的应用，与 [OpenAI 的 Agents API](https://developers.openai.com/api/docs/guides/agents-api/overview) 协议一致 |
-| **[Core API](https://openagentcore.dev/zh/contracts/agents-api/admin-api)** | `/core/v1` | 管理员，通过 Web 调用 |
-
-持久化执行状态由 Core 保存；Runtime 在 Environment 中运行所选 Harness。各部件之间都通过既定协议连接，任何一个都可以单独替换。详见[架构](https://openagentcore.dev/zh/docs/architecture)。
+安装器把前三个放在一个容器里。机器多了以后，它们可以作为同一个镜像的不同进程分开部署，见[部署模式](docs/deployment-modes.md)。
 
 ## 文档
 
-| 我想要 | 从这里开始 |
+| 我想 | 从这里开始 |
 | --- | --- |
-| 安装并运维 | [安装 Core 和 Web](https://openagentcore.dev/zh/docs/getting-started/install)，然后看[运维](https://openagentcore.dev/zh/docs/getting-started/operations) |
-| 基于 API 开发应用 | [运行第一个 Session](https://openagentcore.dev/zh/docs/getting-started/quickstart)，然后看 [Agents API 指南](https://openagentcore.dev/zh/docs/api/public-agent-api) |
-| 看一个完整的应用 | [示例](https://openagentcore.dev/zh/docs/examples) |
-| 在自己的机器上运行 Agent | [自托管执行器](https://openagentcore.dev/zh/docs/getting-started/self-hosted) |
-| 查看 Harness 能力和限制 | [Harness 能力](https://openagentcore.dev/zh/contracts/agents-api/harness-capabilities) |
-| 了解设计 | [架构](https://openagentcore.dev/zh/docs/architecture) |
-| 接入新的沙箱、Harness 或其他组件 | [开发 OpenAgentCore](https://openagentcore.dev/zh/docs/development) |
+| 安装、升级、接沙箱、扩容 | [安装](docs/install.md) |
+| 把各部分分到不同机器上 | [部署模式](docs/deployment-modes.md) |
+| 了解设计 | [架构](docs/architecture.md) |
+| 查 API、存储结构和 Harness 协议 | [契约](docs/contracts.md) |
+| 从源码构建或改代码 | [AGENTS.md](AGENTS.md) |
 
-## 参与贡献与许可证
+## 许可
 
-修改代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。缺陷和问题请提交到 [GitHub Issues](https://github.com/MiniMax-AI/OpenAgentCore/issues)。基于 [MIT 许可证](LICENSE)发布。
+以 [MIT License](LICENSE) 发布。问题和 bug 请提到 [GitHub Issues](https://github.com/MiniMax-AI/OpenAgentCore/issues)。

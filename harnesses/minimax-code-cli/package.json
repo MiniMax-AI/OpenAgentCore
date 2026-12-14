@@ -1,0 +1,11 @@
+{
+  "name": "oac-harness-minimax-code-cli",
+  "version": "0.8.1",
+  "private": true,
+  "type": "module",
+  "description": "Zero-patch OAC harness adapter wrapping unmodified @minimax-ai/code (mcode exec --output-format=stream-json)",
+  "main": "driver.mjs",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

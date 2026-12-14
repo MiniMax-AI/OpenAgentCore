@@ -1,6 +1,0 @@
-packages:
-  - "apps/web"
-  - "packages/agents-client"
-  - "example/parsar"
-
-sharedWorkspaceLockfile: false

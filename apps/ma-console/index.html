@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/ma/oac-mark.svg" />
+    <title>OpenAgentCore Console</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('oac_theme') || 'light';
+          var isDark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.dataset.themePref = pref;
+          if (isDark) {
+            root.setAttribute('data-theme', 'dark');
+            root.classList.add('dark');
+          } else {
+            root.setAttribute('data-theme', 'light');
+            root.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,328 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { APIRequestError, type Agent, type Environment, type ModelConfig } from '../../core/types';
+import { useAuth } from '../auth/AuthContext';
+
+// The shortest path from a fresh install to an agent's first reply: connect a model,
+// create an agent, send a message. Each step is skipped once the workspace has what it makes.
+
+interface Provider {
+  id: string;
+  label: string;
+  type: ModelConfig['provider_type'];
+  baseUrl: string;
+  model: string;
+  modelHint: string;
+  // A local model server takes no real key; the field is hidden and this value is stored.
+  fixedKey?: string;
+}
+
+const PROVIDERS: Provider[] = [
+  { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', model: 'MiniMax-M2.7', modelHint: 'MiniMax-M2.7' },
+  { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', model: 'claude-fable-5-2', modelHint: 'claude-fable-5-2' },
+  { id: 'openai', label: 'OpenAI-compatible', type: 'openai-completions', baseUrl: '', model: '', modelHint: 'The model name your endpoint serves' },
+  { id: 'ollama', label: 'Ollama on this machine', type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', model: '', modelHint: 'A model you have pulled, e.g. qwen3:8b', fixedKey: 'ollama' },
+];
+
+const EXAMPLES = [
+  'Introduce yourself and list what you can do here.',
+  'Write a haiku about a server that never sleeps.',
+  'Explain what a managed agent is in three sentences.',
+];
+
+const SANDBOX_DOCS = 'https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md#attach-a-sandbox';
+
+type StepId = 'model' | 'agent' | 'message';
+
+function failure(err: unknown, fallback: string): string {
+  return err instanceof APIRequestError ? err.message : fallback;
+}
+
+export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
+  const { api, workspaceEpoch } = useAuth();
+  const [loaded, setLoaded] = useState(false);
+  const [models, setModels] = useState<ModelConfig[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [environments, setEnvironments] = useState<Environment[]>([]);
+  const [hasSession, setHasSession] = useState(false);
+  const [sandboxOnline, setSandboxOnline] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [providerId, setProviderId] = useState(PROVIDERS[0].id);
+  const provider = PROVIDERS.find((p) => p.id === providerId) || PROVIDERS[0];
+  const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
+  const [modelName, setModelName] = useState(provider.model);
+  const [apiKey, setApiKey] = useState('');
+
+  const [agentName, setAgentName] = useState('Assistant');
+  const [instructions, setInstructions] = useState('You are a helpful assistant. Be concise and say when you are unsure.');
+  const [withTools, setWithTools] = useState(false);
+
+  const [agentId, setAgentId] = useState('');
+  const [message, setMessage] = useState('');
+
+  const load = useCallback(async () => {
+    const [m, a, e, s, c] = await Promise.allSettled([
+      api.listModels(),
+      api.listAgents(),
+      api.listEnvironments(),
+      api.listSessions(false, undefined, 1),
+      api.getCluster(),
+    ]);
+    if (m.status === 'fulfilled') setModels(m.value.data || []);
+    if (a.status === 'fulfilled') {
+      setAgents(a.value.data || []);
+      setAgentId((cur) => cur || a.value.data?.[0]?.id || '');
+    }
+    if (e.status === 'fulfilled') setEnvironments(e.value.data || []);
+    if (s.status === 'fulfilled') setHasSession((s.value.data || []).length > 0);
+    const online = c.status === 'fulfilled' && c.value.instances.some((i) => i.role === 'dispatcher' && i.status === 'up');
+    setSandboxOnline(online);
+    setWithTools(online);
+    setLoaded(true);
+  }, [api]);
+
+  useEffect(() => {
+    setLoaded(false);
+    void load();
+  }, [load, workspaceEpoch]);
+
+  const model = useMemo(() => models.find((m) => m.enabled) || null, [models]);
+  const current: StepId | 'done' = !model ? 'model' : agents.length === 0 ? 'agent' : !hasSession ? 'message' : 'done';
+
+  const pickProvider = (p: Provider) => {
+    setProviderId(p.id);
+    setBaseUrl(p.baseUrl);
+    setModelName(p.model);
+    setError(null);
+  };
+
+  const act = async (fn: () => Promise<void>, fallback: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(failure(err, fallback));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const connectModel = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    void act(async () => {
+      await api.createModel({
+        model_alias: 'default',
+        provider_type: provider.type,
+        upstream_model: modelName.trim(),
+        base_url: baseUrl.trim().replace(/\/+$/, ''),
+        api_key: provider.fixedKey || apiKey.trim(),
+      });
+      setApiKey('');
+      await load();
+    }, 'Could not save the model. Check the address and key, then try again.');
+  };
+
+  const createAgent = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    void act(async () => {
+      if (!model) return;
+      const agent = await api.createAgent({
+        name: agentName.trim(),
+        model: { id: model.model_alias },
+        system: instructions.trim(),
+        ...(withTools ? { tools: [{ type: 'agent_toolset_20260401' }] } : {}),
+      });
+      setAgentId(agent.id);
+      await load();
+    }, 'Could not create the agent.');
+  };
+
+  const startSession = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    void act(async () => {
+      // A session runs in an environment; a new workspace gets a default one.
+      const environment =
+        environments[0] || (await api.createEnvironment({ name: 'default', networking: { type: 'unrestricted' } }));
+      const text = message.trim();
+      const session = await api.createSession({
+        agent: agentId,
+        environment_id: environment.id,
+        title: text.length > 60 ? `${text.slice(0, 57)}...` : text,
+        initial_events: [{ type: 'user.message', content: [{ type: 'text', text }] }],
+      });
+      navigate(`/sessions/${encodeURIComponent(session.id)}`);
+    }, 'Could not start the session.');
+  };
+
+  if (!loaded) {
+    return <div className="empty-state">Loading...</div>;
+  }
+
+  const order: StepId[] = ['model', 'agent', 'message'];
+  const stateOf = (id: StepId): 'done' | 'current' | 'todo' => {
+    if (current === 'done') return 'done';
+    const at = order.indexOf(current);
+    const i = order.indexOf(id);
+    return i < at ? 'done' : i === at ? 'current' : 'todo';
+  };
+  const pickedAgent = agents.find((a) => a.id === agentId) || agents[0];
+
+  return (
+    <div className="st-page" data-testid="start-page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Get started</h1>
+          <p className="page-subtitle">
+            {current === 'done' ? 'This workspace is set up.' : 'Three steps to your first agent reply.'}
+          </p>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+
+      <ol className="st-steps">
+        <Step n={1} state={stateOf('model')} title="Connect a model"
+          summary={model ? `${model.upstream_model} at ${model.base_url.replace(/^https?:\/\//, '')}` : ''}
+          action={{ label: 'Model Configs', go: () => navigate('/models') }}>
+          <p className="st-lead">The model your agents think with. The key is stored encrypted and never shown again.</p>
+          <form onSubmit={connectModel} data-testid="start-model-form">
+            <div className="st-seg" role="radiogroup" aria-label="Model provider">
+              {PROVIDERS.map((p) => (
+                <button key={p.id} type="button" role="radio" aria-checked={p.id === providerId}
+                  className={`st-seg-btn ${p.id === providerId ? 'is-on' : ''}`} onClick={() => pickProvider(p)}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            {!provider.fixedKey && (
+              <div className="field">
+                <label htmlFor="st-key">API key</label>
+                <input id="st-key" data-testid="start-api-key" className="input mono" type="password" autoComplete="off"
+                  value={apiKey} onChange={(e) => setApiKey(e.target.value)} required />
+              </div>
+            )}
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="st-model">Model</label>
+                <input id="st-model" data-testid="start-model-name" className="input mono" value={modelName}
+                  placeholder={provider.modelHint} onChange={(e) => setModelName(e.target.value)} required />
+              </div>
+              <div className="field">
+                <label htmlFor="st-url">API address</label>
+                <input id="st-url" data-testid="start-base-url" className="input mono" value={baseUrl}
+                  placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} required />
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary" data-testid="start-connect" disabled={busy}>
+              {busy ? 'Connecting...' : 'Connect model'}
+            </button>
+          </form>
+        </Step>
+
+        <Step n={2} state={stateOf('agent')} title="Create an agent"
+          summary={pickedAgent ? pickedAgent.name : ''}
+          action={{ label: 'Agents', go: () => navigate('/agents') }}>
+          <p className="st-lead">An agent is a model plus instructions and tools. You can change all of it later.</p>
+          <form onSubmit={createAgent} data-testid="start-agent-form">
+            <div className="field">
+              <label htmlFor="st-agent-name">Name</label>
+              <input id="st-agent-name" className="input" value={agentName} onChange={(e) => setAgentName(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label htmlFor="st-instructions">Instructions</label>
+              <textarea id="st-instructions" className="textarea" rows={3} value={instructions}
+                onChange={(e) => setInstructions(e.target.value)} />
+            </div>
+            <label className="check-row st-check">
+              <input type="checkbox" checked={withTools} onChange={(e) => setWithTools(e.target.checked)} />
+              Let it run commands and edit files
+            </label>
+            {!sandboxOnline && (
+              <p className="st-note">
+                This needs a sandbox, and none is attached yet. Without one the agent can still talk and call MCP or custom
+                tools. <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">How to attach a sandbox</a>
+              </p>
+            )}
+            <button type="submit" className="btn btn-primary" data-testid="start-create-agent" disabled={busy}>
+              {busy ? 'Creating...' : 'Create agent'}
+            </button>
+          </form>
+        </Step>
+
+        <Step n={3} state={stateOf('message')} title="Send the first message"
+          summary={hasSession ? 'Done' : ''}
+          action={{ label: 'Sessions', go: () => navigate('/sessions') }}>
+          <p className="st-lead">This starts a session: one conversation with the agent, kept with its full history.</p>
+          <form onSubmit={startSession} data-testid="start-message-form">
+            {agents.length > 1 && (
+              <div className="field">
+                <label htmlFor="st-agent">Agent</label>
+                <select id="st-agent" className="input select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
+                  {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="st-message">Message</label>
+              <textarea id="st-message" data-testid="start-message" className="textarea" rows={3} value={message}
+                onChange={(e) => setMessage(e.target.value)} required />
+            </div>
+            <div className="st-examples">
+              {EXAMPLES.map((text) => (
+                <button key={text} type="button" className="st-example" onClick={() => setMessage(text)}>{text}</button>
+              ))}
+            </div>
+            <button type="submit" className="btn btn-primary" data-testid="start-send" disabled={busy || !message.trim()}>
+              {busy ? 'Starting...' : 'Start session'}
+            </button>
+          </form>
+        </Step>
+      </ol>
+
+      {current === 'done' && (
+        <div className="st-next">
+          <h2 className="card-title">Where to go next</h2>
+          <ul>
+            <li><button type="button" className="text-link" onClick={() => navigate('/sessions')}>Sessions</button> to talk to your agents and watch them work.</li>
+            <li><button type="button" className="text-link" onClick={() => navigate('/account')}>Account &amp; Keys</button> to create an API key and call the API from your own code.</li>
+            <li><button type="button" className="text-link" onClick={() => navigate('/cluster')}>Cluster</button> to see every running part of this install.</li>
+            {!sandboxOnline && (
+              <li><a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">Attach a sandbox</a> so agents can run commands and edit files.</li>
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const Step: React.FC<{
+  n: number;
+  state: 'done' | 'current' | 'todo';
+  title: string;
+  summary: string;
+  action: { label: string; go: () => void };
+  children: React.ReactNode;
+}> = ({ n, state, title, summary, action, children }) => (
+  <li className={`st-step is-${state}`} data-testid={`start-step-${n}`} aria-current={state === 'current' ? 'step' : undefined}>
+    <span className="st-mark" aria-hidden="true">
+      {state === 'done' ? (
+        <svg viewBox="0 0 16 16" width="12" height="12"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      ) : n}
+    </span>
+    <div className="st-body">
+      <div className="st-head">
+        <h2 className="st-title">{title}</h2>
+        {state === 'done' && (
+          <>
+            <span className="st-summary">{summary}</span>
+            <button type="button" className="text-link" onClick={action.go}>{action.label}</button>
+          </>
+        )}
+      </div>
+      {state === 'current' && children}
+    </div>
+  </li>
+);

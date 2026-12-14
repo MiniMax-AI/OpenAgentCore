@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The native oac command owns installation on every platform.
+# Downloads the oac command for this machine and runs `oac install` with the given flags.
+# oac does the rest: it checks Docker, writes ~/.oac/core and starts the core.
 # The whole script is one function called on the last line, so a cut-off download never runs partway.
 main() {
 set -euo pipefail
-case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) echo 'Use install.ps1 on Windows.' >&2; exit 1;; esac
+case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) echo 'This installer supports Linux and macOS.' >&2; exit 1;; esac
 case "$(uname -m)" in x86_64) arch=amd64;; arm64|aarch64) arch=arm64;; *) echo 'Unsupported CPU architecture.' >&2; exit 1;; esac
 # Read the release tag without copying "$@": an empty array aborts bash < 4.4 under set -u.
 version=latest previous=
@@ -15,7 +16,7 @@ done
 base="https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download"
 if [[ "$version" != latest ]]; then base="https://github.com/MiniMax-AI/OpenAgentCore/releases/download/$version"; fi
 umask 077
-# An unfinished download stays in a per-account cache so a rerun resumes it. It does not depend on ~/.oac, which oac itself reports when it is not writable.
+# An unfinished download stays in a per-account cache so a rerun resumes it.
 cache="${TMPDIR:-/tmp}/oac-install-$(id -u)"
 [[ ! -L "$cache" ]] || { echo "Download cache $cache must not be a symbolic link." >&2; exit 1; }
 mkdir -p "$cache"
@@ -61,7 +62,6 @@ if [[ ! -s "$binary" ]] || ! verified; then
   verified || { rm -f "$binary"; echo 'Installer checksum mismatch. Rerun the installer to download it again.' >&2; exit 1; }
 fi
 chmod 700 "$binary"
-# oac reports its own interruption.
 trap - INT
 status=0
 "$binary" install "$@" || status=$?

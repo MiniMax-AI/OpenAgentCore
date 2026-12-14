@@ -1,0 +1,370 @@
+/* Cluster map ------------------------------------------------------------- */
+
+.cl-panel {
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-card);
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+
+.cl-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 42px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13.5px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+
+.cl-panel-head .cl-spacer {
+  flex: 1;
+}
+
+.cl-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.cl-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.cl-map {
+  overflow-x: auto;
+  padding: 18px 16px;
+  background: radial-gradient(circle, var(--line) 1px, transparent 1.3px) 0 0 / 20px 20px;
+}
+
+.cl-fit {
+  position: relative;
+}
+
+.cl-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.cl-stage svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+}
+
+.cl-wire {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.25;
+}
+
+.cl-arrow {
+  fill: var(--line-strong);
+}
+
+.cl-wire.is-used { stroke: var(--ink-2); }
+.cl-arrow.is-used { fill: var(--ink-2); }
+.cl-wire.is-hot { stroke: var(--accent); stroke-width: 2; }
+.cl-arrow.is-hot { fill: var(--accent); }
+
+.cl-wire-label {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 0 5px 4px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.cl-wire-label.is-side {
+  transform: translate(-100%, -50%);
+  padding: 0 4px 0 0;
+}
+
+.cl-wire-label.is-used { color: var(--ink-2); }
+.cl-wire-label.is-hot { color: var(--accent); }
+
+/* A dot that travels along a wire while work is flowing on it. */
+.cl-packet {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  offset-rotate: 0deg;
+  animation: cl-flow 2s linear infinite;
+}
+
+@keyframes cl-flow {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cl-packet { display: none; }
+}
+
+.cl-box {
+  position: absolute;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.cl-box.is-hot,
+.cl-box.is-on {
+  border-color: var(--accent);
+}
+
+.cl-box.is-on {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.cl-box-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cl-box-head:hover {
+  background: var(--hover);
+}
+
+.cl-box-head i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.cl-count {
+  margin-left: auto;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.cl-count.is-bad,
+.cl-meta.is-bad {
+  color: var(--red);
+}
+
+.cl-sub {
+  height: 23px;
+  padding: 4px 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.cl-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.cl-row.is-inst {
+  cursor: pointer;
+}
+
+.cl-row.is-inst:hover {
+  background: var(--hover);
+}
+
+.cl-row.is-used {
+  background: var(--accent-tint);
+}
+
+.cl-row.is-on {
+  background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.cl-row.is-muted .cl-id {
+  color: var(--ink-3);
+}
+
+.cl-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cl-meta {
+  margin-left: auto;
+  padding-left: 8px;
+  flex: none;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.cl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.cl-dot.is-up { background: var(--green); }
+.cl-dot.is-down { background: var(--red); }
+.cl-dot.is-seen { border: 1.5px solid var(--ink-3); }
+.cl-dot.is-none {
+  width: 6px;
+  height: 6px;
+  margin: 0 1px;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+
+/* Details under the map --------------------------------------------------- */
+
+.cl-detail {
+  padding: 14px 16px 16px;
+}
+
+.cl-detail h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.cl-about {
+  margin: 6px 0 0;
+  max-width: 76ch;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--ink-2);
+}
+
+.cl-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 20px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+.cl-kv dt {
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.cl-kv dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+.cl-kv dd.is-bad {
+  color: var(--red);
+}
+
+.cl-table {
+  margin-top: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.cl-table tbody tr {
+  cursor: pointer;
+}
+
+.cl-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cl-path-note {
+  padding: 9px 16px 10px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.cl-path-note b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cl-path-note .is-bad {
+  color: var(--red);
+}
+
+.cl-session-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.cl-session-pick .select {
+  width: auto;
+  min-width: 220px;
+  max-width: 340px;
+}
+
+@media (max-width: 820px) {
+  .cl-legend,
+  .cl-session-pick {
+    flex-wrap: wrap;
+  }
+
+  .cl-legend {
+    gap: 4px 14px;
+  }
+
+  .cl-session-pick .select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cl-table > table {
+    min-width: 640px;
+  }
+}

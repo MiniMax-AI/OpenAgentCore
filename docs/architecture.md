@@ -1,73 +1,104 @@
----
-title: "Architecture"
----
+# Architecture
 
-OpenAgentCore is an Agent execution platform that brings Harnesses, models, tools, Sessions and execution environments together through replaceable protocol implementations. It separates orchestration, compute and native execution. Core owns the API and durable state. Sandbox Providers manage compute. Independent workspace filesystem adapters manage durable Environment storage through a separate protocol. A Runtime daemon prepares an Environment and runs the selected Harness, whose native SDK or protocol owns the model and tool loop.
+OpenAgentCore is an open-source implementation of Managed Agents: an API to define agents,
+run them in sessions, and let them use tools inside a sandbox. This page describes the
+parts and how a turn moves through them. The rules the code must keep are in
+[`contracts.md`](./contracts.md); how to spread the parts over hosts is in
+[`deployment-modes.md`](./deployment-modes.md).
 
-The [sandbox backends](./getting-started/sandbox-backends.md) page compares the deployment options. Compute and filesystem adapters declare their supported combinations; a deployment choice does not introduce a separate Agent execution flow. The [Sandbox Provider protocol](./sandbox-provider.md) and the [Workspace filesystem protocol](./workspace-provider.md) define their contracts and supported capabilities.
+## Parts
 
-```mermaid
-flowchart TB
-    App["Application"] -->|"Application–Core"| Core
-    Web["Web"] -->|"Web–Core"| Core
-    Core[("Core + PostgreSQL")]
-    Core -->|"Core–Sandbox Provider"| SP["Sandbox Provider"]
-    Core -->|"Workspace filesystem"| FS["Workspace storage"]
-    SP -->|"Provider–Runtime"| Env
-    Core <-->|"Core–Runtime"| Env["Environment:<br/>Runtime + Harness"]
-    Env -->|"Harness–Model provider"| Model["Model provider"]
-```
+| Part | Code | Job |
+|---|---|---|
+| Control plane | `internal/api`, `internal/policy`, `internal/webhooks` | Serves the API, the Console and two RPC listeners; authenticates callers; appends their events to the log |
+| Runner | `internal/runner`, `internal/harness` | Claims a thread that has work and runs one turn of it through a harness |
+| Harness driver | `harnesses/minimax-code/driver.mjs` | The agent loop: calls the model and decides on tool calls. A separate process the runner talks to over stdio |
+| Dispatcher | `internal/dispatcher`, `internal/sandbox` | Creates a sandbox for a session with tool calls waiting, starts a worker in it, and removes sandboxes nobody owns |
+| Worker | `harnesses/minimax-code/worker.mjs` | Runs inside the sandbox, executes tool calls and reports the results |
+| Store | `internal/store`, `internal/contracts/schema.sql` | MySQL 8 tables and the queries on them |
+| Console | `apps/ma-console` | Web UI, served at `/ma/` |
 
-The Runtime daemon initiates its authenticated WebSocket connection to Core. [API namespaces and credentials](./api/index.md) describes the application, operator and machine namespaces; [protocol boundaries](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/AGENTS.md#protocols-at-every-boundary) lists each protocol's code and owning document.
+The control plane, runner and dispatcher are roles of `oac-server`. `oac-dispatcher` is the
+dispatcher alone.
 
-## Component responsibilities
+## State
 
-| Component | Responsibility | Reference |
-| --- | --- | --- |
-| Core | Authenticate callers, resolve and freeze configuration, schedule Turns, handle cancellation and pending interactions, persist resources and execution facts in PostgreSQL | [Core service](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/services/core/README.md) |
-| Sandbox Provider | Create, observe, renew and reclaim compute; supply Runtime startup input | [Sandbox Provider protocol](./sandbox-provider.md), [Runtime bootstrap](./runtime-bootstrap.md) |
-| Workspace filesystem adapter | Create, observe and delete durable Environment storage; validate and resolve its compute attachment | [Workspace filesystem protocol](./workspace-provider.md) |
-| Sandbox node | Operate a microsandbox host and reconcile its assigned generation and allocations | [Sandbox node protocol](../contracts/agents-api/node-generation-protocol.md) |
-| Runtime | Prepare the workspace and capabilities, manage Session Executors, execute Turns and report events and receipts | [Core–Runtime protocol](./runtime-protocol.md) |
-| Harness adapter | Validate native configuration, invoke the upstream SDK or protocol, translate events and confirm native cleanup | [Harness protocol](../contracts/agents-api/harness-onboarding.md) |
-| Model provider | Serve the model protocol selected for the Harness | [Model execution](../contracts/agents-api/model-execution.md) |
-| Web | Let administrators configure and observe the installation through a server-side Core API connection | [Console server](./web/console-server.md) |
+Session state lives in MySQL. Four tables carry a session:
 
-The Harness owns the native Agent loop and context management. Applications own business workflows, reviewer policies and quality evaluation; these do not become Core execution paths.
+- `events` is an append-only log, one sequence per thread of a session. Event lists, SSE
+  streams and session status are all read from it.
+- `sessions` has one row per thread: the end of its log, its status, and how many sandbox
+  tool calls are waiting.
+- `run_leases` records which runner holds a thread's turn.
+- `work` records which sandbox, if any, serves a session.
 
-The [repository map](./development.md#repository-map) locates these components. [Concepts](./concepts.md) explains Project boundaries, administrator authority and tool isolation.
+An event and the thread row it changes are written in one transaction.
 
-## A Session, end to end
+## How a turn runs
 
-An application creates a Session through the Agents API, and Core resolves its configuration and execution location. A managed Session obtains compute from the selected Sandbox Provider. A self-hosted Session waits for the user to run its installation command, which starts the Runtime in place of steps 2 and 3. A Session with `environment: none` uses a connected execution device without a workspace. The [application guide](./api/public-agent-api.md#create-a-session) describes these choices.
+1. A client posts an event to `/v1/sessions/{id}/events`. The control plane appends it.
+2. A runner claims the thread by taking its lease and asks the harness driver to run the
+   turn. The driver calls the model itself. It reads and appends events through the runner.
+3. When the model calls a tool that runs in the sandbox, the driver records the call. A
+   dispatcher finds the session in the work queue, creates its sandbox if it has none, and
+   starts the worker.
+4. The worker fetches open tool calls from the worker RPC, runs them and submits the
+   results. The driver continues the turn.
+5. The turn ends with a `session.status_idle` event that carries the stop reason.
 
-```mermaid
-%%{init: {"sequence": {"actorMargin": 16, "width": 100}}}%%
-sequenceDiagram
-    autonumber
-    participant App as Application
-    participant Core
-    participant P as Sandbox Provider
-    participant R as Runtime
-    participant H as Harness
-    App->>Core: Create Session
-    Core->>P: Create(Bootstrap)
-    P->>R: Start Runtime
-    R->>Core: Connect, heartbeat
-    Core->>R: runtime_prepare
-    R-->>Core: prepare result
-    App->>Core: Send input
-    Core->>R: execution_prepare
-    R-->>Core: status ready
-    Core->>R: execution_start
-    R->>H: Run the Turn
-    H-->>R: Native events
-    R-->>Core: delta, tool_call, done
-    Core-->>App: Stream events
-```
+A session's `/workspace` is a volume that outlives any one sandbox.
 
-After the daemon connects, Core checks the available Harness and requested capabilities. The Runtime prepares a workspace Environment and its capability snapshot, then prepares or reuses the Session Executor. Core persists the output, tool interactions and receipts for application reads and events. Completion or cancellation settles the Turn; a healthy Executor can serve the next Turn in the same Environment.
+## Leases
 
-The [checkpoint lifecycle](./sandbox-provider.md#suspension) owns idle admission, wake and retention, and [checkpoint transfer](./sandbox-provider.md#checkpoint-transfer) defines the shared-store and compatibility requirements.
+A runner or a sandbox can stall and be replaced while it still believes it is in charge.
+Every claim therefore has a number and an expiry: `epoch` on `run_leases`, `generation` on
+`work`. Each write carries the number, and the store checks it in the same transaction as
+the write. A holder with an old number or an expired lease is refused. The exact checks are
+in [`contracts.md`](./contracts.md#leases).
 
-The [workspace filesystem contract](./workspace-provider.md#lifetime-and-filesystem-scope) owns persistent storage retention and explicit deletion; compute checkpoint expiry does not authorize its reclamation. The [Environment contract](../contracts/agents-api/environments.md) owns preparation, and the [Core–Runtime protocol](./runtime-protocol.md) owns ordering, receipts and failure handling.
+## API
+
+The same resources are served under two prefixes. `/cma/v1` follows the Managed Agents wire
+format, so existing SDKs work against it. `/v1` adds this project's own fields and
+resources. The differences are listed in [`contracts.md`](./contracts.md#two-prefixes).
+
+Resources: `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
+`memory_stores`, `webhook_endpoints`, `usage` and `edge_dispatchers`; on `/v1` only,
+`model_configs`, `cluster`, `automations` and `channels`. The Console signs users in and
+manages API keys through `/v1/console/*`.
+
+Dispatchers in other processes use the internal RPC listener. Workers use the worker RPC
+listener. Neither is mounted on the public port.
+
+## Limits and policy
+
+`internal/policy` applies per-group limits on request rate, running sessions, open SSE
+streams and stored bytes. It can also call an HTTP guard before a session is created or
+given input, and a safety reviewer on content. A request that only interrupts a session,
+denies a tool call or deletes a session always passes.
+
+These are set in a config file passed with `-config`; see
+[`deploy/ma.yaml.example`](../deploy/ma.yaml.example).
+
+## Webhooks and usage reports
+
+A webhook or usage report is written to the `outbox` table in the transaction of the change
+that caused it. The control plane delivers it afterwards and retries on failure.
+
+## Security
+
+- **Secrets at rest.** Model keys, vault credentials and repository tokens are each
+  encrypted with their own AES-256-GCM key, which is stored encrypted under
+  `OAC_MASTER_KEY`.
+- **Outbound requests.** Webhook delivery, the harness's `web_fetch` and remote MCP calls,
+  OAuth discovery for vaults, and repository clones resolve the host name themselves, refuse
+  loopback, private and link-local addresses, and connect to the address they checked.
+- **Worker tokens.** A worker authenticates with a token bound to one session and one
+  generation. The dispatcher passes it on stdin, not in the command line or environment.
+- **Edge tokens.** Only a SHA-256 hash is stored. A token is limited to its group, to
+  `self_hosted` environments and to the dispatcher RPC methods.
+- **Logs.** Server and dispatcher logs pass through a filter that redacts known token
+  formats.
+
+Health checks, metrics and traces are described in
+[`deployment-modes.md`](./deployment-modes.md#health-metrics-and-traces).

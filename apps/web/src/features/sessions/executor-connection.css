@@ -1,8 +1,0 @@
-.executor-connection { padding: 16px; border-bottom: 1px solid var(--line); }
-.executor-connection-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.executor-connection-heading h3 { margin: 0; font-size: 13px; font-weight: 600; }
-.executor-connection-heading .refresh-button { margin-left: auto; }
-.executor-connection-warning { margin: 10px 0 0; color: var(--warning); }
-.executor-install-progress { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--ink-muted); }
-.executor-install-progress.is-done { color: var(--success); }
-.executor-credential-binding { display: inline-flex; align-items: center; gap: 6px; }

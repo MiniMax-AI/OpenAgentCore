@@ -1,84 +1,69 @@
-<div align="center">
+# OpenAgentCore
 
-![OpenAgentCore — One core. Many agents.](docs/assets/openagentcore-banner.webp)
-
-The OpenAI Agents API, open source and self-hosted. Run Codex, Claude Code or MiniMax Code on your own machines with your own models, through the official OpenAI SDK.
+An open-source implementation of Managed Agents. Define an agent once, then run it in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.
 
 [![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
-[Website](https://openagentcore.dev/) · [Documentation](https://openagentcore.dev/docs/getting-started/) · [Quickstart](#quickstart) · [Contributing](CONTRIBUTING.md)
-
 **English** · [简体中文](README.zh-CN.md)
 
-</div>
+![A session in the Console](docs/assets/console-session.png)
 
-![Deployment overview](docs/assets/console-overview-en.webp)
-
-- **Same API as OpenAI.** Set `OPENAI_BASE_URL` and the [official OpenAI SDK](https://developers.openai.com/api/docs/libraries), or plain HTTP, works unchanged.
-- **Your agent, your model.** Each Session runs Codex, Claude Code or MiniMax Code natively, as it runs on your machine, with the model provider you configure. See [Harness capabilities](https://openagentcore.dev/contracts/agents-api/harness-capabilities).
-- **Compute that sleeps, workspaces that stay.** On microsandbox, which keeps every workspace on independent storage, idle sandboxes release compute and resume on a compatible node with their files intact. E2B pauses idle sandboxes in place. Your own Linux, macOS or Windows machine also runs Sessions. See [Sandbox Provider protocol](https://openagentcore.dev/docs/sandbox-provider).
-- **Replaceable parts.** Sandbox Providers, workspace filesystems, Harnesses and model providers plug in through [defined protocols](AGENTS.md#protocols-at-every-boundary).
+- **Sessions that keep going.** Every event of a session is stored in MySQL. A session survives a restart of the server, can be interrupted or given a new message while it works, and can be read back or streamed at any time.
+- **A sandbox per session.** Commands and file edits run in a container with a `/workspace` that outlives it. An idle sandbox is stopped and its files are kept.
+- **Your models.** Any endpoint that speaks Anthropic Messages or OpenAI Chat Completions, including a local one such as Ollama.
+- **One container to start, more processes to grow.** The control plane, the runners and the sandbox dispatchers are roles of the same binary and share only the database.
 
 ## Quickstart
 
-Install Core, Web and PostgreSQL on Linux or macOS with [Docker](https://openagentcore.dev/docs/getting-started/install#prerequisites):
+On Linux with [Docker](https://docs.docker.com/engine/install/):
 
-```sh
-curl -fsSL https://openagentcore.dev/install.sh | bash
+```bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash -s -- --sandbox docker
 ```
 
-On Windows, in PowerShell:
+This starts the server and MySQL and prints the Console address. Open it, create the account, and follow the three steps: connect a model, create an agent, send the first message. Leave out `-s -- --sandbox docker` to install without a sandbox; agents can then talk and call MCP tools but not run commands. [Install](docs/install.md) covers the flags, upgrades and removal.
 
-```powershell
-irm https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.ps1 | iex
+The same agent is available over the API. Create a key under **Account & Keys**, then:
+
+```bash
+OAC=http://localhost:8080
+KEY=<your API key>
+
+AGENT=$(curl -s "$OAC/v1/agents" -H "x-api-key: $KEY" | jq -r '.data[0].id')
+ENVIRONMENT=$(curl -s "$OAC/v1/environments" -H "x-api-key: $KEY" | jq -r '.data[0].id')
+
+SESSION=$(curl -s "$OAC/v1/sessions" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "agent": "'"$AGENT"'",
+  "environment_id": "'"$ENVIRONMENT"'",
+  "initial_events": [{"type": "user.message", "content": [{"type": "text", "text": "Write a haiku to /workspace/haiku.txt, then read it back."}]}]
+}' | jq -r .id)
+
+curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[] | "\(.type)  \(.content[0].text // "")"'
 ```
 
-In Web, sign in with the Core key the installer prints, configure the public address, set a default model, issue a Project API key and add sandbox capacity (a node, E2B or OpenSandbox). [Install Core and Web](https://openagentcore.dev/docs/getting-started/install) covers each step.
-
-Then call it with the OpenAI SDK, with `OPENAI_BASE_URL` set to your API base URL (`https://core.example/v1`) and `OPENAI_API_KEY` to the Project API key:
-
-```python
-from openai import OpenAI
-
-client = OpenAI()  # reads OPENAI_BASE_URL and OPENAI_API_KEY
-session = client.beta.agents.sessions.create(
-    environment={"type": "openai_hosted"},
-    input="Create /workspace/hello.txt with a short greeting, then describe it.",
-    extra_body={"agent": {"x_agents_core": {"harness": "codex"}}},
-)
-print(session.id)
-```
-
-[Run your first Session](https://openagentcore.dev/docs/getting-started/quickstart) waits for the result and reads it back.
+Run the last command again to see the session progress, or open it in the Console.
 
 ## How it works
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-  <img alt="OpenAgentCore architecture" src="docs/assets/architecture.svg">
-</picture>
+| Part | What it does |
+| --- | --- |
+| Control plane | Serves the API and the Console, and writes every event to MySQL |
+| Runner | Drives the agent loop of each running session against the model |
+| Dispatcher | Starts a sandbox when a session needs one and removes it afterwards |
+| Sandbox | Runs the session's commands and reports the results back |
 
-Applications and operators use these Core APIs:
-
-| API | Path | Used by |
-| --- | --- | --- |
-| **[Agents API](https://openagentcore.dev/docs/api/public-agent-api)** | `/v1` | Your applications. Same protocol as [OpenAI's Agents API](https://developers.openai.com/api/docs/guides/agents-api/overview) |
-| **[Core API](https://openagentcore.dev/contracts/agents-api/admin-api)** | `/core/v1` | Operators, through Web |
-
-Core keeps durable execution state. The Runtime runs the chosen Harness inside the Environment. Each connection is a defined protocol, so any part can be replaced on its own. See [Architecture](https://openagentcore.dev/docs/architecture).
+The installer runs the first three in one container. On more machines they run as separate processes of the same image; see [Deployment modes](docs/deployment-modes.md).
 
 ## Documentation
 
 | I want to | Start with |
 | --- | --- |
-| Install and operate an installation | [Install Core and Web](https://openagentcore.dev/docs/getting-started/install), then [Operations](https://openagentcore.dev/docs/getting-started/operations) |
-| Build an application on the API | [Run your first Session](https://openagentcore.dev/docs/getting-started/quickstart), then the [Agents API guide](https://openagentcore.dev/docs/api/public-agent-api) |
-| See a complete application | [Examples](https://openagentcore.dev/docs/examples) |
-| Run agents on my own machine | [Run self-hosted Sessions](https://openagentcore.dev/docs/getting-started/self-hosted) |
-| Check Harness capabilities and limits | [Harness capabilities](https://openagentcore.dev/contracts/agents-api/harness-capabilities) |
-| Understand the design | [Architecture](https://openagentcore.dev/docs/architecture) |
-| Add a sandbox, Harness or other component | [Develop OpenAgentCore](https://openagentcore.dev/docs/development) |
+| Install, upgrade, attach a sandbox, scale out | [Install](docs/install.md) |
+| Run the parts on separate machines | [Deployment modes](docs/deployment-modes.md) |
+| Understand the design | [Architecture](docs/architecture.md) |
+| Look up the API, the storage schema and the harness protocol | [Contracts](docs/contracts.md) |
+| Build from source or change the code | [AGENTS.md](AGENTS.md) |
 
-## Contributing and license
+## License
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code. Report bugs and ask questions in [GitHub Issues](https://github.com/MiniMax-AI/OpenAgentCore/issues). Released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE). Report bugs and ask questions in [GitHub Issues](https://github.com/MiniMax-AI/OpenAgentCore/issues).

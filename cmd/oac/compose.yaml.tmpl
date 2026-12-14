@@ -1,0 +1,79 @@
+# Written by oac from .env. Edit .env and run `oac apply`; changes made here are overwritten.
+name: {{.Project}}
+
+services:
+{{- if .ManagedMySQL}}
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_bin"]
+    environment:
+      MYSQL_DATABASE: oac
+      MYSQL_USER: oac
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uoac -p$$MYSQL_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+{{- end}}
+
+  server:
+    image: "${OAC_IMAGE}"
+    restart: unless-stopped
+    init: true
+{{- if .DockerSandbox}}
+    # Sandboxes are containers on this host, started from this same image unless
+    # OAC_SANDBOX_IMAGE names another. They join a network of their own, where they reach
+    # the server but not the database. One that has run nothing for 30 minutes is removed;
+    # its /workspace stays, and the session's next command starts a new one.
+    command: ["oac-server", "-role=all", "-sandbox-provider=docker", "-docker-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-docker-network={{.Project}}_sandbox", "-docker-scope={{.Project}}", "-sandbox-idle=30m", "-worker-public-url=http://server:8082/rpc", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    group_add: ["{{.DockerGID}}"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, sandbox]
+{{- else}}
+    command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+{{- end}}
+    environment:
+{{- if .ManagedMySQL}}
+      OAC_MYSQL_DSN: "oac:${MYSQL_PASSWORD}@tcp(mysql:3306)/oac?parseTime=true&multiStatements=true"
+{{- else}}
+      OAC_MYSQL_DSN: "${OAC_MYSQL_DSN}"
+{{- end}}
+      OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY}"
+      OAC_MASTER_KEY: "${OAC_MASTER_KEY}"
+      OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET}"
+      OAC_WORK_SECRET: "${OAC_WORK_SECRET}"
+      OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
+    ports:
+      - "${OAC_HOST}:${OAC_WEB_PORT}:8080"
+{{- if .RPCPort}}
+      - "${OAC_HOST}:${OAC_RPC_PORT}:8081"
+{{- end}}
+{{- if .WorkerPort}}
+      - "${OAC_HOST}:${OAC_WORKER_PORT}:8082"
+{{- end}}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+{{- if .ManagedMySQL}}
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+volumes:
+  mysql:
+{{- end}}
+{{- if .DockerSandbox}}
+
+networks:
+  sandbox:
+{{- end}}

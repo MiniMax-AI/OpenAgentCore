@@ -1,169 +1,52 @@
-name: core-release
+name: Release
 
+# Pushing a tag builds the core image for amd64 and arm64, the oac command for every
+# platform and install.sh, then publishes them as a GitHub release.
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: Full source commit SHA to build
-        required: true
-        type: string
-      offline:
-        description: Also create the full offline archive
-        default: true
-        type: boolean
-      draft_release:
-        description: Upload files to a new draft release; never publish
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
-concurrency:
-  group: core-release-${{ github.event_name == 'push' && github.ref || inputs.ref }}
-  cancel-in-progress: false
-
 jobs:
-  check:
-    uses: ./.github/workflows/check.yml
-    with:
-      ref: ${{ inputs.ref || github.sha }}
-      native-artifacts: true
-
-  build:
-    needs: check
-    runs-on: blacksmith-4vcpu-ubuntu-2204
-    timeout-minutes: 120
+  release:
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
+    env:
+      IMAGE: ghcr.io/minimax-ai/openagentcore/core:${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-      - name: Pin source identity
-        id: source
-        env:
-          REQUESTED_REF: ${{ inputs.ref }}
-        run: |
-          if [[ -n "$REQUESTED_REF" && ! "$REQUESTED_REF" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'Manual releases require a full commit SHA' >&2
-            exit 1
-          fi
-          revision="$(git rev-parse HEAD)"
-          if [[ -n "$REQUESTED_REF" && "$REQUESTED_REF" != "$revision" ]]; then exit 1; fi
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          release_tag="build-$revision"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then release_tag="$GITHUB_REF_NAME"; fi
-          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
-      - name: Reserve disk space for distribution archives
-        run: |
-          # The hosted runner needs room for Docker images, tar exports and the
-          # microsandbox import. This job does not use these preinstalled SDKs.
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup
-          df -h /
-      - name: Select shared Go caches
-        run: |
-          echo "GOCACHE=$HOME/.oac/cache/go-build" >> "$GITHUB_ENV"
-          echo "GOMODCACHE=$HOME/.oac/cache/go-mod" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.oac/cache/go-build
-            ~/.oac/cache/go-mod
-          key: core-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-release-${{ steps.source.outputs.revision }}
-          restore-keys: |
-            core-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-release-
-            core-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-backend-
-            core-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
-      - uses: ./.github/actions/node
-        with:
-          lockfiles: |
-            apps/web/pnpm-lock.yaml
-            packages/agents-client/pnpm-lock.yaml
-            packages/claude-sdk-adapter/pnpm-lock.yaml
-      - name: Install build prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev pigz
-      - name: Cache pinned release downloads
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.npm/_cacache
-            ~/.oac/cache/microsandbox-v0.7.2-linux-x86_64.tar.gz
-          key: release-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-release-runtimes.sh', 'packages/mcode-harness/source.json', 'scripts/core-distribution-manifest.py') }}
-          restore-keys: |
-            release-downloads-v1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Check release metadata and prepare pinned harnesses
-        run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/core-distribution-manifest.test.py
-          bash scripts/prepare-release-runtimes.sh
-      - uses: actions/download-artifact@v6
-        with:
-          pattern: oac-native-installer-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/native-artifacts
-      - name: Assemble the native installation catalog
-        run: node scripts/build-native-catalog.mjs "$RUNNER_TEMP/native-artifacts" "$RUNNER_TEMP/native-installers"
+          go-version: "1.25.x"
+          cache-dependency-path: go.sum
+      - name: Test the installer
+        run: go vet ./cmd/oac && go test ./cmd/oac
+      - name: Build the oac command and install.sh
+        run: scripts/build-release.sh "$GITHUB_REF_NAME" dist/release
       - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-      - uses: ./.github/actions/e2b-provider
-      - name: Build matched artifacts
-        env:
-          OAC_NATIVE_INSTALLER_BUILD_DIR: ${{ runner.temp }}/native-installers
-          RELEASE_REVISION: ${{ steps.source.outputs.revision }}
-          RELEASE_TAG: ${{ steps.source.outputs.release_tag }}
-          RELEASE_REPOSITORY: ${{ github.repository }}
-          CORE_DISTRIBUTION_OFFLINE: ${{ (github.event_name == 'push' || inputs.offline) && '1' || '0' }}
-        run: |
-          inputs="$HOME/.oac/build/release-inputs/inputs.json"
-          CODEX_CLI_DIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["codex"])' "$inputs")"
-          MCODE_HARNESS_BUILD_DIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mcode"])' "$inputs")"
-          export CODEX_CLI_DIR MCODE_HARNESS_BUILD_DIR
-          export CORE_DISTRIBUTION_RELEASE_BASE_URL="https://github.com/$RELEASE_REPOSITORY/releases/download/$RELEASE_TAG"
-          bash scripts/build-core-distribution.sh
-          mkdir -p "$HOME/.oac/build/release-upload"
-          for asset in "$HOME/.oac/build/core-distribution/"*; do
-            if [[ -f "$asset" ]]; then ln "$asset" "$HOME/.oac/build/release-upload/"; fi
-          done
-          cp deploy/install.sh deploy/install.ps1 "$HOME/.oac/build/release-upload/"
-          (cd "$HOME/.oac/build/release-upload" && sha256sum install.sh > install.sh.sha256 && sha256sum install.ps1 > install.ps1.sha256)
-      - name: Sign in to GHCR
-        if: github.event_name == 'push' || inputs.draft_release
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push the core image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          export DOCKER_CONFIG="$RUNNER_TEMP/oac-release-docker"
-          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Publish the version tag or create a manual draft
-        id: publish
-        if: github.event_name == 'push' || inputs.draft_release
+          docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE" --push .
+      - name: Publish the release
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_REVISION: ${{ steps.source.outputs.revision }}
-          RELEASE_TAG: ${{ steps.source.outputs.release_tag }}
-          RELEASE_MODE: ${{ github.event_name == 'push' && 'publish' || 'draft' }}
-        run: python3 scripts/publish-core-release.py --assets "$HOME/.oac/build/release-upload"
-      - name: Remove registry credentials
-        if: always() && (github.event_name == 'push' || inputs.draft_release)
-        run: rm -f "$RUNNER_TEMP/oac-release-docker/config.json"
-      # Recovering a failed publication reuses these exact assets.
-      - uses: actions/upload-artifact@v6
-        if: (failure() && steps.publish.outcome == 'failure') || (success() && steps.publish.outcome == 'skipped')
-        with:
-          name: core-release-${{ steps.source.outputs.revision }}
-          path: ~/.oac/build/release-upload/*
-          compression-level: 0
-          if-no-files-found: error
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A tag with a hyphen (v1.2.3-rc.1) is a prerelease and never becomes latest.
+          flags=(--verify-tag --title "$GITHUB_REF_NAME")
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease --latest=false) ;; *) flags+=(--latest) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/release/* "${flags[@]}" --notes "Install:
+
+          \`\`\`bash
+          curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | bash
+          \`\`\`
+
+          Needs Docker on Linux. See docs/install.md.
+          Image: \`$IMAGE\`"

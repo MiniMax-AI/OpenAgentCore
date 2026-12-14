@@ -1,0 +1,90 @@
+# Mode C on one Docker host: MySQL, a control plane, runners and a dispatcher as separate
+# containers, built from this checkout. Copy .env.example to .env first; see README.md.
+name: oac-mode-c
+
+x-server-environment: &server-environment
+  OAC_MYSQL_DSN: "oac:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@tcp(mysql:3306)/oac?parseTime=true&multiStatements=true"
+  OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY:?set OAC_INTERNAL_RPC_KEY in .env}"
+  OAC_MASTER_KEY: "${OAC_MASTER_KEY:?set OAC_MASTER_KEY in .env}"
+  OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET:?set OAC_TOKEN_SECRET in .env}"
+  OAC_WORK_SECRET: "${OAC_WORK_SECRET:?set OAC_WORK_SECRET in .env}"
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_bin"]
+    environment:
+      MYSQL_DATABASE: oac
+      MYSQL_USER: oac
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uoac -p$$MYSQL_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  # Serves the API and the Console. Dispatchers reach it on 8081, sandboxes on 8082.
+  control-plane:
+    image: openagentcore:mode-c
+    build: ../..
+    restart: unless-stopped
+    command: ["oac-server", "-role=control-plane", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    environment:
+      <<: *server-environment
+      OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
+    ports:
+      - "${OAC_WEB_PORT:-8080}:8080"
+    networks: [default, sandbox]
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # Runs agent turns. Add more with `--scale runner=N`.
+  runner:
+    image: openagentcore:mode-c
+    restart: unless-stopped
+    command: ["oac-server", "-role=runner"]
+    environment: *server-environment
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      control-plane:
+        condition: service_started
+
+  # Starts one container per session on this host. It has the Docker socket and no
+  # access to the database.
+  dispatcher:
+    image: openagentcore:mode-c
+    restart: unless-stopped
+    command:
+      - oac-dispatcher
+      - -rpc-url=http://control-plane:8081
+      - -worker-public-url=http://control-plane:8082/rpc
+      - -worker-port=8082
+      - -sandbox-provider=docker
+      - -docker-image=openagentcore:mode-c
+      - -docker-network=oac-mode-c_sandbox
+      - -docker-scope=oac-mode-c
+      - -sandbox-idle=30m
+      - -state-file=/var/lib/oac-dispatcher/sandboxes.json
+    environment:
+      OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY}"
+    group_add: ["${DOCKER_GID:?set DOCKER_GID in .env}"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - dispatcher:/var/lib/oac-dispatcher
+    depends_on:
+      control-plane:
+        condition: service_started
+
+networks:
+  # Sandboxes join this network: they reach the control plane and not the database.
+  sandbox:
+
+volumes:
+  mysql:
+  dispatcher:

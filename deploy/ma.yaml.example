@@ -1,0 +1,53 @@
+# OpenAgentCore unified configuration (ma.yaml)
+# Pass via `-config deploy/ma.yaml` or `OAC_CONFIG_FILE=deploy/ma.yaml`.
+# Explicit environment variables override values defined here.
+
+auth:
+  # Options: builtin | static-key | http
+  use: builtin
+
+limits:
+  qps: 50
+  max_running_sessions: 20
+  max_sse: 100
+  max_storage_bytes: 10737418240
+
+guards: []
+# Example external HTTP guard:
+# guards:
+#   - use: http
+#     name: billing-guard
+#     on: [session.create, session.send_input]
+#     cache_ttl: 15s
+#     fail_mode: closed
+#     with:
+#       url: "http://127.0.0.1:9002/guard"
+#       timeout: 3s
+
+safety:
+  # Options: noop | http
+  provider: noop
+  fail_mode: open
+  # with:
+  #   url: "http://127.0.0.1:9003/safety"
+
+usage:
+  exporters: []
+  # exporters:
+  #   - use: http
+  #     with:
+  #       url: "http://127.0.0.1:9004/usage"
+
+automations:
+  enabled: true
+  min_interval_seconds: 300
+  max_per_group: 100
+
+webhooks:
+  allow_private_ips: false
+
+telemetry:
+  service_name: oac-server
+  metrics_exporter: prometheus
+  # otlp_traces_endpoint: http://127.0.0.1:4318/v1/traces
+  trace_sample_ratio: 0.1
