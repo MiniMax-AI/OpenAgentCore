@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox. Then removes it.
-# The model is the scripted one in scripts/g4, so no key is needed.
+# The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image>
 set -euo pipefail
 oac=$1 image=$2
@@ -9,7 +9,7 @@ home="$(mktemp -d)/core" port=18480 llm_port=18489
 base="http://127.0.0.1:$port"
 json=(-H 'content-type: application/json')
 
-HOST=0.0.0.0 PORT=$llm_port node "$(dirname "$0")/g4/scripted-llm.mjs" >/dev/null &
+HOST=0.0.0.0 PORT=$llm_port node "$(dirname "$0")/scripted-llm.mjs" >/dev/null &
 llm=$!
 finish() {
   code=$?
