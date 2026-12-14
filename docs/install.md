@@ -5,7 +5,8 @@ MySQL. Sandboxes, more runners, a load balancer and monitoring are yours to atta
 
 ## Requirements
 
-- Linux or macOS, amd64 or arm64.
+- Linux, amd64 or arm64. The `oac` command is also built for macOS, where it has not been
+  tested yet.
 - Docker with Compose v2, running, and usable by your account without `sudo`.
 - One free port for the Console and API (8080 by default).
 
@@ -15,7 +16,7 @@ first is installed.
 ## Install
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash
 ```
 
 The script downloads the `oac` command for your machine, checks it against the release
@@ -23,10 +24,14 @@ checksum, and runs `oac install`. When it finishes it prints the Console address
 and create an account; the Console then takes you through connecting a model, creating an
 agent and sending the first message.
 
+Sign-up closes once that first account exists, so do this right after installing. To let
+more people register, set `OAC_ALLOW_SIGNUP=true` in `.env` and run `oac apply`; set it back
+when they are in.
+
 Flags go after `bash -s --`:
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash -s -- --web-port 9000
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash -s -- --web-port 9000
 ```
 
 | Flag | Default | Meaning |
