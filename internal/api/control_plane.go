@@ -45,6 +45,9 @@ type ControlPlane struct {
 	Automations      *automation.Store
 	AutomationEngine *automation.Engine
 	EdgeDispatchers  *store.EdgeDispatcherStore
+	Cluster          *store.ClusterRegistry
+	// ClusterAdmins limits the cluster map to these groups. Empty means every signed-in caller.
+	ClusterAdmins    map[string]bool
 	Telemetry        *telemetry.Telemetry
 	InternalKey      []byte
 	EnvBuilds        *store.EnvironmentBuildStore
@@ -485,6 +488,9 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 	case "edge_dispatchers":
 		p, _ := PrincipalFromContext(r.Context())
 		cp.handleEdgeDispatchers(w, r, p.GroupID, segs[1:])
+	case "cluster":
+		p, _ := PrincipalFromContext(r.Context())
+		cp.handleCluster(w, r, dialect, p.GroupID, segs[1:])
 	case "automations":
 		cp.handleAutomations(w, r, dialect, segs[1:])
 	case "channels":

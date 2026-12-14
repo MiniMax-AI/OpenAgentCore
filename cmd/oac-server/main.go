@@ -376,6 +376,9 @@ func main() {
 	sessions.SetOutbox(outbox)
 	_ = sessions.SetMasterKey(masterKey)
 	rq.SetOutbox(outbox)
+	clusterReg := store.NewClusterRegistry(db)
+	rq.SetCluster(clusterReg)
+	wq.SetCluster(clusterReg)
 	usageSegs := store.NewUsageSegmentStore(db)
 	usageSegs.SetOutbox(outbox)
 
@@ -475,6 +478,8 @@ func main() {
 		DB:               db,
 		WorkQueue:        wq,
 		EdgeDispatchers:  edgeDispatchers,
+		Cluster:          clusterReg,
+		ClusterAdmins:    clusterAdminGroups(os.Getenv("OAC_CLUSTER_ADMIN_GROUPS")),
 		Telemetry:        tel,
 		InternalKey:      []byte(internalKey),
 		Harnesses:        harnesses,
@@ -507,7 +512,17 @@ func main() {
 
 	// Background WorkQueue lease sweep ensures expired workers increment generation
 	// and close stale non-idempotent calls even if no Dispatcher poll is active.
+	cpInstanceID := ""
 	if rMode == "all" || rMode == "control-plane" {
+		// Name the control plane by an address other machines can tell apart: a wildcard
+		// or empty listen host becomes this machine's host name.
+		cpInstanceID = *addr
+		if host, port, err := net.SplitHostPort(*addr); err == nil {
+			if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+				cpInstanceID = net.JoinHostPort(store.LocalHost(), port)
+			}
+		}
+		go clusterReg.Run(runCtx, store.ClusterRoleControlPlane, cpInstanceID, "", cpInstanceID)
 		if autoEngine != nil {
 			autoEngine.Start(runCtx)
 			log.Printf("automation scheduler & channel engine started (min_interval=%ds max_per_group=%d)", autoCfg.MinIntervalSeconds, autoCfg.MaxPerGroup)
@@ -532,6 +547,7 @@ func main() {
 	}
 
 	var dispCancel context.CancelFunc
+	dispOwner := ""
 	dispDone := make(chan struct{})
 	closeDispDone := true
 	if provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider)); rMode == "all" && provMode != "" && provMode != "none" {
@@ -603,6 +619,7 @@ func main() {
 			OnError:         func(e error) { log.Printf("dispatcher error: %v", e) },
 		}, wq, prov, dispatcher.NewSandboxTable(db, nil))
 		workerRPCSrv.OnToolResult = disp.SyncSessionMemories
+		dispOwner = disp.Owner()
 		go func() {
 			defer close(dispDone)
 			if err := disp.Start(dispCtx); err != nil {
@@ -680,6 +697,12 @@ func main() {
 		case <-cleanCtx.Done():
 		}
 	}
+	// Leave the cluster map right away instead of lingering as unreachable until the row ages out.
+	clusterReg.Remove(cleanCtx, store.ClusterRoleControlPlane, cpInstanceID)
+	clusterReg.Remove(cleanCtx, store.ClusterRoleDispatcher, dispOwner)
+	if run != nil {
+		clusterReg.Remove(cleanCtx, store.ClusterRoleRunner, run.OwnerID())
+	}
 	srvBaseCancel()
 	answerPool.Close()
 	if srv != nil {
@@ -704,6 +727,17 @@ func main() {
 	_ = tel.Shutdown(telCtx)
 	telCancel()
 	_ = fmt.Sprintf("") // keep fmt import used if conditional branches change
+}
+
+// clusterAdminGroups parses a comma-separated list of group IDs allowed to see the cluster map.
+func clusterAdminGroups(raw string) map[string]bool {
+	out := map[string]bool{}
+	for _, g := range strings.Split(raw, ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			out[g] = true
+		}
+	}
+	return out
 }
 
 func envOr(k, def string) string {

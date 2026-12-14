@@ -152,11 +152,17 @@ func TestSessionTraceEndpointAndTopology(t *testing.T) {
 		t.Fatalf("unexpected tokens/errors summary: %+v", payload.Summary)
 	}
 	hasCrit := false
+	turnOwner := ""
 	for _, sp := range payload.Spans {
 		if sp.IsCriticalPath {
 			hasCrit = true
-			break
 		}
+		if sp.Kind == "turn" {
+			turnOwner = sp.Attributes["owner"]
+		}
+	}
+	if turnOwner != "test-runner" {
+		t.Fatalf("turn span should name the runner that claimed it, got %q", turnOwner)
 	}
 	if !hasCrit || len(payload.Nodes) == 0 || len(payload.Edges) == 0 || len(payload.TraceIDs) == 0 {
 		t.Fatalf("missing critical path/nodes/edges/traceIDs: crit=%v nodes=%d edges=%d traceIDs=%v", hasCrit, len(payload.Nodes), len(payload.Edges), payload.TraceIDs)

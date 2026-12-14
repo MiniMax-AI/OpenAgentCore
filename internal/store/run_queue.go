@@ -34,11 +34,15 @@ type MySQLRunQueue struct {
 	retryBackoffMs int64
 	pollInterval   time.Duration
 	clock          func() int64
+	cluster        *ClusterRegistry
 }
 
 var _ contracts.RunQueue = (*MySQLRunQueue)(nil)
 
 func (q *MySQLRunQueue) SetOutbox(o *OutboxStore) { q.outbox = o }
+
+// SetCluster makes every claiming runner register itself as a cluster instance.
+func (q *MySQLRunQueue) SetCluster(c *ClusterRegistry) { q.cluster = c }
 
 func NewRunQueue(db *sql.DB, events *EventStore, doorbell contracts.Doorbell, opts RunQueueOptions) *MySQLRunQueue {
 	maxAtt := opts.MaxAttempts
@@ -167,6 +171,7 @@ func (q *MySQLRunQueue) Claim(ctx context.Context, owner string, leaseMs int64, 
 	if maxAttempts <= 0 {
 		maxAttempts = q.maxAttempts
 	}
+	q.cluster.Touch(ctx, ClusterRoleRunner, owner, "", clusterAddr(ctx))
 	candidates, err := q.Runnable(ctx, 16)
 	if err != nil || len(candidates) == 0 {
 		return nil, err
@@ -350,6 +355,11 @@ func (q *MySQLRunQueue) claimOne(ctx context.Context, ref contracts.ThreadRef, o
 		); err != nil {
 			return err
 		}
+		// Claim history only feeds the trace view's owner label, so a failed write must not fail the claim.
+		_, _ = tx.ExecContext(ctx,
+			`INSERT IGNORE INTO run_claims (session_id, thread_id, epoch, owner, claimed_at) VALUES (?, ?, ?, ?, ?)`,
+			ref.SessionID, ref.ThreadID, newEpoch, owner, nowMs,
+		)
 
 		var queueWaitMs int64
 		if lc := etx.Current().LastCreatedAt; lc > 0 && nowMs > lc {
@@ -380,6 +390,7 @@ func (q *MySQLRunQueue) claimOne(ctx context.Context, ref contracts.ThreadRef, o
 }
 
 func (q *MySQLRunQueue) Renew(ctx context.Context, ref contracts.ThreadRef, epoch int64, owner string, leaseMs int64) (bool, error) {
+	q.cluster.Touch(ctx, ClusterRoleRunner, owner, "", clusterAddr(ctx))
 	var renewed bool
 	err := q.events.WithLockedTx(ctx, func(tx *sql.Tx, lockThread func(contracts.ThreadRef) (*EventTx, error)) error {
 		etx, err := lockThread(ref)

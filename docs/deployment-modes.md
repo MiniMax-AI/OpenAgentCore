@@ -82,6 +82,10 @@ Execute tools inside a customer's private VPC without inbound firewall holes or 
 - **Prometheus Metrics (`GET /metrics`)**:
   - Disabled (`404`) unless `OTEL_METRICS_EXPORTER=prometheus`.
   - Exposes golden metrics (`ma_server_http_request_duration_ms`, `ma_server_http_request_total`, `ma_server_turn_queue_duration_ms`, `ma_server_turn_takeover_total`, `ma_server_outbox_dlq_total`, `ma_dispatcher_sandbox_ready_duration_ms`, `ma_dispatcher_orphan_reconciled_total`, `ma_dispatcher_rebuild_total`) with bounded route/tool cardinality.
+- **Cluster Map (`GET /v1/cluster`, Console → Cluster)**:
+  - Every control plane, runner, and dispatcher refreshes a row in `cluster_instances` about every `5s`; an instance is reported `down` after `20s` without a heartbeat (unless it still holds an unexpired lease) and its row is dropped after `120s`. A clean shutdown removes the row at once.
+  - The response lists instances with their current load (leases held), the caller's group's sandboxes that have not stopped, registered harnesses, and whether MySQL and `/metrics` are available. Instances are deployment-wide: set `OAC_CLUSTER_ADMIN_GROUPS` (comma-separated group IDs) on the control plane to limit the map to operator groups; everyone else gets `403`. Unset, every signed-in caller sees it.
+  - `run_claims` and `work_claims` record which runner and dispatcher claimed each turn and sandbox, so `GET /v1/sessions/{id}/trace` names them in the `owner` attribute of turn and work spans.
 - **Distributed Tracing**:
   - Propagates incoming W3C `traceparent` headers across HTTP APIs, Runner turns, `RemoteWorkQueue` RPCs, and persists active trace context in `events.trace_ctx`.
   - Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) and `OTEL_TRACES_SAMPLER_ARG` (default `0.1`) to enable asynchronous OTLP/HTTP JSON span export. When unconfigured, zero outbound OTLP traffic is generated.

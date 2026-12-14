@@ -147,6 +147,9 @@ func (r *Runner) cancelActiveClaim(ref contracts.ThreadRef, epoch int64, reason 
 	}
 }
 
+// OwnerID is the name this runner claims leases under.
+func (r *Runner) OwnerID() string { return r.cfg.OwnerID }
+
 func (r *Runner) Start(ctx context.Context) error {
 	loopCtx, cancel := context.WithCancel(ctx)
 	r.mu.Lock()

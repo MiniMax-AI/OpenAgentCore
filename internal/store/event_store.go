@@ -686,12 +686,46 @@ func (s *EventStore) SessionTraceEvents(ctx context.Context, sessionID string, l
 	return out, rows.Err()
 }
 
+// RunClaimRow records that a runner claimed a thread at one lease epoch.
+type RunClaimRow struct {
+	ThreadID  string
+	Epoch     int64
+	Owner     string
+	ClaimedAt int64
+}
+
+// SessionRunClaims reads which runner claimed each thread of sessionID, oldest first.
+func (s *EventStore) SessionRunClaims(ctx context.Context, sessionID string) ([]RunClaimRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT thread_id, epoch, owner, claimed_at FROM run_claims WHERE session_id = ? ORDER BY claimed_at ASC, epoch ASC`,
+		sessionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunClaimRow
+	for rows.Next() {
+		var c RunClaimRow
+		if err := rows.Scan(&c.ThreadID, &c.Epoch, &c.Owner, &c.ClaimedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // SessionWorkHistory reads sandbox work generation records for sessionID ordered chronologically.
 func (s *EventStore) SessionWorkHistory(ctx context.Context, sessionID string) ([]WorkTraceRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT CONCAT(session_id, ':g', generation), generation, COALESCE(owner, ''), state,
-		        CASE WHEN started_at > 0 THEN started_at ELSE updated_at END, updated_at
-		 FROM work WHERE session_id = ? ORDER BY generation ASC`,
+		// A stopped work row has no owner and a bumped generation, so fall back to the dispatcher
+		// that made the latest claim.
+		`SELECT CONCAT(w.session_id, ':g', w.generation), w.generation,
+		        COALESCE(w.owner, (SELECT c.owner FROM work_claims c
+		                           WHERE c.session_id = w.session_id AND c.generation <= w.generation
+		                           ORDER BY c.generation DESC LIMIT 1), ''),
+		        w.state, CASE WHEN w.started_at > 0 THEN w.started_at ELSE w.updated_at END, w.updated_at
+		 FROM work w WHERE w.session_id = ? ORDER BY w.generation ASC`,
 		sessionID,
 	)
 	if err != nil {

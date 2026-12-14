@@ -143,6 +143,9 @@ func (d *Dispatcher) reportErr(err error) {
 	}
 }
 
+// Owner is the name this dispatcher polls for work under.
+func (d *Dispatcher) Owner() string { return d.cfg.Owner }
+
 func (d *Dispatcher) ActiveCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()

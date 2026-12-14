@@ -93,6 +93,33 @@ CREATE TABLE IF NOT EXISTS `run_leases` (
   KEY `idx_run_leases_until` (`lease_until`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+CREATE TABLE IF NOT EXISTS `run_claims` (
+  `session_id` VARCHAR(64) NOT NULL,
+  `thread_id`  VARCHAR(96) NOT NULL,
+  `epoch`      BIGINT NOT NULL,
+  `owner`      VARCHAR(191) NOT NULL,
+  `claimed_at` BIGINT NOT NULL,
+  PRIMARY KEY (`session_id`, `thread_id`, `epoch`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS `work_claims` (
+  `session_id` VARCHAR(64) NOT NULL,
+  `generation` BIGINT NOT NULL,
+  `owner`      VARCHAR(191) NOT NULL,
+  `claimed_at` BIGINT NOT NULL,
+  PRIMARY KEY (`session_id`, `generation`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS `cluster_instances` (
+  `role`              VARCHAR(32) NOT NULL,
+  `instance_id`       VARCHAR(191) NOT NULL,
+  `kind`              VARCHAR(32) NOT NULL DEFAULT '',
+  `addr`              VARCHAR(255) NOT NULL DEFAULT '',
+  `last_heartbeat_ms` BIGINT NOT NULL,
+  PRIMARY KEY (`role`, `instance_id`),
+  KEY `idx_cluster_instances_heartbeat` (`last_heartbeat_ms`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS `work` (
   `session_id`        VARCHAR(64) NOT NULL,
   `generation`        BIGINT NOT NULL DEFAULT 1,

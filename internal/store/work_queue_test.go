@@ -150,6 +150,11 @@ func TestMySQLWorkQueueLifecycleReclaimAndDeletes(t *testing.T) {
 	if err != nil || !stopped {
 		t.Fatalf("Stop gen2: stopped=%v err=%v", stopped, err)
 	}
+	// The stopped work row has no owner any more; the trace view must still learn who ran it.
+	hist, err := es.SessionWorkHistory(ctx, sid)
+	if err != nil || len(hist) != 1 || hist[0].State != "stopped" || hist[0].Owner != "disp-1" {
+		t.Fatalf("stopped work should keep its last dispatcher for the trace view: %+v err=%v", hist, err)
+	}
 	if err := wq.ReportDegradedRebuild(ctx, sid, 2, ""); err != nil {
 		t.Fatalf("ReportDegradedRebuild: %v", err)
 	}

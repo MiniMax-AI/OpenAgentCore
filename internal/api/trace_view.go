@@ -157,6 +157,22 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	claimRows, err := cp.Events.SessionRunClaims(r.Context(), sessionID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// runnerAt names the runner whose claim was the latest one on threadID when a turn started.
+	runnerAt := func(threadID string, atMs int64) string {
+		owner := ""
+		for _, c := range claimRows {
+			if c.ThreadID == threadID && c.ClaimedAt <= atMs {
+				owner = c.Owner
+			}
+		}
+		return owner
+	}
+
 	nowMs := time.Now().UnixMilli()
 	traceIDSet := make(map[string]struct{})
 	traceIDs := make([]string, 0)
@@ -279,6 +295,9 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 					"seq":       strconv.FormatInt(ev.Seq, 10),
 				},
 			})
+			if owner := runnerAt(threadID, ev.CreatedAt); owner != "" {
+				spans[turnIdx].Attributes["owner"] = owner
+			}
 			activeTurnByThread[threadID] = turnIdx
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
 

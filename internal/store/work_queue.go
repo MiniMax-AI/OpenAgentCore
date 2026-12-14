@@ -67,9 +67,13 @@ type MySQLWorkQueue struct {
 	skills             *MySQLSkillRegistry
 	masterKey          []byte
 	telemetry          *telemetry.Telemetry
+	cluster            *ClusterRegistry
 }
 
 var _ contracts.WorkQueue = (*MySQLWorkQueue)(nil)
+
+// SetCluster makes every polling dispatcher register itself as a cluster instance.
+func (q *MySQLWorkQueue) SetCluster(c *ClusterRegistry) { q.cluster = c }
 
 func NewWorkQueue(
 	db *sql.DB,
@@ -426,6 +430,12 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner st
 				return err
 			}
 		}
+		// The work row forgets its owner when the sandbox stops; this keeps the name for the
+		// trace view. A failed write must not fail the claim.
+		_, _ = tx.ExecContext(ctx,
+			`INSERT IGNORE INTO work_claims (session_id, generation, owner, claimed_at) VALUES (?, ?, ?, ?)`,
+			sessionID, newGen, owner, nowMs,
+		)
 
 		spec := contracts.SandboxSpec{
 			SessionID:          sessionID,
@@ -663,6 +673,11 @@ func (q *MySQLWorkQueue) PollScoped(ctx context.Context, owner string, blockMs, 
 	if strings.TrimSpace(owner) == "" {
 		return nil, &InvalidInputError{Message: "work poll owner is required"}
 	}
+	kind := ""
+	if scope.EnvironmentType == "self_hosted" {
+		kind = ClusterKindEdge
+	}
+	q.cluster.Touch(ctx, ClusterRoleDispatcher, owner, kind, clusterAddr(ctx))
 	if blockMs < 0 {
 		blockMs = 0
 	}

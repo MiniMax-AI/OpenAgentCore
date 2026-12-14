@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -355,6 +356,9 @@ func (s *RPCServer) serveAuthenticatedHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	if edge != nil {
 		r = r.WithContext(context.WithValue(r.Context(), rpcEdgePrincipalKey{}, edge))
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		r = r.WithContext(store.WithClusterPeer(r.Context(), host))
 	}
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/work/") && strings.HasSuffix(r.URL.Path, "/state") {
 		sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/work/"), "/state")
