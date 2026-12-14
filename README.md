@@ -42,7 +42,15 @@ For full operator details, see [`docs/deployment-modes.md`](./docs/deployment-mo
 
 ---
 
-## Quick Start (Mode A)
+## Install
+
+```bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.1/install.sh | bash
+```
+
+Needs Docker. Installs the core only (server and MySQL) and prints the Console address; sandboxes and other components are attached afterwards. See [`docs/install.md`](./docs/install.md).
+
+## Build from Source (Mode A)
 
 Prerequisites: Linux `x86_64` with MySQL 8.0 (`utf8mb4` / `utf8mb4_bin`), Go 1.25+, Node.js 22+, and `pnpm` (`10+`). For `microsandbox`, `/dev/kvm` and cached MicroSandbox runtime artifacts are required (use `-sandbox-provider=fake` for local development without KVM).
 

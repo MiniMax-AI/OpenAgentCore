@@ -1,0 +1,52 @@
+name: Release
+
+# Pushing a tag builds the core image for amd64 and arm64, the oac command for every
+# platform and install.sh, then publishes them as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/minimax-ai/openagentcore/core:${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.sum
+      - name: Test the installer
+        run: go vet ./cmd/oac && go test ./cmd/oac
+      - name: Build the oac command and install.sh
+        run: scripts/build-release.sh "$GITHUB_REF_NAME" dist/release
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push the core image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE" --push .
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Not marked latest: the default branch still documents the earlier release line.
+          flags=(--latest=false --verify-tag --title "$GITHUB_REF_NAME")
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/release/* "${flags[@]}" --notes "Install:
+
+          \`\`\`bash
+          curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | bash
+          \`\`\`
+
+          Installs the core only (server and MySQL, in Docker). See docs/install.md.
+          Image: \`$IMAGE\`"

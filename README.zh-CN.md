@@ -41,7 +41,15 @@ OpenAgentCore 是一套面向长时运行、多工具调用场景的 Agent 控�
 
 ---
 
-## 快速启动（Mode A）
+## 安装
+
+```bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.1/install.sh | bash
+```
+
+需要 Docker。只安装 core（server 和 MySQL），完成后输出 Console 地址；沙箱等其他组件装好后再接入。详见 [`docs/install.md`](./docs/install.md)。
+
+## 从源码构建（Mode A）
 
 前置依赖：Linux `x86_64`、MySQL 8.0（`utf8mb4` / `utf8mb4_bin`）、Go 1.25+、Node.js 22+ 与 `pnpm`（`10+`）。使用 `microsandbox` 时需要 `/dev/kvm` 与 MicroSandbox 运行时产物，本地无 KVM 环境时可使用 `-sandbox-provider=fake`。
 
