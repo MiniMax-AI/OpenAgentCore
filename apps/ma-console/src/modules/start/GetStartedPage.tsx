@@ -29,7 +29,7 @@ const EXAMPLES = [
   'Explain what a managed agent is in three sentences.',
 ];
 
-const SANDBOX_DOCS = 'https://github.com/MiniMax-AI/OpenAgentCore/blob/feat/oac-go-ma/docs/install.md#attach-a-sandbox';
+const SANDBOX_DOCS = 'https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md#attach-a-sandbox';
 
 type StepId = 'model' | 'agent' | 'message';
 

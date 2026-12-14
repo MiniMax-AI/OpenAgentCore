@@ -1,3 +1,4 @@
+import { Markdown } from './Markdown';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SSEError, subscribeSessionStream } from '../../core/sse';
 import { APIRequestError, type BudgetLimit, type OutcomeEvaluation, type Session, type SessionEvent, type SessionThread } from '../../core/types';
@@ -21,6 +22,21 @@ function renderTextBlocks(content: SessionEvent['content'] | string): string {
     .join('\n');
 }
 
+// What a tool call shows: a shell command as the command, a file tool as its path and
+// the text it carries, anything else as JSON.
+function toolCallView(input: unknown): { target?: string; body?: string } {
+  if (input && typeof input === 'object') {
+    const fields = input as Record<string, unknown>;
+    const names = Object.keys(fields);
+    if (typeof fields.command === 'string' && names.length === 1) return { body: `$ ${fields.command}` };
+    const pathKey = ['path', 'file_path'].find((k) => typeof fields[k] === 'string');
+    if (pathKey && names.every((k) => k === pathKey || k === 'content')) {
+      return { target: fields[pathKey] as string, body: typeof fields.content === 'string' ? fields.content : undefined };
+    }
+  }
+  return { body: JSON.stringify(input ?? {}, null, 2) };
+}
+
 export const SessionDetailPage: React.FC<{
   sessionId: string;
   navigate: (subpath: string) => void;
@@ -30,6 +46,17 @@ export const SessionDetailPage: React.FC<{
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
   const [sseConnected, setSseConnected] = useState(false);
+  // Updates normally arrive live and need no indicator. Say so only when the stream has
+  // been down long enough that the page may be behind.
+  const [streamLost, setStreamLost] = useState(false);
+  useEffect(() => {
+    if (sseConnected) {
+      setStreamLost(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setStreamLost(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [sseConnected]);
   const [prompt, setPrompt] = useState('');
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
@@ -238,6 +265,19 @@ export const SessionDetailPage: React.FC<{
       el.scrollTop = el.scrollHeight;
     }
   }, [events.length, Object.keys(previews).length]);
+
+  // A tool call and its result are shown as one block.
+  const toolResults = useMemo(() => {
+    const calls = new Set<string>();
+    const results = new Map<string, SessionEvent>();
+    for (const ev of events) {
+      if (ev.type === 'agent.tool_use' || ev.type === 'agent.mcp_tool_use') calls.add(ev.id);
+      if ((ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') && typeof ev.tool_use_id === 'string') {
+        results.set(ev.tool_use_id, ev);
+      }
+    }
+    return { calls, results };
+  }, [events]);
 
   const answeredToolUseIds = useMemo(() => {
     const set = new Set<string>();
@@ -525,14 +565,14 @@ export const SessionDetailPage: React.FC<{
                 {session.status}
               </span>
             )}
-            <span className="pill pill-idle" data-testid="sse-status">
-              {sseConnected ? 'Live' : 'Connecting...'}
-            </span>
+            {streamLost && (
+              <span className="pill pill-idle" data-testid="sse-status">Reconnecting…</span>
+            )}
           </div>
           <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
             {sessionId}
-            {session?.agent ? ` · agent=${session.agent.name} v${session.agent.version}` : ''}
-            {session?.environment_id ? ` · env=${session.environment_id}` : ''}
+            {session?.agent ? ` · ${session.agent.name} v${session.agent.version}` : ''}
+            {session?.environment_id ? ` · ${session.environment_id}` : ''}
             {session?.parent_session_id ? ` · parent=${session.parent_session_id}` : ''}
           </div>
           {((session?.resources && session.resources.length > 0) || (session?.vault_ids && session.vault_ids.length > 0)) && (
@@ -730,7 +770,7 @@ export const SessionDetailPage: React.FC<{
             if (ev.type === 'user.message') {
               return (
                 <div key={key} className="msg msg-user" data-testid="event-user-message">
-                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>User</div>
+                  <div className="msg-who">You</div>
                   <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(ev.content)}</div>
                 </div>
               );
@@ -738,8 +778,8 @@ export const SessionDetailPage: React.FC<{
             if (ev.type === 'agent.message') {
               return (
                 <div key={key} className="msg msg-agent" data-testid="event-agent-message">
-                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>Assistant</div>
-                  <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(ev.content)}</div>
+                  <div className="msg-who">{session?.agent?.name || 'Agent'}</div>
+                  <Markdown text={renderTextBlocks(ev.content)} />
                 </div>
               );
             }
@@ -755,13 +795,18 @@ export const SessionDetailPage: React.FC<{
               const needsConfirm =
                 !answeredToolUseIds.has(ev.id) &&
                 (ev.evaluated_permission === 'ask' || requiresActionIds.has(ev.id));
+              const result = toolResults.results.get(ev.id);
+              const call = toolCallView(ev.input);
               return (
                 <div key={key} className="msg-tool" data-testid={`event-tool-use-${ev.name || 'tool'}`}>
                   <div className="row-gap" style={{ justifyContent: 'space-between' }}>
-                    <strong>Tool Use: <span className="mono">{ev.name}</span></strong>
-                    <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.id}</span>
+                    <span className="mono"><strong>{ev.name}</strong>{call.target ? ` ${call.target}` : ''}</span>
+                    {result?.is_error && <span className="pill pill-terminated">error</span>}
                   </div>
-                  <pre className="pre-box">{JSON.stringify(ev.input || {}, null, 2)}</pre>
+                  {call.body !== undefined && <pre className="pre-box">{call.body}</pre>}
+                  {result && (
+                    <pre className="pre-box pre-output" data-testid="event-tool-result">{renderTextBlocks(result.content) || '(no output)'}</pre>
+                  )}
                   {needsConfirm && (
                     <div className="row-gap" style={{ marginTop: 10 }}>
                       <button
@@ -815,6 +860,7 @@ export const SessionDetailPage: React.FC<{
               );
             }
             if (ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') {
+              if (typeof ev.tool_use_id === 'string' && toolResults.calls.has(ev.tool_use_id)) return null;
               return (
                 <div key={key} className="msg-tool" data-testid="event-tool-result">
                   <div className="row-gap" style={{ justifyContent: 'space-between' }}>
@@ -840,26 +886,31 @@ export const SessionDetailPage: React.FC<{
               );
             }
             if (ev.type === 'session.status_running' || ev.type === 'session.status_idle' || ev.type === 'session.status_terminated') {
+              // The header shows the status; the timeline only marks a turn that did not end normally.
+              const reason = ev.stop_reason?.type;
+              if (ev.type === 'session.status_running' || (ev.type === 'session.status_idle' && (!reason || reason === 'end_turn'))) return null;
               return (
-                <div key={key} className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
-                  {ev.type}{ev.stop_reason?.type ? ` (${ev.stop_reason.type})` : ''}
+                <div key={key} className="msg-note">
+                  {ev.type === 'session.status_terminated' ? 'Session terminated' : `Stopped: ${String(reason).replace(/_/g, ' ')}`}
                 </div>
               );
             }
+            if (ev.type === 'system.message') {
+              return <div key={key} className="msg-note">{typeof ev.text === 'string' ? ev.text : renderTextBlocks(ev.content)}</div>;
+            }
             return (
-              <div key={key} className="msg-system mono">
-                {ev.type}: {JSON.stringify(ev)}
-              </div>
+              <details key={key} className="msg-tool msg-raw">
+                <summary className="mono">{ev.type}</summary>
+                <pre className="pre-box">{JSON.stringify(ev, null, 2)}</pre>
+              </details>
             );
           })
         )}
 
         {Object.values(previews).map((p) => (
           <div key={p.id} className="msg msg-agent" style={{ opacity: 0.85 }}>
-            <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>
-              {p.type === 'agent.thinking' ? 'Thinking (streaming...)' : 'Assistant (streaming...)'}
-            </div>
-            <div style={{ whiteSpace: 'pre-wrap' }}>{p.text || '...'}</div>
+            <div className="msg-who">{p.type === 'agent.thinking' ? 'Thinking…' : session?.agent?.name || 'Agent'}</div>
+            {p.type === 'agent.thinking' ? <div style={{ whiteSpace: 'pre-wrap' }}>{p.text || '…'}</div> : <Markdown text={p.text || '…'} />}
           </div>
         ))}
       </div>
