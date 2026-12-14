@@ -685,18 +685,56 @@ tbody tr:hover td {
 
 .msg-tool {
   align-self: flex-start;
+  min-width: min(360px, 100%);
+  max-width: 86%;
   background: var(--inset);
   box-shadow: var(--shadow-hairline);
+  border-radius: var(--radius-card);
   padding: 11px 14px;
   font-size: 12.5px;
 }
 
-.msg-system {
-  align-self: stretch;
-  background: var(--orange-tint);
-  color: var(--ink);
+.msg-who {
   font-size: 12.5px;
+  color: var(--ink-3);
+  margin-bottom: 4px;
 }
+
+/* A notice between messages: a stop reason, or a message from the system. */
+.msg-note {
+  align-self: center;
+  max-width: 86%;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.msg-raw summary {
+  cursor: pointer;
+  color: var(--ink-2);
+}
+
+/* The output of a tool call, under the call itself. */
+.pre-box.pre-output {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-hairline);
+}
+
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 8px; white-space: pre-wrap; }
+.md .md-heading { font-weight: 600; margin-top: 12px; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 22px; }
+.md li { margin: 2px 0; }
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: var(--radius-chip);
+  background: color-mix(in oklch, var(--ink) 7%, transparent);
+}
+.md .pre-box { margin: 0 0 8px; }
 
 .pre-box {
   margin: 6px 0 0;
