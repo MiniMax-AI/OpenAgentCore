@@ -59,7 +59,7 @@ func openScratchMySQLForConformance(t *testing.T) (*sql.DB, *store.EventStore) {
 	return db, store.NewEventStore(db, nil)
 }
 
-func TestBeta7All5RPCConformanceSuites(t *testing.T) {
+func TestAll5RPCConformanceSuites(t *testing.T) {
 	db, es := openScratchMySQLForConformance(t)
 	bell := store.NewLocalDoorbell()
 	previews := store.NewMemoryPreviewChannel()

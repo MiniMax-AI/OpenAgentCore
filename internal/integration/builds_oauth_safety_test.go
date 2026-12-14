@@ -29,7 +29,7 @@ import (
 )
 
 
-func TestG8GapClosureEnvironmentBuildsAndDispatcherStaging(t *testing.T) {
+func TestEnvironmentBuildsAndDispatcherStaging(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 
@@ -345,7 +345,7 @@ func waitEnvBuildStatus(t *testing.T, st *testStack, key, envID, buildID, wantSt
 	return nil
 }
 
-func TestG8GapClosureMCPOAuthPKCECallbackAndDualTrackRefresh(t *testing.T) {
+func TestMCPOAuthPKCECallbackAndDualTrackRefresh(t *testing.T) {
 	ctx := context.Background()
 	nowMs := time.Now().UnixMilli()
 	clock := &atomic.Int64{}
@@ -697,7 +697,7 @@ func TestG8GapClosureMCPOAuthPKCECallbackAndDualTrackRefresh(t *testing.T) {
 	vs.Close()
 }
 
-func TestG8GapClosureSafetyRetractTurnAndPreviewSuppression(t *testing.T) {
+func TestSafetyRetractTurnAndPreviewSuppression(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 	key, envID, agID := seedGroupAndEnvAgent(t, st, "grp_safety_retract", "safety@example.com", "fake-model", "")

@@ -24,7 +24,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/webhooks"
 )
 
-func TestG8ConfigLoaderAndWiring(t *testing.T) {
+func TestConfigLoaderAndWiring(t *testing.T) {
 	var guardCalls atomic.Int32
 	guardSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		guardCalls.Add(1)
@@ -261,7 +261,7 @@ telemetry:
 	}
 }
 
-func TestG8AllGoldenOTelMetricsOnHotPaths(t *testing.T) {
+func TestAllGoldenOTelMetricsOnHotPaths(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 	tel := telemetry.New(telemetry.Config{

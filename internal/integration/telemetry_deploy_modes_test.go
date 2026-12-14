@@ -22,7 +22,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 )
 
-func TestG66OTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
+func TestOTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
 	var otlpMu sync.Mutex
 	var otlpPayloads []string
 	otlpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +159,7 @@ func TestG66OTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
 	}
 }
 
-func TestG66ModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
+func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
 	if err != nil {
 		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
@@ -374,7 +374,7 @@ func TestG66ModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 	}
 }
 
-func TestG66ModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
+func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
 	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
 	if err != nil {
 		t.Fatalf("MiniMaxCodeDeclaration: %v", err)

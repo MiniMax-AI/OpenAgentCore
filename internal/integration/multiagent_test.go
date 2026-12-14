@@ -13,7 +13,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-func TestG6MultiagentThreadsOutcomesBudgetsAndSegmentsHTTP(t *testing.T) {
+func TestMultiagentThreadsOutcomesBudgetsAndSegmentsHTTP(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 
@@ -240,7 +240,7 @@ func TestG6MultiagentThreadsOutcomesBudgetsAndSegmentsHTTP(t *testing.T) {
 	}
 }
 
-func TestG6R2PayloadTypeValidationAndMidRunBudgetLostPreemption(t *testing.T) {
+func TestPayloadTypeValidationAndMidRunBudgetLostPreemption(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 

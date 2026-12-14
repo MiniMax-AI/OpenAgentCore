@@ -17,7 +17,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-func TestG6HTTPMemoryStoresMemoriesVersionsAndSessionAttach(t *testing.T) {
+func TestHTTPMemoryStoresMemoriesVersionsAndSessionAttach(t *testing.T) {
 	ctx := context.Background()
 	db := openConsoleTestDB(t)
 	es := store.NewEventStore(db, nil)

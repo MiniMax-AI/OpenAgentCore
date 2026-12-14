@@ -26,7 +26,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-type g3LLMServer struct {
+type sandboxToolLLMServer struct {
 	srv         *httptest.Server
 	mu          sync.Mutex
 	bashStarted chan struct{}
@@ -34,9 +34,9 @@ type g3LLMServer struct {
 	slowBashRan atomic.Int32
 }
 
-func newG3LLMServer(t *testing.T) *g3LLMServer {
+func newSandboxToolLLMServer(t *testing.T) *sandboxToolLLMServer {
 	t.Helper()
-	g := &g3LLMServer{
+	g := &sandboxToolLLMServer{
 		bashStarted: make(chan struct{}, 4),
 		bashCrashCh: make(chan struct{}, 4),
 	}
@@ -173,7 +173,7 @@ func newG3LLMServer(t *testing.T) *g3LLMServer {
 	return g
 }
 
-func TestG3SandboxWorkerDispatcherE2EMatrix(t *testing.T) {
+func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
 	if err != nil {
 		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
@@ -271,7 +271,7 @@ func TestG3SandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	workerHTTP := httptest.NewServer(workerRPCSrv)
 	defer workerHTTP.Close()
 
-	g3Run := runner.New(runner.Config{
+	testRunner := runner.New(runner.Config{
 		LeaseMs:         5_000,
 		HoldMs:          250,
 		ResultTimeoutMs: 1_800,
@@ -281,9 +281,9 @@ func TestG3SandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer func() {
 		cancelRun()
-		_ = g3Run.Shutdown(context.Background())
+		_ = testRunner.Shutdown(context.Background())
 	}()
-	go func() { _ = g3Run.Start(runCtx) }()
+	go func() { _ = testRunner.Start(runCtx) }()
 
 	var workerStderrBuf bytes.Buffer
 	var stderrMu sync.Mutex
@@ -336,7 +336,7 @@ func TestG3SandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 		<-dispDone
 	}()
 
-	llm := newG3LLMServer(t)
+	llm := newSandboxToolLLMServer(t)
 	const grp = "g3-group"
 	u, _, err := st.builtin.CreateUser(ctx, "g3@test.local", "pass123456", grp)
 	if err != nil {

@@ -278,7 +278,7 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 	return s
 }
 
-func TestG2MiniMaxCodeFullBehaviorMatrix(t *testing.T) {
+func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
 	if err != nil {
 		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
@@ -809,7 +809,7 @@ func TestG2MiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 	})
 }
 
-func TestG2RealModelSmoke(t *testing.T) {
+func TestRealModelSmoke(t *testing.T) {
 	if os.Getenv("OAC_REAL_LLM_TEST") != "1" {
 		t.Skip("set OAC_REAL_LLM_TEST=1 to run real-model G2 verification")
 	}

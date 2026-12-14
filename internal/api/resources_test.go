@@ -99,7 +99,7 @@ func jsonReq(t *testing.T, method, url, key string, body any) (int, map[string]a
 	return resp.StatusCode, m, string(raw)
 }
 
-func TestG6HTTPResourcesSkillsFilesVaultsAndIsolation(t *testing.T) {
+func TestHTTPResourcesSkillsFilesVaultsAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	db := openConsoleTestDB(t)
 	es := store.NewEventStore(db, nil)

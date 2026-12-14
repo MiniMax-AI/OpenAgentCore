@@ -284,7 +284,7 @@ func TestSafetyReviewerRejects3xx4xxAndInvalidSchemesAndEvictsGuardCache(t *test
 	}
 }
 
-func TestR2HTTPGuard3xxActiveSessionAndReviewOutputRecordEnvelope(t *testing.T) {
+func TestHTTPGuard3xxActiveSessionAndReviewOutputRecordEnvelope(t *testing.T) {
 	ctx := context.Background()
 
 	srv302 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

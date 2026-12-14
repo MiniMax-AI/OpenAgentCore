@@ -31,7 +31,7 @@ func TestRawJSONPreservesExactKeyOrder(t *testing.T) {
 	}
 }
 
-func TestDedupeKeysMatchBeta7Spec(t *testing.T) {
+func TestDedupeKeysMatchSpec(t *testing.T) {
 	cases := []struct {
 		got, want string
 	}{
@@ -85,7 +85,7 @@ func TestDialectUpdateHTTPMethods(t *testing.T) {
 	}
 }
 
-func TestPhase1RouteAndFieldGates(t *testing.T) {
+func TestRouteAndFieldGates(t *testing.T) {
 	newlyMounted := []string{"/webhook_endpoints", "/webhooks/evt"}
 	for _, p := range newlyMounted {
 		if contracts.IsPhase1UnmountedRoute(p) {
