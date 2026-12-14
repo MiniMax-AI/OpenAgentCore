@@ -433,7 +433,7 @@ func compose(home string, args ...string) error {
 	env, _ := readEnv(filepath.Join(home, envFile))
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(key, "COMPOSE_") || (env != nil && env.has(key)) {
+		if strings.HasPrefix(key, "COMPOSE_") || strings.HasPrefix(key, "OAC_") || (env != nil && env.has(key)) {
 			continue
 		}
 		cmd.Env = append(cmd.Env, kv)
@@ -640,6 +640,10 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"# Sandbox on this machine. docker: each session's commands run in a container here,",
 		"# and the server is given access to the Docker socket. Empty: none.",
 		"OAC_SANDBOX=",
+		"",
+		"# Sign-up closes once the first account exists. true keeps it open to anyone who",
+		"# can reach the Console.",
+		"OAC_ALLOW_SIGNUP=",
 		"",
 		"# Secrets. OAC_MASTER_KEY decrypts stored model keys: back this file up with the database.",
 		database,
