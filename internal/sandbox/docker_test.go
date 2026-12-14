@@ -404,6 +404,8 @@ func TestDockerErrorMapping(t *testing.T) {
 // A process that closes its own output ends the stream while it keeps running. Kill must
 // still reach it.
 func TestDockerKillAfterTheStreamEndedEarly(t *testing.T) {
+	defer func(d time.Duration) { dockerExitWait = d }(dockerExitWait)
+	dockerExitWait = 300 * time.Millisecond
 	var mu sync.Mutex
 	var execCreates []execCreateBody
 	mux := http.NewServeMux()

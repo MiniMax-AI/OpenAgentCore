@@ -39,6 +39,9 @@ const (
 	dockerExecMarkerEnv    = "OAC_EXEC_ID"
 )
 
+// dockerExitWait is how long an exec whose stream has ended may take to report its exit.
+var dockerExitWait = 15 * time.Second
+
 // dockerKillScript kills every process that inherited the exec marker. The Engine
 // has no exec-kill API and exec inspect reports a host PID, which is useless inside
 // the container's PID namespace, so processes are found by their environment.
@@ -615,27 +618,30 @@ func (h *dockerExecHandle) pump(execID string, br *bufio.Reader, stdout, stderr 
 	defer h.closeConn()
 	demuxDockerStream(br, stdout, stderr)
 
-	// The stream can end a moment before the Engine records the exit, so poll briefly.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The stream can end before the Engine records the exit, and on a busy host that gap
+	// has been seen to exceed a second. Giving up early reports a finished command as failed.
+	ctx, cancel := context.WithTimeout(context.Background(), dockerExitWait)
 	defer cancel()
-	for i := 0; ; i++ {
+	for {
 		var info struct {
 			Running  bool
 			ExitCode *int
 		}
-		if err := h.p.call(ctx, http.MethodGet, "/exec/"+execID+"/json", nil, &info); err != nil {
-			h.exitCode, h.err = -1, fmt.Errorf("inspect exec: %w", err)
-			return
-		}
-		if !info.Running && info.ExitCode != nil {
+		err := h.p.call(ctx, http.MethodGet, "/exec/"+execID+"/json", nil, &info)
+		if err == nil && !info.Running && info.ExitCode != nil {
 			h.exitCode = *info.ExitCode
 			return
 		}
-		if i >= 20 {
-			h.exitCode, h.err = -1, errors.New("exec stream ended before the process exited")
+		if err != nil && ctx.Err() == nil {
+			h.exitCode, h.err = -1, fmt.Errorf("inspect exec: %w", err)
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			h.exitCode, h.err = -1, errors.New("exec stream ended before the process exited")
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
