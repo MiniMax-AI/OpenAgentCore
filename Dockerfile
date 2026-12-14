@@ -51,7 +51,7 @@ COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
 COPY --from=console-builder /src/harnesses/minimax-code /opt/oac/harnesses/minimax-code
 ENV OAC_CONSOLE_DIR=/opt/oac/console \
     OAC_MINIMAX_CODE_DIR=/opt/oac/harnesses/minimax-code
-# Runs as a normal user. The two state directories exist so that the volumes the mode B, C
+# Runs as a normal user. The two state directories exist so that the volumes the mode C
 # and D Compose files mount there are writable.
 USER oac
 WORKDIR /var/lib/oac
