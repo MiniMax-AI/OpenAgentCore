@@ -163,7 +163,7 @@ func TestDockerCreateSendsConfigAndUploadsPatches(t *testing.T) {
 		"oac.managed": "true", "oac.scope": "default", "oac.session_id": "Sess_1", "oac.generation": "2",
 		"oac.volume": want.VolumeRef, "oac.attempt": "1",
 	}
-	if body.Image != "img:1" || body.WorkingDir != "/workspace" || fmt.Sprint(body.Labels) != fmt.Sprint(wantLabels) {
+	if body.Image != "img:1" || body.User != "root" || body.WorkingDir != "/workspace" || fmt.Sprint(body.Labels) != fmt.Sprint(wantLabels) {
 		t.Fatalf("container config = %+v", body)
 	}
 	hc := body.HostConfig
