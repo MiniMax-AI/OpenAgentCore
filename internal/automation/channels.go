@@ -162,7 +162,7 @@ func (a *WebhookChannelAdapter) SendReply(ctx context.Context, config map[string
 	return nil
 }
 
-// FeishuChannelAdapter implements Doc Section 7.9 Feishu bot event normalization and topic replies.
+// FeishuChannelAdapter normalizes Feishu bot events and sends topic replies.
 type FeishuChannelAdapter struct {
 	client *http.Client
 }

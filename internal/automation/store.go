@@ -1064,7 +1064,7 @@ func (s *Store) ListRuns(ctx context.Context, groupID, depID string, limit int) 
 	return out, rows.Err()
 }
 
-// Channel Connections & Bindings (Doc Section 7.9)
+// Channel Connections & Bindings
 
 type CreateChannelConnectionInput struct {
 	Provider string         `json:"provider"` // webhook | feishu
@@ -1401,7 +1401,7 @@ func (s *Store) RegisterChannelInbound(ctx context.Context, connID string, heade
 		groupID, connID, ev.ChatID,
 	).Scan(&bindID, &sessParamsJSON, &sessionMode, &subID, &attrsJSON, &bindStatus)
 	if errors.Is(err, sql.ErrNoRows) || bindStatus != "active" {
-		return nil, true, false, nil // Unbound or paused chat silently ignored per Doc Section 7.9.
+		return nil, true, false, nil // An unbound or paused chat is ignored without an error.
 	}
 	if err != nil {
 		return nil, false, false, err

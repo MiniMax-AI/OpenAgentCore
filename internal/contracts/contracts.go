@@ -136,22 +136,6 @@ func ValidateResourceUpdateMethod(dialect Dialect, method string) (int, *APIErro
 	}
 }
 
-// Unmounted routes return 404 not_found_error regardless of payload.
-// /webhook_endpoints and /webhooks are mounted now, so none remain unmounted.
-var unmountedPrefixes []string
-
-// IsUnmountedRoute reports whether a dialect-stripped path is intentionally deferred
-// and must return 404 not_found_error.
-func IsUnmountedRoute(strippedPath string) bool {
-	p := "/" + strings.TrimLeft(strippedPath, "/")
-	for _, prefix := range unmountedPrefixes {
-		if p == prefix || strings.HasPrefix(p, prefix+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 var graderThreadIDRegexp = regexp.MustCompile(`^ograd_(.+)_([0-9]+)$`)
 
 // IsGraderThreadID reports whether threadID identifies an internal hidden outcome-evaluation thread.
@@ -301,7 +285,7 @@ func validateAgentRequest(dialect Dialect, raw []byte, requireName bool) error {
 		}
 	}
 	if len(req.Plugins) > 0 {
-		return err400("plugins are not supported in Phase 1")
+		return err400("plugins are not supported")
 	}
 	for i, t := range req.Tools {
 		switch t.Type {
@@ -343,7 +327,7 @@ func validateAgentRequest(dialect Dialect, raw []byte, requireName bool) error {
 		}
 	}
 	if (req.PTC != nil && *req.PTC) || (req.PTCEnabled != nil && *req.PTCEnabled) {
-		return err400("programmatic tool calling (ptc) is not supported in Phase 1")
+		return err400("programmatic tool calling (ptc) is not supported")
 	}
 	if dialect == DialectCMA && req.Harness != nil {
 		return err400("harness selection is only accepted on /v1 endpoints")
