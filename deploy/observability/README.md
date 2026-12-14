@@ -1,36 +1,41 @@
-# OpenAgentCore External Observability Stack
+# Observability stack
 
-Optional sidecar stack (OpenTelemetry Collector, Jaeger v2, Prometheus, Grafana) for persisting distributed traces and Prometheus metrics outside the built-in MA Console Telemetry Cockpit.
-
-## Quick Start
+An optional Compose file with an OpenTelemetry Collector, Jaeger, Prometheus and Grafana,
+for looking at traces and metrics on one machine.
 
 ```bash
 docker compose -f deploy/observability/docker-compose.yml up -d
 ```
 
-Then configure `oac-server` / `oac-dispatcher`:
+Then start `oac-server` and any dispatchers with:
 
 ```bash
-export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://127.0.0.1:4318/v1/traces"
-export OAC_TRACE_UI_URL="http://localhost:16686/trace/{trace_id}"
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces
+export OTEL_METRICS_EXPORTER=prometheus
 ```
 
-Or in `ma.yaml`:
+For `oac-server`, also set where the Console should link to for a trace:
 
-```yaml
-telemetry:
-  otlp_traces_endpoint: "http://127.0.0.1:4318/v1/traces"
-  trace_ui_url: "http://localhost:16686/trace/{trace_id}"
+```bash
+export OAC_TRACE_UI_URL='http://localhost:16686/trace/{trace_id}'
 ```
 
-When `trace_ui_url` is set, MA Console displays a `Jaeger / Grafana ↗` button on every session trace view that deep-links directly to `{trace_id}` / `{session_id}`.
-Notice that Prometheus (`prometheus.yml`) scrapes `host.docker.internal:8080/metrics`, and Grafana (`http://localhost:3000`, `admin`/`admin`) can add Prometheus (`http://prometheus:9090`) and Jaeger (`http://jaeger:16686`) as datasources in the UI.
+The session trace view in the Console then shows a `Jaeger ↗` link. `{trace_id}` and
+`{session_id}` in the URL are filled in.
 
-## Endpoints
+`oac-server` can read the same three settings from its config file
+([`../ma.yaml.example`](../ma.yaml.example)) as `telemetry.otlp_traces_endpoint`,
+`telemetry.metrics_exporter` and `telemetry.trace_ui_url`.
 
-- **Jaeger UI**: `http://localhost:16686`
-- **OTel Collector OTLP/HTTP**: `http://127.0.0.1:4318/v1/traces`
-- **OTel Collector OTLP/gRPC**: `127.0.0.1:4317`
-- **OTel Collector Metrics**: `http://127.0.0.1:8888/metrics`
-- **Prometheus**: `http://localhost:9090`
-- **Grafana**: `http://localhost:3000` (default credentials `admin` / `admin`)
+Prometheus scrapes `/metrics` on port 8080 of this host. Grafana starts without data
+sources; add Prometheus (`http://prometheus:9090`) and Jaeger (`http://jaeger:16686`) in its
+UI.
+
+| Service | Address |
+|---|---|
+| Jaeger UI | `http://localhost:16686` |
+| Collector, OTLP/HTTP | `http://127.0.0.1:4318` |
+| Collector, OTLP/gRPC | `127.0.0.1:4317` |
+| Collector's own metrics | `http://127.0.0.1:8888/metrics` |
+| Prometheus | `http://localhost:9090` |
+| Grafana | `http://localhost:3000`, user `admin`, password `admin` |
