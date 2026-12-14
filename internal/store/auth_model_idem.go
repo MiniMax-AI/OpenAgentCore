@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -134,6 +135,23 @@ func maskSecret(secret string) string {
 	return secret[:3] + "..." + secret[len(secret)-4:]
 }
 
+func validModelAddress(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return false
+	}
+	// url.Parse lets "host:80:80" through as a hostname with a colon in it.
+	if strings.Contains(u.Hostname(), ":") && !strings.HasPrefix(u.Host, "[") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConfigInput) (*ModelConfigView, error) {
 	groupID = normGroup(groupID)
 	alias := strings.TrimSpace(in.ModelAlias)
@@ -144,6 +162,9 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 	// this a body naming one field would reset the protocol and the address and turn a
 	// disabled config back on.
 	cur, err := s.Get(ctx, groupID, alias)
+	// A stored address is only checked when the request changes it, so a config saved
+	// before addresses were validated can still be disabled or get a new key.
+	checkAddress := err != nil || strings.TrimSpace(in.BaseURL) != ""
 	var missing *contracts.ValidationError
 	switch {
 	case err == nil:
@@ -172,7 +193,7 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 		return nil, &InvalidInputError{Message: "upstream_model is required"}
 	}
 	in.BaseURL = strings.TrimSpace(in.BaseURL)
-	if u, err := url.Parse(in.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if checkAddress && !validModelAddress(in.BaseURL) {
 		return nil, &InvalidInputError{Message: "base_url must be an http or https address, such as https://api.example.com/v1"}
 	}
 	provider := strings.TrimSpace(in.ProviderType)

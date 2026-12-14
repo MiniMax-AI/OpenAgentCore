@@ -709,14 +709,24 @@ func TestModelConfigPartialUpdateAndAddressValidation(t *testing.T) {
 		t.Fatalf("partial update reset other fields: %+v", view)
 	}
 
-	for _, addr := range []string{"", "llm.example.com", "file:///etc/passwd", "ftp://llm.example.com", "http://"} {
+	for _, addr := range []string{"", "llm.example.com", "file:///etc/passwd", "ftp://llm.example.com", "http://", "http://:8080/v1", "http://host:80:80/v1", "http://host:99999/v1"} {
 		_, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "new-" + newRandomID("a"), UpstreamModel: "x", BaseURL: addr, APIKey: "k"})
 		var invalid *InvalidInputError
 		if !errors.As(err, &invalid) {
 			t.Errorf("base_url %q: err = %v, want InvalidInputError", addr, err)
 		}
 	}
-	if _, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "local", UpstreamModel: "x", BaseURL: "http://host.docker.internal:11434/v1/", APIKey: "k"}); err != nil {
-		t.Errorf("a plain http address was refused: %v", err)
+	for _, addr := range []string{"http://host.docker.internal:11434/v1/", "http://[::1]:11434/v1", "HTTPS://Example.com"} {
+		if _, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "ok-" + newRandomID("a"), UpstreamModel: "x", BaseURL: addr, APIKey: "k"}); err != nil {
+			t.Errorf("base_url %q was refused: %v", addr, err)
+		}
+	}
+
+	// A row saved before addresses were validated can still be switched off.
+	if _, err := db.ExecContext(ctx, `UPDATE model_configs SET base_url = '' WHERE group_id = ? AND model_alias = 'm'`, grp); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "m", Enabled: &off}); err != nil || view.Enabled {
+		t.Errorf("disabling a config with an old empty address: %+v, %v", view, err)
 	}
 }
