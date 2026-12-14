@@ -24,7 +24,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-func TestG6RuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
+func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 

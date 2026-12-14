@@ -51,7 +51,7 @@ func uploadFileMultipartHTTP(t *testing.T, baseURL, apiKey, filename string, dat
 	return resp.StatusCode, string(raw)
 }
 
-func TestG65WebhookCRUDDeliveryCircuitBreakerAndTenantIsolation(t *testing.T) {
+func TestWebhookCRUDDeliveryCircuitBreakerAndTenantIsolation(t *testing.T) {
 	st := newTestStack(t, nil)
 	ctx := context.Background()
 	keyA, _, _ := seedGroupAndEnvAgent(t, st, "grp_wh_a", "wh-a@example.com", "fake-model", "")
@@ -244,7 +244,7 @@ func TestG65WebhookCRUDDeliveryCircuitBreakerAndTenantIsolation(t *testing.T) {
 	}
 }
 
-func TestG65PolicyCheckpointsHTTPGuardAndBrakeExemption(t *testing.T) {
+func TestPolicyCheckpointsHTTPGuardAndBrakeExemption(t *testing.T) {
 	st := newTestStack(t, nil)
 	ctx := context.Background()
 	keyA, envID, agentID := seedGroupAndEnvAgent(t, st, "grp_pol", "pol@example.com", "fake-model", "")
@@ -441,7 +441,7 @@ func TestG65PolicyCheckpointsHTTPGuardAndBrakeExemption(t *testing.T) {
 	}
 }
 
-func TestG65EnvBuildsAndGitHubSessionResourcesAPI(t *testing.T) {
+func TestEnvBuildsAndGitHubSessionResourcesAPI(t *testing.T) {
 	st := newTestStack(t, nil)
 	ctx := context.Background()
 	keyA, _, agentID := seedGroupAndEnvAgent(t, st, "grp_eb", "eb@example.com", "fake-model", "")

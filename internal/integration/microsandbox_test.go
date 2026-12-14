@@ -27,7 +27,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-func TestG3MicroSandboxLiveKVME2E(t *testing.T) {
+func TestMicroSandboxLiveKVME2E(t *testing.T) {
 	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
 	if err != nil {
 		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
@@ -145,7 +145,7 @@ func TestG3MicroSandboxLiveKVME2E(t *testing.T) {
 		t.Fatalf("NewMicroSandboxProvider: %v", err)
 	}
 
-	g3Run := runner.New(runner.Config{
+	testRunner := runner.New(runner.Config{
 		LeaseMs:         10_000,
 		HoldMs:          20_000,
 		ResultTimeoutMs: 60_000,
@@ -155,9 +155,9 @@ func TestG3MicroSandboxLiveKVME2E(t *testing.T) {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer func() {
 		cancelRun()
-		_ = g3Run.Shutdown(context.Background())
+		_ = testRunner.Shutdown(context.Background())
 	}()
-	go func() { _ = g3Run.Start(runCtx) }()
+	go func() { _ = testRunner.Start(runCtx) }()
 
 	tbl := dispatcher.NewSandboxTable(st.db, clock)
 	var workerErrBuf strings.Builder

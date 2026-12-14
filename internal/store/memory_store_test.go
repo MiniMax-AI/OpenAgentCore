@@ -18,7 +18,7 @@ func memSha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestG6MemoryStoresMemoriesVersionsAndConflictPreconditions(t *testing.T) {
+func TestMemoryStoresMemoriesVersionsAndConflictPreconditions(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -142,7 +142,7 @@ func TestG6MemoryStoresMemoriesVersionsAndConflictPreconditions(t *testing.T) {
 	}
 }
 
-func TestG6SessionMemoryMountWorkQueueAndSyncFromSession(t *testing.T) {
+func TestSessionMemoryMountWorkQueueAndSyncFromSession(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -260,7 +260,7 @@ func TestG6SessionMemoryMountWorkQueueAndSyncFromSession(t *testing.T) {
 	}
 }
 
-func TestG6MemoryNFCValidationDefaultAccessAndOversizedPreserve(t *testing.T) {
+func TestMemoryNFCValidationDefaultAccessAndOversizedPreserve(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()

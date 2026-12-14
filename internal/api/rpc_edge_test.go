@@ -14,7 +14,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-func TestG6RPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
+func TestRPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
 	ctx := context.Background()
 	db := openConsoleTestDB(t)
 	es := store.NewEventStore(db, nil)

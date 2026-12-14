@@ -10,7 +10,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-func setupG6StoreDeps(t *testing.T) (
+func setupMultiagentStoreDeps(t *testing.T) (
 	ctx context.Context,
 	es *EventStore,
 	sl *MySQLSessionLog,
@@ -76,8 +76,8 @@ func setupG6StoreDeps(t *testing.T) (
 	return
 }
 
-func TestG6GraderIsolationThreadsAndInterruptFanout(t *testing.T) {
-	ctx, es, sl, rq, _, _, _, sessions, segs, grp, agentID, envID := setupG6StoreDeps(t)
+func TestGraderIsolationThreadsAndInterruptFanout(t *testing.T) {
+	ctx, es, sl, rq, _, _, _, sessions, segs, grp, agentID, envID := setupMultiagentStoreDeps(t)
 
 	sess, err := sessions.CreateSession(ctx, CreateSessionInput{
 		GroupID:       grp,
@@ -200,8 +200,8 @@ func TestG6GraderIsolationThreadsAndInterruptFanout(t *testing.T) {
 	}
 }
 
-func TestG6OutcomesValidationAndDerivation(t *testing.T) {
-	ctx, _, sl, _, _, _, files, sessions, _, grp, agentID, envID := setupG6StoreDeps(t)
+func TestOutcomesValidationAndDerivation(t *testing.T) {
+	ctx, _, sl, _, _, _, files, sessions, _, grp, agentID, envID := setupMultiagentStoreDeps(t)
 	sess, err := sessions.CreateSession(ctx, CreateSessionInput{
 		GroupID:       grp,
 		AgentRef:      contracts.AgentRef{ID: agentID},
@@ -265,8 +265,8 @@ func TestG6OutcomesValidationAndDerivation(t *testing.T) {
 	}
 }
 
-func TestG6SegmentsBudgetsAndHelperSessions(t *testing.T) {
-	ctx, es, sl, _, _, _, _, sessions, segs, grp, agentID, envID := setupG6StoreDeps(t)
+func TestSegmentsBudgetsAndHelperSessions(t *testing.T) {
+	ctx, es, sl, _, _, _, _, sessions, segs, grp, agentID, envID := setupMultiagentStoreDeps(t)
 
 	// Configure tiny rollover window for deterministic testing.
 	segs.SetMaxWindowMs(1000)
@@ -379,8 +379,8 @@ func TestG6SegmentsBudgetsAndHelperSessions(t *testing.T) {
 	_ = es
 }
 
-func TestG6R2TxSingleConnRetriesExhaustedAndFencedOrder(t *testing.T) {
-	ctx, es, sl, _, _, _, files, sessions, segs, grp, agentID, envID := setupG6StoreDeps(t)
+func TestTxSingleConnRetriesExhaustedAndFencedOrder(t *testing.T) {
+	ctx, es, sl, _, _, _, files, sessions, segs, grp, agentID, envID := setupMultiagentStoreDeps(t)
 
 	sess, err := sessions.CreateSession(ctx, CreateSessionInput{
 		GroupID:       grp,
@@ -437,8 +437,8 @@ func TestG6R2TxSingleConnRetriesExhaustedAndFencedOrder(t *testing.T) {
 	}
 }
 
-func TestG6R4YieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T) {
-	ctx, es, sl, _, _, _, _, sessions, segs, grp, agentID, envID := setupG6StoreDeps(t)
+func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T) {
+	ctx, es, sl, _, _, _, _, sessions, segs, grp, agentID, envID := setupMultiagentStoreDeps(t)
 
 	s1, err := sessions.CreateSession(ctx, CreateSessionInput{
 		GroupID: grp, AgentRef: contracts.AgentRef{ID: agentID}, EnvironmentID: envID,

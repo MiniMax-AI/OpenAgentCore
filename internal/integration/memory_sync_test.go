@@ -21,7 +21,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-func TestG6MemoryBidirectionalSandboxSyncAndPromptInjection(t *testing.T) {
+func TestMemoryBidirectionalSandboxSyncAndPromptInjection(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 

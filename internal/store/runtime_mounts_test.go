@@ -10,7 +10,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-func TestG6RuntimeVaultResolversSkillMountsAndWorkQueue(t *testing.T) {
+func TestRuntimeVaultResolversSkillMountsAndWorkQueue(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -158,7 +158,7 @@ func containsSub(s, sub string) bool {
 	}()))
 }
 
-func TestG6RuntimeSecurityEdgeCases(t *testing.T) {
+func TestRuntimeSecurityEdgeCases(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()

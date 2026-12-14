@@ -14,7 +14,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-func TestG65OutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
+func TestOutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -152,7 +152,7 @@ func TestG65OutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
 	}
 }
 
-func TestG65EnvBuildsAsyncAndActiveBuildPreservation(t *testing.T) {
+func TestEnvBuildsAsyncAndActiveBuildPreservation(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -246,7 +246,7 @@ func (f *funcTemplateBuilder) BuildTemplate(ctx context.Context, groupID, envID,
 	return f.fn(ctx, groupID, envID, buildID, spec)
 }
 
-func TestG65GitHubResourceEncryptionVaultFallbackAndCascadeDelete(t *testing.T) {
+func TestGitHubResourceEncryptionVaultFallbackAndCascadeDelete(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()

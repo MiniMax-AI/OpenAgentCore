@@ -84,7 +84,7 @@ func httpMethodRaw(t *testing.T, method, url, apiKey string, headers map[string]
 	return resp.StatusCode, obj, string(raw)
 }
 
-func TestG8AutomationsCRUDLifecycleLimitsAndEvents(t *testing.T) {
+func TestAutomationsCRUDLifecycleLimitsAndEvents(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 	_, _, srv := attachAutomations(t, st, automation.Config{MinIntervalSeconds: 300, MaxPerGroup: 2})
@@ -298,7 +298,7 @@ func TestG8AutomationsCRUDLifecycleLimitsAndEvents(t *testing.T) {
 	}
 }
 
-func TestG8AutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
+func TestAutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 
@@ -540,7 +540,7 @@ func TestG8AutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
 	}
 }
 
-func TestG8AutomationsInboundWebhookTriggersAndChannels(t *testing.T) {
+func TestAutomationsInboundWebhookTriggersAndChannels(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStack(t, nil)
 	_, engine, srv := attachAutomations(t, st, automation.Config{})
@@ -940,7 +940,7 @@ func TestG8AutomationsInboundWebhookTriggersAndChannels(t *testing.T) {
 
 
 
-func TestG8IdempotencyClaimTokenAndDeletedSessionReplyFailure(t *testing.T) {
+func TestIdempotencyClaimTokenAndDeletedSessionReplyFailure(t *testing.T) {
 	ctx := context.Background()
 	nowMs := time.Now().UnixMilli()
 	clock := &atomic.Int64{}

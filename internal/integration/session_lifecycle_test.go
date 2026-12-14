@@ -546,7 +546,7 @@ func assertHeadMatchesRebuild(t *testing.T, st *testStack, ref contracts.ThreadR
 	}
 }
 
-func TestG1PlainTextThinkingSSEAskUserAndGates(t *testing.T) {
+func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 	st := newTestStack(t, nil)
 	keyA, envID, agentID := seedGroupAndEnvAgent(t, st, "grp_a", "a@example.com", "fake-model", "")
 	keyB, _, _ := seedGroupAndEnvAgent(t, st, "grp_b", "b@example.com", "fake-model", "")
@@ -895,7 +895,7 @@ func TestG1PlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 	}
 }
 
-func TestG1RetriesExhaustedArchiveDeleteAndCrashSettlement(t *testing.T) {
+func TestRetriesExhaustedArchiveDeleteAndCrashSettlement(t *testing.T) {
 	st := newTestStack(t, nil)
 	key, envID, agentID := seedGroupAndEnvAgent(t, st, "grp_r", "r@example.com", "fake-model", "")
 
@@ -1008,7 +1008,7 @@ func TestG1RetriesExhaustedArchiveDeleteAndCrashSettlement(t *testing.T) {
 	}
 }
 
-func TestG1NonResumableAllBranchesAndSandboxRPC(t *testing.T) {
+func TestNonResumableAllBranchesAndSandboxRPC(t *testing.T) {
 	nonResHarness := contracts.HarnessDeclaration{
 		ID:                     "nonres",
 		Version:                "1",
@@ -1423,7 +1423,7 @@ func TestG1NonResumableAllBranchesAndSandboxRPC(t *testing.T) {
 	}
 }
 
-func TestG1PoisonPillLivenessAndGracefulShutdown(t *testing.T) {
+func TestPoisonPillLivenessAndGracefulShutdown(t *testing.T) {
 	// Subcase A: Non-shutdown shared-driver crash ([directive:exit_process]) + co-tenant ([directive:brief_hold]).
 	// Healthy co-tenant completes in-place inside an isolated single-session driver while holding its lease;
 	// poison-pill exhausts and isolates cleanly without wedging healthy co-tenants.
@@ -1547,7 +1547,7 @@ func TestG1PoisonPillLivenessAndGracefulShutdown(t *testing.T) {
 	}
 }
 
-func TestG1SSEResumeAndAuthSecurity(t *testing.T) {
+func TestSSEResumeAndAuthSecurity(t *testing.T) {
 	st := newTestStack(t, nil)
 	key, envID, agentID := seedGroupAndEnvAgent(t, st, "grp_sse", "sse@example.com", "fake-model", "")
 	keyOther, envOther, agOther := seedGroupAndEnvAgent(t, st, "grp_other", "other@example.com", "fake-model", "")

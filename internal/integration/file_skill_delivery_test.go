@@ -59,16 +59,16 @@ func uploadMultipartHelper(t *testing.T, url, key string, parts []struct{ Field,
 	return out
 }
 
-func TestG6EndToEndDispatcherFileMountAndMiniMaxSkillDelivery(t *testing.T) {
+func TestEndToEndDispatcherFileMountAndMiniMaxSkillDelivery(t *testing.T) {
 	st := newTestStack(t, nil)
 	ctx := context.Background()
 
 	// Seed auth user & API key.
-	uG6, _, err := st.builtin.CreateUser(ctx, "g6@example.com", "password123", "grp_g6")
+	u, _, err := st.builtin.CreateUser(ctx, "g6@example.com", "password123", "grp_g6")
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := st.builtin.CreateAPIKey(ctx, "grp_g6", uG6.UserID, "g6-key", 0)
+	k, err := st.builtin.CreateAPIKey(ctx, "grp_g6", u.UserID, "g6-key", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

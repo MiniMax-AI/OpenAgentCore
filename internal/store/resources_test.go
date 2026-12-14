@@ -14,7 +14,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-func TestG6SkillsCRUDVersionsZipAndReuploadAfterDelete(t *testing.T) {
+func TestSkillsCRUDVersionsZipAndReuploadAfterDelete(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -146,7 +146,7 @@ func TestG6SkillsCRUDVersionsZipAndReuploadAfterDelete(t *testing.T) {
 	}
 }
 
-func TestG6FilesStoreCRUDListExpiryAndIsolation(t *testing.T) {
+func TestFilesStoreCRUDListExpiryAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -206,7 +206,7 @@ func TestG6FilesStoreCRUDListExpiryAndIsolation(t *testing.T) {
 	}
 }
 
-func TestG6VaultsCredentialsEncryptionAndSessionFileMounts(t *testing.T) {
+func TestVaultsCredentialsEncryptionAndSessionFileMounts(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
