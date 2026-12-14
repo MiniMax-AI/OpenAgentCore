@@ -471,3 +471,30 @@ func TestDispatcherFailsWorkOnlyWhenSandboxIsUnsupported(t *testing.T) {
 		t.Fatalf("a retryable Create error must not fail the work, got %q", calls)
 	}
 }
+
+// An image that cannot be pulled fails every attempt. The session must hear about it
+// instead of waiting forever, but not on the first hiccup.
+func TestDispatcherFailsWorkAfterRepeatedStartFailures(t *testing.T) {
+	// Every retry arrives as a new generation of the same session.
+	attempt := func(gen int64) *contracts.WorkItem {
+		return &contracts.WorkItem{WorkID: fmt.Sprintf("work_%d_sess_y", gen), SessionID: "sess_y", Generation: gen, Secret: "tok_y"}
+	}
+	table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wq := &failRecorder{}
+	d := NewWithStateStore(Config{}, wq, refusingProvider{err: errors.New("pull image nope:1: manifest unknown")}, table)
+	for i := 1; i < maxCreateAttempts; i++ {
+		d.handleWorkItem(context.Background(), attempt(int64(i)))
+		if len(wq.calls) != 0 {
+			t.Fatalf("the work was failed after %d attempts, before %d", i, maxCreateAttempts)
+		}
+	}
+	work := attempt(maxCreateAttempts)
+	d.handleWorkItem(context.Background(), work)
+	want := [3]string{work.WorkID, work.Secret, "The sandbox could not be started: pull image nope:1: manifest unknown"}
+	if len(wq.calls) != 1 || wq.calls[0] != want {
+		t.Fatalf("Fail calls = %q, want exactly %q", wq.calls, want)
+	}
+}

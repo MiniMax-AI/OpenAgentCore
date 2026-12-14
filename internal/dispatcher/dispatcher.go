@@ -96,9 +96,17 @@ type Dispatcher struct {
 	sem    chan struct{}
 	mu     sync.Mutex
 	active map[string]*activeSandbox
+	// createFailures counts consecutive failed sandbox starts per session. Each retry is a
+	// new generation with a new work ID, so the session is what stays the same.
+	createFailures map[string]int
 
 	wg sync.WaitGroup
 }
+
+// maxCreateAttempts is how many times in a row a sandbox may fail to start before the
+// session is told. A slow image pull is one attempt, however long it takes. Retries are
+// about 45 seconds apart, so three of them report before the two-minute tool timeout does.
+const maxCreateAttempts = 3
 
 func New(cfg Config, wq contracts.WorkQueue, provider contracts.SandboxProvider, table *SandboxTable) *Dispatcher {
 	var st SandboxStateStore
@@ -135,6 +143,8 @@ func NewWithStateStore(cfg Config, wq contracts.WorkQueue, provider contracts.Sa
 		table:    table,
 		sem:      make(chan struct{}, cfg.MaxSandboxes),
 		active:   make(map[string]*activeSandbox),
+
+		createFailures: make(map[string]int),
 	}
 }
 
@@ -481,8 +491,17 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if err != nil {
 		handoffCancel()
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, err))
-		// Retrying cannot help, so hand the reason to the session instead of leaving it running.
-		if wf, ok := d.wq.(contracts.WorkFailer); ok && errors.Is(err, sandbox.ErrUnsupported) {
+		// When retrying cannot help, or has not helped, hand the reason to the session
+		// instead of leaving it running: a missing image or a stopped Docker daemon would
+		// otherwise look like an agent that never answers.
+		d.mu.Lock()
+		d.createFailures[work.SessionID]++
+		giveUp := d.createFailures[work.SessionID] >= maxCreateAttempts || errors.Is(err, sandbox.ErrUnsupported)
+		if giveUp {
+			delete(d.createFailures, work.SessionID)
+		}
+		d.mu.Unlock()
+		if wf, ok := d.wq.(contracts.WorkFailer); ok && giveUp {
 			fCtx, fCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			if fErr := wf.Fail(fCtx, work.WorkID, work.Secret, "The sandbox could not be started: "+err.Error()); fErr != nil {
 				d.reportErr(fmt.Errorf("fail work (%s): %w", work.WorkID, fErr))
@@ -493,6 +512,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		return
 	}
 	d.mu.Lock()
+	delete(d.createFailures, work.SessionID)
 	act.instanceRef = inst.InstanceRef
 	act.groupID = work.Spec.GroupID
 	act.memoryMounts = append([]contracts.SandboxMemoryMount(nil), work.Spec.MemoryMounts...)
