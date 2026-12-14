@@ -535,52 +535,54 @@ export const EnvironmentsPage: React.FC = () => {
             <div className="mono" style={{ fontSize: 12, marginBottom: 8 }}>
               Active build: {buildsModalEnv.active_build_id || '(none)'}
             </div>
-            <table data-testid="env-builds-table">
-              <thead>
-                <tr>
-                  <th>Build ID</th>
-                  <th>Status</th>
-                  <th>Logs</th>
-                </tr>
-              </thead>
-              <tbody>
-                {builds.length === 0 ? (
-                  <tr><td colSpan={3} className="empty-state">No builds recorded.</td></tr>
-                ) : (
-                  builds.map((b) => (
-                    <tr key={b.id}>
-                      <td className="mono">{b.id}</td>
-                      <td>
-                        <span className={`pill ${b.status === 'ready' ? 'pill-success' : b.status === 'error' ? 'pill-warn' : ''}`}>
-                          {b.status}
-                        </span>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          data-testid={`btn-build-logs-${b.id}`}
-                          className="btn btn-sm"
-                          onClick={async () => {
-                            const startEpoch = epochRef.current;
-                            setModalError('');
-                            try {
-                              const res = await api.getEnvironmentBuildLogs(buildsModalEnv.id, b.id);
-                              if (epochRef.current !== startEpoch) return;
-                              setSelectedLogs({ buildId: res.id, status: res.status, logs: res.logs });
-                            } catch (err) {
-                              if (epochRef.current !== startEpoch) return;
-                              setModalError(err instanceof APIRequestError ? err.message : 'Failed to load build logs');
-                            }
-                          }}
-                        >
-                          View Logs
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <div style={{ overflowX: 'auto' }}>
+              <table data-testid="env-builds-table">
+                <thead>
+                  <tr>
+                    <th>Build ID</th>
+                    <th>Status</th>
+                    <th>Logs</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {builds.length === 0 ? (
+                    <tr><td colSpan={3} className="empty-state">No builds recorded.</td></tr>
+                  ) : (
+                    builds.map((b) => (
+                      <tr key={b.id}>
+                        <td className="mono">{b.id}</td>
+                        <td>
+                          <span className={`pill ${b.status === 'ready' ? 'pill-success' : b.status === 'error' ? 'pill-warn' : ''}`}>
+                            {b.status}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            data-testid={`btn-build-logs-${b.id}`}
+                            className="btn btn-sm"
+                            onClick={async () => {
+                              const startEpoch = epochRef.current;
+                              setModalError('');
+                              try {
+                                const res = await api.getEnvironmentBuildLogs(buildsModalEnv.id, b.id);
+                                if (epochRef.current !== startEpoch) return;
+                                setSelectedLogs({ buildId: res.id, status: res.status, logs: res.logs });
+                              } catch (err) {
+                                if (epochRef.current !== startEpoch) return;
+                                setModalError(err instanceof APIRequestError ? err.message : 'Failed to load build logs');
+                              }
+                            }}
+                          >
+                            View Logs
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
             {selectedLogs && (
               <pre data-testid="env-build-logs-pre" className="mono" style={{ marginTop: 12, padding: 10, background: 'var(--inset)', borderRadius: 6, maxHeight: 180, overflowY: 'auto', fontSize: 12 }}>
                 {selectedLogs.logs || '(empty logs)'}

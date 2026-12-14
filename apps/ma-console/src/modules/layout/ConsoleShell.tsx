@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 
 export interface NavEntry {
@@ -236,11 +236,48 @@ export const ConsoleShell: React.FC<{
     return () => mq.removeEventListener?.('change', listener);
   }, [themePref]);
 
+  // Narrow screens: the sidebar is a drawer opened from the top bar.
+  const [navOpen, setNavOpen] = useState(false);
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [route]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setNavOpen(false);
+      menuBtnRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navOpen]);
+
   const cleanRoute = route.split('?')[0];
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
+    <div className={`shell ${navOpen ? 'nav-open' : ''}`}>
+      <header className="mobile-bar">
+        <button
+          ref={menuBtnRef}
+          type="button"
+          data-testid="btn-nav-menu"
+          className="btn btn-sm btn-ghost mobile-menu-btn"
+          aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
+          aria-expanded={navOpen}
+          aria-controls="console-sidebar"
+          onClick={() => setNavOpen((open) => !open)}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" />
+          </svg>
+        </button>
+        <span className="brand-name">{config.brand || 'OpenAgentCore'}</span>
+      </header>
+      <div className="sidebar-scrim" onClick={() => setNavOpen(false)} />
+      <aside className="sidebar" id="console-sidebar">
         <div className="sidebar-brand">
           <span className="brand-mark-frame">
             <OacMarkIcon size={18} />
@@ -286,7 +323,10 @@ export const ConsoleShell: React.FC<{
                       data-testid={item.testId}
                       aria-current={active ? 'page' : undefined}
                       className={`nav-item ${active ? 'active' : ''}`}
-                      onClick={() => navigate(item.path)}
+                      onClick={() => {
+                        setNavOpen(false);
+                        navigate(item.path);
+                      }}
                     >
                       <NavIcon path={item.path} />
                       <span>{item.label}</span>

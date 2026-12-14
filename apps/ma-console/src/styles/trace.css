@@ -538,6 +538,13 @@
   min-width: 0;
 }
 
+/* On a phone the stacked session list must not push the trace off the screen. */
+@media (max-width: 820px) {
+  .trace-session-list {
+    max-height: 240px;
+  }
+}
+
 .trace-session-item {
   display: flex;
   align-items: center;

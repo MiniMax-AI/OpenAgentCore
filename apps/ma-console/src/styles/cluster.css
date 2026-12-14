@@ -348,3 +348,23 @@
   min-width: 220px;
   max-width: 340px;
 }
+
+@media (max-width: 820px) {
+  .cl-legend,
+  .cl-session-pick {
+    flex-wrap: wrap;
+  }
+
+  .cl-legend {
+    gap: 4px 14px;
+  }
+
+  .cl-session-pick .select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cl-table > table {
+    min-width: 640px;
+  }
+}
