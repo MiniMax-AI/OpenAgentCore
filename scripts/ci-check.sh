@@ -61,7 +61,7 @@ if [ -n "$TRACKED_FILES" ]; then
     echo "FAIL: Hardcoded local user home path detected in tracked files" >&2
     exit 1
   fi
-  NON_TEST_TRACKED="$(echo "$TRACKED_FILES" | grep -vE '(_test\.go$|^scripts/g[0-9]+/|^internal/telemetry/log\.go$|^scripts/ci-check\.sh$)' || true)"
+  NON_TEST_TRACKED="$(echo "$TRACKED_FILES" | grep -vE '(_test\.go$|^internal/telemetry/log\.go$|^scripts/ci-check\.sh$)' || true)"
   if [ -n "$NON_TEST_TRACKED" ]; then
     if echo "$NON_TEST_TRACKED" | tr '\n' '\0' | xargs -0 grep -n -E '(BEGIN [A-Z ]*PRIVATE KEY|sk-ant-api[0-9]{2}-|ghp_[A-Za-z0-9]{30,})' 2>/dev/null; then
       echo "FAIL: Potential credential or private key literal detected in tracked files" >&2
