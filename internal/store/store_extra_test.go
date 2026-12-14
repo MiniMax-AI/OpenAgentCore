@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -678,5 +679,44 @@ func TestBuiltinAuthConsoleGroupAndKeyQueries(t *testing.T) {
 	listedOrig, err := bp.ListAPIKeys(ctx, u1.GroupID)
 	if err != nil || len(listedOrig) != 1 || listedOrig[0].KeyID != k2.KeyID || listedOrig[0].RevokedAt != 0 {
 		t.Fatalf("unexpected listed keys for orig group: %+v err=%v", listedOrig, err)
+	}
+}
+
+// A model config update that names only some fields keeps the rest, and an address a
+// model call could never use is refused when it is saved, not when a session fails.
+func TestModelConfigPartialUpdateAndAddressValidation(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openScratchMySQL(t)
+	defer db.Close()
+	mc, err := NewModelConfigStore(db, []byte("0123456789abcdef0123456789abcdef"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grp := "grp_" + newRandomID("m")
+	off := false
+	if _, err := mc.Put(ctx, grp, ModelConfigInput{
+		ModelAlias: "m", ProviderType: "openai-completions", UpstreamModel: "old", BaseURL: "https://llm.example.com/v1",
+		APIKey: "sk-secret", ThinkingLevel: "high", Headers: map[string]string{"x-a": "1"}, Enabled: &off,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "m", UpstreamModel: "new"})
+	if err != nil {
+		t.Fatalf("partial update: %v", err)
+	}
+	if view.UpstreamModel != "new" || view.ProviderType != "openai-completions" || view.BaseURL != "https://llm.example.com/v1" ||
+		view.ThinkingLevel != "high" || view.Headers["x-a"] != "1" || view.Enabled || !view.HasAPIKey {
+		t.Fatalf("partial update reset other fields: %+v", view)
+	}
+
+	for _, addr := range []string{"", "llm.example.com", "file:///etc/passwd", "ftp://llm.example.com", "http://"} {
+		_, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "new-" + newRandomID("a"), UpstreamModel: "x", BaseURL: addr, APIKey: "k"})
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) {
+			t.Errorf("base_url %q: err = %v, want InvalidInputError", addr, err)
+		}
+	}
+	if _, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "local", UpstreamModel: "x", BaseURL: "http://host.docker.internal:11434/v1/", APIKey: "k"}); err != nil {
+		t.Errorf("a plain http address was refused: %v", err)
 	}
 }

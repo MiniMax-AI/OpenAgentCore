@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -139,8 +140,40 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 	if alias == "" {
 		return nil, &InvalidInputError{Message: "model_alias is required"}
 	}
+	// An update keeps the stored value of every field the request leaves out. Without
+	// this a body naming one field would reset the protocol and the address and turn a
+	// disabled config back on.
+	cur, err := s.Get(ctx, groupID, alias)
+	var missing *contracts.ValidationError
+	switch {
+	case err == nil:
+		if in.ProviderType == "" {
+			in.ProviderType = cur.ProviderType
+		}
+		if in.UpstreamModel == "" {
+			in.UpstreamModel = cur.UpstreamModel
+		}
+		if in.BaseURL == "" {
+			in.BaseURL = cur.BaseURL
+		}
+		if in.ThinkingLevel == "" {
+			in.ThinkingLevel = cur.ThinkingLevel
+		}
+		if in.Headers == nil {
+			in.Headers = cur.Headers
+		}
+		if in.Enabled == nil {
+			in.Enabled = &cur.Enabled
+		}
+	case !errors.As(err, &missing):
+		return nil, err
+	}
 	if strings.TrimSpace(in.UpstreamModel) == "" {
 		return nil, &InvalidInputError{Message: "upstream_model is required"}
+	}
+	in.BaseURL = strings.TrimSpace(in.BaseURL)
+	if u, err := url.Parse(in.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, &InvalidInputError{Message: "base_url must be an http or https address, such as https://api.example.com/v1"}
 	}
 	provider := strings.TrimSpace(in.ProviderType)
 	if provider == "" {
