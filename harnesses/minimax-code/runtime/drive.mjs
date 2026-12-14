@@ -225,7 +225,8 @@ function toolResultRecord(toolUseId, name, resultObj, nowMs) {
 }
 
 function extractUserInputRecord(inEv) {
-  let content = inEv?.body?.content;
+  // A system.message (such as the notice that the sandbox was rebuilt) carries `text`.
+  let content = inEv?.body?.content ?? inEv?.body?.text;
   if (!Array.isArray(content) && typeof content === 'string') {
     content = [{ type: 'text', text: content }];
   }
@@ -712,6 +713,16 @@ export async function driveSession(options) {
         await consumePendingInputs();
         await writer.append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'interrupted' } } }], {});
         return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null, results };
+      }
+
+      // Input that arrived while tools ran (a user message, or the notice that the sandbox
+      // was rebuilt) joins this model call instead of costing a turn of its own afterwards.
+      if (step > 0) {
+        const mid = await consumePendingInputs();
+        if (mid.sawInterrupt) {
+          await writer.append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'interrupted' } } }], {});
+          return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null, results };
+        }
       }
 
       const ctxHead = await log.context(ref);

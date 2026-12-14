@@ -137,7 +137,8 @@ function cleanupAllResources() {
 }
 
 function extractUserBlocks(inEv) {
-  let content = inEv?.body?.content;
+  // A system.message (such as the notice that the sandbox was rebuilt) carries `text`.
+  let content = inEv?.body?.content ?? inEv?.body?.text;
   if (!Array.isArray(content) && typeof content === 'string') {
     content = [{ type: 'text', text: content }];
   }
