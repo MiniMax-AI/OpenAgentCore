@@ -79,13 +79,11 @@ docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
 mkdir -p ~/.config/openagentcore
 echo oac_dev_password > ~/.config/openagentcore/mysql-test.pw
 
-go test -race -count=1 \
-  ./internal/contracts ./internal/telemetry ./internal/policy ./internal/dispatcher \
-  ./internal/store ./internal/api ./internal/runner ./internal/webhooks ./internal/sandbox \
-  ./cmd/...
+node harnesses/minimax-code/build.mjs   # the worker bundle the end-to-end tests load
+go test -count=1 ./...
 ```
 
-These are the packages CI tests. If you changed another package, run its tests too.
+CI runs the same tests, most of them with the race detector.
 
 `scripts/install-smoke.sh <oac command> <core image>` installs a core with Docker, sends a
 first message that runs a command in a sandbox, and uninstalls. CI runs it on every pull

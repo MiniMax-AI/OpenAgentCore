@@ -87,6 +87,17 @@ jobs:
             ./internal/webhooks \
             ./internal/sandbox \
             ./cmd/...
+      # The end-to-end suites drive the real harness, so its worker bundle is built first.
+      - name: Go tests of the remaining packages
+        run: |
+          sudo apt-get install -y --no-install-recommends ripgrep >/dev/null
+          node harnesses/minimax-code/build.mjs
+          go test -count=1 \
+            ./internal/automation \
+            ./internal/config \
+            ./internal/harness \
+            ./internal/conformance \
+            ./internal/integration
 
   # What a new user does, on amd64: build the image, install it with oac, sign up, send a
   # message that runs a command in a Docker sandbox, uninstall.
