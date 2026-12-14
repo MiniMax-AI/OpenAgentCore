@@ -59,20 +59,10 @@ const MainThreadID = "main"
 
 // Timing and lease defaults (milliseconds).
 const (
-	DefaultSandboxResultTimeoutMs   int64 = 120_000
 	DefaultHoldMs                   int64 = 30_000
 	DefaultWorkLeaseMs              int64 = 60_000
-	DefaultWorkHeartbeatMs          int64 = 20_000
-	DefaultHandoffWaitMs            int64 = 30_000
-	DefaultReclaimOlderThanMs       int64 = 45_000
-	DefaultSandboxIdleStopMs        int64 = 300_000
-	DefaultRunLeaseMs               int64 = 30_000
-	DefaultRunHeartbeatMs           int64 = 10_000
 	DefaultMaxRunAttempts           int   = 3
 	DefaultGracefulShutdownBudgetMs int64 = 25_000
-	DefaultShutdownCancelAtMs       int64 = 20_000
-	DefaultShutdownReleaseAtMs      int64 = 23_000
-	DefaultIdempotencyTTLMs         int64 = 24 * 60 * 60 * 1000
 )
 
 type APIErrorType string
