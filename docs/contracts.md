@@ -35,7 +35,8 @@ or an HTTP service (`auth.use: http`).
   `user.define_outcome`; any other returns `400`.
 - Answering a tool call that is already closed returns `409` with error type
   `invalid_request_error`.
-- `plugins`, `ptc` and `ptc_enabled` on an agent return `400`. They are not implemented.
+- `plugins` on an agent, and `ptc` or `ptc_enabled` set to true, return `400`. They are not
+  implemented.
 
 ### Idempotency
 
@@ -44,13 +45,11 @@ path and key, with a hash of the body. The same key with the same body returns t
 response. The same key with another body, or while the first request is still running,
 returns `409 conflict_error`.
 
-## Listeners
+## RPC
 
-| Listener | Flag | Protocol | Credential |
-|---|---|---|---|
-| Public | `-addr` | REST and SSE | API key or session cookie |
-| Internal RPC | `-rpc-addr` | JSON-RPC 2.0 over `POST` | `OAC_INTERNAL_RPC_KEY`, or an edge token |
-| Worker RPC | `-worker-addr` | JSON-RPC 2.0 over `POST` | Work token |
+The internal RPC (`-rpc-addr`) and the worker RPC (`-worker-addr`) speak JSON-RPC 2.0 over
+`POST`, each on its own port. The caller sends a bearer token: `OAC_INTERNAL_RPC_KEY` or an
+edge token on the internal RPC, a work token on the worker RPC.
 
 A dispatcher in another process uses these internal RPC methods and no others:
 `queue.poll`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
@@ -133,7 +132,7 @@ a thread through `SettleThreadTerminalTx` (`internal/store/session_log.go`), in 
 transaction:
 
 1. Append `user.interrupt` if the caller asks for it and none is pending.
-2. Give every open tool call a cancelled result.
+2. Give every open tool call an error result.
 3. Mark waiting input events as consumed.
 4. Append `session.status_idle` with the stop reason.
 
@@ -146,7 +145,7 @@ Harness-specific logic stays inside them; `internal/runner` knows only the proto
   JSON-RPC 2.0. The runner calls `ping`, `drive`, `cancel` and `ring`. The driver calls back
   with `runner.*` methods to read and append events. One driver process serves many turns
   at once.
-- **Worker.** A script the dispatcher runs inside the sandbox. It reaches the server only
+- **Worker.** A script the dispatcher runs inside the sandbox. It talks to the server only
   through the worker RPC.
 
 `cmd/fake-harness` is a second implementation of the driver protocol, used in tests.
@@ -161,5 +160,3 @@ remove volume, inspect.
   found after a crash.
 - On session delete, sandboxes are removed before the volume, and the delete is confirmed
   to the control plane last.
-- `cmd/oac-dispatcher` and the packages it imports must not import `internal/store` or the
-  MySQL driver. `scripts/ci-check.sh` checks this.

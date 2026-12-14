@@ -53,7 +53,8 @@ A session's `/workspace` is a volume that outlives any one sandbox.
 A runner or a sandbox can stall and be replaced while it still believes it is in charge.
 Every claim therefore has a number and an expiry: `epoch` on `run_leases`, `generation` on
 `work`. Each write carries the number, and the store checks it in the same transaction as
-the write. A holder with an old number or an expired lease is refused.
+the write. A holder with an old number or an expired lease is refused. The exact checks are
+in [`contracts.md`](./contracts.md#leases).
 
 ## API
 

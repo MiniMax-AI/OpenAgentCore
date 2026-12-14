@@ -45,8 +45,8 @@ below are given in full in [`docs/contracts.md`](./docs/contracts.md).
    nothing about a particular harness or model SDK.
 5. **The dispatcher has no MySQL dependency.** `cmd/oac-dispatcher`, `internal/dispatcher`,
    `internal/sandbox` and `internal/telemetry` must not import `internal/store` or the MySQL
-   driver. A dispatcher in its own process reaches the control plane only through the
-   internal RPC.
+   driver; `scripts/ci-check.sh` checks this. A dispatcher in its own process reaches the
+   control plane only through the internal RPC.
 6. **Edge tokens.** Only the hash is stored, and the token is checked on every request. It
    is limited to its group, to `self_hosted` environments, to the methods in
    `edgeAllowedRPCMethods`, and to memory stores mounted read-write on the session. A
