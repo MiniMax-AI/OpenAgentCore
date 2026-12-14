@@ -173,7 +173,7 @@ export const WebhooksPage: React.FC = () => {
             Signing Secret Created for <span className="mono">{revealedSecret.id}</span> (shown once — save now)
           </div>
           <div className="row-gap">
-            <code data-testid="webhook-secret-value" className="mono" style={{ padding: '4px 8px', background: 'var(--inset)', borderRadius: 4 }}>
+            <code data-testid="webhook-secret-value" className="mono" style={{ padding: '4px 8px', background: 'var(--inset)', borderRadius: 4, wordBreak: 'break-all' }}>
               {revealedSecret.secret}
             </code>
             <button
@@ -259,28 +259,30 @@ export const WebhooksPage: React.FC = () => {
       {deliveries.length > 0 && (
         <div className="card">
           <h2 style={{ fontSize: 15, marginTop: 0 }}>Pending Deliveries</h2>
-          <table data-testid="webhook-deliveries-table">
-            <thead>
-              <tr>
-                <th>Event ID</th>
-                <th>Type</th>
-                <th>Endpoint</th>
-                <th>Status</th>
-                <th>Attempts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {deliveries.map((d) => (
-                <tr key={`${d.id}-${d.endpoint_id}`}>
-                  <td className="mono">{d.id}</td>
-                  <td className="mono">{d.event_type}</td>
-                  <td className="mono">{d.endpoint_id}</td>
-                  <td>{d.status}</td>
-                  <td>{d.attempts}</td>
+          <div style={{ overflowX: 'auto' }}>
+            <table data-testid="webhook-deliveries-table">
+              <thead>
+                <tr>
+                  <th>Event ID</th>
+                  <th>Type</th>
+                  <th>Endpoint</th>
+                  <th>Status</th>
+                  <th>Attempts</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {deliveries.map((d) => (
+                  <tr key={`${d.id}-${d.endpoint_id}`}>
+                    <td className="mono">{d.id}</td>
+                    <td className="mono">{d.event_type}</td>
+                    <td className="mono">{d.endpoint_id}</td>
+                    <td>{d.status}</td>
+                    <td>{d.attempts}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
