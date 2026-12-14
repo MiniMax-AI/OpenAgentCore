@@ -28,8 +28,8 @@ below are given in full in [`docs/contracts.md`](./docs/contracts.md).
 | `apps/ma-console` | The Console: React, Vite, TypeScript. Served at `/ma/` |
 | `harnesses/minimax-code` | The Node harness: a driver, and a worker bundled for the sandbox |
 | `deploy/` | `install.sh`, files for each deployment mode, an observability stack, a config example |
-| `scripts/` | Release build, CI checks, the from-source installer, acceptance scripts |
-| `probes/` | Experiments against MicroSandbox and the driver protocol, with their recorded results |
+| `scripts/` | Release build, CI checks, the install smoke test and its scripted model, the from-source installer |
+| `website/` | The landing page published at openagentcore.dev |
 
 ## Rules
 
@@ -71,11 +71,13 @@ It checks rule 5, runs `go vet`, builds with and without the `microsandbox` tag,
 Console if its `node_modules` is installed, parses the Compose and workflow files, and scans
 tracked files for home-directory paths and credentials.
 
-Then run the tests. They need MySQL 8.0, and each test creates and drops its own database:
+Then run the tests. They need MySQL 8.0 on `127.0.0.1:33306` and read the root password
+from a file; each test creates and drops its own database:
 
 ```bash
 docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
-export OAC_TEST_MYSQL_DSN='root:oac_dev_password@tcp(127.0.0.1:33306)/'
+mkdir -p ~/.config/openagentcore
+echo oac_dev_password > ~/.config/openagentcore/mysql-test.pw
 
 go test -race -count=1 \
   ./internal/contracts ./internal/telemetry ./internal/policy ./internal/dispatcher \
@@ -85,5 +87,8 @@ go test -race -count=1 \
 
 These are the packages CI tests. If you changed another package, run its tests too.
 
-Do not commit build output or `vendor/`. Running the tests in `probes/mcode-driver` rewrites
-`report.json` there; leave that change out.
+`scripts/install-smoke.sh <oac command> <core image>` installs a core with Docker, sends a
+first message that runs a command in a sandbox, and uninstalls. CI runs it on every pull
+request.
+
+Do not commit build output or `vendor/`.
