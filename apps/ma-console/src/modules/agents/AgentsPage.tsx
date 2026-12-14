@@ -331,7 +331,7 @@ export const AgentsPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={8} className="empty-state">Loading agents...</td></tr>
             ) : agents.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">No agents</td></tr>
+              <tr><td colSpan={8} className="empty-state">No agents yet. Create one with New Agent.</td></tr>
             ) : (
               agents.map((a) => {
                 const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';

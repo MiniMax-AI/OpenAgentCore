@@ -235,7 +235,7 @@ export const EnvironmentsPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={6} className="empty-state">Loading environments...</td></tr>
             ) : envs.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No environments yet.</td></tr>
+              <tr><td colSpan={6} className="empty-state">No environments yet. Create one with New Environment; every session runs in one.</td></tr>
             ) : (
               envs.map((env) => {
                 const nw = env.networking || { type: 'limited' };

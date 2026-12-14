@@ -276,7 +276,7 @@ export const EdgeDispatchersPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={7} className="empty-state">Loading edge dispatchers...</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={7} className="empty-state">No edge dispatchers registered yet.</td></tr>
+              <tr><td colSpan={7} className="empty-state">No edge dispatchers yet. Register one to run sandboxes inside your own network.</td></tr>
             ) : (
               items.map((d) => {
                 const labelEntries = Object.entries(d.labels || {});
