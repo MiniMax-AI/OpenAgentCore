@@ -77,22 +77,9 @@
   --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   /* Aliases */
-  --bg: var(--page);
-  --surface-muted: var(--field);
   --border: var(--line);
-  --border-strong: var(--line-strong);
-  --ink-secondary: var(--ink-2);
   --ink-muted: var(--ink-3);
-  --accent-hover: var(--accent-ink);
-  --accent-soft: var(--accent-tint);
-  --success: var(--green);
-  --success-bg: var(--green-tint);
-  --warn: var(--orange);
-  --warn-bg: var(--orange-tint);
   --danger: var(--red);
-  --danger-bg: var(--red-tint);
-  --radius: var(--radius-card);
-  --radius-sm: var(--radius-control);
 }
 
 html[data-theme="dark"] {

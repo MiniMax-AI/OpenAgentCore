@@ -629,30 +629,6 @@ export interface UpdateAutomationInput {
   rotate_trigger?: boolean;
 }
 
-export interface ChannelConnection {
-  id: string;
-  type: 'channel_connection';
-  provider: 'webhook' | 'feishu';
-  name: string;
-  config?: Record<string, unknown>;
-  secret?: string;
-  status: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ChannelBinding {
-  id: string;
-  type: 'channel_binding';
-  connection_id: string;
-  chat_id: string;
-  session_params: AutomationSessionParams;
-  session_mode: 'new_session' | 'reuse_session';
-  status: string;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface VaultOAuthConnectResult {
   type: string;
   state: string;

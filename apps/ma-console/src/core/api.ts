@@ -3,8 +3,6 @@ import type {
   Agent,
   Automation,
   AutomationRun,
-  ChannelBinding,
-  ChannelConnection,
   CreateAutomationInput,
   UpdateAutomationInput,
   APIKeyCreated,
@@ -32,7 +30,6 @@ import type {
   BudgetLimit,
   OutcomeEvaluation,
   RuntimeSegment,
-  SessionResource,
   SessionThread,
   SkillHead,
   SkillVersion,
@@ -82,10 +79,6 @@ export class ConsoleAPI {
       undefined,
       overrideGroupId ? { 'X-Group-Id': overrideGroupId } : undefined
     );
-  }
-
-  listGroups(): Promise<{ data: GroupInfo[] }> {
-    return this.http.request('GET', `${this.cBase}/groups`);
   }
 
   createGroup(name: string): Promise<GroupInfo> {
@@ -381,25 +374,6 @@ export class ConsoleAPI {
     return this.http.request('POST', `${this.aBase}/sessions/${encodeURIComponent(id)}/events`, { events });
   }
 
-  // Session Resources
-  listSessionResources(id: string): Promise<{ data: SessionResource[] }> {
-    return this.http.request('GET', `${this.aBase}/sessions/${encodeURIComponent(id)}/resources`);
-  }
-
-  addSessionResource(
-    id: string,
-    input:
-      | { type: 'file'; file_id: string; mount_path?: string }
-      | { type: 'memory_store'; memory_store_id: string; mount_path?: string; access?: 'read_only' | 'read_write' }
-      | { type: 'github_repository'; url: string; mount_path?: string; checkout?: { type: string; name?: string; sha?: string }; authorization_token?: string }
-  ): Promise<SessionResource> {
-    return this.http.request('POST', `${this.aBase}/sessions/${encodeURIComponent(id)}/resources`, input);
-  }
-
-  deleteSessionResource(sessionId: string, resourceId: string): Promise<unknown> {
-    return this.http.request('DELETE', `${this.aBase}/sessions/${encodeURIComponent(sessionId)}/resources/${encodeURIComponent(resourceId)}`);
-  }
-
   // Skills & Versions
   listSkills(source?: string, limit = 100): Promise<{ data: SkillHead[] }> {
     const q = source ? `?source=${encodeURIComponent(source)}&limit=${limit}` : `?limit=${limit}`;
@@ -470,10 +444,6 @@ export class ConsoleAPI {
 
   createVault(input: { display_name: string; metadata?: Record<string, string> }): Promise<Vault> {
     return this.http.request('POST', `${this.aBase}/vaults`, input);
-  }
-
-  updateVault(id: string, input: { display_name?: string; metadata?: Record<string, string | null> }): Promise<Vault> {
-    return this.http.request('POST', `${this.aBase}/vaults/${encodeURIComponent(id)}`, input);
   }
 
   archiveVault(id: string): Promise<Vault> {
@@ -620,10 +590,6 @@ export class ConsoleAPI {
     return this.http.request('GET', `${this.aBase}/automations${q}`);
   }
 
-  getAutomation(id: string): Promise<Automation> {
-    return this.http.request('GET', `${this.aBase}/automations/${encodeURIComponent(id)}`);
-  }
-
   createAutomation(input: CreateAutomationInput): Promise<Automation> {
     return this.http.request('POST', `${this.aBase}/automations`, input);
   }
@@ -657,13 +623,5 @@ export class ConsoleAPI {
       schedule_cron,
       schedule_timezone: schedule_timezone || 'UTC',
     });
-  }
-
-  listChannelConnections(): Promise<{ data: ChannelConnection[] }> {
-    return this.http.request('GET', `${this.aBase}/channels/connections`);
-  }
-
-  listChannelBindings(): Promise<{ data: ChannelBinding[] }> {
-    return this.http.request('GET', `${this.aBase}/channels/bindings`);
   }
 }
