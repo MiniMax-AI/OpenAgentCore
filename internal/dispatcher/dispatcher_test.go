@@ -2,9 +2,7 @@ package dispatcher
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
@@ -23,36 +22,8 @@ import (
 
 func openDispatcherTestDB(t *testing.T, clock ...func() int64) (*sql.DB, *store.EventStore) {
 	t.Helper()
-	pwPath := os.Getenv("OAC_TEST_MYSQL_PW_FILE")
-	if pwPath == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		pwPath = filepath.Join(home, ".config", "openagentcore", "mysql-test.pw")
-	}
-	pwBytes, err := os.ReadFile(pwPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminDSN := fmt.Sprintf("root:%s@tcp(127.0.0.1:33306)/", strings.TrimSpace(string(pwBytes)))
 	ctx := context.Background()
-	adminDB, err := store.OpenMySQL(ctx, adminDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rnd [4]byte
-	_, _ = rand.Read(rnd[:])
-	dbName := "oac_disp_" + hex.EncodeToString(rnd[:])
-	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE `"+dbName+"` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-		_ = adminDB.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = adminDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
-		_ = adminDB.Close()
-	})
-	db, err := store.OpenMySQL(ctx, adminDSN+dbName)
+	db, err := store.OpenMySQL(ctx, testmysql.New(t, "oac_disp_"))
 	if err != nil {
 		t.Fatal(err)
 	}

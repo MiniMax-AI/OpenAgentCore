@@ -25,6 +25,7 @@ below are given in full in [`docs/contracts.md`](./docs/contracts.md).
 | `internal/config` | The config file loaded with `-config` |
 | `internal/telemetry` | Metrics, traces and log redaction |
 | `internal/conformance`, `internal/integration` | Conformance and end-to-end tests |
+| `internal/testmysql` | Gives a test its own database |
 | `apps/ma-console` | The Console: React, Vite, TypeScript. Served at `/ma/` |
 | `harnesses/minimax-code` | The Node harness: a driver, and a worker bundled for the sandbox |
 | `deploy/` | `install.sh`, files for each deployment mode, an observability stack, a config example |
@@ -71,8 +72,9 @@ It checks rule 5, runs `go vet`, builds with and without the `microsandbox` tag,
 Console if its `node_modules` is installed, parses the Compose and workflow files, and scans
 tracked files for home-directory paths and credentials.
 
-Then run the tests. They need MySQL 8.0 on `127.0.0.1:33306` and read the root password
-from a file; each test creates and drops its own database:
+Then run the tests. They need MySQL 8.0 and each test creates and drops its own database.
+By default they connect as root to `127.0.0.1:33306` with the password in
+`~/.config/openagentcore/mysql-test.pw`; `OAC_TEST_MYSQL_DSN` names another server.
 
 ```bash
 docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d

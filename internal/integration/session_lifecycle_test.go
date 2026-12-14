@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
@@ -87,38 +86,13 @@ type testStack struct {
 
 func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.HarnessDeclaration) *testStack {
 	t.Helper()
-	adminDSN := os.Getenv("OAC_TEST_MYSQL_DSN")
-	if adminDSN == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		pwBytes, err := os.ReadFile(filepath.Join(home, ".config", "openagentcore", "mysql-test.pw"))
-		if err != nil {
-			t.Fatalf("read mysql pw: %v", err)
-		}
-		adminDSN = fmt.Sprintf("root:%s@tcp(127.0.0.1:33306)/", strings.TrimSpace(string(pwBytes)))
-	}
 	ctx := context.Background()
-	adminDB, err := store.OpenMySQL(ctx, adminDSN)
+	db, err := store.OpenMySQL(ctx, testmysql.New(t, "oac_int_"))
 	if err != nil {
-		t.Fatalf("open admin mysql: %v", err)
-	}
-	rnd := make([]byte, 4)
-	_, _ = rand.Read(rnd)
-	dbName := "oac_g1int_" + hex.EncodeToString(rnd)
-	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE `"+dbName+"` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-		_ = adminDB.Close()
-		t.Fatalf("create db: %v", err)
-	}
-	db, err := store.OpenMySQL(ctx, strings.TrimRight(adminDSN, "/")+"/"+dbName)
-	if err != nil {
-		_ = adminDB.Close()
 		t.Fatalf("open db: %v", err)
 	}
 	if err := store.ApplySchema(ctx, db); err != nil {
 		_ = db.Close()
-		_ = adminDB.Close()
 		t.Fatalf("apply schema: %v", err)
 	}
 
@@ -341,8 +315,6 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 		whDisp.Close()
 		envBuilds.Close()
 		_ = db.Close()
-		_, _ = adminDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
-		_ = adminDB.Close()
 	})
 	return st
 }
