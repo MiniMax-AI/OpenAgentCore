@@ -367,7 +367,7 @@ export const VaultsPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={5} className="empty-state">Loading vaults...</td></tr>
             ) : vaults.length === 0 ? (
-              <tr><td colSpan={5} className="empty-state">No vaults configured yet.</td></tr>
+              <tr><td colSpan={5} className="empty-state">No vaults yet. Create one with New Vault to store credentials for sessions.</td></tr>
             ) : (
               vaults.map((v) => (
                 <tr key={v.id} data-testid={`vault-row-${v.id}`}>

@@ -629,6 +629,9 @@ export const SessionDetailPage: React.FC<{
                 <tr><th>Thread ID</th><th>Parent</th><th>Status</th><th>Active (s)</th><th>Tokens (in/out)</th><th>Actions</th></tr>
               </thead>
               <tbody>
+                {threads.length === 0 && (
+                  <tr><td colSpan={6} className="empty-state">No threads yet.</td></tr>
+                )}
                 {threads.map((th) => (
                   <tr key={th.id} data-testid={`thread-row-${th.id}`}>
                     <td className="mono">{th.id}</td>

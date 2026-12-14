@@ -204,7 +204,7 @@ export const WebhooksPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={4} className="empty-state">Loading webhook endpoints...</td></tr>
             ) : endpoints.length === 0 ? (
-              <tr><td colSpan={4} className="empty-state">No webhook endpoints configured yet.</td></tr>
+              <tr><td colSpan={4} className="empty-state">No webhook endpoints yet. Add one with New Webhook Endpoint to receive events at your URL.</td></tr>
             ) : (
               endpoints.map((ep) => (
                 <tr key={ep.id} data-testid={`webhook-row-${ep.id}`}>

@@ -132,7 +132,7 @@ export const FilesPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={6} className="empty-state">Loading files...</td></tr>
             ) : files.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No files uploaded yet.</td></tr>
+              <tr><td colSpan={6} className="empty-state">No files yet. Upload one with Upload File, then mount it when you start a session.</td></tr>
             ) : (
               files.map((f) => (
                 <tr key={f.id} data-testid={`file-row-${f.id}`}>

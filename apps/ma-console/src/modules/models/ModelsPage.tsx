@@ -139,7 +139,7 @@ export const ModelsPage: React.FC = () => {
               </tr>
             ) : models.length === 0 ? (
               <tr>
-                <td colSpan={8} className="empty-state">No model configs in this workspace yet.</td>
+                <td colSpan={8} className="empty-state">No model configs yet. Add one with New Model Config so agents have a model to call.</td>
               </tr>
             ) : (
               models.map((m) => (

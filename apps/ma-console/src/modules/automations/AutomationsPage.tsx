@@ -484,7 +484,7 @@ export const AutomationsPage: React.FC<{
             {loading ? (
               <tr><td colSpan={6} className="empty-state">Loading automations...</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No automations yet.</td></tr>
+              <tr><td colSpan={6} className="empty-state">No automations yet. Create one with New Automation to start sessions on a schedule or from a webhook.</td></tr>
             ) : (
               items.map((dep) => (
                 <tr key={dep.id} data-testid={`auto-row-${dep.id}`}>

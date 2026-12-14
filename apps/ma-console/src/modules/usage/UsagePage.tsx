@@ -98,7 +98,9 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
             {loading && segments.length === 0 ? (
               <tr><td colSpan={8} className="empty-state">Loading segments...</td></tr>
             ) : segments.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">No usage segments</td></tr>
+              <tr><td colSpan={8} className="empty-state">
+                {sessionFilter.trim() ? 'No usage for this session ID.' : 'No usage yet. Runtime appears here after a session has run.'}
+              </td></tr>
             ) : (
               segments.map((seg) => (
                 <tr key={seg.id} data-testid={`segment-row-${seg.id}`}>

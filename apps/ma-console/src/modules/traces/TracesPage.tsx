@@ -147,7 +147,7 @@ export const TracesPage: React.FC<{
           {loading && sessions.length === 0 ? (
             <div className="empty-state" style={{ padding: 14 }}>Loading...</div>
           ) : filtered.length === 0 ? (
-            <div className="empty-state" style={{ padding: 14 }}>No sessions</div>
+            <div className="empty-state" style={{ padding: 14 }}>{sessions.length === 0 ? 'No sessions yet' : 'No sessions match'}</div>
           ) : (
             filtered.map((s) => (
               <div

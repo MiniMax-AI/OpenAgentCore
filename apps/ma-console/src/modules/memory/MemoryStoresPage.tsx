@@ -384,7 +384,7 @@ export const MemoryStoresPage: React.FC = () => {
         {loading ? (
           <div className="empty-state">Loading memory stores...</div>
         ) : stores.length === 0 ? (
-          <div className="empty-state">No memory stores</div>
+          <div className="empty-state">No memory stores yet. Create one with New Memory Store, then attach it when you start a session.</div>
         ) : (
           <div className="table-wrap">
             <table>

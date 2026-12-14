@@ -195,7 +195,7 @@ export const SkillsPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={6} className="empty-state">Loading skills...</td></tr>
             ) : skills.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No skills uploaded in this workspace yet.</td></tr>
+              <tr><td colSpan={6} className="empty-state">No skills yet. Upload one with Upload Skill, then attach it to an agent.</td></tr>
             ) : (
               skills.map((sk) => (
                 <tr key={sk.id} data-testid={`skill-row-${sk.id}`}>
