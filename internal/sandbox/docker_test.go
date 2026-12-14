@@ -401,6 +401,55 @@ func TestDockerErrorMapping(t *testing.T) {
 	}
 }
 
+// A process that closes its own output ends the stream while it keeps running. Kill must
+// still reach it.
+func TestDockerKillAfterTheStreamEndedEarly(t *testing.T) {
+	var mu sync.Mutex
+	var execCreates []execCreateBody
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /containers/sbx/exec", func(w http.ResponseWriter, r *http.Request) {
+		var body execCreateBody
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		execCreates = append(execCreates, body)
+		id := len(execCreates)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"Id":"e%d"}`, id)
+	})
+	// The process closed its stdout and stderr (e.g. `exec >/dev/null 2>&1; long-job`),
+	// so the attach stream ends at once, but the process is still running.
+	mux.HandleFunc("POST /exec/e1/start", func(w http.ResponseWriter, r *http.Request) {
+		conn, _ := hijackExec(t, w, r)
+		if conn != nil {
+			_ = conn.Close()
+		}
+	})
+	mux.HandleFunc("POST /exec/e2/start", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /exec/e1/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Running":true,"ExitCode":null}`))
+	})
+	p := newTestDocker(t, DockerConfig{}, mux)
+
+	h, err := p.ExecStream(context.Background(), "sbx", contracts.ExecStreamSpec{Cmd: "sh", Args: []string{"-c", "exec >/dev/null 2>&1; sleep 3600"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("ExecStream: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := h.Wait(ctx); err == nil {
+		t.Fatal("Wait reported a clean exit for a process the Engine says is running")
+	}
+	if err := h.Kill(ctx); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(execCreates) != 2 || !slices.Contains(execCreates[1].Cmd, dockerKillScript) {
+		t.Fatalf("Kill sent no kill exec: %+v", execCreates)
+	}
+}
+
 // TestDockerRealDaemon exercises the provider against a real Engine; it creates
 // and removes its own containers and volume.
 func TestDockerRealDaemon(t *testing.T) {

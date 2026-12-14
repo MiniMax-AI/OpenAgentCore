@@ -541,7 +541,10 @@ func (h *dockerExecHandle) closeConn() {
 func (h *dockerExecHandle) Kill(ctx context.Context) error {
 	select {
 	case <-h.done:
-		return nil
+		// Without a recorded exit the stream ended first and the process may still run.
+		if h.err == nil {
+			return nil
+		}
 	default:
 	}
 	var created struct{ Id string }
@@ -556,6 +559,7 @@ func (h *dockerExecHandle) Kill(ctx context.Context) error {
 		case <-h.done:
 			return nil
 		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
 		}
 	}
 	// Dropping the stream makes Wait return even when the kill could not run
@@ -568,13 +572,9 @@ func (h *dockerExecHandle) Kill(ctx context.Context) error {
 }
 
 func (h *dockerExecHandle) Close() error {
-	select {
-	case <-h.done:
-	default:
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = h.Kill(ctx)
-		cancel()
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = h.Kill(ctx)
+	cancel()
 	h.closeConn()
 	return nil
 }
