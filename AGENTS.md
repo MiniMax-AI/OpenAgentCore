@@ -1,64 +1,89 @@
-# AGENTS.md — Contributor & Agent Engineering Guide
+# AGENTS.md
 
-This guide defines the structural invariants, directory map, and verification gates for `OpenAgentCore`.
+For contributors and coding agents working in this repository. Read
+[`docs/architecture.md`](./docs/architecture.md) for how the parts fit together. The rules
+below are given in full in [`docs/contracts.md`](./docs/contracts.md).
 
----
+## Repository map
 
-## Repository Map
+| Path | Content |
+|---|---|
+| `cmd/oac-server` | The server. `-role` selects control plane, runner, dispatcher or all of them |
+| `cmd/oac-dispatcher` | The dispatcher alone |
+| `cmd/oac` | The installer: `oac install`, `apply`, `status`, `logs`, `uninstall` |
+| `cmd/fake-harness` | A minimal harness in Go, used in tests |
+| `internal/contracts` | Shared types, request validators, interfaces, and `schema.sql` |
+| `internal/store` | MySQL stores: event log, run queue, work queue, resources, outbox |
+| `internal/api` | HTTP API, Console routes, internal RPC, worker RPC |
+| `internal/runner` | Claims turns and drives harnesses |
+| `internal/harness` | Harness registry and the stdio client for harness drivers |
+| `internal/dispatcher` | The dispatcher, its sandbox table (MySQL or a file), its RPC client, repository cloning |
+| `internal/sandbox` | Sandbox providers: `docker`, `microsandbox` (build tag), `fake` |
+| `internal/policy` | Limits, guards and the safety reviewer |
+| `internal/webhooks` | Delivers outbox rows: webhooks and usage reports |
+| `internal/automation` | Scheduled and channel-triggered runs |
+| `internal/config` | The config file loaded with `-config` |
+| `internal/telemetry` | Metrics, traces and log redaction |
+| `internal/conformance`, `internal/integration` | Conformance and end-to-end tests |
+| `apps/ma-console` | The Console: React, Vite, TypeScript. Served at `/ma/` |
+| `harnesses/minimax-code` | The Node harness: a driver, and a worker bundled for the sandbox |
+| `deploy/` | `install.sh`, files for each deployment mode, an observability stack, a config example |
+| `scripts/` | Release build, CI checks, the from-source installer, acceptance scripts |
+| `probes/` | Experiments against MicroSandbox and the driver protocol, with their recorded results |
 
-| Path | Purpose |
-| --- | --- |
-| `cmd/oac-server` | Unified server binary supporting `-role=all\|control-plane\|runner\|dispatcher`. |
-| `cmd/oac-dispatcher` | Standalone, zero-MySQL Sandbox Dispatcher & Reconciler binary for Modes B/C/D. |
-| `cmd/fake-harness` | Minimal Go harness proving core harness neutrality over stdio JSON-RPC. |
-| `internal/contracts` | Canonical wire structs, HTTP request validators, SQL schema (`schema.sql`), and interfaces (`WorkQueue`, `ScopedWorkQueue`, `SandboxProvider`). |
-| `internal/store` | MySQL 8 stores (`EventStore`, `MySQLSessionLog`, `MySQLRunQueue`, `MySQLWorkQueue`, resource stores, outbox, usage segments, `EdgeDispatcherStore`). |
-| `internal/api` | HTTP Control Plane (`/v1`, `/cma/v1`, `/v1/console/*`, `/v1/work/{id}/sandbox-spec`), Internal `RPCServer`, and `WorkerRPCServer`. |
-| `internal/runner` | Stateless `Runner` claiming `run_leases`, enforcing turn budgets and terminal settlement, and driving harnesses via `DriverPool`. |
-| `internal/harness` | Multi-harness registry, stdio `DriverPool`, local `AnswerPool`, and `minimax-code` declaration. |
-| `internal/dispatcher` | Sandbox `Dispatcher` / Reconciler, MySQL `SandboxTable`, atomic `FileSandboxTable`, `RemoteWorkQueue` HTTP/RPC client, and git clone staging. |
-| `internal/sandbox` | `MicroSandboxProvider` (`/dev/kvm` via `microsandbox` build tag) and `FakeSandboxProvider`. |
-| `internal/policy` | Per-group `Limiter`, HTTP `GuardChain`, hardcoded interrupt/deny/delete exemptions, and `SafetyReviewer`. |
-| `internal/webhooks` | Outbox worker delivering Standard Webhooks `v1` HMAC payloads and `usage.report` batches with IP-pinned SSRF dialing and DLQ handling. |
-| `internal/telemetry` | Zero-dependency Prometheus `Registry`, W3C `traceparent` + OTLP/HTTP JSON exporter, `NormalizeRoute` / `NormalizeToolBucket`, and `ScrubSecrets`. |
-| `internal/conformance` | Self-contained Node JSON-RPC conformance harness and MySQL `EventStore` conformance tests. |
-| `internal/integration` | Full-stack Go integration suites (`g1`–`g6_ops_modes_test.go`). |
-| `apps/ma-console` | Standalone React + Vite + TypeScript Console SPA served at `/ma/`. |
-| `harnesses/minimax-code` | Node.js driver & bundled in-sandbox worker adapter. |
-| `deploy/mode-{a,b,c,d}` | Deployment scripts and Compose manifests for Modes A, B, C, and D. |
-| `scripts/` | Installers, `ci-check.sh`, and `/dev/kvm` MicroSandbox acceptance suites. |
+## Rules
 
----
+1. **The event log is the only source of session state.** API responses, SSE streams and
+   queue entries are derived from `events` and `sessions`. Do not keep session state
+   anywhere else.
+2. **Lock order.** `session_metadata`, then `sessions`, then `run_leases`, then `work`.
+   Thread rows are locked with `main` last. See
+   [Lock order](./docs/contracts.md#lock-order).
+3. **Leases.** Every write made for a runner or a worker goes through the lease check. Do
+   not add a write path that skips it. See [Leases](./docs/contracts.md#leases).
+4. **Harness logic stays in the harness.** `internal/runner` knows the driver protocol and
+   nothing about a particular harness or model SDK.
+5. **The dispatcher has no MySQL dependency.** `cmd/oac-dispatcher`, `internal/dispatcher`,
+   `internal/sandbox` and `internal/telemetry` must not import `internal/store` or the MySQL
+   driver. A dispatcher in its own process reaches the control plane only through the
+   internal RPC.
+6. **Edge tokens.** Only the hash is stored, and the token is checked on every request. It
+   is limited to its group, to `self_hosted` environments, to the methods in
+   `edgeAllowedRPCMethods`, and to memory stores mounted read-write on the session. A
+   session that does not exist and one the token may not see get the same `403`.
+7. **Metric labels stay low-cardinality.** No group, session or sandbox IDs, error text or
+   raw tool names. Pass paths through `telemetry.NormalizeRoute` and tool names through
+   `telemetry.NormalizeToolBucket`.
+8. **No secrets in logs.** Do not log API keys, tokens or vault values. Server and
+   dispatcher logs go through `telemetry.NewScrubbingWriter`; keep it that way.
+9. **Schema changes are additive.** A new table goes in `schema.sql`. A new column on an
+   existing table also needs an entry in `applyAdditiveMigrations` in `internal/store/db.go`.
 
-## Hard Architectural Invariants
+## Before you finish a change
 
-1. **EventLog as Single Source of Truth**:
-   - Do not maintain shadow workflow states outside `events` and `sessions`. API projections, SSE streams, and `WorkQueue` claims must derive cleanly from committed `EventStore` rows.
-2. **Canonical MySQL Lock Order**:
-   - All multi-table MySQL transactions must lock in strict order: `session_metadata` -> `sessions` -> (`run_leases` / `work`). Never invert lock order.
-3. **Multi-Harness Process Boundary**:
-   - Never embed harness-specific reasoning loops or LLM SDK state inside Go `internal/runner`. Harness adapters stay behind `internal/contracts.HarnessDeclaration` (stdio `Driver` + sandbox `Worker`).
-4. **Zero-MySQL Boundary for `cmd/oac-dispatcher`**:
-   - `cmd/oac-dispatcher`, `internal/dispatcher`, `internal/sandbox`, and `internal/telemetry` must NEVER import `internal/store` or `github.com/go-sql-driver/mysql`. Standalone dispatchers state-persist locally (`FileSandboxTable`) and talk to Control Plane strictly via `/rpc` and `GET /v1/work/{session_id}/sandbox-spec`.
-5. **Mode D Edge Token Isolation (`oac_edge_*`)**:
-   - Edge dispatcher credentials are stored as SHA-256 hashes (`edge_dispatchers.token_hash`), returned in plaintext once on creation, and checked live on every request (immediate revocation).
-   - Edge tokens are strictly restricted to: (a) their own `group_id`, (b) `self_hosted` environments, (c) dispatcher RPC methods (`queue.*`, `work.reportDegradedRebuild`, `memory.syncFromSession`), and (d) `memory_store` resources explicitly mounted `read_write` on the target session. Unknown vs unauthorized sessions must not differ in `/v1/work/{id}/sandbox-spec` or `/v1/work/{id}/state` HTTP status (`403`).
-6. **Prometheus Cardinality & Secret Hygiene**:
-   - Never register or emit high-cardinality metric labels (`group_id`, `session_id`, `sandbox_id`, `error_message`, `tool_name`). Always route paths through `telemetry.NormalizeRoute` (`_unmatched` fallback) and tools through `telemetry.NormalizeToolBucket`.
-   - Never log raw API keys, webhook secrets, vault secrets, session tokens, work tokens, or `oac_edge_*` tokens; runtime server/dispatcher logs use `telemetry.NewScrubbingWriter`.
+Run the checks first:
 
----
+```bash
+bash scripts/ci-check.sh
+```
 
-## Verification Workflow
+It checks rule 5, runs `go vet`, builds with and without the `microsandbox` tag, builds the
+Console if its `node_modules` is installed, parses the Compose and workflow files, and scans
+tracked files for home-directory paths and credentials.
 
-Before finishing any change:
+Then run the tests. They need MySQL 8.0, and each test creates and drops its own database:
 
-1. Run repository build, vet, Console SPA check, zero-MySQL dep gate, and hygiene scan:
-   ```bash
-   bash scripts/ci-check.sh
-   ```
-2. Run race-enabled Go tests:
-   ```bash
-   go test -race -count=1 ./...
-   ```
-3. Do not commit compiled binaries (`bin/`, root `oac-server`/`oac-dispatcher`), `vendor/`, or test artifacts (`probes/mcode-driver/report.json` diffs).
+```bash
+docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
+export OAC_TEST_MYSQL_DSN='root:oac_dev_password@tcp(127.0.0.1:33306)/'
+
+go test -race -count=1 \
+  ./internal/contracts ./internal/telemetry ./internal/policy ./internal/dispatcher \
+  ./internal/store ./internal/api ./internal/runner ./internal/webhooks ./internal/sandbox \
+  ./cmd/...
+```
+
+These are the packages CI tests. If you changed another package, run its tests too.
+
+Do not commit build output or `vendor/`. Running the tests in `probes/mcode-driver` rewrites
+`report.json` there; leave that change out.
