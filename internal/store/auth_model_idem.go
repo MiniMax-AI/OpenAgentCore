@@ -769,6 +769,16 @@ func (p *BuiltinAuthProvider) CreateUser(ctx context.Context, email, password, d
 	return &BuiltinUserInfo{UserID: userID, Email: email, GroupID: groupID, SessionVer: 1}, tok, nil
 }
 
+// HasUsers reports whether any account exists, so a fresh install can open on sign-up.
+func (p *BuiltinAuthProvider) HasUsers(ctx context.Context) (bool, error) {
+	var one int
+	err := p.db.QueryRowContext(ctx, `SELECT 1 FROM local_users LIMIT 1`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (p *BuiltinAuthProvider) Login(ctx context.Context, email, password string) (*BuiltinUserInfo, string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	var userID, hash, status string

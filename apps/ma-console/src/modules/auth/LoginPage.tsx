@@ -5,7 +5,7 @@ import { useAuth } from './AuthContext';
 
 export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticated }) => {
   const { api, config, refreshMe } = useAuth();
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup'>(config.allow_signup && config.first_run ? 'signup' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);

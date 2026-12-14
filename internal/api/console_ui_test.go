@@ -188,6 +188,9 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	if rBoot.StatusCode != 200 || bootBody["auth_mode"] != "builtin" || bootBody["allow_signup"] != true {
 		t.Fatalf("unexpected bootstrap response: status=%d raw=%s", rBoot.StatusCode, bootRaw)
 	}
+	if bootBody["first_run"] != true {
+		t.Fatalf("an install with no account should report first_run: %s", bootRaw)
+	}
 	rCmaCon, _, _ := doReq(t, noRedirect, "POST", srv.URL+"/cma/v1/console/signup", "", "", nil, map[string]any{"email": "a@b.com", "password": "password123"})
 	if rCmaCon.StatusCode != 401 && rCmaCon.StatusCode != 404 {
 		t.Fatalf("expected /cma/v1/console/signup rejected, got %d", rCmaCon.StatusCode)
@@ -199,6 +202,9 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	})
 	if su1Resp.StatusCode != 200 {
 		t.Fatalf("signup1 failed: %d %s", su1Resp.StatusCode, su1Raw)
+	}
+	if _, after, raw := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/bootstrap", "", "", nil, nil); after["first_run"] != nil {
+		t.Fatalf("first_run should be gone once an account exists: %s", raw)
 	}
 	u1Cookies := su1Resp.Cookies()
 	if len(u1Cookies) == 0 || u1Cookies[0].Name != "oac_session" {

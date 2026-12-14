@@ -269,7 +269,9 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
             {loading ? (
               <tr><td colSpan={6} className="empty-state">Loading sessions...</td></tr>
             ) : sessions.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No sessions</td></tr>
+              <tr><td colSpan={6} className="empty-state">
+                No sessions yet. <button type="button" className="text-link" onClick={() => navigate('/start')}>Get started</button>
+              </td></tr>
             ) : (
               sessions.map((s) => (
                 <tr key={s.id} data-testid={`session-row-${s.id}`}>

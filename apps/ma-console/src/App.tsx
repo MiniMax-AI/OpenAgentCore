@@ -11,6 +11,7 @@ import { ModelsPage } from './modules/models/ModelsPage';
 import { SessionDetailPage } from './modules/sessions/SessionDetailPage';
 import { FilesPage } from './modules/files/FilesPage';
 import { SessionsPage } from './modules/sessions/SessionsPage';
+import { GetStartedPage } from './modules/start/GetStartedPage';
 import { TracesPage } from './modules/traces/TracesPage';
 import { ClusterPage } from './modules/cluster/ClusterPage';
 import { SkillsPage } from './modules/skills/SkillsPage';
@@ -33,7 +34,7 @@ const AppRouter: React.FC<{
   route: string;
   navigate: (subpath: string, replace?: boolean) => void;
 }> = ({ route, navigate }) => {
-  const { loading, user, config } = useAuth();
+  const { loading, user, config, api, currentGroupId } = useAuth();
 
   useEffect(() => {
     if (loading) return;
@@ -43,6 +44,27 @@ const AppRouter: React.FC<{
       navigate('/sessions', true);
     }
   }, [loading, user, route, navigate]);
+
+  // A workspace with no sessions opens on the setup steps instead of an empty table. This
+  // happens once per workspace and browser session, so Sessions stays reachable afterwards.
+  useEffect(() => {
+    if (loading || !user || route !== '/sessions') return;
+    const key = `oac.start.${currentGroupId}`;
+    try {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, '1');
+    } catch {
+      return;
+    }
+    let on = true;
+    api.listSessions(false, undefined, 1).then(
+      (res) => on && (res.data || []).length === 0 && navigate('/start', true),
+      () => undefined,
+    );
+    return () => {
+      on = false;
+    };
+  }, [loading, user, route, currentGroupId, api, navigate]);
 
   if (loading) {
     return <div className="empty-state">Loading OpenAgentCore Console...</div>;
@@ -63,6 +85,8 @@ const AppRouter: React.FC<{
       sid = rawSid;
     }
     content = <SessionDetailPage sessionId={sid} navigate={navigate} />;
+  } else if (routePath === '/start') {
+    content = <GetStartedPage navigate={navigate} />;
   } else if (routePath === '/traces') {
     content = <TracesPage route={route} navigate={navigate} />;
   } else if (routePath === '/cluster') {

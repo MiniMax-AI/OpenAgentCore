@@ -236,6 +236,11 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			"harnesses":           harnessList,
 			"automations_enabled": cp.Automations != nil,
 		}
+		if cp.BuiltinAuth != nil && !authenticated {
+			if has, err := cp.BuiltinAuth.HasUsers(r.Context()); err == nil && !has {
+				bootPayload["first_run"] = true
+			}
+		}
 		if authenticated {
 			if safeURL := sanitizeTraceUIURL(cp.TraceUIURL); safeURL != "" {
 				bootPayload["trace_ui_url"] = safeURL

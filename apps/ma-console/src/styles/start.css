@@ -1,0 +1,185 @@
+/* Get started: a short numbered path, one open step at a time. */
+
+.st-page {
+  max-width: 720px;
+}
+
+.st-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.st-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: 14px;
+  padding-bottom: 22px;
+}
+
+/* The line that joins one step's mark to the next. */
+.st-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 13.5px;
+  top: 32px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--line);
+}
+
+.st-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-step.is-current .st-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.st-step.is-done .st-mark {
+  border-color: transparent;
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.st-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-height: 28px;
+  padding-top: 3px;
+}
+
+.st-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--ink);
+}
+
+.st-step.is-todo .st-title {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.st-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-lead {
+  margin: 4px 0 16px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ink-2);
+}
+
+.st-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.st-seg-btn {
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.st-seg-btn:hover {
+  background: var(--hover);
+}
+
+.st-seg-btn.is-on {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.st-seg-btn:focus-visible,
+.st-example:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.st-check {
+  display: flex;
+  width: fit-content;
+  margin-bottom: 14px;
+}
+
+.st-note {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--ink-2);
+}
+
+.st-examples {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: -4px 0 16px;
+}
+
+.st-example {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-example:hover {
+  color: var(--accent-ink);
+}
+
+.st-next {
+  margin: 4px 0 0 42px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-2);
+}
+
+.st-next ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.st-next li {
+  margin-bottom: 4px;
+}

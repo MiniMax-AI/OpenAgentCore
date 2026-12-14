@@ -12,6 +12,8 @@ export interface BootstrapConfig {
   console_api_base: string;
   auth_mode: string;
   allow_signup: boolean;
+  // True while no account exists yet.
+  first_run?: boolean;
   authenticated?: boolean;
   brand: string;
   harnesses?: HarnessSummary[];
