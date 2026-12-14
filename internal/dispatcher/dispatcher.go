@@ -519,8 +519,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			if d.cfg.Telemetry != nil && d.cfg.Telemetry.Metrics != nil {
 				d.cfg.Telemetry.Metrics.RebuildTotal.Inc("L0")
 			}
-			detail := fmt.Sprintf("Sandbox VM rebuilt for generation %d (ephemeral rootfs/memory reset; persistent /workspace preserved).", work.Generation)
-			if rErr := d.cfg.RebuildReporter(slotCtx, work.SessionID, work.Generation, detail); rErr != nil {
+			if rErr := d.cfg.RebuildReporter(slotCtx, work.SessionID, work.Generation, ""); rErr != nil {
 				d.reportErr(fmt.Errorf("rebuild reporter (%s g%d): %w", work.SessionID, work.Generation, rErr))
 			}
 		}

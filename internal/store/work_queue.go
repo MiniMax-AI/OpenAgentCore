@@ -1265,7 +1265,8 @@ func (q *MySQLWorkQueue) ReportDegradedRebuild(ctx context.Context, sessionID st
 	ref := contracts.ThreadRef{SessionID: sessionID, ThreadID: contracts.MainThreadID}
 	msg := strings.TrimSpace(detail)
 	if msg == "" {
-		msg = fmt.Sprintf("Sandbox VM rebuilt for generation %d (ephemeral rootfs/memory reset; persistent /workspace preserved).", generation)
+		// Read by the model: say what changed, and that nothing needs doing about it.
+		msg = "The sandbox was restarted since the last command. Files under /workspace are unchanged; running processes, installed packages and files outside /workspace are gone. Carry on with the task; there is nothing to verify unless it depends on those."
 	}
 	body, err := json.Marshal(map[string]any{
 		"text": msg,
