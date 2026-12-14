@@ -39,14 +39,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Not marked latest: the default branch still documents the earlier release line.
-          flags=(--latest=false --verify-tag --title "$GITHUB_REF_NAME")
-          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          # A tag with a hyphen (v1.2.3-rc.1) is a prerelease and never becomes latest.
+          flags=(--verify-tag --title "$GITHUB_REF_NAME")
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease --latest=false) ;; *) flags+=(--latest) ;; esac
           gh release create "$GITHUB_REF_NAME" dist/release/* "${flags[@]}" --notes "Install:
 
           \`\`\`bash
           curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | bash
           \`\`\`
 
-          Installs the core only (server and MySQL, in Docker). See docs/install.md.
+          Needs Docker on Linux. See docs/install.md.
           Image: \`$IMAGE\`"
