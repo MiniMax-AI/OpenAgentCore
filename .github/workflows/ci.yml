@@ -82,4 +82,19 @@ jobs:
             ./internal/store \
             ./internal/api \
             ./internal/runner \
-            ./internal/webhooks
+            ./internal/webhooks \
+            ./internal/sandbox \
+            ./cmd/...
+
+  # The one status branch protection requires. It passes only when every job above did.
+  check:
+    if: always()
+    needs: [hygiene-gate, console-ui, go-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          [ "$(echo "$RESULTS" | jq -c unique)" = '["success"]' ]
