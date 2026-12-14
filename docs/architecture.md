@@ -58,11 +58,9 @@ in [`contracts.md`](./contracts.md#leases).
 
 ## API
 
-The same resources are served under two prefixes:
-
-- `/cma/v1` follows the Managed Agents wire format, so existing SDKs work against it.
-- `/v1` adds fields and resources of this project, such as harness selection, model
-  configuration and the cluster map.
+The same resources are served under two prefixes. `/cma/v1` follows the Managed Agents wire
+format, so existing SDKs work against it. `/v1` adds this project's own fields and
+resources. The differences are listed in [`contracts.md`](./contracts.md#two-prefixes).
 
 Resources: `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
 `memory_stores`, `webhook_endpoints`, `usage` and `edge_dispatchers`; on `/v1` only,
