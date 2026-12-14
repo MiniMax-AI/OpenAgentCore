@@ -2,10 +2,7 @@ package conformance_test
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
-	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -13,42 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 func openScratchMySQLForConformance(t *testing.T) (*sql.DB, *store.EventStore) {
 	t.Helper()
-	adminDSN := os.Getenv("OAC_TEST_MYSQL_DSN")
-	if adminDSN == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		pwBytes, err := os.ReadFile(filepath.Join(home, ".config", "openagentcore", "mysql-test.pw"))
-		if err != nil {
-			t.Fatalf("read mysql password: %v", err)
-		}
-		adminDSN = fmt.Sprintf("root:%s@tcp(127.0.0.1:33306)/", strings.TrimSpace(string(pwBytes)))
-	}
 	ctx := context.Background()
-	adminDB, err := store.OpenMySQL(ctx, adminDSN)
-	if err != nil {
-		t.Fatalf("open admin mysql: %v", err)
-	}
-	rnd := make([]byte, 4)
-	_, _ = rand.Read(rnd)
-	dbName := "oac_conf_" + hex.EncodeToString(rnd)
-	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE `"+dbName+"` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-		_ = adminDB.Close()
-		t.Fatalf("create db: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = adminDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
-		_ = adminDB.Close()
-	})
-	testDSN := strings.TrimRight(adminDSN, "/") + "/" + dbName
-	db, err := store.OpenMySQL(ctx, testDSN)
+	db, err := store.OpenMySQL(ctx, testmysql.New(t, "oac_conf_"))
 	if err != nil {
 		t.Fatalf("open scratch mysql: %v", err)
 	}

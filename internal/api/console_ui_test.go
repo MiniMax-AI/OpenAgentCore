@@ -3,20 +3,16 @@ package api_test
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
@@ -25,39 +21,8 @@ import (
 
 func openConsoleTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	adminDSN := os.Getenv("OAC_TEST_MYSQL_DSN")
-	if adminDSN == "" {
-		pwPath := os.Getenv("OAC_TEST_MYSQL_PW_FILE")
-		if pwPath == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				t.Fatal(err)
-			}
-			pwPath = filepath.Join(home, ".config", "openagentcore", "mysql-test.pw")
-		}
-		pwBytes, err := os.ReadFile(pwPath)
-		if err != nil {
-			t.Fatalf("read mysql pw %s: %v", pwPath, err)
-		}
-		adminDSN = fmt.Sprintf("root:%s@tcp(127.0.0.1:33306)/", strings.TrimSpace(string(pwBytes)))
-	}
 	ctx := context.Background()
-	adminDB, err := store.OpenMySQL(ctx, adminDSN)
-	if err != nil {
-		t.Fatalf("open admin mysql: %v", err)
-	}
-	rnd := make([]byte, 4)
-	_, _ = rand.Read(rnd)
-	dbName := "oac_api_" + hex.EncodeToString(rnd)
-	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE `"+dbName+"` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-		_ = adminDB.Close()
-		t.Fatalf("create scratch db: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = adminDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
-		_ = adminDB.Close()
-	})
-	db, err := store.OpenMySQL(ctx, strings.TrimRight(adminDSN, "/")+"/"+dbName)
+	db, err := store.OpenMySQL(ctx, testmysql.New(t, "oac_api_"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

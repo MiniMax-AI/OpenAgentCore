@@ -2,17 +2,13 @@ package contracts_test
 
 import (
 	"bytes"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
-	"fmt"
 	"net/http"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -294,51 +290,7 @@ func TestEventQueryAndEnumsParity(t *testing.T) {
 }
 
 func TestSchemaSQLAgainstLiveMySQL8(t *testing.T) {
-	adminDSN := os.Getenv("OAC_TEST_MYSQL_DSN")
-	var pw string
-	if adminDSN == "" {
-		pwPath := os.Getenv("OAC_TEST_MYSQL_PW_FILE")
-		if pwPath == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				t.Fatal(err)
-			}
-			pwPath = filepath.Join(home, ".config", "openagentcore", "mysql-test.pw")
-		}
-		pwBytes, err := os.ReadFile(pwPath)
-		if err != nil {
-			t.Fatalf("read mysql password file %s: %v", pwPath, err)
-		}
-		pw = strings.TrimSpace(string(pwBytes))
-		if pw == "" {
-			t.Fatalf("empty password in %s", pwPath)
-		}
-		adminDSN = fmt.Sprintf("root:%s@tcp(127.0.0.1:33306)/?multiStatements=true", pw)
-	}
-	adminDB, err := sql.Open("mysql", adminDSN)
-	if err != nil {
-		t.Fatalf("open mysql: %v", err)
-	}
-	defer adminDB.Close()
-
-	if err := adminDB.Ping(); err != nil {
-		t.Fatalf("ping mysql 127.0.0.1:33306: %v", err)
-	}
-
-	randSuffix := make([]byte, 4)
-	if _, err := rand.Read(randSuffix); err != nil {
-		t.Fatal(err)
-	}
-	dbName := "oac_g0_ddl_" + hex.EncodeToString(randSuffix)
-	if _, err := adminDB.Exec("CREATE DATABASE `" + dbName + "` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-		t.Fatalf("create scratch db: %v", err)
-	}
-	defer func() {
-		_, _ = adminDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
-	}()
-
-	testDSN := strings.Replace(adminDSN, ")/?", ")/"+dbName+"?", 1)
-	db, err := sql.Open("mysql", testDSN)
+	db, err := sql.Open("mysql", testmysql.New(t, "oac_ddl_"))
 	if err != nil {
 		t.Fatalf("open scratch db: %v", err)
 	}
@@ -358,7 +310,7 @@ func TestSchemaSQLAgainstLiveMySQL8(t *testing.T) {
 		"skill_heads", "skills", "model_configs", "local_users", "local_groups",
 		"local_api_keys", "idempotency_keys", "runtime_segments",
 	}
-	rows, err := db.Query("SELECT table_name, engine, table_collation FROM information_schema.tables WHERE table_schema = ?", dbName)
+	rows, err := db.Query("SELECT table_name, engine, table_collation FROM information_schema.tables WHERE table_schema = DATABASE()")
 	if err != nil {
 		t.Fatal(err)
 	}

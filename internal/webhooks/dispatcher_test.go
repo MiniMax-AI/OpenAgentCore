@@ -8,69 +8,28 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 func openWebhookScratchDB(t *testing.T) *sql.DB {
 	t.Helper()
-	adminDSN := os.Getenv("OAC_TEST_MYSQL_DSN")
-	if adminDSN == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		pwBytes, err := os.ReadFile(filepath.Join(home, ".config", "openagentcore", "mysql-test.pw"))
-		if err != nil {
-			t.Fatalf("read mysql password: %v", err)
-		}
-		adminDSN = fmt.Sprintf("root:%s@tcp(127.0.0.1:33306)/?parseTime=true&multiStatements=true", strings.TrimSpace(string(pwBytes)))
-	}
-	adminDB, err := store.OpenMySQL(context.Background(), adminDSN)
-	if err != nil {
-		t.Fatalf("open mysql admin: %v", err)
-	}
-	dbName := "oac_wh_" + strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(t.Name(), "/", "_"), "-", "_"))
-	if len(dbName) > 48 {
-		dbName = dbName[:48]
-	}
 	ctx := context.Background()
-	if _, err := adminDB.ExecContext(ctx, "DROP DATABASE IF EXISTS `"+dbName+"`"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE `"+dbName+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-		t.Fatal(err)
-	}
-	_ = adminDB.Close()
-
-	base, query, _ := strings.Cut(adminDSN, "?")
-	slash := strings.LastIndex(base, "/")
-	dbDSN := base[:slash+1] + dbName
-	if query != "" {
-		dbDSN += "?" + query
-	}
-	db, err := store.OpenMySQL(context.Background(), dbDSN)
+	db, err := store.OpenMySQL(ctx, testmysql.New(t, "oac_wh_"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ApplySchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = db.Close()
-		if adb, err := store.OpenMySQL(context.Background(), adminDSN); err == nil {
-			_, _ = adb.ExecContext(context.Background(), "DROP DATABASE IF EXISTS `"+dbName+"`")
-			_ = adb.Close()
-		}
-	})
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
