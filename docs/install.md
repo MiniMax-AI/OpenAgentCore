@@ -122,6 +122,9 @@ MySQL, so install with `--mysql-dsn` pointing at a database the other hosts can 
 add processes as Mode C in [`deployment-modes.md`](./deployment-modes.md) describes. Console >
 Cluster shows every process that has joined.
 
+[`deploy/mode-c`](../deploy/mode-c/) is that layout as one Compose file, with two runners,
+to try on a single host.
+
 ## Install from source
 
 ```bash
