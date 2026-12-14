@@ -4,7 +4,7 @@ import { OacMarkIcon } from '../layout/ConsoleShell';
 import { useAuth } from './AuthContext';
 
 export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticated }) => {
-  const { api, config, refreshMe } = useAuth();
+  const { api, config, refreshMe, clearBanner } = useAuth();
   const [mode, setMode] = useState<'login' | 'signup'>(config.allow_signup && config.first_run ? 'signup' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,6 +21,8 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
           ? await api.signup(email.trim(), password)
           : await api.login(email.trim(), password);
       await refreshMe(res.user.group_id);
+      // A refused attempt (sign-up closed, rate limit) must not follow the user into the console as a banner.
+      clearBanner();
       onAuthenticated();
     } catch (err) {
       if (err instanceof APIRequestError) {

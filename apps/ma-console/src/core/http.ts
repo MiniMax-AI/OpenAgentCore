@@ -37,7 +37,9 @@ export class ConsoleHTTPClient {
       try {
         parsed = JSON.parse(text) as Record<string, unknown>;
       } catch {
-        parsed = { message: text };
+        // Short plain text is a message; a proxy's HTML error page is not.
+        const plain = text.trim();
+        if (plain && plain.length <= 200 && !plain.startsWith('<')) parsed = { message: plain };
       }
     }
     const safeParsed = parsed && typeof parsed === 'object' ? parsed : {};
