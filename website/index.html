@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenAgentCore: open-source managed agents</title>
+<meta name="description" content="An open-source implementation of Managed Agents. Run agents in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.">
+<link rel="icon" type="image/svg+xml" href="mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: oklch(0.988 0.002 250); --surface: oklch(1 0 0); --inset: oklch(0.968 0.003 250);
+  --ink: oklch(0.24 0.01 258); --ink-2: oklch(0.44 0.012 262); --line: oklch(0.9 0.004 260);
+  --accent: oklch(0.47 0.16 274); --code-bg: oklch(0.24 0.01 258); --code-ink: oklch(0.96 0.004 250);
+  --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0f1115; --surface: #171a21; --inset: #161920;
+    --ink: oklch(0.955 0.004 250); --ink-2: oklch(0.76 0.01 258); --line: #2b303a;
+    --accent: oklch(0.81 0.105 274); --code-bg: #0a0c10; --code-ink: oklch(0.93 0.004 250);
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.6 var(--sans); }
+a { color: inherit; text-decoration-color: var(--line); text-underline-offset: 3px; }
+a:hover { text-decoration-color: currentColor; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
+.measure { max-width: 680px; }
+
+header.wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 22px; padding-bottom: 22px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; text-decoration: none; }
+.brand img { width: 24px; height: 24px; }
+@media (prefers-color-scheme: dark) { .brand img { filter: invert(1); } }
+nav { display: flex; gap: 22px; font-size: 16px; }
+nav a { text-decoration: none; color: var(--ink-2); }
+nav a:hover { color: var(--ink); }
+
+h1 { font-size: clamp(36px, 6vw, 58px); line-height: 1.08; letter-spacing: -0.022em; font-weight: 600; margin: 72px 0 20px; max-width: 14em; }
+.lede { font-size: 20px; line-height: 1.55; color: var(--ink-2); margin: 0 0 36px; }
+
+.install { position: relative; background: var(--code-bg); color: var(--code-ink); border-radius: 10px; padding: 18px 96px 18px 20px; font: 15px/1.6 var(--mono); overflow-x: auto; white-space: nowrap; }
+.install .prompt { opacity: 0.45; user-select: none; }
+.install button { position: absolute; top: 12px; right: 12px; font: 500 14px var(--sans); color: var(--code-ink); background: transparent; border: 1px solid color-mix(in oklch, var(--code-ink) 28%, transparent); border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+.install button:hover { border-color: var(--code-ink); }
+.note { color: var(--ink-2); font-size: 16px; margin: 14px 0 0; }
+
+.shot { margin: 64px auto 0; }
+.shot img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+
+section.wrap { padding-top: 88px; }
+h2 { font-size: 28px; line-height: 1.2; letter-spacing: -0.012em; font-weight: 600; margin: 0 0 28px; }
+p { margin: 0 0 16px; }
+
+dl.facts { margin: 0; border-top: 1px solid var(--line); }
+dl.facts > div { display: grid; grid-template-columns: 260px 1fr; gap: 8px 40px; padding: 22px 0; border-bottom: 1px solid var(--line); }
+dl.facts dt { font-weight: 600; }
+dl.facts dd { margin: 0; color: var(--ink-2); max-width: 60ch; }
+
+ol.steps { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 36px; }
+ol.steps li { counter-increment: step; border-top: 2px solid var(--ink); padding-top: 16px; }
+ol.steps li::before { content: counter(step); display: block; font: 500 15px var(--mono); color: var(--ink-2); margin-bottom: 6px; }
+ol.steps strong { display: block; font-weight: 600; margin-bottom: 4px; }
+ol.steps span { color: var(--ink-2); font-size: 16px; }
+
+pre { margin: 0; background: var(--code-bg); color: var(--code-ink); border-radius: 10px; padding: 20px; font: 14px/1.65 var(--mono); overflow-x: auto; }
+code { font-family: var(--mono); font-size: 0.92em; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 14px 24px 14px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; white-space: nowrap; width: 200px; }
+td { color: var(--ink-2); }
+
+footer.wrap { margin-top: 104px; padding-top: 28px; padding-bottom: 56px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 28px; color: var(--ink-2); font-size: 16px; }
+footer span { margin-right: auto; }
+
+@media (max-width: 760px) {
+  body { font-size: 16px; }
+  .wrap { padding: 0 16px; }
+  h1 { margin-top: 44px; }
+  .lede { font-size: 18px; }
+  nav { gap: 16px; }
+  nav .wide { display: none; }
+  section.wrap { padding-top: 64px; }
+  dl.facts > div { grid-template-columns: 1fr; }
+  ol.steps { grid-template-columns: 1fr; gap: 24px; }
+  th { width: auto; white-space: normal; }
+}
+</style>
+</head>
+<body>
+
+<header class="wrap">
+  <a class="brand" href="./"><img src="mark.svg" alt="">OpenAgentCore</a>
+  <nav>
+    <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md">Install guide</a>
+    <a class="wide" href="https://github.com/MiniMax-AI/OpenAgentCore/releases">Releases</a>
+    <a href="https://github.com/MiniMax-AI/OpenAgentCore">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="wrap">
+    <div class="measure">
+      <h1>Managed agents you run yourself</h1>
+      <p class="lede">OpenAgentCore is an open-source implementation of Managed Agents. Define an agent once, then run it in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.</p>
+    </div>
+    <div class="install" id="install">
+      <span class="prompt">$ </span><span id="command">curl -fsSL https://openagentcore.dev/install.sh | bash -s -- --sandbox docker</span>
+      <button type="button" id="copy">Copy</button>
+    </div>
+    <p class="note">Needs Docker on Linux. It starts the server and MySQL, then prints the address of the Console.</p>
+
+    <figure class="shot">
+      <img src="console-session.png" width="2560" height="1920" alt="The Console showing a session: the agent writes fib.py, runs it in its sandbox and reports the output.">
+    </figure>
+  </div>
+
+  <section class="wrap">
+    <h2>What you get</h2>
+    <dl class="facts">
+      <div><dt>Sessions that keep going</dt><dd>Every event of a session is stored in MySQL. A session survives a restart of the server, can be interrupted or given a new message while it works, and can be read back or streamed at any time.</dd></div>
+      <div><dt>A sandbox per session</dt><dd>Commands and file edits run in a container with a <code>/workspace</code> that outlives it. An idle sandbox is stopped and its files are kept.</dd></div>
+      <div><dt>Your models</dt><dd>Any endpoint that speaks Anthropic Messages or OpenAI Chat Completions, including a local one such as Ollama.</dd></div>
+      <div><dt>One container to start</dt><dd>The control plane, the runners and the sandbox dispatchers are roles of the same binary and share only the database. Add processes when one machine is not enough.</dd></div>
+    </dl>
+  </section>
+
+  <section class="wrap">
+    <h2>From install to the first reply</h2>
+    <ol class="steps">
+      <li><strong>Connect a model</strong><span>Paste an endpoint and a key, or point it at Ollama on the same machine.</span></li>
+      <li><strong>Create an agent</strong><span>A model, instructions, and whether it may run commands and edit files.</span></li>
+      <li><strong>Send the first message</strong><span>Watch the session work, step by step, in the Console.</span></li>
+    </ol>
+  </section>
+
+  <section class="wrap">
+    <h2>The same agent, from your code</h2>
+    <pre><code>curl -s "$OAC/v1/sessions" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "agent": "agent_…",
+  "environment_id": "env_…",
+  "initial_events": [{"type": "user.message", "content": [
+    {"type": "text", "text": "Write a haiku to /workspace/haiku.txt, then read it back."}]}]
+}'</code></pre>
+    <p class="note">The <a href="https://github.com/MiniMax-AI/OpenAgentCore#quickstart">quickstart</a> has the full example. Sessions can be read back or streamed as events.</p>
+  </section>
+
+  <section class="wrap">
+    <h2>Four parts</h2>
+    <table>
+      <tr><th>Control plane</th><td>Serves the API and the Console, and writes every event to MySQL.</td></tr>
+      <tr><th>Runner</th><td>Drives the agent loop of each running session against the model.</td></tr>
+      <tr><th>Dispatcher</th><td>Starts a sandbox when a session needs one and removes it afterwards.</td></tr>
+      <tr><th>Sandbox</th><td>Runs the session's commands and reports the results back.</td></tr>
+    </table>
+    <p class="note">The installer runs the first three in one container. <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md">Deployment modes</a> shows how to run them on separate machines.</p>
+  </section>
+</main>
+
+<footer class="wrap">
+  <span>MIT License</span>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md">Install guide</a>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/README.zh-CN.md">简体中文</a>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore/issues">Issues</a>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore">GitHub</a>
+</footer>
+
+<script>
+document.getElementById('copy').addEventListener('click', async (event) => {
+  await navigator.clipboard.writeText(document.getElementById('command').textContent);
+  event.target.textContent = 'Copied';
+  setTimeout(() => { event.target.textContent = 'Copy'; }, 1600);
+});
+</script>
+</body>
+</html>

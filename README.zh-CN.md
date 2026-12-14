@@ -1,112 +1,69 @@
-# OpenAgentCore (`oac-go`)
+# OpenAgentCore
 
-[English README](./README.md)
+Managed Agents 的开源实现。定义一次 Agent，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。
 
-OpenAgentCore 是一套面向长时运行、多工具调用场景的 Agent 控制面、无状态 Runner 与零 MySQL 依赖沙箱调度系统。系统以 MySQL 8 的 append-only `EventLog` 作为唯一真实状态源，通过独立进程边界隔离多 Harness 运行时，并在挂载持久化 `/workspace` 卷的 MicroSandbox KVM 虚拟机内执行不可信工具调用。
+[![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
----
+[English](README.md) · **简体中文**
 
-## 核心能力与架构边界
+![Console 里的一个会话](docs/assets/console-session.png)
 
-- **双北向 HTTP/SSE 方言**：
-  - `/cma/v1`：严格兼容 Managed Agents SDK 线缆契约（更新接口仅开放 `POST`，剥离内部扩展字段）。
-  - `/v1`：扩展控制面方言，提供多 Harness 选择、Console IAM、模型配置、Skills、Files、Vaults、Memory Stores、GitHub 仓库挂载、多 Agent 线程、Outcomes 评测、会话 Budget、Webhooks、Environment Builds 与 Mode D 边端调度管理。
-- **EventLog 单一事实与无状态 Runner**：
-  - 所有对话上下文、工具状态与唤醒队列均由 MySQL 8 中的 `events` 和 `sessions` 投影而成。
-  - 全局锁序强制为 `session_metadata -> sessions -> run_leases / work`，并由 `lease_until > NOW` 与 `leaseEpoch` 构成双侧活跃期栅栏。
-- **多 Harness 进程级隔离**：
-  - 控制面与 Runner 不耦合特定 Agent 内核，仅通过双向并发 stdio JSON-RPC（`Driver`）及带令牌鉴权的 HTTP JSON-RPC（`Worker`）协同（`internal/contracts`、`internal/harness`）。
-  - 仓库内置 Node.js `minimax-code` 适配层（`harnesses/minimax-code`）以及用于验证内核中立性的独立 Go `fake-harness`（`cmd/fake-harness`）。
-- **沙箱调度与代次围栏（`oac-dispatcher`）**：
-  - 支持 MicroSandbox KVM（`/dev/kvm`、L0 持久 `/workspace` 卷、`stdin` 管道注密防环境变量与 `/proc` 泄漏、默认拒绝出网配合 `HTTPConnectProxy`）与本地开发用 `fake` 底座。
-  - 会话重建自动递增 `generation`，旧代 Worker 的读写与心跳会立即触发 HTTP `403` / JSON-RPC `-32000 OwnershipLostError` 并退出。
-- **托管资源、策略与可观测性**：
-  - **Skills / Files / Vaults**：支持多文件 Skill 挂载、持久文件挂载（`/mnt/session/uploads`）以及逐条随机 DEK + AES-256-GCM 信封加密凭据与 SSRF 防护的 MCP / 网页工具调用。
-  - **Memory Stores & GitHub Repositories**：支持 `content_sha256` 乐观锁与沙盒目录双向串行同步，以及通过临时 `GIT_ASKPASS` + IP 固定代理克隆干净仓库到 `/workspace/<repo>`。
-  - **多线程、Outcomes、Budget 与 Outbox**：支持子线程与隐藏评分线程（`ograd_*`）、12 小时 `runtime_segments` 客观用量分段、预算强停、事务级 `outbox` 与 Standard Webhooks `v1` 投递。
-  - **OpenTelemetry 观测**：零外依 Prometheus `/metrics` 注册表（严格限制高基数标签、路线与工具桶白名单收敛）、`/healthz` / `/readyz`、W3C `traceparent` 持久化至 `events.trace_ctx` 与异步 OTLP/HTTP JSON 导出。
+- **会话不会丢。** 会话的每个事件都存在 MySQL 里。服务重启后会话继续，运行中可以打断或追加消息，随时可以回读或流式订阅。
+- **每个会话一个沙箱。** 命令和文件修改在容器里执行，`/workspace` 比容器活得久。沙箱空闲后会被停掉，文件保留。
+- **用你自己的模型。** 支持 Anthropic Messages 和 OpenAI Chat Completions 两种协议的任意地址，包括 Ollama 这类本地模型。
+- **一个容器起步，加进程扩容。** 控制面、Runner 和沙箱调度器是同一个程序的不同角色，之间只共享数据库。
 
----
+## 快速开始
 
-## 四种部署形态
-
-| 模式 | 拓扑说明 | 启动命令 | 部署清单 |
-| --- | --- | --- | --- |
-| **Mode A** | 控制面 + Runner + 内嵌 Dispatcher 单进程合设 | `oac-server -role=all -sandbox-provider=microsandbox` | [`deploy/mode-a/`](./deploy/mode-a/) |
-| **Mode B** | 控制面与 Runner 合设 + 独立 Dispatcher 微服务 | `oac-server -role=all -sandbox-provider=none` + `oac-dispatcher` | [`deploy/mode-b/`](./deploy/mode-b/) |
-| **Mode C** | 控制面、无状态 Runner 池与零 MySQL Dispatcher 三层解耦 | `oac-server -role=control-plane` + `oac-server -role=runner` + `oac-dispatcher` | [`deploy/mode-c/`](./deploy/mode-c/) |
-| **Mode D** | 云端控制面/Runner + 租户私有 VPC 仅出站边端 Dispatcher | 云端 `oac-server` + VPC `oac-dispatcher`（`OAC_EDGE_TOKEN=oac_edge_...`） | [`deploy/mode-d/`](./deploy/mode-d/) |
-
-各模式详细操作与配置见 [`docs/deployment-modes.md`](./docs/deployment-modes.md)。
-
----
-
-## 安装
+在装有 [Docker](https://docs.docker.com/engine/install/) 的 Linux 上：
 
 ```bash
-curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-beta.2/install.sh | bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash -s -- --sandbox docker
 ```
 
-需要 Docker。只安装 core（server 和 MySQL），完成后输出 Console 地址，在 Console 里三步就能收到第一条 agent 回复。沙箱等其他组件装好后再接入；想一开始就让 agent 在本机的 Docker 容器里执行命令，把结尾换成 `| bash -s -- --sandbox docker`。详见 [`docs/install.md`](./docs/install.md)。
+这会启动服务和 MySQL，并打印 Console 地址。打开它，创建账号，按三步走：接入模型、创建 Agent、发第一条消息。去掉 `-s -- --sandbox docker` 就是不带沙箱安装，Agent 能对话和调用 MCP 工具，但不能执行命令。参数、升级和卸载见[安装文档](docs/install.md)。
 
-## 从源码构建（Mode A）
-
-前置依赖：Linux `x86_64`、MySQL 8.0（`utf8mb4` / `utf8mb4_bin`）、Go 1.25+、Node.js 22+ 与 `pnpm`（`10+`）。使用 `microsandbox` 时需要 `/dev/kvm` 与 MicroSandbox 运行时产物，本地无 KVM 环境时可使用 `-sandbox-provider=fake`。
+同一个 Agent 也可以通过 API 调用。在 **Account & Keys** 里创建一个 key，然后：
 
 ```bash
-# 1. 启动本地 MySQL 8.0
-docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
+OAC=http://localhost:8080
+KEY=<你的 API key>
 
-# 2. 构建 Console UI 与二进制并检查健康状态
-OAC_INSTALL_DIR=./dist/mode-a \
-OAC_MYSQL_DSN='root:oac_dev_password@tcp(127.0.0.1:33306)/oac?parseTime=true&multiStatements=true' \
-OAC_SANDBOX_PROVIDER=fake \
-bash scripts/install-mode-a.sh
+AGENT=$(curl -s "$OAC/v1/agents" -H "x-api-key: $KEY" | jq -r '.data[0].id')
+ENVIRONMENT=$(curl -s "$OAC/v1/environments" -H "x-api-key: $KEY" | jq -r '.data[0].id')
 
-./dist/mode-a/bin/oac-ctl start
-./dist/mode-a/bin/oac-ctl health
+SESSION=$(curl -s "$OAC/v1/sessions" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "agent": "'"$AGENT"'",
+  "environment_id": "'"$ENVIRONMENT"'",
+  "initial_events": [{"type": "user.message", "content": [{"type": "text", "text": "Write a haiku to /workspace/haiku.txt, then read it back."}]}]
+}' | jq -r .id)
+
+curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[] | "\(.type)  \(.content[0].text // "")"'
 ```
 
-Console 控制台默认访问地址为 `http://127.0.0.1:8080/ma/`，完整安装与 `oac-ctl` 运维说明见 [`docs/mode-a-install.md`](./docs/mode-a-install.md)。
+再执行一次最后一条命令可以看到会话的进展，也可以在 Console 里打开它。
 
----
+## 组成
 
-## 关键环境变量
+| 部分 | 做什么 |
+| --- | --- |
+| 控制面 | 提供 API 和 Console，把每个事件写进 MySQL |
+| Runner | 驱动每个运行中会话的 Agent 循环，调用模型 |
+| 调度器 | 会话需要沙箱时启动一个，用完后清理 |
+| 沙箱 | 执行会话的命令，把结果报回去 |
 
-| 变量名 | 生效组件 | 说明 |
-| --- | --- | --- |
-| `OAC_MYSQL_DSN` | `oac-server` | MySQL 8.0 连接串（`-role=dispatcher` 不需要）。 |
-| `OAC_ROLE` | `oac-server` | 运行角色：`all`、`control-plane`、`runner` 或 `dispatcher`。 |
-| `OAC_SANDBOX_PROVIDER` | `oac-server`、`oac-dispatcher` | 沙箱底座：`none` \| `fake` \| `microsandbox`。 |
-| `OAC_DATA_DIR` | `oac-server` | 运行时持久化目录（保存 `0600` `secrets.json` 与上传文件）。 |
-| `OAC_MASTER_KEY`、`OAC_TOKEN_SECRET`、`OAC_WORK_SECRET`、`OAC_INTERNAL_RPC_KEY` | `oac-server` | 主密钥、签名密钥与内部 RPC 密钥（多进程 Modes B/C/D 必须一致注入）。 |
-| `OAC_RPC_URL`、`OAC_WORKER_PUBLIC_URL`、`OAC_WORKER_PORT` | `oac-dispatcher` | 控制面内部 JSON-RPC 地址及沙箱 Worker 回连地址。 |
-| `OAC_EDGE_TOKEN` | `oac-dispatcher` | Mode D 租户隔离边端凭证（`oac_edge_*`）。 |
-| `OAC_POLL_SCOPE_GROUP`、`OAC_POLL_SCOPE_ENV_TYPE` | `oac-server`、`oac-dispatcher` | 按 `group_id` 与环境类型（`cloud` \| `self_hosted`）过滤拉取工作项。 |
-| `OAC_DISPATCHER_WEBHOOK_URL` | `oac-server` | 沙箱需求入队时的轻量异步 Webhook 通知地址。 |
-| `OAC_METRICS_ADDR` | `oac-server`、`oac-dispatcher` | 可选独立监听地址，暴露 `/healthz`、`/readyz` 与 `/metrics`。 |
-| `OTEL_METRICS_EXPORTER`、`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`、`OTEL_TRACES_SAMPLER_ARG`、`OTEL_SERVICE_NAME` | `oac-server`、`oac-dispatcher` | 控制 Prometheus `/metrics` 与 OTLP/HTTP JSON span 异步导出（未配置时零出网请求）。 |
-| `OAC_LIMIT_QPS`、`OAC_LIMIT_MAX_RUNNING_SESSIONS`、`OAC_LIMIT_MAX_SSE`、`OAC_LIMIT_MAX_STORAGE_BYTES` | `oac-server` | 每工作空间 QPS、并发运行会话、SSE 连接数与存储容量配额。 |
-| `OAC_GUARD_HTTP_URL`、`OAC_SAFETY_REVIEWER_URL`、`OAC_USAGE_EXPORTER_URL` | `oac-server` | 外部 HTTP 前置 Guard、安全审查器与异步 Usage 导出端点。 |
+安装器把前三个放在一个容器里。机器多了以后，它们可以作为同一个镜像的不同进程分开部署，见[部署模式](docs/deployment-modes.md)。
 
----
+## 文档
 
-## 本地校验与测试
+| 我想 | 从这里开始 |
+| --- | --- |
+| 安装、升级、接沙箱、扩容 | [安装](docs/install.md) |
+| 把各部分分到不同机器上 | [部署模式](docs/deployment-modes.md) |
+| 了解设计 | [架构](docs/architecture.md) |
+| 查 API、存储结构和 Harness 协议 | [契约](docs/contracts.md) |
+| 从源码构建或改代码 | [AGENTS.md](AGENTS.md) |
 
-```bash
-# 运行构建、go vet、oac-dispatcher 零 MySQL 依赖门禁、Console UI 编译与仓库卫生检查
-bash scripts/ci-check.sh
+## 许可
 
-# 运行全量 Go 竞态测试（依赖本地 MySQL 8.0 或 OAC_TEST_MYSQL_DSN）
-go test -race -count=1 ./...
-```
-
----
-
-## 文档索引
-
-- [`AGENTS.md`](./AGENTS.md)：仓库结构、架构不变量与开发校验规范。
-- [`docs/architecture.md`](./docs/architecture.md)：系统分层、锁序、安全边界、多 Harness 与遥测设计。
-- [`docs/deployment-modes.md`](./docs/deployment-modes.md)：Modes A/B/C/D 部署与可观测性操作手册。
-- [`docs/contracts.md`](./docs/contracts.md)：HTTP 方言契约、MySQL 表模型、边界协议与 Phase-2 扩展。
-- [`docs/mode-a-install.md`](./docs/mode-a-install.md)：单机 Mode A 安装与运维指南。
+以 [MIT License](LICENSE) 发布。问题和 bug 请提到 [GitHub Issues](https://github.com/MiniMax-AI/OpenAgentCore/issues)。
