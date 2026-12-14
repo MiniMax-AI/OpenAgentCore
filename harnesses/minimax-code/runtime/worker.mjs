@@ -376,6 +376,11 @@ export async function runSandboxWorker(options) {
 
       const openList = Array.isArray(batch.open) ? batch.open : [];
       const openIds = new Set(openList.map((o) => o.tool_use_id));
+      // A finished call the server no longer lists is closed for good. Left in `known`, it
+      // would make every later read differ from the server's open set and return at once.
+      for (const id of completed) {
+        if (!openIds.has(id)) completed.delete(id);
+      }
       for (const [id, entry] of inFlight.entries()) {
         if (!openIds.has(id)) {
           entry.ac.abort(new Error('tool call closed externally'));
