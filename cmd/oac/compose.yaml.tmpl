@@ -25,7 +25,18 @@ services:
     image: "${OAC_IMAGE}"
     restart: unless-stopped
     init: true
+{{- if .DockerSandbox}}
+    # Sandboxes are containers on this host. They join a network of their own, where they
+    # reach the server but not the database. One that has run nothing for 30 minutes is
+    # removed; its /workspace stays, and the session's next command starts a new one.
+    command: ["oac-server", "-role=all", "-sandbox-provider=docker", "-docker-network={{.Project}}_sandbox", "-docker-scope={{.Project}}", "-sandbox-idle=30m", "-worker-public-url=http://server:8082/rpc", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    group_add: ["{{.DockerGID}}"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, sandbox]
+{{- else}}
     command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+{{- end}}
     environment:
 {{- if .ManagedMySQL}}
       OAC_MYSQL_DSN: "oac:${MYSQL_PASSWORD}@tcp(mysql:3306)/oac?parseTime=true&multiStatements=true"
@@ -58,4 +69,9 @@ services:
 
 volumes:
   mysql:
+{{- end}}
+{{- if .DockerSandbox}}
+
+networks:
+  sandbox:
 {{- end}}

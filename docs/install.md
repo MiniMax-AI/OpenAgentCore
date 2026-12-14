@@ -9,6 +9,9 @@ MySQL. Sandboxes, more runners, a load balancer and monitoring are yours to atta
 - Docker with Compose v2, running, and usable by your account without `sudo`.
 - One free port for the Console and API (8080 by default).
 
+A Docker host holds one core. The installer refuses a second one and tells you where the
+first is installed.
+
 ## Install
 
 ```bash
@@ -16,8 +19,9 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-
 ```
 
 The script downloads the `oac` command for your machine, checks it against the release
-checksum, and runs `oac install`. When it finishes it prints the Console address. Open it,
-create an account, and add a model under **Model Configs**.
+checksum, and runs `oac install`. When it finishes it prints the Console address. Open it
+and create an account; the Console then takes you through connecting a model, creating an
+agent and sending the first message.
 
 Flags go after `bash -s --`:
 
@@ -28,9 +32,10 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/download/v0.1.0-
 | Flag | Default | Meaning |
 |---|---|---|
 | `--web-port` | `8080` | Host port of the Console and API |
-| `--host` | `0.0.0.0` | Address they listen on; `127.0.0.1` keeps them local |
+| `--host` | `0.0.0.0` | IPv4 address they listen on; `127.0.0.1` keeps them local |
 | `--mysql-dsn` | | Use your own MySQL 8.0 instead of the bundled container, e.g. `user:pass@tcp(db:3306)/oac` |
-| `--install-dir` | `~/.oac/core` | Where settings and the `oac` command go |
+| `--install-dir` | `~/.oac/core` | Where settings and the `oac` command go; a new or empty directory |
+| `--sandbox` | none | `docker` also sets up Docker sandboxes on this machine; see [Attach a sandbox](#attach-a-sandbox) |
 | `--version` | the release the script came from | Release tag to install |
 | `--image` | | Run this core image instead of the released one |
 
@@ -55,23 +60,59 @@ Back up `.env` together with the database: `OAC_MASTER_KEY` decrypts the stored 
 A new install has no sandbox. Agents can talk and call MCP or custom tools; a session that
 needs to run a command or edit a file waits until a sandbox is attached.
 
-Sandboxes are run by `oac-dispatcher`, a separate process that connects to the core:
+### Docker on the same machine
 
-1. In `.env`, uncomment `OAC_RPC_PORT` and `OAC_WORKER_PORT`, then run `oac apply`.
-2. Start a dispatcher where the sandboxes should run, with `OAC_INTERNAL_RPC_KEY` from `.env`:
+Set `OAC_SANDBOX=docker` in `.env` and run `oac apply`, or install with `--sandbox docker`.
+Each session then runs its commands in a container of its own.
+
+- `/workspace` is a volume that lasts as long as the session. Everything else in the
+  container is reset when the sandbox is replaced, which happens after 30 minutes without
+  a command; the agent is told when it happens.
+- The server is given the Docker socket, which is full control of Docker on this host.
+- Sandboxes share the host kernel and have open outbound networking. They sit on their own
+  Docker network, where they reach the server but not the database.
+- An environment with limited networking, or a session that uses vault credentials, gets
+  an error on its first command: Docker cannot enforce either. Use an environment with
+  unrestricted networking.
+
+### Somewhere else
+
+Sandboxes can also be run by `oac-dispatcher`, a separate process that connects to the core.
+It ships in the same image:
+
+1. On the core, uncomment `OAC_RPC_PORT` and `OAC_WORKER_PORT` in `.env`, then run `oac apply`.
+2. On the host that should run the sandboxes, with `OAC_INTERNAL_RPC_KEY` and `OAC_IMAGE`
+   copied from the core's `.env`:
 
    ```bash
-   oac-dispatcher -rpc-url=http://<core host>:8081 \
-     -worker-public-url=http://<core host>:8082/rpc -worker-port=8082 \
-     -sandbox-provider=microsandbox
+   docker run -d --name oac-dispatcher --restart unless-stopped \
+     -e OAC_INTERNAL_RPC_KEY=<key> \
+     -v /var/run/docker.sock:/var/run/docker.sock \
+     --group-add "$(stat -c %g /var/run/docker.sock)" \
+     <image> oac-dispatcher \
+       -rpc-url=http://<core host>:8081 \
+       -worker-public-url=http://<core host>:8082/rpc -worker-port=8082 \
+       -sandbox-provider=docker -docker-scope=<a name for this dispatcher> -sandbox-idle=30m
    ```
 
-The dispatcher finds waiting sessions on its own, including ones that started before it connected.
+The dispatcher finds waiting sessions on its own, including ones that started before it
+connected, and Console > Cluster lists it. Run as many as you need; give each core its own
+`-docker-scope` when two cores share a Docker host.
 
-`microsandbox` is the provider available today. It needs a Linux amd64 host with `/dev/kvm` and a
-dispatcher built with MicroSandbox support; see [`mode-a-install.md`](./mode-a-install.md). For a
-dispatcher inside a private network that only makes outbound connections, see Mode D in
+`-sandbox-provider=microsandbox` runs each sandbox as a microVM instead and enforces limited
+networking; it needs a Linux amd64 host with `/dev/kvm` and a dispatcher built with
+MicroSandbox support, see [`mode-a-install.md`](./mode-a-install.md). For a dispatcher inside
+a private network that only makes outbound connections, see Mode D in
 [`deployment-modes.md`](./deployment-modes.md).
+
+## Scale out
+
+The core is one process that serves the API, runs agent turns and, with a sandbox, runs tool
+calls. Each of those jobs can also run as its own process, in as many copies as you need:
+control planes behind a load balancer, runners, and dispatchers. They share nothing but
+MySQL, so install with `--mysql-dsn` pointing at a database the other hosts can reach, then
+add processes as Mode C in [`deployment-modes.md`](./deployment-modes.md) describes. Console >
+Cluster shows every process that has joined.
 
 ## Install from source
 
