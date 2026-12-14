@@ -47,6 +47,7 @@ services:
       OAC_MASTER_KEY: "${OAC_MASTER_KEY}"
       OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET}"
       OAC_WORK_SECRET: "${OAC_WORK_SECRET}"
+      OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
     ports:
       - "${OAC_HOST}:${OAC_WEB_PORT}:8080"
 {{- if .RPCPort}}

@@ -58,6 +58,7 @@ func main() {
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
+	allowSignup := flag.Bool("allow-signup", envOr("OAC_ALLOW_SIGNUP", "") == "true", "keep sign-up open after the first account exists")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
 	consoleDir := flag.String("console-dir", os.Getenv("OAC_CONSOLE_DIR"), "optional path to built Console SPA directory (index.html + assets)")
@@ -490,6 +491,7 @@ func main() {
 		Models:           models,
 		Idempotency:      idem,
 		BuiltinAuth:      cpBuiltinAuth,
+		FirstAccountOnly: !*allowSignup,
 		Auth:             activeAuth,
 		DB:               db,
 		WorkQueue:        wq,

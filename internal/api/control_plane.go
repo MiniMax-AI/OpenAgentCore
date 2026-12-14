@@ -55,6 +55,9 @@ type ControlPlane struct {
 	Models           *store.ModelConfigStore
 	Idempotency      *store.IdempotencyStore
 	BuiltinAuth    *store.BuiltinAuthProvider
+	// FirstAccountOnly closes sign-up once an account exists. Anyone who can reach the
+	// Console could otherwise register and use the models configured here.
+	FirstAccountOnly bool
 	Auth           contracts.AuthProvider
 	Harnesses      *harness.Registry
 	AnswerPool     *harness.AnswerPool
@@ -230,7 +233,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			"api_base":            "/v1",
 			"console_api_base":    "/v1/console",
 			"auth_mode":           authMode,
-			"allow_signup":        cp.BuiltinAuth != nil,
+			"allow_signup":        cp.signupOpen(r.Context()),
 			"authenticated":       authenticated,
 			"brand":               "OpenAgentCore",
 			"harnesses":           harnessList,
@@ -263,6 +266,10 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			writeAPIError(w, http.StatusBadRequest, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "invalid JSON"))
+			return
+		}
+		if !cp.signupOpen(r.Context()) {
+			writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission, "Sign-up is closed on this installation. Its operator can open it with OAC_ALLOW_SIGNUP=true."))
 			return
 		}
 		info, tok, err := cp.BuiltinAuth.CreateUser(r.Context(), req.Email, req.Password, "")
@@ -2116,4 +2123,16 @@ func sanitizeTraceUIURL(raw string) string {
 		return ""
 	}
 	return trimmed
+}
+
+// signupOpen reports whether a new account may be created now.
+func (cp *ControlPlane) signupOpen(ctx context.Context) bool {
+	if cp.BuiltinAuth == nil {
+		return false
+	}
+	if !cp.FirstAccountOnly {
+		return true
+	}
+	has, err := cp.BuiltinAuth.HasUsers(ctx)
+	return err == nil && !has
 }
