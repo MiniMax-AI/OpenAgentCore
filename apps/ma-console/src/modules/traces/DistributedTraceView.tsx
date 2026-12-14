@@ -1,6 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SessionTrace, TraceSpan, TraceTopologyEdge, TraceTopologyNode } from '../../core/types';
+import type { ClusterView, SessionTrace, TraceSpan } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { ClusterMap } from '../cluster/ClusterMap';
+import {
+  GROUP_TITLES,
+  buildClusterModel,
+  liveWires,
+  sessionUsage,
+  spanGroup,
+  spanMatchesSelection,
+  type GroupId,
+} from '../cluster/clusterModel';
 
 export interface DistributedTraceViewProps {
   sessionId: string;
@@ -41,56 +51,8 @@ const FRIENDLY_SERVICE_LABELS: Record<string, string> = {
   subagent: 'Subagents',
 };
 
-const LAYER_TITLES = [
-  'Entry',
-  'Orchestration',
-  'Execution',
-  'External',
-];
-
-const DEFAULT_LAYER_BY_NODE: Record<string, number> = {
-  client: 0,
-  'oac-api': 0,
-  'event-log': 1,
-  'oac-runner': 1,
-  'oac-dispatcher': 1,
-  'harness-driver': 2,
-  'microvm-worker': 2,
-  subagent: 2,
-  'llm-upstream': 3,
-  'mcp-server': 3,
-  'web-fetch': 3,
-};
-
-const LAYER_NAME_TO_COL: Record<string, number> = {
-  client: 0,
-  control: 0,
-  runner: 1,
-  driver: 2,
-  execution: 2,
-  upstream: 3,
-};
-
-function resolveColumnIndex(node: TraceTopologyNode): number {
-  if (node.id in DEFAULT_LAYER_BY_NODE) {
-    return DEFAULT_LAYER_BY_NODE[node.id];
-  }
-  if (typeof node.layer === 'number' && Number.isFinite(node.layer)) {
-    return Math.max(0, Math.min(3, Math.round(node.layer)));
-  }
-  if (typeof node.layer === 'string') {
-    const mapped = LAYER_NAME_TO_COL[node.layer.toLowerCase()];
-    if (mapped !== undefined) return mapped;
-  }
-  return 1;
-}
-
 function serviceColor(svc: string): string {
   return SERVICE_COLORS[svc] || 'var(--series-1)';
-}
-
-function friendlyNodeLabel(node: TraceTopologyNode): string {
-  return FRIENDLY_SERVICE_LABELS[node.id] || node.label;
 }
 
 function friendlySpanLabel(span: TraceSpan): string {
@@ -103,15 +65,6 @@ function friendlySpanLabel(span: TraceSpan): string {
   if (n.startsWith('work.')) return `Sandbox ${n.slice(5).replace('_', ' ')}`;
   if (n.startsWith('worker.rpc.')) return `RPC: ${n.slice(11)}`;
   return n;
-}
-
-function protocolColor(proto: string, errCount: number): string {
-  if (errCount > 0) return 'var(--red)';
-  const p = (proto || '').toLowerCase();
-  if (p.includes('mcp') || p.includes('vm') || p.includes('vsock') || p.includes('rpc')) return 'var(--series-6)';
-  if (p.includes('work') || p.includes('queue')) return 'var(--series-3)';
-  if (p.includes('llm') || p.includes('sse')) return 'var(--series-4)';
-  return 'var(--series-1)';
 }
 
 function formatMs(ms: number): string {
@@ -275,52 +228,6 @@ function buildSpanTree(
   return out;
 }
 
-interface PositionedNode {
-  node: TraceTopologyNode;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-function layoutTopology(nodes: TraceTopologyNode[]): {
-  positioned: Record<string, PositionedNode>;
-  width: number;
-  height: number;
-} {
-  const width = 960;
-  const colX = [20, 272, 524, 776];
-  const nodeW = 160;
-  const nodeH = 56;
-  const topPad = 42;
-  const rowGap = 20;
-
-  const layers: TraceTopologyNode[][] = [[], [], [], []];
-  for (const n of nodes) {
-    layers[resolveColumnIndex(n)].push(n);
-  }
-  const maxRows = Math.max(1, ...layers.map((l) => l.length));
-  const innerH = maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap;
-  const height = Math.max(204, topPad + innerH + 18);
-
-  const positioned: Record<string, PositionedNode> = {};
-  layers.forEach((col, li) => {
-    const colH = col.length * nodeH + Math.max(0, col.length - 1) * rowGap;
-    const startY = topPad + Math.max(0, (innerH - colH) / 2);
-    col.forEach((n, ri) => {
-      positioned[n.id] = {
-        node: n,
-        x: colX[li],
-        y: startY + ri * (nodeH + rowGap),
-        w: nodeW,
-        h: nodeH,
-      };
-    });
-  });
-
-  return { positioned, width, height };
-}
-
 export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   sessionId,
   sessionTitle,
@@ -337,9 +244,11 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   const [selectedTraceId, setSelectedTraceId] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string>('');
 
-  const [selectedService, setSelectedService] = useState<string | null>(null);
-  const [hoveredNode, setHoveredNode] = useState<TraceTopologyNode | null>(null);
-  const [hoveredEdge, setHoveredEdge] = useState<TraceTopologyEdge | null>(null);
+  // What is picked on the map (a component or one instance) filters the waterfall; the
+  // component of the hovered waterfall row lights up on the map.
+  const [mapSelection, setMapSelection] = useState<string | null>(null);
+  const [hoverGroup, setHoverGroup] = useState<GroupId | null>(null);
+  const [cluster, setCluster] = useState<ClusterView | null>(null);
 
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [criticalOnly, setCriticalOnly] = useState(false);
@@ -372,9 +281,8 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
     setError('');
     setLoading(Boolean(sessionId));
     setSelectedTraceId('');
-    setSelectedService(null);
-    setHoveredNode(null);
-    setHoveredEdge(null);
+    setMapSelection(null);
+    setHoverGroup(null);
     setSelectedSpan(null);
     setCollapsed(new Set());
     setZoomStartPct(0);
@@ -430,6 +338,25 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
     return () => window.clearInterval(id);
   }, [livePoll, loadTrace, sessionId]);
 
+  // Heartbeat state for the map. Callers outside the operator groups get no cluster view,
+  // and the map then shows only what this session's trace names.
+  useEffect(() => {
+    if (!sessionId) return;
+    let on = true;
+    const load = () => {
+      api.getCluster().then(
+        (view) => on && setCluster(view),
+        () => on && setCluster(null),
+      );
+    };
+    load();
+    const id = livePoll ? window.setInterval(load, 5000) : null;
+    return () => {
+      on = false;
+      if (id !== null) window.clearInterval(id);
+    };
+  }, [api, sessionId, livePoll, workspaceEpoch]);
+
   useEffect(() => {
     if (!selectedSpan) return;
     const onKey = (e: KeyboardEvent) => {
@@ -469,22 +396,13 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
     }
   };
 
-  const traceNodes = trace?.nodes || [];
-  const traceEdges = trace?.edges || [];
   const traceSpans = trace?.spans || [];
   const traceIDs = trace?.trace_ids || [];
 
-  const topo = useMemo(() => layoutTopology(traceNodes), [traceNodes]);
-
-  const neighborSet = useMemo(() => {
-    if (!selectedService) return null;
-    const set = new Set<string>([selectedService]);
-    for (const e of traceEdges) {
-      if (e.from === selectedService) set.add(e.to);
-      if (e.to === selectedService) set.add(e.from);
-    }
-    return set;
-  }, [selectedService, traceEdges]);
+  const ownTrace = useMemo(() => (trace ? { [sessionId]: trace } : {}), [trace, sessionId]);
+  const clusterModel = useMemo(() => buildClusterModel(cluster, ownTrace, [], []), [cluster, ownTrace]);
+  const usage = useMemo(() => sessionUsage(trace), [trace]);
+  const live = useMemo(() => liveWires(ownTrace), [ownTrace]);
 
   const spanMap = useMemo(() => {
     const m = new Map<string, TraceSpan>();
@@ -496,7 +414,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
     if (!traceSpans.length) return [];
     const q = searchText.trim().toLowerCase();
     return buildSpanTree(traceSpans, collapsed, (s) => {
-      if (selectedService && s.service !== selectedService) return false;
+      if (mapSelection && !spanMatchesSelection(s, mapSelection)) return false;
       if (criticalOnly && !s.is_critical_path) return false;
       if (!kindMatchesFilter(s, kindFilter)) return false;
       if (q) {
@@ -515,7 +433,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
       }
       return true;
     });
-  }, [traceSpans, collapsed, selectedService, criticalOnly, kindFilter, searchText]);
+  }, [traceSpans, collapsed, mapSelection, criticalOnly, kindFilter, searchText]);
 
   const activeTraceId = selectedTraceId || traceIDs[0] || '';
   const externalUrl = useMemo(
@@ -617,9 +535,11 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
         .join(' · ') || '—'
     : '—';
 
-  const selectedLabel = selectedService
-    ? FRIENDLY_SERVICE_LABELS[selectedService] || selectedService
-    : null;
+  const selectedLabel = !mapSelection
+    ? null
+    : mapSelection.includes('/')
+      ? mapSelection.slice(mapSelection.indexOf('/') + 1)
+      : GROUP_TITLES[mapSelection as GroupId];
 
   return (
     <div className="trace-workbench" data-testid="distributed-trace-view">
@@ -670,7 +590,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                 className={viewMode === m ? 'is-active' : ''}
                 onClick={() => setViewMode(m)}
               >
-                {m === 'split' ? 'Overview' : m === 'topology' ? 'Topology' : 'Waterfall'}
+                {m === 'split' ? 'Overview' : m === 'topology' ? 'Map' : 'Waterfall'}
               </button>
             ))}
           </div>
@@ -733,7 +653,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
 
             <div className="trace-kpi-cell">
               <div className="trace-kpi-label">Services</div>
-              <div className="trace-kpi-value">{traceNodes.length}</div>
+              <div className="trace-kpi-value">{(trace.nodes || []).length}</div>
               <div className="trace-kpi-sub">{hopsBreakdown}</div>
             </div>
 
@@ -748,188 +668,33 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
             </div>
           </div>
 
-          {/* Service Mesh Topology Frame */}
+          {/* Cluster map: which instances this session's work ran on */}
           {(viewMode === 'split' || viewMode === 'topology') && (
             <div className="trace-frame">
               <div className="trace-frame-header">
                 <div className="trace-frame-title">
-                  <span>Topology</span>
+                  <span>Map</span>
                   {selectedLabel && (
-                    <button
-                      type="button"
-                      className="trace-chip is-active"
-                      onClick={() => setSelectedService(null)}
-                    >
+                    <button type="button" className="trace-chip is-active" onClick={() => setMapSelection(null)}>
                       Showing: {selectedLabel} ×
                     </button>
                   )}
-                  {hoveredNode && (
-                    <span className="trace-count-badge">
-                      {friendlyNodeLabel(hoveredNode)}: {hoveredNode.count} ops · {formatMs(hoveredNode.total_ms)}
-                      {hoveredNode.error_count > 0 ? ` · ${hoveredNode.error_count} err` : ''}
-                    </span>
-                  )}
-                  {!hoveredNode && hoveredEdge && (
-                    <span className="trace-count-badge">
-                      {FRIENDLY_SERVICE_LABELS[hoveredEdge.from] || hoveredEdge.from} → {FRIENDLY_SERVICE_LABELS[hoveredEdge.to] || hoveredEdge.to}: {hoveredEdge.count}× · {formatMs(hoveredEdge.avg_ms)}
-                    </span>
-                  )}
                 </div>
-
-                <div className="trace-legend">
-                  <span className="trace-legend-item">
-                    <span className="trace-legend-dot" style={{ background: 'var(--series-1)' }} /> Control
-                  </span>
-                  <span className="trace-legend-item">
-                    <span className="trace-legend-dot" style={{ background: 'var(--series-4)' }} /> LLM
-                  </span>
-                  <span className="trace-legend-item">
-                    <span className="trace-legend-dot" style={{ background: 'var(--series-3)' }} /> Queue
-                  </span>
-                  <span className="trace-legend-item">
-                    <span className="trace-legend-dot" style={{ background: 'var(--series-6)' }} /> MicroVM / MCP
-                  </span>
-                  <span className="trace-legend-item">
-                    <span className="trace-legend-dot" style={{ background: 'var(--red)' }} /> Error
-                  </span>
+                <div className="cl-legend">
+                  <span><i className="cl-dot is-up" />Online</span>
+                  <span><i className="cl-dot is-seen" />Seen only in traces</span>
+                  <span><i className="cl-dot is-down" />Unreachable</span>
                 </div>
               </div>
-
-              {traceNodes.length === 0 ? (
-                <div className="empty-state">No topology data</div>
-              ) : (
-                <div className="trace-topo-canvas-wrap">
-                  <svg
-                    className="trace-topo-svg"
-                    viewBox={`0 0 ${topo.width} ${topo.height}`}
-                    role="img"
-                    aria-label="Distributed service topology graph"
-                  >
-                    <defs>
-                      <marker id="trace-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                        <path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" />
-                      </marker>
-                      <filter id="soft-node-shadow" x="-8%" y="-12%" width="116%" height="132%">
-                        <feDropShadow dx="0" dy="2" stdDeviation="3" floodColor="#0f172a" floodOpacity="0.06" />
-                      </filter>
-                    </defs>
-
-                    {[20, 272, 524, 776].map((cx, i) => (
-                      <g key={LAYER_TITLES[i]}>
-                        {i > 0 && (
-                          <line x1={cx - 18} y1={12} x2={cx - 18} y2={topo.height - 12} stroke="var(--line-soft)" strokeDasharray="3 4" />
-                        )}
-                        <text x={cx} y={24} fill="var(--ink-3)" fontSize="11" fontWeight="500">
-                          {LAYER_TITLES[i]}
-                        </text>
-                      </g>
-                    ))}
-
-                    {traceEdges.map((edge, idx) => {
-                      const src = topo.positioned[edge.from];
-                      const dst = topo.positioned[edge.to];
-                      if (!src || !dst) return null;
-                      const sameCol = Math.abs(src.x - dst.x) < 10;
-                      const sx = sameCol ? src.x + src.w / 2 : src.x + src.w;
-                      const sy = sameCol ? (src.y < dst.y ? src.y + src.h : src.y) : src.y + src.h / 2;
-                      const dx = sameCol ? dst.x + dst.w / 2 : dst.x;
-                      const dy = sameCol ? (src.y < dst.y ? dst.y : dst.y + dst.h) : dst.y + dst.h / 2;
-                      const c1x = sameCol ? sx + 42 : sx + (dx - sx) * 0.45;
-                      const c1y = sameCol ? (sy + dy) / 2 : sy;
-                      const c2x = sameCol ? dx + 42 : dx - (dx - sx) * 0.45;
-                      const c2y = sameCol ? (sy + dy) / 2 : dy;
-                      const d = `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${dx} ${dy}`;
-                      const color = protocolColor(edge.protocol, edge.error_count);
-                      const dimmed = selectedService !== null && edge.from !== selectedService && edge.to !== selectedService;
-                      const corridorSlots = [0.27, 0.52, 0.74, 0.4];
-                      const t = sameCol ? 0.5 : corridorSlots[idx % corridorSlots.length];
-                      const omt = 1 - t;
-                      const midX = sameCol
-                        ? sx + 36
-                        : omt * omt * omt * sx + 3 * omt * omt * t * c1x + 3 * omt * t * t * c2x + t * t * t * dx;
-                      const midY = omt * omt * omt * sy + 3 * omt * omt * t * c1y + 3 * omt * t * t * c2y + t * t * t * dy;
-
-                      return (
-                        <g
-                          key={`${edge.from}-${edge.to}-${idx}`}
-                          style={{ opacity: dimmed ? 0.16 : 1, transition: 'opacity 150ms ease' }}
-                          onMouseEnter={() => setHoveredEdge(edge)}
-                          onMouseLeave={() => setHoveredEdge(null)}
-                        >
-                          <path d={d} fill="none" stroke={color} strokeOpacity={0.2} strokeWidth={2.2} />
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={color}
-                            strokeWidth={1.5}
-                            className="trace-edge-flow"
-                            markerEnd="url(#trace-arrow)"
-                          />
-                          <rect
-                            style={{ pointerEvents: 'none' }}
-                            x={midX - 31}
-                            y={midY - 9}
-                            width={62}
-                            height={18}
-                            rx={9}
-                            fill="var(--surface)"
-                            stroke="var(--line-soft)"
-                            strokeWidth={1}
-                          />
-                          <text x={midX} y={midY + 3} textAnchor="middle" fill="var(--ink-2)" fontSize="9.5" fontFamily="var(--font-mono)">
-                            {edge.count}× {formatMs(edge.avg_ms)}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {Object.values(topo.positioned).map(({ node, x, y, w, h }) => {
-                      const hasNodeErr = node.error_count > 0;
-                      const accent = hasNodeErr ? 'var(--red)' : serviceColor(node.id);
-                      const isSelected = selectedService === node.id;
-                      const isDimmed = neighborSet !== null && !neighborSet.has(node.id);
-                      return (
-                        <g
-                          key={node.id}
-                          className={`trace-node-card ${isDimmed ? 'is-dimmed' : ''}`}
-                          onClick={() => setSelectedService((prev) => (prev === node.id ? null : node.id))}
-                          onMouseEnter={() => setHoveredNode(node)}
-                          onMouseLeave={() => setHoveredNode(null)}
-                        >
-                          <rect
-                            x={x}
-                            y={y}
-                            width={w}
-                            height={h}
-                            rx={12}
-                            fill="var(--surface)"
-                            stroke={isSelected ? 'var(--accent)' : hasNodeErr ? 'var(--red)' : 'var(--line-soft)'}
-                            strokeWidth={isSelected ? 2 : 1}
-                            filter="url(#soft-node-shadow)"
-                          />
-                          <rect x={x + 4} y={y + 11} width={3.5} height={h - 22} rx={2} fill={accent} />
-                          {hasNodeErr ? (
-                            <g>
-                              <rect x={x + w - 44} y={y + 9} width={34} height={15} rx={7.5} fill="var(--red-tint)" />
-                              <text x={x + w - 27} y={y + 19.5} textAnchor="middle" fill="var(--red)" fontSize="9.5" fontWeight="600">
-                                {node.error_count} err
-                              </text>
-                            </g>
-                          ) : (
-                            <circle cx={x + w - 13} cy={y + 16} r={3.2} fill={accent} />
-                          )}
-                          <text x={x + 15} y={y + 23} fill="var(--ink)" fontSize="12.5" fontWeight="600">
-                            {friendlyNodeLabel(node)}
-                          </text>
-                          <text x={x + 15} y={y + 42} fill="var(--ink-2)" fontSize="11" fontFamily="var(--font-mono)">
-                            {node.count} ops · {formatMs(node.total_ms)}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </svg>
-                </div>
-              )}
+              <ClusterMap
+                variant="compact"
+                model={clusterModel}
+                usage={usage}
+                live={live}
+                selected={mapSelection}
+                onSelect={setMapSelection}
+                hotGroup={hoverGroup}
+              />
             </div>
           )}
 
@@ -976,7 +741,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                 <div className="trace-chip-row">
                   {(['all', 'llm', 'tool', 'sandbox', 'errors'] as KindFilter[]).map((k) => {
                     const isActive = k === 'all'
-                      ? kindFilter === 'all' && !criticalOnly && selectedService === null
+                      ? kindFilter === 'all' && !criticalOnly && mapSelection === null
                       : kindFilter === k;
                     return (
                       <button
@@ -987,7 +752,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                           if (k === 'all') {
                             setKindFilter('all');
                             setCriticalOnly(false);
-                            setSelectedService(null);
+                            setMapSelection(null);
                           } else {
                             setKindFilter(k);
                           }
@@ -1008,7 +773,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                     <button
                       type="button"
                       className="trace-chip is-active"
-                      onClick={() => setSelectedService(null)}
+                      onClick={() => setMapSelection(null)}
                     >
                       {selectedLabel} ×
                     </button>
@@ -1064,6 +829,8 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                         data-testid={`trace-span-row-${span.span_id}`}
                         className={`trace-wf-row ${selectedSpan?.span_id === span.span_id ? 'is-selected' : ''} ${span.status === 'error' ? 'is-error' : ''}`}
                         onClick={() => setSelectedSpan(span)}
+                        onMouseEnter={() => setHoverGroup(spanGroup(span.kind))}
+                        onMouseLeave={() => setHoverGroup(null)}
                       >
                         <div className="trace-wf-name-cell" style={{ paddingLeft: `${depth * 12}px` }}>
                           {hasChildren ? (

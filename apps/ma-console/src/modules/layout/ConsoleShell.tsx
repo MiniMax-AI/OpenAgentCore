@@ -20,6 +20,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { path: '/sessions', label: 'Sessions', testId: 'nav-sessions' },
       { path: '/traces', label: 'Traces & Map', testId: 'nav-traces' },
+      { path: '/cluster', label: 'Cluster', testId: 'nav-cluster' },
       { path: '/usage', label: 'Usage', testId: 'nav-usage' },
     ],
   },
@@ -114,6 +115,14 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
           <rect x="9" y="2" width="6" height="6" rx="1" />
           <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
           <path d="M12 12V8" />
+        </svg>
+      );
+    case '/cluster':
+      return (
+        <svg {...props}>
+          <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
+          <path d="M10 6.5h4" /><path d="M6.5 10v4" /><path d="M17.5 10v4" />
         </svg>
       );
     case '/usage':

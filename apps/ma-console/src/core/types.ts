@@ -730,3 +730,33 @@ export interface SessionTrace {
   edges: TraceTopologyEdge[];
   spans: TraceSpan[];
 }
+
+export interface ClusterInstance {
+  id: string;
+  role: 'control-plane' | 'runner' | 'dispatcher' | string;
+  kind?: string;
+  addr?: string;
+  status: 'up' | 'down';
+  load: number;
+  last_heartbeat_ms: number;
+}
+
+export interface ClusterSandbox {
+  session_id: string;
+  generation: number;
+  sandbox_id?: string;
+  state: string;
+  owner?: string;
+  updated_at_ms: number;
+}
+
+export interface ClusterView {
+  type: 'cluster';
+  now_ms: number;
+  stale_after_ms: number;
+  store_status: 'up' | 'down';
+  metrics_enabled: boolean;
+  instances: ClusterInstance[];
+  sandboxes: ClusterSandbox[];
+  harnesses: { id: string; version: string }[];
+}

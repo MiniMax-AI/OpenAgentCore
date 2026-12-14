@@ -42,6 +42,7 @@ import type {
   WebhookEndpoint,
   VaultCredential,
   VaultOAuthConnectResult,
+  ClusterView,
 } from './types';
 
 export class ConsoleAPI {
@@ -344,6 +345,10 @@ export class ConsoleAPI {
 
   listSessionOutcomes(sessionId: string): Promise<{ data: OutcomeEvaluation[] }> {
     return this.http.request('GET', `${this.aBase}/sessions/${encodeURIComponent(sessionId)}/outcomes`);
+  }
+
+  getCluster(): Promise<ClusterView> {
+    return this.http.request('GET', `${this.aBase}/cluster`);
   }
 
   getSessionTrace(sessionId: string): Promise<SessionTrace> {

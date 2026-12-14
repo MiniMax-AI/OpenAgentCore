@@ -210,60 +210,6 @@
   color: var(--ink-2);
 }
 
-.trace-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 14px;
-  font-size: 12px;
-  color: var(--ink-2);
-}
-
-.trace-legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.trace-legend-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-
-/* Service Mesh Topology SVG ----------------------------------------------- */
-
-.trace-topo-canvas-wrap {
-  padding: 12px 14px 14px;
-  background: var(--inset);
-  overflow-x: auto;
-}
-
-.trace-topo-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-
-.trace-edge-flow {
-  stroke-dasharray: 5 5;
-  animation: traceEdgeFlow 1.8s linear infinite;
-}
-
-@keyframes traceEdgeFlow {
-  from { stroke-dashoffset: 20; }
-  to { stroke-dashoffset: 0; }
-}
-
-.trace-node-card {
-  cursor: pointer;
-  transition: opacity 160ms var(--ease-out-strong);
-}
-
-.trace-node-card.is-dimmed {
-  opacity: 0.32;
-}
-
 /* Filter Bar & 1-Click Zoom Controls -------------------------------------- */
 
 .trace-filters-bar {

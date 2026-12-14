@@ -12,6 +12,7 @@ import { SessionDetailPage } from './modules/sessions/SessionDetailPage';
 import { FilesPage } from './modules/files/FilesPage';
 import { SessionsPage } from './modules/sessions/SessionsPage';
 import { TracesPage } from './modules/traces/TracesPage';
+import { ClusterPage } from './modules/cluster/ClusterPage';
 import { SkillsPage } from './modules/skills/SkillsPage';
 import { MemoryStoresPage } from './modules/memory/MemoryStoresPage';
 import { UsagePage } from './modules/usage/UsagePage';
@@ -64,6 +65,8 @@ const AppRouter: React.FC<{
     content = <SessionDetailPage sessionId={sid} navigate={navigate} />;
   } else if (routePath === '/traces') {
     content = <TracesPage route={route} navigate={navigate} />;
+  } else if (routePath === '/cluster') {
+    content = <ClusterPage route={route} navigate={navigate} />;
   } else if (routePath === '/automations' && config.automations_enabled !== false) {
     content = <AutomationsPage navigate={navigate} />;
   } else if (routePath === '/agents') {
