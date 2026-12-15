@@ -7,7 +7,7 @@ export interface NavEntry {
   label: string;
   testId: string;
   // Who sees it. Without it, everyone: the entry is about the workspace's own things.
-  //   admin: the installation, for administrators.
+  //   admin: administrators: the installation, and the setup steps only they can carry out.
   //   account: an administrator signed in with an account, who can hand out access.
   only?: 'admin' | 'account';
 }
@@ -20,43 +20,38 @@ interface NavGroup {
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    id: 'monitor',
-    label: t('Monitor'),
-    items: [
-      { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
-      { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
-      { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster', only: 'admin' },
-      { path: '/usage', label: t('Usage'), testId: 'nav-usage' },
-    ],
-  },
-  {
     id: 'resources',
     label: t('Resources'),
     items: [
+      { path: '/quick-start', label: t('Get started'), testId: 'nav-quick-start', only: 'admin' },
       { path: '/agents', label: t('Agents'), testId: 'nav-agents' },
-      { path: '/automations', label: t('Automations'), testId: 'nav-automations' },
+      { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
       { path: '/skills', label: t('Skills'), testId: 'nav-skills' },
       { path: '/files', label: t('Files'), testId: 'nav-files' },
       { path: '/vaults', label: t('Vaults'), testId: 'nav-vaults' },
-      { path: '/memory', label: t('Memory'), testId: 'nav-memory' },
-      { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
+      { path: '/memory-stores', label: t('Memory'), testId: 'nav-memory' },
+      { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
       { path: '/webhooks', label: t('Webhooks'), testId: 'nav-webhooks' },
+      { path: '/automations', label: t('Automations'), testId: 'nav-automations' },
+      { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
     ],
   },
   {
-    id: 'infra',
-    label: t('Infrastructure'),
+    id: 'space',
+    label: t('Space Management'),
     items: [
-      { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge', only: 'admin' },
-      { path: '/models', label: t('Model Configs'), testId: 'nav-models', only: 'admin' },
+      { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
+      { path: '/billing', label: t('Usage'), testId: 'nav-usage' },
     ],
   },
   {
     id: 'system',
     label: t('System'),
     items: [
+      { path: '/models', label: t('Model Configs'), testId: 'nav-models', only: 'admin' },
       { path: '/workspaces', label: t('Workspaces'), testId: 'nav-workspaces', only: 'admin' },
-      { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
+      { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster', only: 'admin' },
+      { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge', only: 'admin' },
     ],
   },
 ];
@@ -106,6 +101,12 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
     'aria-hidden': true as const,
   };
   switch (path) {
+    case '/quick-start':
+      return (
+        <svg {...props}>
+          <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />
+        </svg>
+      );
     case '/sessions':
       return (
         <svg {...props}>
@@ -131,7 +132,7 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
           <path d="M10 6.5h4" /><path d="M6.5 10v4" /><path d="M17.5 10v4" />
         </svg>
       );
-    case '/usage':
+    case '/billing':
       return (
         <svg {...props}>
           <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />
@@ -170,7 +171,7 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
           <circle cx="12" cy="12" r="3" /><path d="M12 9v-2" /><path d="M12 17v-2" /><path d="M9 12H7" /><path d="M17 12h-2" />
         </svg>
       );
-    case '/memory':
+    case '/memory-stores':
       return (
         <svg {...props}>
           <ellipse cx="12" cy="5" rx="9" ry="3" />
@@ -231,8 +232,6 @@ export const ConsoleShell: React.FC<{
 }> = ({ route, navigate, children }) => {
   const { config, user, isAdmin, adminGroupId, groups, currentGroupId, switchingGroup, banner, clearBanner, switchGroup, logout } = useAuth();
   const canSee = (item: NavEntry) => (item.only === 'admin' ? isAdmin : item.only === 'account' ? isAdmin && !!user : true);
-  // A user's Console is about what their workspace holds, so that group comes first.
-  const navGroups = isAdmin ? NAV_GROUPS : [...NAV_GROUPS].sort((a, b) => Number(b.id === 'resources') - Number(a.id === 'resources'));
   // An administrator who has switched into someone else's workspace is told so on every page.
   const visiting = isAdmin && !!adminGroupId && currentGroupId !== adminGroupId;
   const workspaceName = groups.find((g) => g.group_id === currentGroupId)?.group_name || currentGroupId;
@@ -332,7 +331,7 @@ export const ConsoleShell: React.FC<{
         </div>
 
         <nav className="nav-list" aria-label={t('Main navigation')}>
-          {navGroups.map((group) => {
+          {NAV_GROUPS.map((group) => {
             const visibleItems = group.items.filter(
               (item) => canSee(item) && (item.path !== '/automations' || config.automations_enabled !== false),
             );

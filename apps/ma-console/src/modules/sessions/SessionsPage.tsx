@@ -275,7 +275,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
             ) : sessions.length === 0 ? (
               <tr><td colSpan={6} className="empty-state">
-                {t('No sessions yet.')}{canEdit && <> <button type="button" className="text-link" onClick={() => navigate('/start')}>{t('Get started')}</button></>}
+                {t('No sessions yet.')}{canEdit && <> <button type="button" className="text-link" onClick={() => navigate('/quick-start')}>{t('Get started')}</button></>}
               </td></tr>
             ) : (
               sessions.map((s) => (
