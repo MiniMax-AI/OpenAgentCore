@@ -1,16 +1,23 @@
 name: Release
 
 # Pushing a tag builds the core image for amd64 and arm64, the oac command for every
-# platform and install.sh, then publishes them as a GitHub release.
+# platform and install.sh, publishes them as a GitHub release, and then installs what was
+# published. Running it by hand does only that last part, for the tag given.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to install and check
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -50,3 +57,30 @@ jobs:
 
           Needs Docker on Linux. See docs/install.md.
           Image: \`$IMAGE\`"
+
+  # What a user gets: the published oac command and image on a clean machine, once with each
+  # kind of sandbox. MicroSandbox needs KVM, which the runner has once its device is opened.
+  verify:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result != 'failure' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sandbox: [docker, microsandbox]
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      SANDBOX: ${{ matrix.sandbox }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the published release, first message, uninstall
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/oac" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/oac-linux-amd64"
+          chmod +x "$RUNNER_TEMP/oac"
+          "$RUNNER_TEMP/oac" version
+          scripts/install-smoke.sh "$RUNNER_TEMP/oac" "ghcr.io/minimax-ai/openagentcore/core:$TAG" "$SANDBOX"
