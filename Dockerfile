@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS console-builder
 WORKDIR /src
 RUN corepack enable && corepack prepare pnpm@10 --activate
@@ -10,16 +11,34 @@ COPY harnesses/minimax-code harnesses/minimax-code
 RUN cd harnesses/minimax-code && node build.mjs && rm build.mjs
 
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-builder
-ARG TARGETOS TARGETARCH
-ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
+ARG TARGETOS TARGETARCH BUILDARCH
+ENV GOOS=$TARGETOS GOARCH=$TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd cmd
 COPY internal internal
-RUN go build -o /out/oac-server ./cmd/oac-server && \
-    go build -o /out/oac-dispatcher ./cmd/oac-dispatcher && \
-    go build -o /out/fake-harness ./cmd/fake-harness
+# MicroSandbox needs cgo and exists for amd64 only, so it is compiled in when amd64 is built
+# on amd64. Every other build leaves it out, and the binary says so when asked for it.
+RUN if [ "$TARGETARCH" = amd64 ] && [ "$BUILDARCH" = amd64 ]; then cgo=1 tags="microsandbox microsandbox_ffi_path"; else cgo=0 tags=; fi && \
+    CGO_ENABLED=$cgo go build -tags "$tags" -o /out/oac-server ./cmd/oac-server && \
+    CGO_ENABLED=$cgo go build -tags "$tags" -o /out/oac-dispatcher ./cmd/oac-dispatcher && \
+    CGO_ENABLED=0 go build -o /out/fake-harness ./cmd/fake-harness
+
+# The MicroSandbox runtime (amd64 only): the msb command, the kernel library it loads and the
+# SDK's native library, from the SDK release that go.mod pins.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS msb-runtime
+ARG TARGETARCH
+ADD --checksum=sha256:c04e6256ee24335e2de4635361d5ae53674573818859113474020274d1fd0a29 \
+    https://github.com/SaladDay/microsandbox/releases/download/oac-v0.7.11-2/libmicrosandbox_go_ffi-linux-amd64.so /dl/ffi.so
+ADD --checksum=sha256:9ca514e58d7156954537210d2e673c07b091ed5137775b8952ecfd2e96d85638 \
+    https://github.com/SaladDay/microsandbox/releases/download/oac-v0.7.11-2/microsandbox-linux-x86_64.tar.gz /dl/msb.tar.gz
+RUN mkdir -p /opt/oac/msb && if [ "$TARGETARCH" = amd64 ]; then \
+      cd /opt/oac/msb && mkdir bin lib ffi && \
+      tar -xzf /dl/msb.tar.gz -C bin msb && tar -xzf /dl/msb.tar.gz -C lib libkrunfw.so.5.6.1 && \
+      ln -s libkrunfw.so.5.6.1 lib/libkrunfw.so.5 && ln -s libkrunfw.so.5 lib/libkrunfw.so && \
+      install -m 755 /dl/ffi.so ffi/libmicrosandbox_go_ffi.so && chmod 755 bin/msb lib/libkrunfw.so.5.6.1; \
+    fi
 
 # Node.js and npm are taken from here, for the platform the image runs on.
 FROM node:22-bookworm-slim AS node-runtime
@@ -39,7 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       unzip && \
     rm -rf /var/lib/apt/lists/* && \
     useradd --system --uid 10001 --create-home --home-dir /var/lib/oac oac && \
-    install -d -o oac -g oac /var/lib/oac-dispatcher /var/lib/oac-edge
+    install -d -o oac -g oac /var/lib/oac-dispatcher /var/lib/oac-edge /var/lib/oac-msb
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
@@ -47,12 +66,15 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 COPY --from=go-builder /out/oac-server /usr/local/bin/oac-server
 COPY --from=go-builder /out/oac-dispatcher /usr/local/bin/oac-dispatcher
 COPY --from=go-builder /out/fake-harness /usr/local/bin/fake-harness
+COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
 COPY --from=console-builder /src/harnesses/minimax-code /opt/oac/harnesses/minimax-code
 ENV OAC_CONSOLE_DIR=/opt/oac/console \
-    OAC_MINIMAX_CODE_DIR=/opt/oac/harnesses/minimax-code
-# Runs as a normal user. The two state directories exist so that the volumes the mode C
-# and D Compose files mount there are writable.
+    OAC_MINIMAX_CODE_DIR=/opt/oac/harnesses/minimax-code \
+    OAC_MSB_RUNTIME=/opt/oac/msb \
+    MICROSANDBOX_FFI_PATH=/opt/oac/msb/ffi/libmicrosandbox_go_ffi.so
+# Runs as a normal user. The state directories exist so that the volumes mounted there,
+# by the installer and the mode C and D Compose files, are writable.
 USER oac
 WORKDIR /var/lib/oac
 EXPOSE 8080 8081 8082

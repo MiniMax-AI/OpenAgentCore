@@ -35,6 +35,7 @@ func main() {
 	stateFile := flag.String("state-file", envOr("OAC_DISPATCHER_STATE_FILE", "./oac-dispatcher-sandboxes.json"), "atomic local JSON file for desired sandbox state")
 	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional HTTP listen address exposing /healthz, /readyz, /metrics")
 	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox | docker")
+	msbRuntime := flag.String("msb-runtime", os.Getenv("OAC_MSB_RUNTIME"), "optional directory with bin/msb and lib/libkrunfw.so* to link into -msb-home")
 	msbHome := flag.String("msb-home", envFirst("OAC_MSB_HOME", "MSB_HOME"), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
@@ -82,6 +83,7 @@ func main() {
 		arts := discoverWorkerArtifacts(*harnessDir, *workerBundlePath)
 		mp, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 			MSBHome:           *msbHome,
+			RuntimeDir:        *msbRuntime,
 			DefaultImage:      *msbImage,
 			OutboundProxyAddr: *msbProxy,
 			WorkerArtifacts:   arts,

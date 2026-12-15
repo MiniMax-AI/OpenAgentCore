@@ -118,10 +118,34 @@ jobs:
       - name: Install, first message, uninstall
         run: scripts/install-smoke.sh "$RUNNER_TEMP/oac" openagentcore:ci
 
+  # The same with MicroSandbox, which needs KVM: the runner has it once its device is opened
+  # to the runner's user. The microVMs start from the last released core image, since they
+  # pull theirs from a registry.
+  install-microsandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.sum
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Build the core image and the oac command
+        run: |
+          docker build -t openagentcore:ci .
+          go build -o "$RUNNER_TEMP/oac" ./cmd/oac
+      - name: Install, first message, limited network, uninstall
+        run: scripts/install-smoke.sh "$RUNNER_TEMP/oac" openagentcore:ci microsandbox ghcr.io/minimax-ai/openagentcore/core:v0.1.0
+
   # The one status branch protection requires. It passes only when every job above did.
   check:
     if: always()
-    needs: [hygiene-gate, console-ui, go-test, install]
+    needs: [hygiene-gate, console-ui, go-test, install, install-microsandbox]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to succeed

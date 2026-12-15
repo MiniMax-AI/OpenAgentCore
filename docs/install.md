@@ -65,6 +65,15 @@ Back up `.env` together with the database: `OAC_MASTER_KEY` decrypts the stored 
 A new install has no sandbox. Agents can talk and call MCP or custom tools; a session that
 needs to run a command or edit a file waits until a sandbox is attached.
 
+An install runs one kind of sandbox, set by `OAC_SANDBOX` in `.env` or `--sandbox` at
+install time:
+
+| | `docker` | `microsandbox` |
+|---|---|---|
+| A session runs in | a container | a microVM with its own kernel |
+| Host | any Linux with Docker | Linux on amd64 with `/dev/kvm` |
+| Limited networking (`allowed_hosts`) | no | yes |
+
 ### Docker on the same machine
 
 Set `OAC_SANDBOX=docker` in `.env` and run `oac apply`, or install with `--sandbox docker`.
@@ -81,6 +90,21 @@ install more. To start from another image, set `OAC_SANDBOX_IMAGE`; it must cont
 - Docker cannot restrict a sandbox's network access or keep a vault secret out of the
   sandbox. The Console says so where those are configured, and a session that needs either
   gets an error on its first command. Use an environment with unrestricted networking.
+
+### MicroSandbox on the same machine
+
+Set `OAC_SANDBOX=microsandbox` in `.env` and run `oac apply`, or install with
+`--sandbox microsandbox`. Each session then runs in a microVM started from the core image,
+or from `OAC_SANDBOX_IMAGE`. The runtime pulls that image from its registry, so the first
+session waits for the download.
+
+- `/workspace` is kept as with Docker, in a volume the installer creates for the microVMs.
+- The server container is given `/dev/kvm` and runs without Docker's default seccomp and
+  AppArmor confinement, which it needs to boot a microVM. It is not given the Docker socket.
+- An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
+  and 443 and nothing else. A host is matched by the address its name resolved to and by
+  the server name in the TLS handshake; the connection is not decrypted.
+- arm64 hosts cannot run it: the runtime exists for amd64 only.
 
 ### Somewhere else
 
@@ -107,9 +131,9 @@ The dispatcher finds waiting sessions on its own, including ones that started be
 connected, and Console > Cluster lists it. Run as many as you need; give each core its own
 `-docker-scope` when two cores share a Docker host.
 
-`-sandbox-provider=microsandbox` runs each sandbox as a microVM instead and enforces limited
-networking; it needs a Linux amd64 host with `/dev/kvm` and a dispatcher built with
-MicroSandbox support, see [`mode-a-install.md`](./mode-a-install.md). For a dispatcher inside
+`-sandbox-provider=microsandbox -msb-home=<a directory that persists>` runs each sandbox as
+a microVM instead. The amd64 image contains the runtime; give the container `/dev/kvm` and
+the security options the installer's Compose file uses. For a dispatcher inside
 a private network that only makes outbound connections, see Mode D in
 [`deployment-modes.md`](./deployment-modes.md).
 
@@ -125,7 +149,8 @@ dispatcher ran the session. It is not copied anywhere else.
   so. The conversation is in the database and is not affected.
 - To retire a sandbox host, stop its dispatcher; its sessions move on as above.
 - Changing `OAC_SANDBOX` to another kind of sandbox is the same move: every session
-  continues in the new kind with an empty `/workspace`. An install runs one kind at a time.
+  continues in the new kind with an empty `/workspace`. The files of the old kind stay on
+  the host until `oac uninstall --purge`.
 
 ## Scale out
 

@@ -50,6 +50,7 @@ func main() {
 	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional path to harnesses/minimax-code directory")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary")
 	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox | docker")
+	msbRuntime := flag.String("msb-runtime", os.Getenv("OAC_MSB_RUNTIME"), "optional directory with bin/msb and lib/libkrunfw.so* to link into -msb-home")
 	msbHome := flag.String("msb-home", envOr("OAC_MSB_HOME", os.Getenv("MSB_HOME")), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
@@ -112,6 +113,7 @@ func main() {
 			MetricsAddr:      *metricsAddr,
 			SandboxProvider:  *sandboxProvider,
 			MSBHome:          *msbHome,
+			MSBRuntime:       *msbRuntime,
 			MSBImage:         *msbImage,
 			MSBProxy:         *msbProxy,
 			Docker:           dockerCfg,
@@ -587,6 +589,7 @@ func main() {
 			}
 			mp, mErr := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 				MSBHome:           *msbHome,
+				RuntimeDir:        *msbRuntime,
 				DefaultImage:      *msbImage,
 				OutboundProxyAddr: *msbProxy,
 				WorkerArtifacts:   arts,
@@ -946,6 +949,7 @@ type dispatcherRoleConfig struct {
 	MetricsAddr      string
 	SandboxProvider  string
 	MSBHome          string
+	MSBRuntime       string
 	MSBImage         string
 	MSBProxy         string
 	Docker           sandbox.DockerConfig
@@ -982,6 +986,7 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		}
 		mp, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 			MSBHome:           cfg.MSBHome,
+			RuntimeDir:        cfg.MSBRuntime,
 			DefaultImage:      cfg.MSBImage,
 			OutboundProxyAddr: cfg.MSBProxy,
 			WorkerArtifacts:   arts,
