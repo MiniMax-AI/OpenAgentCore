@@ -1,3 +1,5 @@
+![One core. Many agents. Open infrastructure for AI agents.](docs/assets/banner.jpg)
+
 # OpenAgentCore
 
 An open-source implementation of Managed Agents. Define an agent once, then run it in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.
