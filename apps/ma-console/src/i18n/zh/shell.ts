@@ -9,7 +9,7 @@ const shell: Record<string, string> = {
   Sessions: '会话',
   'Traces & Map': '轨迹与拓扑',
   Cluster: '集群',
-  Usage: '用量与账单',
+  Usage: '用量',
   Resources: '智能体与资源',
   'Space Management': '空间管理',
   Agents: '智能体',

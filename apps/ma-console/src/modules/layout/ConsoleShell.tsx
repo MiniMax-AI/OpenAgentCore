@@ -41,7 +41,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: t('Space Management'),
     items: [
       { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
-      { path: '/billing', label: t('Usage'), testId: 'nav-usage' },
+      { path: '/usage', label: t('Usage'), testId: 'nav-usage' },
     ],
   },
   {
@@ -132,7 +132,7 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
           <path d="M10 6.5h4" /><path d="M6.5 10v4" /><path d="M17.5 10v4" />
         </svg>
       );
-    case '/billing':
+    case '/usage':
       return (
         <svg {...props}>
           <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />

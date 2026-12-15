@@ -27,7 +27,7 @@ const BASE_PATH = '/ma';
 // Pages about the installation. A user who follows a link to one is told why it is not theirs.
 const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/spaces', '/account'];
 // A user's pages: what their workspace holds, and what its sessions did.
-const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory-stores', '/environments', '/webhooks', '/sessions', '/traces', '/billing'];
+const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory-stores', '/environments', '/webhooks', '/sessions', '/traces', '/usage'];
 
 function normalizeSubpath(pathname: string): string {
   const sub = pathname.startsWith(BASE_PATH) ? pathname.slice(BASE_PATH.length) : pathname;
@@ -130,7 +130,7 @@ const AppRouter: React.FC<{
     content = <WebhooksPage />;
   } else if (routePath === '/models') {
     content = <ModelsPage />;
-  } else if (routePath === '/billing') {
+  } else if (routePath === '/usage') {
     content = <UsagePage navigate={navigate} />;
   } else if (routePath === '/spaces') {
     content = <WorkspacesPage />;
