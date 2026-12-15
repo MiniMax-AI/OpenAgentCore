@@ -610,7 +610,7 @@ func TestE2BCreateResumesTheSandboxOfTheVolume(t *testing.T) {
 func TestE2BCreateFailsClosed(t *testing.T) {
 	limited := contracts.RawJSON(`{"type":"limited","allowed_hosts":["API.example.com","*.npmjs.org"]}`)
 	cases := map[string]func(*contracts.SandboxCreateOptions){
-		"outbound proxy":  func(o *contracts.SandboxCreateOptions) { o.OutboundProxyAddr = "127.0.0.1:8080" },
+		"outbound proxy": func(o *contracts.SandboxCreateOptions) { o.OutboundProxyAddr = "127.0.0.1:8080" },
 		"secrets": func(o *contracts.SandboxCreateOptions) {
 			o.Secrets = []contracts.SandboxSecretSpec{{EnvVar: "TOKEN", Value: "v"}}
 		},
