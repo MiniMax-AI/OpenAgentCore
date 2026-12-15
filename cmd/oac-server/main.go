@@ -76,7 +76,6 @@ func main() {
 	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from; it needs Node.js 22, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
-	e2bAllowOut := flag.String("e2b-allow-out", os.Getenv("OAC_E2B_ALLOW_OUT"), "e2b provider: comma-separated hosts or CIDRs a limited sandbox may always reach; name the address of -worker-public-url here")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
 	flag.Parse()
 	e2bCfg := sandbox.E2BConfig{
@@ -84,11 +83,6 @@ func main() {
 		Template: strings.TrimSpace(*e2bTemplate),
 		Domain:   strings.TrimSpace(*e2bDomain),
 		Scope:    strings.TrimSpace(*e2bScope),
-	}
-	for _, host := range strings.Split(*e2bAllowOut, ",") {
-		if host = strings.TrimSpace(host); host != "" {
-			e2bCfg.AllowOut = append(e2bCfg.AllowOut, host)
-		}
 	}
 	dockerCfg := sandbox.DockerConfig{
 		Socket:       *dockerSocket,
@@ -622,14 +616,21 @@ func main() {
 			prov = dp
 			imageRef = dockerCfg.DefaultImage
 		case "e2b":
+			// The worker's calls come back through this process, so the sandboxes need no
+			// address for it: the worker RPC is reached from here.
+			e2bCfg.ControlPlaneURL = strings.TrimSpace(*workerPublicURL)
+			if e2bCfg.ControlPlaneURL == "" {
+				local := *workerAddr
+				if strings.HasPrefix(local, ":") {
+					local = "127.0.0.1" + local
+				}
+				e2bCfg.ControlPlaneURL = "http://" + local + "/rpc"
+			}
 			ep, eErr := sandbox.NewE2BProvider(e2bCfg)
 			if eErr != nil {
 				log.Fatalf("init e2b sandbox provider: %v", eErr)
 			}
 			prov = ep
-			if strings.TrimSpace(*workerPublicURL) == "" {
-				log.Fatal("-worker-public-url is required with -sandbox-provider=e2b: the sandboxes run in E2B's cloud and call this server back at that address")
-			}
 		default:
 			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox|docker|e2b)", *sandboxProvider)
 		}
@@ -661,7 +662,7 @@ func main() {
 		disp := dispatcher.New(dispatcher.Config{
 			Owner:           strings.TrimSpace(*dispatcherOwnerID),
 			WorkerIdleMs:    sandboxIdle.Milliseconds(),
-			WorkerRPCURL:    pubURL,
+			WorkerRPCURL:    workerURLInSandbox(provMode, pubURL),
 			WorkerPort:      wPort,
 			ImageRef:        imageRef,
 			SkipWorkerPatch:     provMode == "microsandbox",
@@ -795,6 +796,15 @@ func clusterAdminGroups(raw string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no
+// route to the control plane; its worker talks to the relay the provider runs beside it.
+func workerURLInSandbox(provider, url string) string {
+	if provider == "e2b" {
+		return sandbox.E2BWorkerURL
+	}
+	return url
 }
 
 func envOr(k, def string) string {
@@ -1029,14 +1039,15 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		prov = dp
 		imageRef = cfg.Docker.DefaultImage
 	case "e2b":
+		cfg.E2B.ControlPlaneURL = strings.TrimSpace(cfg.WorkerPublicURL)
+		if cfg.E2B.ControlPlaneURL == "" {
+			log.Fatal("-worker-public-url is required with -sandbox-provider=e2b: the control plane's worker RPC URL as this dispatcher reaches it")
+		}
 		ep, err := sandbox.NewE2BProvider(cfg.E2B)
 		if err != nil {
 			log.Fatalf("init e2b sandbox provider: %v", err)
 		}
 		prov = ep
-		if strings.TrimSpace(cfg.WorkerPublicURL) == "" {
-			log.Fatal("-worker-public-url is required with -sandbox-provider=e2b: the sandboxes run in E2B's cloud and call the control plane back at that address")
-		}
 	default:
 		log.Fatalf("unsupported -sandbox-provider %q for dispatcher role", cfg.SandboxProvider)
 	}
@@ -1073,7 +1084,7 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 	}
 	disp := dispatcher.NewWithStateStore(dispatcher.Config{
 		WorkerIdleMs:        cfg.SandboxIdle.Milliseconds(),
-		WorkerRPCURL:        pubURL,
+		WorkerRPCURL:        workerURLInSandbox(provMode, pubURL),
 		WorkerPort:          wPort,
 		ImageRef:            imageRef,
 		SkipWorkerPatch:     provMode == "microsandbox",

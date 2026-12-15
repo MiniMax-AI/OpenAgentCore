@@ -68,11 +68,12 @@ type E2BConfig struct {
 	// PausedRetention makes E2B delete a sandbox that has stayed paused this long, files
 	// included. Zero keeps it until RemoveVolume.
 	PausedRetention time.Duration
-	// AllowOut is added to the allow-list of every limited network policy. The worker has
-	// to reach the control plane, whose address SandboxCreateOptions does not carry: name
-	// its host here if it serves on port 80 or 443, its IP or CIDR otherwise.
-	AllowOut   []string
-	HTTPClient *http.Client
+	// ControlPlaneURL is the worker RPC URL as this process reaches it. The sandbox needs no
+	// route to it: a worker started with E2BWorkerURL has its calls carried there over the
+	// provider's own connection to the sandbox. Empty runs no relay, for callers that
+	// start no worker.
+	ControlPlaneURL string
+	HTTPClient      *http.Client
 }
 
 // E2BProvider implements contracts.SandboxProvider on E2B's HTTP APIs. A session's
@@ -85,6 +86,8 @@ type E2BProvider struct {
 	keepAlive time.Duration
 	// envd remembers the daemon credentials Create got, by sandbox ID.
 	envd sync.Map
+	// relays holds the exec that carries worker calls, by sandbox ID.
+	relays sync.Map
 }
 
 var (
@@ -270,7 +273,13 @@ func (p *E2BProvider) find(ctx context.Context, states string, match map[string]
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, page...)
+		// The account may be shared and callers kill what this returns, so the filter is
+		// not left to the server alone.
+		for _, sb := range page {
+			if sb.Metadata[dockerManagedLabel] == "true" && sb.Metadata[dockerScopeLabel] == p.cfg.Scope {
+				all = append(all, sb)
+			}
+		}
 		next := hdr.Get("X-Next-Token")
 		if next == "" {
 			return all, nil
@@ -287,12 +296,9 @@ func (p *E2BProvider) network(opts contracts.SandboxCreateOptions) (e2bNetwork, 
 	if pol.Type == NetworkModeUnrestricted {
 		return e2bNetwork{}, nil
 	}
-	if len(p.cfg.AllowOut) == 0 {
-		return e2bNetwork{}, unsupportedError("the e2b provider can enforce a limited network policy only when it is configured with the control plane's address to keep reachable; configure it or use an unrestricted environment")
-	}
 	// A host name is matched on ports 80 and 443 only, by HTTP Host and TLS SNI.
 	return e2bNetwork{
-		AllowOut: append(append([]string{}, p.cfg.AllowOut...), pol.AllowedHosts...),
+		AllowOut: append([]string{}, pol.AllowedHosts...),
 		DenyOut:  []string{e2bAllTraffic},
 	}, nil
 }
@@ -364,6 +370,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	}
 	if err == nil {
 		err = p.applyPatches(ctx, sb, opts, fresh)
+	}
+	if err == nil && p.cfg.ControlPlaneURL != "" {
+		err = p.startRelay(ctx, sb)
 	}
 	if err != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -487,6 +496,10 @@ func e2bPatchPlan(patches []contracts.RootfsPatch, fresh bool) (string, []docker
 
 // applyPatches builds the same rootfs layout the docker provider uploads.
 func (p *E2BProvider) applyPatches(ctx context.Context, sb e2bSandbox, opts contracts.SandboxCreateOptions, fresh bool) error {
+	patches := opts.Patches
+	if p.cfg.ControlPlaneURL != "" {
+		patches = append([]contracts.RootfsPatch{{Kind: contracts.PatchText, Path: e2bRelayPath, Content: e2bRelayJS, Replace: true}}, patches...)
+	}
 	script, files, err := e2bPatchPlan(append([]contracts.RootfsPatch{
 		{Kind: contracts.PatchMkdir, Path: "/mnt/session"},
 		{Kind: contracts.PatchMkdir, Path: "/opt/oac"},
@@ -496,7 +509,7 @@ func (p *E2BProvider) applyPatches(ctx context.Context, sb e2bSandbox, opts cont
 		{Kind: contracts.PatchMkdir, Path: "/workspace/.tmp"},
 		{Kind: contracts.PatchMkdir, Path: "/workspace/.ma/events/" + opts.SessionID},
 		{Kind: contracts.PatchMkdir, Path: "/workspace/.ma/exec-log/" + opts.SessionID},
-	}, opts.Patches...), fresh)
+	}, patches...), fresh)
 	if err != nil {
 		return err
 	}
@@ -797,6 +810,12 @@ func (p *E2BProvider) ExecStream(ctx context.Context, instanceRef string, spec c
 
 // exec starts a process and returns once it runs and has its stdin; ctx only bounds that.
 func (p *E2BProvider) exec(ctx context.Context, sb e2bSandbox, spec contracts.ExecStreamSpec, stdout, stderr io.Writer) (*e2bExecHandle, error) {
+	return p.start(ctx, sb, spec, stdout, stderr, false)
+}
+
+// start runs a process. A service is one the provider keeps talking to: its stdin stays
+// open, and it does not count as work that keeps the sandbox from pausing.
+func (p *E2BProvider) start(ctx context.Context, sb e2bSandbox, spec contracts.ExecStreamSpec, stdout, stderr io.Writer, service bool) (*e2bExecHandle, error) {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -806,7 +825,7 @@ func (p *E2BProvider) exec(ctx context.Context, sb e2bSandbox, spec contracts.Ex
 	start := e2bStartBody{
 		Process: e2bProcessConfig{Cmd: spec.Cmd, Args: spec.Args, Envs: spec.Env, Cwd: spec.Cwd},
 		// Without stdin the process reads /dev/null, which is the closed stdin callers expect.
-		Stdin: len(spec.StdinData) > 0,
+		Stdin: len(spec.StdinData) > 0 || service,
 		Tag:   e2bExecTag,
 	}
 	// The daemon does not stop a process whose stream is dropped, and sets no time
@@ -836,6 +855,9 @@ func (p *E2BProvider) exec(ctx context.Context, sb e2bSandbox, spec contracts.Ex
 	h := &e2bExecHandle{p: p, sb: sb, pid: first.Event.Start.Pid, cancel: cancel, done: make(chan struct{})}
 	// Reading starts before stdin is written so a chatty process cannot deadlock the write.
 	go h.pump(resp.Body, br, stdout, stderr)
+	if service {
+		return h, nil
+	}
 	go h.renew()
 
 	in := e2bInputBody{Process: e2bSelector{Pid: h.pid}}
@@ -862,6 +884,7 @@ func (p *E2BProvider) exec(ctx context.Context, sb e2bSandbox, spec contracts.Ex
 
 // Stop pauses the sandbox, which is what keeps /workspace for the next Create.
 func (p *E2BProvider) Stop(ctx context.Context, instanceRef string) error {
+	p.stopRelay(instanceRef)
 	_, err := p.api(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(instanceRef)+"/pause", nil, nil)
 	switch e2bStatus(err) {
 	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID:
@@ -878,6 +901,7 @@ func (p *E2BProvider) Stop(ctx context.Context, instanceRef string) error {
 func (p *E2BProvider) Remove(context.Context, string) error { return nil }
 
 func (p *E2BProvider) kill(ctx context.Context, id string) error {
+	p.stopRelay(id)
 	p.envd.Delete(id)
 	_, err := p.api(ctx, http.MethodDelete, "/sandboxes/"+id, nil, nil)
 	if e2bStatus(err) == http.StatusNotFound {

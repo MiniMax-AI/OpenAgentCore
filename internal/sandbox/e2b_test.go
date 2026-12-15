@@ -609,8 +609,6 @@ func TestE2BCreateResumesTheSandboxOfTheVolume(t *testing.T) {
 func TestE2BCreateFailsClosed(t *testing.T) {
 	limited := contracts.RawJSON(`{"type":"limited","allowed_hosts":["API.example.com","*.npmjs.org"]}`)
 	cases := map[string]func(*contracts.SandboxCreateOptions){
-		"limited network": func(o *contracts.SandboxCreateOptions) { o.NetworkingJSON = limited },
-		"default network": func(o *contracts.SandboxCreateOptions) { o.NetworkingJSON = nil },
 		"outbound proxy":  func(o *contracts.SandboxCreateOptions) { o.OutboundProxyAddr = "127.0.0.1:8080" },
 		"secrets": func(o *contracts.SandboxCreateOptions) {
 			o.Secrets = []contracts.SandboxSecretSpec{{EnvVar: "TOKEN", Value: "v"}}
@@ -628,15 +626,16 @@ func TestE2BCreateFailsClosed(t *testing.T) {
 		t.Errorf("a refused Create started %d sandboxes", len(f.boxes))
 	}
 
-	// With the control plane named, a limited policy becomes an egress allow-list.
-	p2 := newTestE2BOn(t, E2BConfig{AllowOut: []string{"cp.example.com", "10.0.0.5"}}, p.cfg.APIURL)
+	// A limited policy becomes an egress allow-list of its hosts and nothing else: the
+	// worker reaches the control plane through the provider, not the network.
+	p2 := newTestE2BOn(t, E2BConfig{}, p.cfg.APIURL)
 	opts := e2bOpts("s2", 1)
 	opts.NetworkingJSON = limited
 	if _, err := p2.Create(context.Background(), opts); err != nil {
 		t.Fatalf("limited Create: %v", err)
 	}
 	got := f.created[len(f.created)-1].Network
-	want := e2bNetwork{AllowOut: []string{"cp.example.com", "10.0.0.5", "api.example.com", "*.npmjs.org"}, DenyOut: []string{"0.0.0.0/0"}}
+	want := e2bNetwork{AllowOut: []string{"api.example.com", "*.npmjs.org"}, DenyOut: []string{"0.0.0.0/0"}}
 	if got == nil || fmt.Sprint(*got) != fmt.Sprint(want) {
 		t.Fatalf("network = %+v, want %+v", got, want)
 	}
@@ -993,9 +992,32 @@ func runRealE2B(t *testing.T, p *E2BProvider, ref, stdin string, args ...string)
 
 // TestE2BReal walks one session through the calls the dispatcher makes. It only
 // runs against the real E2B API, with a template that has sh, tar and node.
+// realE2BControlPlane stands in for the control plane, on this machine: the sandbox cannot
+// reach it.
+func realE2BControlPlane(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "%s|%d", r.Header.Get("Authorization"), len(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// realE2BCallsHome makes worker calls from inside the sandbox and expects the control
+// plane's answers.
+func realE2BCallsHome(t *testing.T, p *E2BProvider, ref string) {
+	t.Helper()
+	const js = `fetch(process.argv[1],{method:"POST",headers:{authorization:"Bearer wrk"},body:"x".repeat(Number(process.argv[2]))}).then(r=>r.text()).then(t=>console.log(t))`
+	for _, size := range []string{"2", "3000000"} {
+		if out, errOut, code := runRealE2B(t, p, ref, "", "-c", `node -e "$1" "$2" "$3"`, "sh", js, E2BWorkerURL, size); out != "Bearer wrk|"+size+"\n" || code != 0 {
+			t.Fatalf("worker call of %s bytes through the relay: stdout=%q stderr=%q code=%d", size, out, errOut, code)
+		}
+	}
+}
+
 func TestE2BReal(t *testing.T) {
 	sid := fmt.Sprintf("e2btest%d", time.Now().UnixNano())
-	p := newRealE2B(t, E2BConfig{Scope: sid})
+	p := newRealE2B(t, E2BConfig{Scope: sid, ControlPlaneURL: realE2BControlPlane(t)})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	opts := e2bOpts(sid, 1)
@@ -1010,6 +1032,7 @@ func TestE2BReal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	realE2BCallsHome(t, p, inst.InstanceRef)
 	if out, errOut, code := runRealE2B(t, p, inst.InstanceRef, "hello", "-c", "cat; echo err >&2; exit 3"); out != "hello" || errOut != "err\n" || code != 3 {
 		t.Fatalf("exec: stdout=%q stderr=%q code=%d", out, errOut, code)
 	}
@@ -1067,6 +1090,7 @@ func TestE2BReal(t *testing.T) {
 	if again.InstanceRef != inst.InstanceRef {
 		t.Fatalf("second Create started %s, want %s resumed", again.InstanceRef, inst.InstanceRef)
 	}
+	realE2BCallsHome(t, p, again.InstanceRef)
 	if out, _, code := runRealE2B(t, p, again.InstanceRef, "", "-c", "cat /workspace/keep.txt; cat /proc/[0-9]*/comm 2>/dev/null | grep -c '^sleep$' || true"); out != "worker-js0\n" || code != 0 {
 		t.Fatalf("after resume: stdout=%q code=%d, want the file kept and no leftover sleep", out, code)
 	}
@@ -1084,7 +1108,7 @@ func TestE2BReal(t *testing.T) {
 func TestE2BRealLimitedNetwork(t *testing.T) {
 	sid := fmt.Sprintf("e2bnet%d", time.Now().UnixNano())
 	// The control plane stands in as an address nothing here talks to.
-	p := newRealE2B(t, E2BConfig{Scope: sid, AllowOut: []string{"192.0.2.1"}})
+	p := newRealE2B(t, E2BConfig{Scope: sid, ControlPlaneURL: realE2BControlPlane(t)})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	opts := e2bOpts(sid, 1)
@@ -1105,6 +1129,8 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	// The worker still reaches the control plane: its calls do not use the network.
+	realE2BCallsHome(t, p, inst.InstanceRef)
 	if code := fetch(inst.InstanceRef, "https://example.com"); code != 0 {
 		t.Fatalf("an allowed host is unreachable (exit %d)", code)
 	}

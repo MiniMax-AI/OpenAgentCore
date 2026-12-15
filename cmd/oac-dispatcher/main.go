@@ -42,7 +42,6 @@ func main() {
 	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from; it needs Node.js 22, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
-	e2bAllowOut := flag.String("e2b-allow-out", os.Getenv("OAC_E2B_ALLOW_OUT"), "e2b provider: comma-separated hosts or CIDRs a limited sandbox may always reach; name the address of -worker-public-url here")
 	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
 	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
@@ -64,6 +63,13 @@ func main() {
 	pubURL := strings.TrimSpace(*workerPublicURL)
 	if pubURL == "" {
 		log.Fatal("-worker-public-url or OAC_WORKER_PUBLIC_URL is required")
+	}
+
+	// An E2B sandbox has no route to the control plane; its worker talks to the relay the
+	// provider runs beside it, and the provider makes the calls from here.
+	workerRPCURL := pubURL
+	if strings.EqualFold(strings.TrimSpace(*sandboxProvider), "e2b") {
+		workerRPCURL = sandbox.E2BWorkerURL
 	}
 
 	tel := telemetry.New(telemetry.ConfigFromEnv("oac-dispatcher"))
@@ -115,7 +121,9 @@ func main() {
 			Template: strings.TrimSpace(*e2bTemplate),
 			Domain:   strings.TrimSpace(*e2bDomain),
 			Scope:    strings.TrimSpace(*e2bScope),
-			AllowOut: splitList(*e2bAllowOut),
+			// The worker's calls come back through this process, so this is the control
+			// plane as the dispatcher reaches it.
+			ControlPlaneURL: pubURL,
 		})
 		if err != nil {
 			log.Fatalf("init e2b sandbox provider: %v", err)
@@ -142,7 +150,7 @@ func main() {
 		WorkerIdleMs:        sandboxIdle.Milliseconds(),
 		Owner:               strings.TrimSpace(*ownerID),
 		MaxSandboxes:        *maxSandboxes,
-		WorkerRPCURL:        pubURL,
+		WorkerRPCURL:        workerRPCURL,
 		WorkerPort:          *workerPort,
 		ImageRef:            imageRef,
 		SkipWorkerPatch:     provMode == "microsandbox",
@@ -258,17 +266,6 @@ func discoverWorkerArtifacts(harnessDir, explicitBundle string) map[string]strin
 	}
 	if len(out) == 0 {
 		log.Printf("WARNING: worker.bundle.mjs not found locally; set -harness-dir or -worker-bundle-path if pre-staging microsandbox image fails")
-	}
-	return out
-}
-
-// splitList reads a comma-separated flag value.
-func splitList(s string) []string {
-	var out []string
-	for _, item := range strings.Split(s, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			out = append(out, item)
-		}
 	}
 	return out
 }
