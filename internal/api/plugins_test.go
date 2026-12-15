@@ -16,6 +16,9 @@ func TestPluginActsForTheWorkspaceItNames(t *testing.T) {
 	// What comes after pluginAuth: the ordinary authentication, which here knows no one.
 	next := AuthMiddleware(nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ := PrincipalFromContext(r.Context())
+		if p.Admin {
+			t.Error("a plugin administers the installation")
+		}
 		io.WriteString(w, "api:"+p.GroupID+":"+r.Header.Get(pluginTokenHeader))
 	}))
 	for _, c := range []struct{ token, group, want string }{
