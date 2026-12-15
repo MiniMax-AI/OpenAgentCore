@@ -179,6 +179,17 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// Tell the queue which sandboxes this dispatcher runs and where it keeps their files.
+	// Without a home the dispatcher still works; its sessions are then not tied to it.
+	d.cfg.PollScope.Provider = sandbox.ProviderName(d.provider)
+	if hp, ok := d.provider.(sandbox.HomeProvider); ok {
+		home, err := hp.Home(runCtx)
+		if err != nil {
+			return fmt.Errorf("sandbox provider home: %w", err)
+		}
+		d.cfg.PollScope.Home = home
+	}
+
 	// Initial startup sweep reconciles any leftovers from prior process crashes.
 	if err := d.ReconcileOnce(runCtx); err != nil && runCtx.Err() == nil {
 		d.reportErr(fmt.Errorf("startup reconcile: %w", err))
@@ -207,18 +218,23 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 		}
 		select {
 		case d.sem <- struct{}{}:
+		case <-time.After(time.Duration(d.cfg.BlockMs) * time.Millisecond):
+			// Every slot is busy, so nothing polls. Say we are alive anyway: a dispatcher
+			// that goes quiet loses its sessions to another home.
+			if b, ok := d.wq.(contracts.DispatcherBeater); ok {
+				if err := b.Beat(runCtx, d.cfg.Owner, d.cfg.PollScope); err != nil && runCtx.Err() == nil {
+					d.reportErr(fmt.Errorf("dispatcher beat: %w", err))
+				}
+			}
+			continue
 		case <-runCtx.Done():
 			goto shutdown
 		}
 
 		var item *contracts.WorkItem
 		var err error
-		if d.cfg.PollScope.GroupID != "" || d.cfg.PollScope.EnvironmentType != "" {
-			if swq, ok := d.wq.(contracts.ScopedWorkQueue); ok {
-				item, err = swq.PollScoped(runCtx, d.cfg.Owner, d.cfg.BlockMs, d.cfg.ReclaimOlderThanMs, d.cfg.HandoffWaitMs, d.cfg.PollScope)
-			} else {
-				item, err = d.wq.Poll(runCtx, d.cfg.Owner, d.cfg.BlockMs, d.cfg.ReclaimOlderThanMs, d.cfg.HandoffWaitMs)
-			}
+		if swq, ok := d.wq.(contracts.ScopedWorkQueue); ok {
+			item, err = swq.PollScoped(runCtx, d.cfg.Owner, d.cfg.BlockMs, d.cfg.ReclaimOlderThanMs, d.cfg.HandoffWaitMs, d.cfg.PollScope)
 		} else {
 			item, err = d.wq.Poll(runCtx, d.cfg.Owner, d.cfg.BlockMs, d.cfg.ReclaimOlderThanMs, d.cfg.HandoffWaitMs)
 		}
@@ -527,8 +543,17 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
+	// A session that arrives from another home has none of its files here. Say so, to the
+	// agent and to whoever reads the session, whatever the provider.
+	moved := work.PreviousHome != "" && work.PreviousHome != d.cfg.PollScope.Home
+	if moved && d.cfg.RebuildReporter != nil {
+		if rErr := d.cfg.RebuildReporter(slotCtx, work.SessionID, work.Generation, contracts.RebuildWorkspaceLost); rErr != nil {
+			d.reportErr(fmt.Errorf("rebuild reporter (%s g%d): %w", work.SessionID, work.Generation, rErr))
+		}
+	}
+
 	// L0 degraded rebuild notification: generation > 1 or prior sandboxes row on !PauseResume provider.
-	if !caps.PauseResume && d.cfg.RebuildReporter != nil {
+	if !moved && !caps.PauseResume && d.cfg.RebuildReporter != nil {
 		rebuilt := work.Generation > 1
 		if !rebuilt {
 			if hasPrior, hErr := d.table.HasPriorGeneration(slotCtx, work.SessionID, work.Generation); hErr == nil && hasPrior {
@@ -776,12 +801,8 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 		PendingDeletesScoped(ctx context.Context, limit int, scope contracts.WorkPollScope) ([]contracts.PendingVolumeDelete, error)
 	}
 	var dels []contracts.PendingVolumeDelete
-	if d.cfg.PollScope.GroupID != "" || d.cfg.PollScope.EnvironmentType != "" {
-		if sdq, ok := d.wq.(scopedPendingDeleteQueue); ok {
-			dels, err = sdq.PendingDeletesScoped(ctx, 100, d.cfg.PollScope)
-		} else {
-			dels, err = d.wq.PendingDeletes(ctx, 100)
-		}
+	if sdq, ok := d.wq.(scopedPendingDeleteQueue); ok {
+		dels, err = sdq.PendingDeletesScoped(ctx, 100, d.cfg.PollScope)
 	} else {
 		dels, err = d.wq.PendingDeletes(ctx, 100)
 	}

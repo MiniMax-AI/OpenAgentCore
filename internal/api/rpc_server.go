@@ -52,6 +52,7 @@ var workQueueWriteMethods = map[string]bool{
 
 var edgeAllowedRPCMethods = map[string]bool{
 	"queue.poll":                 true,
+	"queue.beat":                 true,
 	"queue.ack":                  true,
 	"queue.stop":                 true,
 	"queue.fail":                 true,
@@ -930,14 +931,18 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 		if err != nil {
 			return nil, err
 		}
-		if edge != nil {
-			forced := contracts.WorkPollScope{GroupID: edge.GroupID, EnvironmentType: "self_hosted"}
-			return s.WorkQueue.PollScoped(ctx, req.Owner, req.BlockMs, req.ReclaimOlderThanMs, req.HandoffWaitMs, forced)
+		return s.WorkQueue.PollScoped(ctx, req.Owner, req.BlockMs, req.ReclaimOlderThanMs, req.HandoffWaitMs, dispatcherScope(req.Scope, edge))
+
+	case "queue.beat":
+		if s.WorkQueue == nil {
+			return nil, &rpcMethodNotFoundError{Method: method}
 		}
-		if req.Scope != nil && (req.Scope.GroupID != "" || req.Scope.EnvironmentType != "") {
-			return s.WorkQueue.PollScoped(ctx, req.Owner, req.BlockMs, req.ReclaimOlderThanMs, req.HandoffWaitMs, *req.Scope)
+		owner, err := decodeArg[string](params, 0, true)
+		if err != nil {
+			return nil, err
 		}
-		return s.WorkQueue.Poll(ctx, req.Owner, req.BlockMs, req.ReclaimOlderThanMs, req.HandoffWaitMs)
+		scope, _ := decodeArg[*contracts.WorkPollScope](params, 1, false)
+		return nil, s.WorkQueue.Beat(ctx, owner, dispatcherScope(scope, edge))
 
 	case "queue.ack":
 		if s.WorkQueue == nil {
@@ -1033,13 +1038,7 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 		}
 		lim, _ := decodeArg[int](params, 0, false)
 		scope, _ := decodeArg[*contracts.WorkPollScope](params, 1, false)
-		if edge != nil {
-			return s.WorkQueue.PendingDeletesScoped(ctx, lim, contracts.WorkPollScope{GroupID: edge.GroupID, EnvironmentType: "self_hosted"})
-		}
-		if scope != nil && (scope.GroupID != "" || scope.EnvironmentType != "") {
-			return s.WorkQueue.PendingDeletesScoped(ctx, lim, *scope)
-		}
-		return s.WorkQueue.PendingDeletes(ctx, lim)
+		return s.WorkQueue.PendingDeletesScoped(ctx, lim, dispatcherScope(scope, edge))
 
 	case "queue.confirmDeleted":
 		if s.WorkQueue == nil {
@@ -1126,3 +1125,15 @@ func (e *rpcMethodNotFoundError) JSONRPCError() *contracts.JSONRPCError {
 	return &contracts.JSONRPCError{Code: contracts.JSONRPCMethodNotFound, Message: e.Error()}
 }
 
+// dispatcherScope is the scope a dispatcher's queue call runs with: what it sent, except
+// that an edge dispatcher is always held to its own group's self-hosted environments.
+func dispatcherScope(sent *contracts.WorkPollScope, edge *store.EdgeDispatcherPrincipal) contracts.WorkPollScope {
+	var scope contracts.WorkPollScope
+	if sent != nil {
+		scope = *sent
+	}
+	if edge != nil {
+		scope.GroupID, scope.EnvironmentType = edge.GroupID, "self_hosted"
+	}
+	return scope
+}

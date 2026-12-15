@@ -243,6 +243,18 @@ func (q *MySQLWorkQueue) notifyRings(ctx context.Context, rings []txBellRing) {
 	}
 }
 
+// homeReachableExpr keeps a session with the dispatcher home that has its files. Another
+// home may take the session only once no dispatcher of its own home has been heard from
+// for clusterPruneAfterMs: a restart or a short outage must not cost a session its files,
+// and a machine that is gone must not hold its sessions forever.
+const homeReachableExpr = `(
+	   w.session_id IS NULL OR w.home = '' OR w.home = ?
+	   OR NOT EXISTS (
+	     SELECT 1 FROM cluster_instances ci
+	     WHERE ci.role = 'dispatcher' AND ci.home = w.home AND ci.last_heartbeat_ms > ` + nowMsSQL + ` - ?
+	   )
+	 )`
+
 func normalizeEnvTypeExpr() string {
 	return "COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(e.config_json, '$.type')), 'null'), ''), NULLIF(e.kind, ''), 'cloud')"
 }
@@ -276,6 +288,8 @@ func (q *MySQLWorkQueue) candidateSessionsScoped(ctx context.Context, nowMs, rec
 		query += ` AND ` + normalizeEnvTypeExpr() + ` = ?`
 		args = append(args, et)
 	}
+	query += ` AND ` + homeReachableExpr
+	args = append(args, strings.TrimSpace(scope.Home), clusterPruneAfterMs)
 	query += `
 		 GROUP BY sm.session_id, sm.updated_at
 		 ORDER BY sm.updated_at ASC, sm.session_id ASC
@@ -297,7 +311,7 @@ func (q *MySQLWorkQueue) candidateSessionsScoped(ctx context.Context, nowMs, rec
 	return out, rows.Err()
 }
 
-func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner string, reclaimOlderThanMs, handoffWaitMs int64) (*contracts.WorkItem, error) {
+func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, home string, reclaimOlderThanMs, handoffWaitMs int64) (*contracts.WorkItem, error) {
 	var item *contracts.WorkItem
 	var rings []txBellRing
 	var closedRecoveryCount int
@@ -344,12 +358,13 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner st
 			leaseUntil sql.NullInt64
 			updatedAt  int64
 			hadRow     bool
+			prevHome   string
 		)
 		err = tx.QueryRowContext(ctx,
-			`SELECT generation, state, lease_until, updated_at
+			`SELECT generation, state, lease_until, updated_at, home
 			 FROM work WHERE session_id = ? FOR UPDATE`,
 			sessionID,
-		).Scan(&curGen, &curState, &leaseUntil, &updatedAt)
+		).Scan(&curGen, &curState, &leaseUntil, &updatedAt, &prevHome)
 		if errors.Is(err, sql.ErrNoRows) {
 			hadRow = false
 			curGen = 0
@@ -414,18 +429,18 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner st
 
 		if !hadRow {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO work (session_id, generation, state, owner, sandbox_id, lease_until, last_heartbeat_ms, last_active_ms, started_at, updated_at)
-				 VALUES (?, ?, 'starting', ?, '', ?, 0, ?, ?, ?)`,
-				sessionID, newGen, owner, nowMs+handoffWaitMs, nowMs, nowMs, nowMs,
+				`INSERT INTO work (session_id, generation, state, owner, sandbox_id, home, lease_until, last_heartbeat_ms, last_active_ms, started_at, updated_at)
+				 VALUES (?, ?, 'starting', ?, '', ?, ?, 0, ?, ?, ?)`,
+				sessionID, newGen, owner, home, nowMs+handoffWaitMs, nowMs, nowMs, nowMs,
 			); err != nil {
 				return err
 			}
 		} else {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE work
-				 SET generation = ?, state = 'starting', owner = ?, lease_until = ?, started_at = ?, updated_at = ?
+				 SET generation = ?, state = 'starting', owner = ?, home = ?, lease_until = ?, started_at = ?, updated_at = ?
 				 WHERE session_id = ?`,
-				newGen, owner, nowMs+handoffWaitMs, nowMs, nowMs, sessionID,
+				newGen, owner, home, nowMs+handoffWaitMs, nowMs, nowMs, sessionID,
 			); err != nil {
 				return err
 			}
@@ -652,6 +667,8 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner st
 			Generation: newGen,
 			Secret:     token,
 			Spec:       spec,
+
+			PreviousHome: prevHome,
 		}
 		return nil
 	})
@@ -669,15 +686,17 @@ func (q *MySQLWorkQueue) Poll(ctx context.Context, owner string, blockMs, reclai
 	return q.PollScoped(ctx, owner, blockMs, reclaimOlderThanMs, handoffWaitMs, contracts.WorkPollScope{})
 }
 
+// Beat registers a dispatcher that is alive but has no free slot to poll with.
+func (q *MySQLWorkQueue) Beat(ctx context.Context, owner string, scope contracts.WorkPollScope) error {
+	q.cluster.TouchDispatcher(ctx, owner, scope)
+	return nil
+}
+
 func (q *MySQLWorkQueue) PollScoped(ctx context.Context, owner string, blockMs, reclaimOlderThanMs, handoffWaitMs int64, scope contracts.WorkPollScope) (*contracts.WorkItem, error) {
 	if strings.TrimSpace(owner) == "" {
 		return nil, &InvalidInputError{Message: "work poll owner is required"}
 	}
-	kind := ""
-	if scope.EnvironmentType == "self_hosted" {
-		kind = ClusterKindEdge
-	}
-	q.cluster.Touch(ctx, ClusterRoleDispatcher, owner, kind, clusterAddr(ctx))
+	q.cluster.TouchDispatcher(ctx, owner, scope)
 	if blockMs < 0 {
 		blockMs = 0
 	}
@@ -712,7 +731,7 @@ func (q *MySQLWorkQueue) PollScoped(ctx context.Context, owner string, blockMs, 
 			return nil, err
 		}
 		for _, sid := range candidates {
-			item, err := q.tryPollSession(ctx, sid, owner, reclaimOlderThanMs, handoffWaitMs)
+			item, err := q.tryPollSession(ctx, sid, owner, strings.TrimSpace(scope.Home), reclaimOlderThanMs, handoffWaitMs)
 			if err != nil {
 				return nil, err
 			}
@@ -1197,14 +1216,17 @@ func (q *MySQLWorkQueue) PendingDeletesScoped(ctx context.Context, limit int, sc
 		        COALESCE(sb.provider_instance_ref, '')
 		 FROM session_metadata sm
 		 LEFT JOIN environments e ON e.env_id = sm.environment_id AND e.group_id = sm.group_id
+		 LEFT JOIN work w ON w.session_id = sm.session_id
 		 LEFT JOIN sandboxes sb
 		   ON sb.session_id = sm.session_id
 		  AND sb.generation = (
 		        SELECT MAX(s2.generation) FROM sandboxes s2 WHERE s2.session_id = sm.session_id
 		      )
 		 WHERE sm.deleted_at IS NOT NULL
-		   AND sm.volume_deleted_at IS NULL`
-	var args []any
+		   AND sm.volume_deleted_at IS NULL
+		   AND ` + homeReachableExpr
+	// Only the home that has the files can delete them.
+	args := []any{strings.TrimSpace(scope.Home), clusterPruneAfterMs}
 	if strings.TrimSpace(scope.GroupID) != "" {
 		query += ` AND sm.group_id = ?`
 		args = append(args, strings.TrimSpace(scope.GroupID))
@@ -1263,7 +1285,12 @@ func (q *MySQLWorkQueue) ReportDegradedRebuild(ctx context.Context, sessionID st
 		return nil
 	}
 	ref := contracts.ThreadRef{SessionID: sessionID, ThreadID: contracts.MainThreadID}
-	msg := strings.TrimSpace(detail)
+	msg, dk := strings.TrimSpace(detail), fmt.Sprintf("sandbox_rebuild:%s:%d", sessionID, generation)
+	if msg == contracts.RebuildWorkspaceLost {
+		// Read by the model and shown to the user: the files are gone, and nothing else is wrong.
+		msg = "This session continues in a new sandbox, and the files from before did not come with it: /workspace is empty, and installed packages and running processes are gone too. Recreate what the task still needs."
+		dk = fmt.Sprintf("sandbox_moved:%s:%d", sessionID, generation)
+	}
 	if msg == "" {
 		// Read by the model: say what changed, and that nothing needs doing about it.
 		msg = "The sandbox was restarted since the last command. Files under /workspace are unchanged; running processes, installed packages and files outside /workspace are gone. Carry on with the task; there is nothing to verify unless it depends on those."
@@ -1274,7 +1301,6 @@ func (q *MySQLWorkQueue) ReportDegradedRebuild(ctx context.Context, sessionID st
 	if err != nil {
 		return err
 	}
-	dk := fmt.Sprintf("sandbox_rebuild:%s:%d", sessionID, generation)
 	err = q.log.write(ctx, ref, func(tx *EventTx, appendHead func([]contracts.NewEvent) ([]contracts.StoredEvent, error)) error {
 		if tx.Current().DeletedAt != nil {
 			return nil

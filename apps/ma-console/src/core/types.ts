@@ -714,6 +714,7 @@ export interface ClusterInstance {
   role: 'control-plane' | 'runner' | 'dispatcher' | string;
   kind?: string;
   addr?: string;
+  provider?: string;
   status: 'up' | 'down';
   load: number;
   last_heartbeat_ms: number;

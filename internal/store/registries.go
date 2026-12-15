@@ -1733,7 +1733,8 @@ func (s *EnvironmentStore) Create(ctx context.Context, groupID, name, descriptio
 		configJSON = contracts.RawJSON(`{}`)
 	}
 	if len(networkingJSON) == 0 {
-		networkingJSON = contracts.RawJSON(`{"type":"limited"}`)
+		// As in Managed Agents: a create request that omits networking gets unrestricted.
+		networkingJSON = contracts.RawJSON(`{"type":"unrestricted"}`)
 	}
 	if len(metadataJSON) == 0 {
 		metadataJSON = contracts.RawJSON(`{}`)

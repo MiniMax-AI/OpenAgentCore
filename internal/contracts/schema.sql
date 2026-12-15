@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS `cluster_instances` (
   `instance_id`       VARCHAR(191) NOT NULL,
   `kind`              VARCHAR(32) NOT NULL DEFAULT '',
   `addr`              VARCHAR(255) NOT NULL DEFAULT '',
+  `provider`          VARCHAR(32) NOT NULL DEFAULT '',
+  `home`              VARCHAR(191) NOT NULL DEFAULT '',
   `last_heartbeat_ms` BIGINT NOT NULL,
   PRIMARY KEY (`role`, `instance_id`),
   KEY `idx_cluster_instances_heartbeat` (`last_heartbeat_ms`)
@@ -126,6 +128,7 @@ CREATE TABLE IF NOT EXISTS `work` (
   `state`             VARCHAR(16) NOT NULL DEFAULT 'stopped',
   `owner`             VARCHAR(191) NULL,
   `sandbox_id`        VARCHAR(64) NOT NULL DEFAULT '',
+  `home`              VARCHAR(191) NOT NULL DEFAULT '',
   `lease_until`       BIGINT NULL,
   `last_heartbeat_ms` BIGINT NOT NULL DEFAULT 0,
   `last_active_ms`    BIGINT NOT NULL DEFAULT 0,

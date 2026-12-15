@@ -55,6 +55,13 @@ type ProviderNamer interface {
 	Name() string
 }
 
+// HomeProvider reports where a provider keeps session files: a stable name for one Docker
+// daemon, one directory, one hosted account. Two dispatchers with the same home can each
+// continue the other's sessions; a session moved to another home starts with empty files.
+type HomeProvider interface {
+	Home(ctx context.Context) (string, error)
+}
+
 // VolumeEnsurer creates or validates persistent named volumes prior to VM creation.
 type VolumeEnsurer interface {
 	EnsureVolume(ctx context.Context, volumeRef string, quotaMiB uint32) error

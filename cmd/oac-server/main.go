@@ -63,6 +63,7 @@ func main() {
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
 	consoleDir := flag.String("console-dir", os.Getenv("OAC_CONSOLE_DIR"), "optional path to built Console SPA directory (index.html + assets)")
 	role := flag.String("role", envOr("OAC_ROLE", "all"), "process role: all | control-plane | runner | dispatcher")
+	dispatcherOwnerID := flag.String("dispatcher-owner-id", os.Getenv("OAC_DISPATCHER_OWNER_ID"), "optional fixed ID for the built-in dispatcher; with one, a restarted server replaces its old entry at once instead of after it ages out")
 	runnerOwnerID := flag.String("runner-owner-id", os.Getenv("OAC_RUNNER_OWNER_ID"), "optional unique owner ID for runner claims")
 	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional dedicated HTTP listen address for /metrics, /healthz, /readyz")
 	rpcURL := flag.String("rpc-url", os.Getenv("OAC_RPC_URL"), "Control Plane internal RPC URL when -role=dispatcher")
@@ -630,6 +631,7 @@ func main() {
 		dispCancel = dCancel
 		closeDispDone = false
 		disp := dispatcher.New(dispatcher.Config{
+			Owner:           strings.TrimSpace(*dispatcherOwnerID),
 			WorkerIdleMs:    sandboxIdle.Milliseconds(),
 			WorkerRPCURL:    pubURL,
 			WorkerPort:      wPort,

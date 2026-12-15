@@ -1400,6 +1400,9 @@ type WorkItem struct {
 	Generation int64       `json:"generation"`
 	Secret     string      `json:"secret"`
 	Spec       SandboxSpec `json:"spec"`
+	// PreviousHome is where the session's sandbox last ran ("" on its first sandbox). A
+	// dispatcher with another home starts the session with an empty workspace.
+	PreviousHome string `json:"previousHome,omitempty"`
 }
 
 type WorkInspection struct {
@@ -1417,10 +1420,27 @@ type PendingVolumeDelete struct {
 	InstanceRef string `json:"instanceRef,omitempty"`
 }
 
-// WorkPollScope constrains which sessions a dispatcher polls (used for Mode B/C cloud vs Mode D tenant edge isolation).
+// WorkPollScope is what a dispatcher says about itself when it asks for work: which sessions
+// it may take (Mode B/C cloud vs Mode D tenant edge isolation), and which sandboxes it runs.
 type WorkPollScope struct {
 	GroupID         string `json:"groupId,omitempty"`
 	EnvironmentType string `json:"environmentType,omitempty"` // "", "cloud", "self_hosted"
+	// Provider names the dispatcher's sandbox provider, for the cluster view and the Console.
+	Provider string `json:"provider,omitempty"`
+	// Home identifies where this dispatcher keeps session files (one Docker daemon, one
+	// directory, one hosted account). A session goes back to the home that has its files
+	// for as long as a dispatcher of that home is alive.
+	Home string `json:"home,omitempty"`
+}
+
+// RebuildWorkspaceLost is the rebuild detail a dispatcher reports when it starts a sandbox
+// for a session whose files live in another home.
+const RebuildWorkspaceLost = "workspace_lost"
+
+// DispatcherBeater lets a dispatcher with no free slot, which therefore is not polling,
+// say that it is still alive.
+type DispatcherBeater interface {
+	Beat(ctx context.Context, owner string, scope WorkPollScope) error
 }
 
 // ScopedWorkQueue is an optional extension of WorkQueue supporting group/environment-type filtering.
