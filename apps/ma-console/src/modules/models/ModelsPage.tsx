@@ -137,17 +137,17 @@ export const ModelsPage: React.FC = () => {
               <th>{t('Thinking')}</th>
               <th>{t('API Key')}</th>
               <th>{t('Status')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={8} className="empty-state">{t('Loading model configs...')}</td>
+                <td colSpan={8} className="empty-state">{t('Loading...')}</td>
               </tr>
             ) : models.length === 0 ? (
               <tr>
-                <td colSpan={8} className="empty-state">{t('No model configs yet. Add one with New Model Config so agents have a model to call.')}</td>
+                <td colSpan={8} className="empty-state">{t('No model configs yet.')}</td>
               </tr>
             ) : (
               models.map((m) => (
@@ -200,7 +200,7 @@ export const ModelsPage: React.FC = () => {
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submit}>
               <div className="field">
-                <label htmlFor="mc-alias">{t('Model Alias')}</label>
+                <label htmlFor="mc-alias">{t('Alias')}</label>
                 <input
                   id="mc-alias"
                   data-testid="mc-alias"
@@ -214,7 +214,7 @@ export const ModelsPage: React.FC = () => {
               </div>
               <div className="grid-2">
                 <div className="field">
-                  <label htmlFor="mc-provider">{t('Provider Type')}</label>
+                  <label htmlFor="mc-provider">{t('Provider')}</label>
                   <select
                     id="mc-provider"
                     data-testid="mc-provider"
@@ -227,7 +227,7 @@ export const ModelsPage: React.FC = () => {
                   </select>
                 </div>
                 <div className="field">
-                  <label htmlFor="mc-thinking">{t('Thinking Level')}</label>
+                  <label htmlFor="mc-thinking">{t('Thinking')}</label>
                   <select
                     id="mc-thinking"
                     data-testid="mc-thinking"
@@ -249,7 +249,6 @@ export const ModelsPage: React.FC = () => {
                   data-testid="mc-upstream"
                   className="input"
                   required
-                  placeholder="MiniMax-M2.7"
                   value={upstreamModel}
                   onChange={(e) => setUpstreamModel(e.target.value)}
                 />
@@ -260,20 +259,18 @@ export const ModelsPage: React.FC = () => {
                   id="mc-baseurl"
                   data-testid="mc-baseurl"
                   className="input"
-                  placeholder="https://api.example.com"
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="mc-apikey">{editingAlias ? t('API Key (leave blank to keep existing key)') : t('API Key')}</label>
+                <label htmlFor="mc-apikey">{editingAlias ? t('API Key (blank keeps the current key)') : t('API Key')}</label>
                 <input
                   id="mc-apikey"
                   data-testid="mc-apikey"
                   className="input"
                   type="password"
                   required={!editingAlias}
-                  placeholder={editingAlias ? t('Leave blank to keep encrypted key') : 'sk-...'}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                 />

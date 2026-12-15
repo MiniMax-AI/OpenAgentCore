@@ -27,7 +27,7 @@ This starts the server and MySQL and prints the Console address. Open it, create
 
 The Console is in English and Chinese. It follows the language of the browser, and the sidebar has a switch.
 
-The account you created is the administrator. To let someone else in, create a workspace for them under **Workspaces** and send them its API key: it signs them in to the Console, the CLI and the API, and they see only that workspace. See [Who can do what](docs/access.md).
+The account you created is the administrator. To let someone else in, create a workspace for them under **Workspaces** and send them its API key: it signs them in to the Console, the CLI and the API, and they see only that workspace. They create and change things through the CLI or the API; the Console shows them what they have. See [Who can do what](docs/access.md).
 
 The same agent is available over the API. Create a key under **Account & Keys**, then:
 

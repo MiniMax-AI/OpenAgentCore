@@ -12,7 +12,7 @@ const CRED_TYPE_LABEL: Record<string, string> = {
 const NET_LABEL: Record<string, string> = { limited: t('limited'), unrestricted: t('unrestricted') };
 
 export const VaultsPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const sandbox = useSandbox();
   const [vaults, setVaults] = useState<Vault[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -55,6 +55,11 @@ export const VaultsPage: React.FC = () => {
   const [oauthResult, setOauthResult] = useState<VaultOAuthConnectResult | null>(null);
   const [refreshingCredId, setRefreshingCredId] = useState('');
 
+  // A user opens these forms to read a vault or a credential: every field disabled,
+  // nothing to save. Secret fields stay empty, as they are write-only.
+  const [viewingVault, setViewingVault] = useState<Vault | null>(null);
+  const [viewingCred, setViewingCred] = useState<VaultCredential | null>(null);
+
   const listReqRef = useRef(0);
   const credsReqRef = useRef(0);
   const epochRef = useRef(workspaceEpoch);
@@ -64,6 +69,7 @@ export const VaultsPage: React.FC = () => {
 
   const closeVaultModal = () => {
     setVaultModalOpen(false);
+    setViewingVault(null);
     setVaultName('');
     setVaultMeta('{}');
     setVaultFormErr('');
@@ -71,6 +77,7 @@ export const VaultsPage: React.FC = () => {
 
   const closeCredModal = () => {
     setCredModalOpen(false);
+    setViewingCred(null);
     setSecretValue('');
     setBearerToken('');
     setCredDisplayName('');
@@ -88,6 +95,7 @@ export const VaultsPage: React.FC = () => {
 
   const closeOAuthModal = () => {
     setOauthOpen(false);
+    setViewingCred(null);
     setOauthConnecting(false);
     setOauthDisplayName('');
     setOauthClientId('');
@@ -107,6 +115,36 @@ export const VaultsPage: React.FC = () => {
     setOauthResult(null);
     setOauthConnecting(false);
     setOauthOpen(true);
+  };
+
+  const viewingCredName = viewingCred ? viewingCred.display_name || viewingCred.auth.secret_name || viewingCred.id : '';
+
+  const openViewVault = (v: Vault) => {
+    setViewingVault(v);
+    setVaultName(v.display_name);
+    setVaultMeta(JSON.stringify(v.metadata || {}));
+    setVaultFormErr('');
+    setVaultModalOpen(true);
+  };
+
+  const openViewCred = (c: VaultCredential) => {
+    setViewingCred(c);
+    if (c.auth.type === 'mcp_oauth') {
+      openReconnectOAuthModal(c);
+      return;
+    }
+    setCredType(c.auth.type);
+    setCredDisplayName(c.display_name || '');
+    setSecretName(c.auth.secret_name || '');
+    setSecretValue('');
+    setNetType(c.auth.networking?.type || 'limited');
+    setAllowedHosts((c.auth.networking?.allowed_hosts || []).join(', '));
+    setInjHeader(c.auth.injection_location?.header ?? false);
+    setInjBody(c.auth.injection_location?.body ?? false);
+    setMcpUrl(c.auth.mcp_server_url || '');
+    setBearerToken('');
+    setCredFormErr('');
+    setCredModalOpen(true);
   };
 
   useEffect(() => {
@@ -349,14 +387,16 @@ export const VaultsPage: React.FC = () => {
             {t('Include archived')}
           </label>
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button
-            type="button"
-            data-testid="btn-new-vault"
-            className="btn btn-primary"
-            onClick={() => { setVaultFormErr(''); setVaultModalOpen(true); }}
-          >
-            {t('New Vault')}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="btn-new-vault"
+              className="btn btn-primary"
+              onClick={() => { setVaultFormErr(''); setVaultModalOpen(true); }}
+            >
+              {t('New Vault')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -366,22 +406,26 @@ export const VaultsPage: React.FC = () => {
         <table data-testid="vaults-table">
           <thead>
             <tr>
-              <th>{t('Display Name')}</th>
-              <th>{t('Vault ID')}</th>
+              <th>{t('Name')}</th>
+              <th>{t('ID')}</th>
               <th>{t('Status')}</th>
               <th>{t('Updated')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={5} className="empty-state">{t('Loading vaults...')}</td></tr>
+              <tr><td colSpan={5} className="empty-state">{t('Loading...')}</td></tr>
             ) : vaults.length === 0 ? (
-              <tr><td colSpan={5} className="empty-state">{t('No vaults yet. Create one with New Vault to store credentials for sessions.')}</td></tr>
+              <tr><td colSpan={5} className="empty-state">{t('No vaults yet.')}</td></tr>
             ) : (
               vaults.map((v) => (
                 <tr key={v.id} data-testid={`vault-row-${v.id}`}>
-                  <td>{v.display_name}</td>
+                  <td>
+                    {canEdit ? v.display_name : (
+                      <button type="button" className="text-link" data-testid={`vault-open-${v.id}`} onClick={() => openViewVault(v)}>{v.display_name}</button>
+                    )}
+                  </td>
                   <td className="mono">{v.id}</td>
                   <td>
                     <span className={`pill ${v.archived_at ? 'pill-warn' : 'pill-success'}`}>
@@ -432,7 +476,7 @@ export const VaultsPage: React.FC = () => {
             <h2 style={{ margin: 0, fontSize: 16 }}>
               {tn('Credentials in {name} ({id})', { name: selectedVault.display_name, id: <span className="mono">{selectedVault.id}</span> })}
             </h2>
-            {!selectedVault.archived_at && (
+            {canEdit && !selectedVault.archived_at && (
               <div className="row-gap">
                 <button
                   type="button"
@@ -466,18 +510,22 @@ export const VaultsPage: React.FC = () => {
                   <th>{t('Type')}</th>
                   <th>{t('Scope')}</th>
                   <th>{t('Status')}</th>
-                  <th>{t('Actions')}</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
                 {credsLoading ? (
-                  <tr><td colSpan={6} className="empty-state">{t('Loading credentials...')}</td></tr>
+                  <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
                 ) : creds.length === 0 ? (
-                  <tr><td colSpan={6} className="empty-state">{t('No credentials stored in this vault.')}</td></tr>
+                  <tr><td colSpan={6} className="empty-state">{t('No credentials yet.')}</td></tr>
                 ) : (
                   creds.map((c) => (
                     <tr key={c.id} data-testid={`cred-row-${c.id}`}>
-                      <td>{c.display_name || c.auth.secret_name || '—'}</td>
+                      <td>
+                        {canEdit ? (c.display_name || c.auth.secret_name || '—') : (
+                          <button type="button" className="text-link" data-testid={`cred-open-${c.id}`} onClick={() => openViewCred(c)}>{c.display_name || c.auth.secret_name || c.id}</button>
+                        )}
+                      </td>
                       <td className="mono">{c.id}</td>
                       <td><span className="pill">{CRED_TYPE_LABEL[c.auth.type] ?? c.auth.type}</span></td>
                       <td className="mono">
@@ -496,7 +544,7 @@ export const VaultsPage: React.FC = () => {
                       </td>
                       <td>
                         <div className="row-gap">
-                          {!c.archived_at && c.auth.type === 'mcp_oauth' && (
+                          {canEdit && !c.archived_at && c.auth.type === 'mcp_oauth' && (
                             <button
                               type="button"
                               data-testid={`btn-refresh-cred-${c.id}`}
@@ -542,188 +590,195 @@ export const VaultsPage: React.FC = () => {
         </div>
       )}
 
-      {vaultModalOpen && (
+      {vaultModalOpen && (canEdit || viewingVault) && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Vault')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={viewingVault ? viewingVault.display_name : t('New Vault')}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('New Vault')}</h2>
+              <h2 className="modal-title">{viewingVault ? viewingVault.display_name : t('New Vault')}</h2>
               <button type="button" className="btn btn-sm" onClick={closeVaultModal}>{t('Close')}</button>
             </div>
             {vaultFormErr && <div className="alert alert-error">{vaultFormErr}</div>}
-            <form onSubmit={submitVault}>
-              <div className="field">
-                <label htmlFor="v-name">{t('Display Name')}</label>
-                <input
-                  id="v-name"
-                  data-testid="vault-display-name"
-                  className="input"
-                  required
-                  placeholder={t('Production Credentials')}
-                  value={vaultName}
-                  onChange={(e) => setVaultName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="v-meta">{t('Metadata JSON')}</label>
-                <input
-                  id="v-meta"
-                  data-testid="vault-meta-json"
-                  className="input mono"
-                  value={vaultMeta}
-                  onChange={(e) => setVaultMeta(e.target.value)}
-                />
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn" onClick={closeVaultModal}>{t('Cancel')}</button>
-                <button type="submit" data-testid="vault-submit" className="btn btn-primary" disabled={savingVault}>
-                  {savingVault ? t('Creating...') : t('Create Vault')}
-                </button>
-              </div>
+            <form onSubmit={viewingVault ? (e) => e.preventDefault() : submitVault}>
+              <fieldset className="form-lock" disabled={!!viewingVault}>
+                <div className="field">
+                  <label htmlFor="v-name">{t('Name')}</label>
+                  <input
+                    id="v-name"
+                    data-testid="vault-display-name"
+                    className="input"
+                    required
+                    value={vaultName}
+                    onChange={(e) => setVaultName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="v-meta">{t('Metadata JSON')}</label>
+                  <input
+                    id="v-meta"
+                    data-testid="vault-meta-json"
+                    className="input mono"
+                    value={vaultMeta}
+                    onChange={(e) => setVaultMeta(e.target.value)}
+                  />
+                </div>
+              </fieldset>
+              {!viewingVault && (
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={closeVaultModal}>{t('Cancel')}</button>
+                  <button type="submit" data-testid="vault-submit" className="btn btn-primary" disabled={savingVault}>
+                    {savingVault ? t('Creating...') : t('Create')}
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         </div>
       )}
 
-      {credModalOpen && selectedVault && (
+      {credModalOpen && selectedVault && (canEdit || viewingCred) && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={t('Add Credential')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={viewingCred ? viewingCredName : t('Add Credential')}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('Add Credential')}</h2>
+              <h2 className="modal-title">{viewingCred ? viewingCredName : t('Add Credential')}</h2>
               <button type="button" className="btn btn-sm" onClick={closeCredModal}>{t('Close')}</button>
             </div>
             {credFormErr && <div className="alert alert-error">{credFormErr}</div>}
-            <form onSubmit={submitCred}>
-              <div className="field">
-                <label htmlFor="c-type">{t('Credential Type')}</label>
-                <select
-                  id="c-type"
-                  data-testid="cred-type"
-                  className="select"
-                  value={credType}
-                  onChange={(e) => setCredType(e.target.value as 'environment_variable' | 'static_bearer' | 'mcp_oauth')}
-                >
-                  <option value="environment_variable">{CRED_TYPE_LABEL.environment_variable}</option>
-                  <option value="static_bearer">{CRED_TYPE_LABEL.static_bearer}</option>
-                  <option value="mcp_oauth">{CRED_TYPE_LABEL.mcp_oauth}</option>
-                </select>
-                {credType === 'environment_variable' && sandbox != null && !sandbox.secretsStayOutside && (
-                  <p className="field-note" data-testid="cred-type-note">
-                    {t('Sessions that use this credential will not start: it is meant to stay outside the sandbox, and this installation\'s {sandbox} sandboxes cannot do that. It needs MicroSandbox.', { sandbox: sandbox.label })}
-                  </p>
-                )}
-              </div>
-              <div className="field">
-                <label htmlFor="c-disp">{t('Display Name (optional)')}</label>
-                <input
-                  id="c-disp"
-                  data-testid="cred-display-name"
-                  className="input"
-                  value={credDisplayName}
-                  onChange={(e) => setCredDisplayName(e.target.value)}
-                />
-              </div>
-              {credType === 'environment_variable' ? (
-                <>
-                  <div className="field">
-                    <label htmlFor="c-sname">{t('Secret Name (env var)')}</label>
-                    <input
-                      id="c-sname"
-                      data-testid="cred-secret-name"
-                      className="input mono"
-                      required
-                      value={secretName}
-                      onChange={(e) => setSecretName(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="c-sval">{t('Secret Value (write-only)')}</label>
-                    <input
-                      id="c-sval"
-                      data-testid="cred-secret-value"
-                      className="input"
-                      type="password"
-                      required
-                      value={secretValue}
-                      onChange={(e) => setSecretValue(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="c-net">{t('Networking Scope')}</label>
-                    <select
-                      id="c-net"
-                      className="select"
-                      value={netType}
-                      onChange={(e) => setNetType(e.target.value as 'unrestricted' | 'limited')}
-                    >
-                      <option value="limited">{NET_LABEL.limited}</option>
-                      <option value="unrestricted">{NET_LABEL.unrestricted}</option>
-                    </select>
-                  </div>
-                  {netType === 'limited' && (
+            <form onSubmit={viewingCred ? (e) => e.preventDefault() : submitCred}>
+              <fieldset className="form-lock" disabled={!!viewingCred}>
+                <div className="field">
+                  <label htmlFor="c-type">{t('Type')}</label>
+                  <select
+                    id="c-type"
+                    data-testid="cred-type"
+                    className="select"
+                    value={credType}
+                    onChange={(e) => setCredType(e.target.value as 'environment_variable' | 'static_bearer' | 'mcp_oauth')}
+                  >
+                    <option value="environment_variable">{CRED_TYPE_LABEL.environment_variable}</option>
+                    <option value="static_bearer">{CRED_TYPE_LABEL.static_bearer}</option>
+                    <option value="mcp_oauth">{CRED_TYPE_LABEL.mcp_oauth}</option>
+                  </select>
+                  {credType === 'environment_variable' && sandbox != null && !sandbox.secretsStayOutside && (
+                    <p className="field-note" data-testid="cred-type-note">
+                      {t('Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs MicroSandbox.', { sandbox: sandbox.label })}
+                    </p>
+                  )}
+                </div>
+                <div className="field">
+                  <label htmlFor="c-disp">{t('Name (optional)')}</label>
+                  <input
+                    id="c-disp"
+                    data-testid="cred-display-name"
+                    className="input"
+                    value={credDisplayName}
+                    onChange={(e) => setCredDisplayName(e.target.value)}
+                  />
+                </div>
+                {credType === 'environment_variable' ? (
+                  <>
                     <div className="field">
-                      <label htmlFor="c-hosts">{t('Allowed Hosts (comma separated)')}</label>
+                      <label htmlFor="c-sname">{t('Secret Name (env var)')}</label>
                       <input
-                        id="c-hosts"
+                        id="c-sname"
+                        data-testid="cred-secret-name"
                         className="input mono"
-                        value={allowedHosts}
-                        onChange={(e) => setAllowedHosts(e.target.value)}
+                        required
+                        value={secretName}
+                        onChange={(e) => setSecretName(e.target.value)}
                       />
                     </div>
-                  )}
-                  <div className="field row-gap">
-                    <label className="check-row">
-                      <input type="checkbox" checked={injHeader} onChange={(e) => setInjHeader(e.target.checked)} />
-                      {t('Inject in header')}
-                    </label>
-                    <label className="check-row">
-                      <input type="checkbox" checked={injBody} onChange={(e) => setInjBody(e.target.checked)} />
-                      {t('Inject in body')}
-                    </label>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="field">
-                    <label htmlFor="c-url">{t('MCP Server URL')}</label>
-                    <input
-                      id="c-url"
-                      data-testid="cred-mcp-url"
-                      className="input mono"
-                      required
-                      value={mcpUrl}
-                      onChange={(e) => setMcpUrl(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="c-tok">{credType === 'static_bearer' ? t('Bearer Token (write-only)') : t('Access Token (write-only)')}</label>
-                    <input
-                      id="c-tok"
-                      data-testid="cred-token"
-                      className="input"
-                      type="password"
-                      required
-                      value={bearerToken}
-                      onChange={(e) => setBearerToken(e.target.value)}
-                    />
-                  </div>
-                </>
+                    <div className="field">
+                      <label htmlFor="c-sval">{t('Secret Value (write-only)')}</label>
+                      <input
+                        id="c-sval"
+                        data-testid="cred-secret-value"
+                        className="input"
+                        type="password"
+                        required
+                        value={secretValue}
+                        onChange={(e) => setSecretValue(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="c-net">{t('Networking')}</label>
+                      <select
+                        id="c-net"
+                        className="select"
+                        value={netType}
+                        onChange={(e) => setNetType(e.target.value as 'unrestricted' | 'limited')}
+                      >
+                        <option value="limited">{NET_LABEL.limited}</option>
+                        <option value="unrestricted">{NET_LABEL.unrestricted}</option>
+                      </select>
+                    </div>
+                    {netType === 'limited' && (
+                      <div className="field">
+                        <label htmlFor="c-hosts">{t('Allowed Hosts (comma separated)')}</label>
+                        <input
+                          id="c-hosts"
+                          className="input mono"
+                          value={allowedHosts}
+                          onChange={(e) => setAllowedHosts(e.target.value)}
+                        />
+                      </div>
+                    )}
+                    <div className="field row-gap">
+                      <label className="check-row">
+                        <input type="checkbox" checked={injHeader} onChange={(e) => setInjHeader(e.target.checked)} />
+                        {t('Inject in header')}
+                      </label>
+                      <label className="check-row">
+                        <input type="checkbox" checked={injBody} onChange={(e) => setInjBody(e.target.checked)} />
+                        {t('Inject in body')}
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="field">
+                      <label htmlFor="c-url">{t('MCP Server URL')}</label>
+                      <input
+                        id="c-url"
+                        data-testid="cred-mcp-url"
+                        className="input mono"
+                        required
+                        value={mcpUrl}
+                        onChange={(e) => setMcpUrl(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="c-tok">{credType === 'static_bearer' ? t('Bearer Token (write-only)') : t('Access Token (write-only)')}</label>
+                      <input
+                        id="c-tok"
+                        data-testid="cred-token"
+                        className="input"
+                        type="password"
+                        required
+                        value={bearerToken}
+                        onChange={(e) => setBearerToken(e.target.value)}
+                      />
+                    </div>
+                  </>
+                )}
+              </fieldset>
+              {!viewingCred && (
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={closeCredModal}>{t('Cancel')}</button>
+                  <button type="submit" data-testid="cred-submit" className="btn btn-primary" disabled={savingCred}>
+                    {savingCred ? t('Saving...') : t('Add Credential')}
+                  </button>
+                </div>
               )}
-              <div className="modal-footer">
-                <button type="button" className="btn" onClick={closeCredModal}>{t('Cancel')}</button>
-                <button type="submit" data-testid="cred-submit" className="btn btn-primary" disabled={savingCred}>
-                  {savingCred ? t('Saving...') : t('Add Credential')}
-                </button>
-              </div>
             </form>
           </div>
         </div>
       )}
 
-      {oauthOpen && selectedVault && (
+      {oauthOpen && selectedVault && (canEdit || viewingCred) && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={t('Connect MCP OAuth')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={viewingCred ? viewingCredName : t('Connect MCP OAuth')}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('Connect MCP OAuth — {name}', { name: selectedVault.display_name })}</h2>
+              <h2 className="modal-title">{viewingCred ? viewingCredName : t('Connect MCP OAuth')}</h2>
               <button type="button" className="btn btn-sm" onClick={closeOAuthModal}>{t('Close')}</button>
             </div>
             {oauthErr && <div className="alert alert-error">{oauthErr}</div>}
@@ -740,69 +795,70 @@ export const VaultsPage: React.FC = () => {
                   </span>
                 )}
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  {t('Open the link to authorize, then refresh credentials in this vault once complete.')}
+                  {t('Open the link to authorize, then refresh the credentials of this vault.')}
                 </div>
               </div>
             )}
-            <form onSubmit={submitOAuthConnect}>
-              <div className="field">
-                <label htmlFor="oa-url">{t('MCP Server URL')}</label>
-                <input
-                  id="oa-url"
-                  data-testid="oauth-mcp-url"
-                  className="input mono"
-                  type="url"
-                  required
-                  value={oauthUrl}
-                  onChange={(e) => setOauthUrl(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="oa-disp">{t('Display Name (optional)')}</label>
-                <input
-                  id="oa-disp"
-                  className="input"
-                  placeholder={t('My MCP Server OAuth')}
-                  value={oauthDisplayName}
-                  onChange={(e) => setOauthDisplayName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="oa-cid">{t('Client ID (optional if statically registered)')}</label>
-                <input
-                  id="oa-cid"
-                  className="input mono"
-                  placeholder="client_..."
-                  value={oauthClientId}
-                  onChange={(e) => setOauthClientId(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="oa-redir">{t('Redirect URI (optional; defaults to this server callback)')}</label>
-                <input
-                  id="oa-redir"
-                  className="input mono"
-                  placeholder={`${window.location.origin}/v1/oauth/callback`}
-                  value={oauthRedirectUri}
-                  onChange={(e) => setOauthRedirectUri(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="oa-scopes">{t('Scopes (optional space-separated)')}</label>
-                <input
-                  id="oa-scopes"
-                  className="input mono"
-                  placeholder="mcp:tools read:data"
-                  value={oauthScopes}
-                  onChange={(e) => setOauthScopes(e.target.value)}
-                />
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn" onClick={closeOAuthModal}>{t('Close')}</button>
-                <button type="submit" data-testid="oauth-submit" className="btn btn-primary" disabled={oauthConnecting}>
-                  {oauthConnecting ? t('Starting...##oauth') : t('Start OAuth')}
-                </button>
-              </div>
+            <form onSubmit={viewingCred ? (e) => e.preventDefault() : submitOAuthConnect}>
+              <fieldset className="form-lock" disabled={!!viewingCred}>
+                <div className="field">
+                  <label htmlFor="oa-url">{t('MCP Server URL')}</label>
+                  <input
+                    id="oa-url"
+                    data-testid="oauth-mcp-url"
+                    className="input mono"
+                    type="url"
+                    required
+                    value={oauthUrl}
+                    onChange={(e) => setOauthUrl(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="oa-disp">{t('Name (optional)')}</label>
+                  <input
+                    id="oa-disp"
+                    className="input"
+                    value={oauthDisplayName}
+                    onChange={(e) => setOauthDisplayName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="oa-cid">{t('Client ID (optional if statically registered)')}</label>
+                  <input
+                    id="oa-cid"
+                    className="input mono"
+                    value={oauthClientId}
+                    onChange={(e) => setOauthClientId(e.target.value)}
+                  />
+                </div>
+                <div className="field" style={viewingCred ? { display: 'none' } : undefined}>
+                  <label htmlFor="oa-redir">{t('Redirect URI (optional)')}</label>
+                  <input
+                    id="oa-redir"
+                    className="input mono"
+                    placeholder={`${window.location.origin}/v1/oauth/callback`}
+                    value={oauthRedirectUri}
+                    onChange={(e) => setOauthRedirectUri(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="oa-scopes">{t('Scopes (optional space-separated)')}</label>
+                  <input
+                    id="oa-scopes"
+                    className="input mono"
+                    value={oauthScopes}
+                    onChange={(e) => setOauthScopes(e.target.value)}
+                  />
+                </div>
+              </fieldset>
+              {!viewingCred && (
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={closeOAuthModal}>{t('Close')}</button>
+                  <button type="submit" data-testid="oauth-submit" className="btn btn-primary" disabled={oauthConnecting}>
+                    {oauthConnecting ? t('Starting...##oauth') : t('Start OAuth')}
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         </div>

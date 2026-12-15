@@ -166,7 +166,7 @@ export const EdgeDispatchersPage: React.FC = () => {
       setCopied(true);
     } catch {
       setCopied(false);
-      setCopyError(t('Clipboard unavailable — please select and copy the token manually.'));
+      setCopyError(t('Clipboard unavailable. Select the token and copy it.'));
     } finally {
       ta.remove();
     }
@@ -226,7 +226,7 @@ export const EdgeDispatchersPage: React.FC = () => {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
             <div>
-              {tn('Edge token created for {name} ({id}). Save it now — it cannot be retrieved again:', { name: <strong>{revealedToken.name}</strong>, id: revealedToken.id })}
+              {tn('Edge token for {name} ({id}), shown once:', { name: <strong>{revealedToken.name}</strong>, id: revealedToken.id })}
             </div>
             <div className="row-gap">
               <button
@@ -255,11 +255,7 @@ export const EdgeDispatchersPage: React.FC = () => {
           </code>
           {copyError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-            {tn('Example launch command (point {rpcUrl} at the Control Plane internal RPC endpoint on port 8081 and {workerUrl} at the Control Plane Worker RPC endpoint on port 8082 reachable from your sandboxes; bind Sessions to a {selfHosted} Environment):', {
-              rpcUrl: <code className="mono">-rpc-url</code>,
-              workerUrl: <code className="mono">-worker-public-url</code>,
-              selfHosted: <code className="mono">self_hosted</code>,
-            })}
+            {t('Launch command:')}
           </div>
           <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
             {`OAC_EDGE_TOKEN="${revealedToken.token}" oac-dispatcher -rpc-url http://<CONTROL_PLANE_HOST>:8081 -worker-public-url http://<CONTROL_PLANE_HOST>:8082/rpc -poll-scope-env-type self_hosted -sandbox-provider microsandbox`}
@@ -277,14 +273,14 @@ export const EdgeDispatchersPage: React.FC = () => {
               <th>{t('Labels')}</th>
               <th>{t('Last Seen')}</th>
               <th>{t('Created')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={7} className="empty-state">{t('Loading edge dispatchers...')}</td></tr>
+              <tr><td colSpan={7} className="empty-state">{t('Loading...')}</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={7} className="empty-state">{t('No edge dispatchers yet. Register one to run sandboxes inside your own network.')}</td></tr>
+              <tr><td colSpan={7} className="empty-state">{t('No edge dispatchers yet.')}</td></tr>
             ) : (
               items.map((d) => {
                 const labelEntries = Object.entries(d.labels || {});
@@ -369,7 +365,6 @@ export const EdgeDispatchersPage: React.FC = () => {
                   className="input"
                   required
                   maxLength={128}
-                  placeholder="vpc-prod-east-01"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
@@ -381,7 +376,6 @@ export const EdgeDispatchersPage: React.FC = () => {
                   data-testid="edge-labels"
                   className="textarea mono"
                   rows={3}
-                  placeholder={'region=us-east\nzone=a'}
                   value={labelsText}
                   onChange={(e) => setLabelsText(e.target.value)}
                 />

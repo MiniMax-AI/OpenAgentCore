@@ -413,6 +413,7 @@ th {
   background: var(--inset);
   border-bottom: 1px solid var(--line-soft);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 td {
@@ -456,7 +457,40 @@ tbody tr:hover td {
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   transition: background-color 150ms var(--ease-out-strong), color 150ms var(--ease-out-strong), box-shadow 150ms var(--ease-out-strong), opacity 150ms var(--ease-out-strong), transform 120ms var(--ease-out-strong);
+}
+
+/* A form opened only to be read: the same fields, nothing to press. */
+.form-lock {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.form-lock:disabled button {
+  display: none;
+}
+
+.form-lock:disabled .input,
+.form-lock:disabled .select,
+.form-lock:disabled .textarea {
+  opacity: 1;
+  color: var(--ink);
+  -webkit-text-fill-color: var(--ink);
+  cursor: default;
+}
+
+/* An example must not stand where a value would be. */
+.form-lock:disabled ::placeholder {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* A status word in a table stays on one line, in Chinese too. */
+td > .pill {
+  white-space: nowrap;
 }
 
 .btn:hover:not(:disabled) {

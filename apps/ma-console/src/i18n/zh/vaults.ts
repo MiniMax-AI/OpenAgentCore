@@ -2,10 +2,7 @@
 const vaults: Record<string, string> = {
   // vault list
   'New Vault': '新建凭据库',
-  'Display Name': '显示名称',
-  'Vault ID': '凭据库 ID',
-  'Loading vaults...': '正在加载凭据库…',
-  'No vaults yet. Create one with New Vault to store credentials for sessions.': '还没有凭据库。点“新建凭据库”创建一个，用来存放会话要用的凭据。',
+  'No vaults yet.': '还没有凭据库。',
   archived: '已归档',
   Credentials: '凭据',
   // credentials of a vault
@@ -13,8 +10,7 @@ const vaults: Record<string, string> = {
   'Connect OAuth': '连接 OAuth',
   'Add Credential': '添加凭据',
   Scope: '适用范围',
-  'Loading credentials...': '正在加载凭据…',
-  'No credentials stored in this vault.': '这个凭据库里还没有凭据。',
+  'No credentials yet.': '还没有凭据。',
   'needs reauth': '需重新授权',
   'Refreshing...': '刷新中…',
   Reconnect: '重新连接',
@@ -23,18 +19,14 @@ const vaults: Record<string, string> = {
   mcp_oauth: 'MCP OAuth',
   // limited and unrestricted (networking scope) are in environments.ts
   // new vault
-  'Production Credentials': '生产环境凭据',
   'Metadata JSON': '元数据（JSON）',
-  'Create Vault': '创建凭据库',
   'Metadata must be a JSON object of string values.': '元数据必须是 JSON 对象，且值都是字符串。',
   'Metadata key "{k}" must have a string value.': '元数据中“{k}”的值必须是字符串。',
   // add credential
-  'Credential Type': '凭据类型',
-  'Sessions that use this credential will not start: it is meant to stay outside the sandbox, and this installation\'s {sandbox} sandboxes cannot do that. It needs MicroSandbox.': '用了这条凭据的会话启动不了：这类凭据要留在沙箱外面，而当前部署用的是 {sandbox} 沙箱，做不到这一点。需要 MicroSandbox。',
-  'Display Name (optional)': '显示名称（可选）',
+  'Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs MicroSandbox.': '用了这条凭据的会话启动不了：这类凭据要留在沙箱外面，{sandbox} 沙箱做不到。需要 MicroSandbox。',
+  'Name (optional)': '名称（可选）',
   'Secret Name (env var)': '密钥名称（环境变量名）',
   'Secret Value (write-only)': '密钥值（保存后不可查看）',
-  'Networking Scope': '网络范围',
   'Allowed Hosts (comma separated)': '允许访问的主机（用逗号分隔）',
   'Inject in header': '注入请求头',
   'Inject in body': '注入请求体',
@@ -43,13 +35,11 @@ const vaults: Record<string, string> = {
   'Access Token (write-only)': '访问令牌（保存后不可查看）',
   // connect OAuth
   'Connect MCP OAuth': '连接 MCP OAuth',
-  'Connect MCP OAuth — {name}': '为 {name} 连接 MCP OAuth',
   'Authorization link (valid for 10 minutes):': '授权链接（10 分钟内有效）：',
   'Unsafe authorization URL scheme rejected: {url}': '授权链接的协议不安全，已拦截：{url}',
-  'Open the link to authorize, then refresh credentials in this vault once complete.': '打开链接完成授权，然后刷新这个凭据库的凭据。',
-  'My MCP Server OAuth': '我的 MCP 服务器 OAuth',
+  'Open the link to authorize, then refresh the credentials of this vault.': '打开链接完成授权，然后刷新这个凭据库的凭据。',
   'Client ID (optional if statically registered)': 'Client ID（已预先注册的可不填）',
-  'Redirect URI (optional; defaults to this server callback)': '重定向 URI（可选，默认用本服务的回调地址）',
+  'Redirect URI (optional)': '重定向 URI（可选）',
   'Scopes (optional space-separated)': '权限范围（可选，用空格分隔）',
   'Start OAuth': '开始授权',
   // errors

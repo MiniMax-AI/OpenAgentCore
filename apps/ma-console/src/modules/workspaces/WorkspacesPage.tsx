@@ -66,12 +66,7 @@ export const WorkspacesPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('Workspaces')}</h1>
-          <p className="page-subtitle">
-            {t('One workspace per person or team. Its API key is their way in to the Console, the CLI and the API.')}
-          </p>
-        </div>
+        <h1 className="page-title">{t('Workspaces')}</h1>
       </div>
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
@@ -83,7 +78,7 @@ export const WorkspacesPage: React.FC = () => {
             data-testid="workspace-name-input"
             className="input"
             style={{ maxWidth: 280 }}
-            placeholder={t('Name, e.g. the person or the team')}
+            placeholder={t('Name')}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -93,14 +88,14 @@ export const WorkspacesPage: React.FC = () => {
         </form>
       ) : (
         <p className="field-note" style={{ marginBottom: 14 }}>
-          {t('Sign in with an administrator account to create a workspace or switch into one. An API key cannot.')}
+          {t('Creating or switching workspaces needs an administrator account, not an API key.')}
         </p>
       )}
 
       {created && (
         <div className="alert alert-success" style={{ flexDirection: 'column', alignItems: 'stretch' }} data-testid="created-workspace-banner">
           <div className="row-gap" style={{ justifyContent: 'space-between' }}>
-            <strong>{t('{name} is ready. Send its user this API key now — it will not be shown again:', { name: created.name })}</strong>
+            <strong>{t('API key of {name}, shown once:', { name: created.name })}</strong>
             <button type="button" className="btn btn-sm" data-testid="btn-copy-workspace-key" onClick={() => void copyKey()}>
               {copied ? t('Copied') : t('Copy Key')}
             </button>
@@ -109,7 +104,7 @@ export const WorkspacesPage: React.FC = () => {
             {created.key}
           </div>
           <div>
-            {t('They sign in at {address} under "API Key". The same key works for the CLI and the API.', { address: `${window.location.origin}/ma/` })}
+            {t('Its user signs in at {address} under "API Key".', { address: `${window.location.origin}/ma/` })}
           </div>
         </div>
       )}
@@ -138,9 +133,7 @@ export const WorkspacesPage: React.FC = () => {
                   <td>
                     {w.group_name || '—'}
                     {w.group_id === adminGroupId && (
-                      <span className="pill pill-idle" style={{ marginLeft: 8 }} title={t('Its members and its API keys administer this installation.')}>
-                        {t('administrators')}
-                      </span>
+                      <span className="pill pill-idle" style={{ marginLeft: 8 }}>{t('administrators')}</span>
                     )}
                     <div className="mono" style={{ color: 'var(--ink-3)' }}>{w.group_id}</div>
                   </td>

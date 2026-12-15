@@ -16,6 +16,9 @@ interface AuthContextValue {
   user: UserInfo | null;
   // An administrator runs the installation and sees all of the Console; a user sees their workspace.
   isAdmin: boolean;
+  // A user looks at what their workspace holds, stops it and removes it. Creating and
+  // changing are for administrators here; the API makes no such difference.
+  canEdit: boolean;
   adminGroupId: string;
   groups: GroupInfo[];
   currentGroupId: string;
@@ -191,6 +194,7 @@ export const AuthProvider: React.FC<{
       signedIn: me !== null,
       user: me?.user ?? null,
       isAdmin: me?.is_admin === true,
+      canEdit: me?.is_admin === true,
       adminGroupId: me?.admin_group_id || '',
       groups: me?.groups || [],
       currentGroupId,

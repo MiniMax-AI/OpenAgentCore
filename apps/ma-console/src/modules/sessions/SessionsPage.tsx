@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { t, tn } from '../../core/i18n';
+import { t } from '../../core/i18n';
 import { APIRequestError, type Agent, type BudgetLimit, type Environment, type FileMetadata, type MemoryStore, type ModelName, type Session, type Vault } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 
 const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), terminated: t('terminated') };
 
 export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [envs, setEnvs] = useState<Environment[]>([]);
@@ -248,9 +248,11 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
             {t('Include archived')}
           </label>
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button type="button" data-testid="btn-new-session" className="btn btn-primary" onClick={openCreate}>
-            {t('New Session')}
-          </button>
+          {canEdit && (
+            <button type="button" data-testid="btn-new-session" className="btn btn-primary" onClick={openCreate}>
+              {t('New Session')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -260,20 +262,20 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
         <table data-testid="sessions-table">
           <thead>
             <tr>
-              <th>{t('Title / Session ID')}</th>
+              <th>{t('Session')}</th>
               <th>{t('Status')}</th>
               <th>{t('Agent')}</th>
               <th>{t('Environment')}</th>
               <th>{t('Updated')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading sessions...')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
             ) : sessions.length === 0 ? (
               <tr><td colSpan={6} className="empty-state">
-                {tn('No sessions yet. {link}', { link: <button type="button" className="text-link" onClick={() => navigate('/start')}>{t('Get started')}</button> })}
+                {t('No sessions yet.')}{canEdit && <> <button type="button" className="text-link" onClick={() => navigate('/start')}>{t('Get started')}</button></>}
               </td></tr>
             ) : (
               sessions.map((s) => (
@@ -337,7 +339,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
         </table>
       </div>
 
-      {modalOpen && (
+      {canEdit && modalOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Session')}>
             <div className="modal-header">
@@ -352,7 +354,6 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   id="sess-parent"
                   data-testid="session-parent-id"
                   className="input mono"
-                  placeholder={t('sess_... (optional)')}
                   value={parentSessionId}
                   onChange={(e) => setParentSessionId(e.target.value)}
                 />
@@ -397,7 +398,6 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   id="sess-title"
                   data-testid="session-title"
                   className="input"
-                  placeholder={t('Debug workspace task')}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                 />
@@ -412,7 +412,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   value={agentId}
                   onChange={(e) => setAgentId(e.target.value)}
                 >
-                  <option value="" disabled>{t('Select an agent...')}</option>
+                  <option value="" disabled />
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>{a.name} ({a.id} v{a.version})</option>
                   ))}
@@ -428,14 +428,14 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   value={envId}
                   onChange={(e) => setEnvId(e.target.value)}
                 >
-                  <option value="" disabled>{t('Select an environment...')}</option>
+                  <option value="" disabled />
                   {envs.map((env) => (
                     <option key={env.id} value={env.id}>{env.name} ({env.id})</option>
                   ))}
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="sess-model">{t('Model Alias Override (optional)')}</label>
+                <label htmlFor="sess-model">{t('Model (optional)')}</label>
                 <select
                   id="sess-model"
                   data-testid="session-model-alias"
@@ -443,7 +443,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   value={modelAlias}
                   onChange={(e) => setModelAlias(e.target.value)}
                 >
-                  <option value="">{t('Use Agent default model')}</option>
+                  <option value="">{t('Agent default')}</option>
                   {models.map((m) => (
                     <option key={m.model_alias} value={m.model_alias}>{m.model_alias}</option>
                   ))}
@@ -589,7 +589,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               </div>
               {vaults.length > 0 && (
                 <div className="field">
-                  <label>{t('Attach Credential Vaults (optional)')}</label>
+                  <label>{t('Vaults (optional)')}</label>
                   <div className="col-gap" style={{ maxHeight: 120, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {vaults.map((v) => (
                       <label key={v.id} className="check-row">

@@ -37,16 +37,32 @@ A user's identity is the API key of their workspace. The same key
 - calls the API, in the `x-api-key` header,
 - logs `oac` in: `echo "$KEY" | oac login --key-stdin http://localhost:8080`.
 
-A user sees their own workspace: its agents, environments, skills, vaults, memory stores,
-files, automations and webhooks, and its sessions, traces and usage. They choose a model by
-name and see neither its address nor its key. The cluster, edge dispatchers, model configs
-and other workspaces are not in their Console, and the API answers `403` for them.
+A user creates and changes things, and sends messages, through the API, `oac` or a plugin.
+The Console shows them what their workspace holds: its agents, automations, skills, files,
+vaults, memory stores, environments and webhooks, and its sessions, traces and usage. There
+a user can
+
+- look: every list, session timelines, traces, usage, memory contents, build logs and run
+  history, and download files and skills. The name of an agent, an environment, an
+  automation, a vault or a credential opens its settings, as does the title of an open
+  memory store: the administrator's form with every field disabled. Secrets are never shown;
+- stop: interrupt a running session, pause or resume an automation, disable or re-enable a
+  webhook, allow or deny a tool call that waits for confirmation;
+- remove: archive or delete.
+
+The Console gives a user no form to create or change anything. That is a rule of the
+Console only: the API accepts the same key for all of it.
+
+A user chooses a model by name and sees neither its address nor its key. The cluster, edge
+dispatchers, model configs and other workspaces are not in their Console, and the API
+answers `403` for them.
 
 ## What an administrator sees of a workspace
 
 **Workspaces** lists every workspace with its number of agents and sessions, its last
 activity, its tokens and its active time, and none of its content. To look inside one, an
-administrator switches into it; the sidebar says so until they switch back.
+administrator switches into it; the sidebar says so until they switch back. Switched in,
+an administrator has every form, as in their own workspace.
 
 ## Other auth providers
 

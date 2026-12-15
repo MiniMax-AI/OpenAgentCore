@@ -9,8 +9,7 @@ export interface NavEntry {
   // Who sees it. Without it, everyone: the entry is about the workspace's own things.
   //   admin: the installation, for administrators.
   //   account: an administrator signed in with an account, who can hand out access.
-  //   user: everyone else, in place of the account page.
-  only?: 'admin' | 'account' | 'user';
+  only?: 'admin' | 'account';
 }
 
 interface NavGroup {
@@ -58,7 +57,6 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { path: '/workspaces', label: t('Workspaces'), testId: 'nav-workspaces', only: 'admin' },
       { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
-      { path: '/workspace', label: t('Workspace##mine'), testId: 'nav-workspace', only: 'user' },
     ],
   },
 ];
@@ -203,7 +201,6 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
         </svg>
       );
     case '/workspaces':
-    case '/workspace':
       return (
         <svg {...props}>
           <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
@@ -233,8 +230,9 @@ export const ConsoleShell: React.FC<{
   children: React.ReactNode;
 }> = ({ route, navigate, children }) => {
   const { config, user, isAdmin, adminGroupId, groups, currentGroupId, switchingGroup, banner, clearBanner, switchGroup, logout } = useAuth();
-  const canSee = (item: NavEntry) =>
-    item.only === 'admin' ? isAdmin : item.only === 'account' ? isAdmin && !!user : item.only === 'user' ? !(isAdmin && user) : true;
+  const canSee = (item: NavEntry) => (item.only === 'admin' ? isAdmin : item.only === 'account' ? isAdmin && !!user : true);
+  // A user's Console is about what their workspace holds, so that group comes first.
+  const navGroups = isAdmin ? NAV_GROUPS : [...NAV_GROUPS].sort((a, b) => Number(b.id === 'resources') - Number(a.id === 'resources'));
   // An administrator who has switched into someone else's workspace is told so on every page.
   const visiting = isAdmin && !!adminGroupId && currentGroupId !== adminGroupId;
   const workspaceName = groups.find((g) => g.group_id === currentGroupId)?.group_name || currentGroupId;
@@ -325,16 +323,16 @@ export const ConsoleShell: React.FC<{
           </select>
           {visiting && (
             <p className="ws-note" data-testid="ws-visiting">
-              {t('You are in this workspace as an administrator.')}{' '}
+              {t('Viewing as administrator.')}{' '}
               <button type="button" className="text-link" disabled={switchingGroup} onClick={() => void switchGroup(adminGroupId)}>
-                {t('Back to your own')}
+                {t('Back to mine')}
               </button>
             </p>
           )}
         </div>
 
         <nav className="nav-list" aria-label={t('Main navigation')}>
-          {NAV_GROUPS.map((group) => {
+          {navGroups.map((group) => {
             const visibleItems = group.items.filter(
               (item) => canSee(item) && (item.path !== '/automations' || config.automations_enabled !== false),
             );

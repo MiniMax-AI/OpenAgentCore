@@ -514,7 +514,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   if (loading && !trace) {
     return (
       <div className="trace-frame">
-        <div className="empty-state">{t('Loading trace...')}</div>
+        <div className="empty-state">{t('Loading...')}</div>
       </div>
     );
   }
