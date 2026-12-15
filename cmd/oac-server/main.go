@@ -59,6 +59,8 @@ func main() {
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
+	var pluginFlags multiFlag
+	flag.Var(&pluginFlags, "plugin", "forward /v1/plugins/<name>/ to a plugin process, as name=http://host:port (repeatable, or OAC_PLUGIN_URLS with commas; needs OAC_PLUGIN_TOKEN)")
 	allowSignup := flag.Bool("allow-signup", envOr("OAC_ALLOW_SIGNUP", "") == "true", "keep sign-up open after the first account exists")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
@@ -483,6 +485,16 @@ func main() {
 	if traceUIURL == "" && maCfg != nil {
 		traceUIURL = strings.TrimSpace(maCfg.Telemetry.TraceUIURL)
 	}
+	if len(pluginFlags) == 0 && os.Getenv("OAC_PLUGIN_URLS") != "" {
+		pluginFlags = strings.Split(os.Getenv("OAC_PLUGIN_URLS"), ",")
+	}
+	plugins, err := api.ParsePlugins(pluginFlags)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if len(plugins) > 0 && os.Getenv("OAC_PLUGIN_TOKEN") == "" {
+		log.Fatal("-plugin needs OAC_PLUGIN_TOKEN, the secret this server and its plugins share")
+	}
 	cp := &api.ControlPlane{
 		TraceUIURL:       traceUIURL,
 		UsageSegments:    usageSegs,
@@ -512,6 +524,8 @@ func main() {
 		Cluster:          clusterReg,
 		Telemetry:        tel,
 		InternalKey:      []byte(internalKey),
+		Plugins:          plugins,
+		PluginToken:      os.Getenv("OAC_PLUGIN_TOKEN"),
 		Harnesses:        harnesses,
 		AnswerPool:       answerPool,
 		ConsoleHandler:   consoleHandler,
@@ -1199,3 +1213,9 @@ func startDispatcherWebhookPush(ctx context.Context, bell contracts.Doorbell, we
 		}
 	}()
 }
+
+// multiFlag collects a flag given several times.
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }

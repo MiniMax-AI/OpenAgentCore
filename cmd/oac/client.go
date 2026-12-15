@@ -42,11 +42,16 @@ var synopsis = map[string]string{
 	"events": "[-f] [--json] <session>",
 	"ls":     "[--json] [sessions|agents|environments|models]",
 	"api":    "<METHOD> <path> [-d <json> | -d @file | -d @-]",
+
+	"feishu add": "[--agent <name|id>] [--env <name|id>] [--app-id <id> [--lark]] [--no-wait] [--json]",
+	"feishu ls":  "[--json]",
+	"feishu set": "<bot> [--agent <name|id>] [--env <name|id>] [--direct on|off] [--groups on|off] [--enabled on|off]",
+	"feishu rm":  "<bot>",
 }
 
 func clientCommand(name string, args []string) error {
 	err := map[string]func([]string) error{
-		"login": login, "run": runTask, "send": sendMessage, "events": showEvents, "ls": list, "api": callAPI,
+		"login": login, "run": runTask, "send": sendMessage, "events": showEvents, "ls": list, "api": callAPI, "feishu": feishu,
 	}[name](args)
 	var he *httpError
 	if name != "login" && errors.As(err, &he) && he.status == http.StatusUnauthorized {

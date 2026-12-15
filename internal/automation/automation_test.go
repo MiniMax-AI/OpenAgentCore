@@ -1,7 +1,6 @@
 package automation
 
 import (
-	"net/http"
 	"testing"
 	"time"
 )
@@ -69,33 +68,5 @@ func TestTriggerHMACAndJitterBounds(t *testing.T) {
 	j2 := deterministicJitterMs("auto_abc", 1700000000000, 3600)
 	if j1 != j2 || j1 < 0 || j1 >= 30_000 {
 		t.Fatalf("invalid deterministic jitter: j1=%d j2=%d", j1, j2)
-	}
-}
-
-func TestFeishuAndWebhookChannelAdapterParsing(t *testing.T) {
-	now := time.Unix(1700000000, 0).UTC()
-	secret := "chsec_feishu_abc"
-
-	feishuAdapter := NewFeishuChannelAdapter(false)
-	feishuBody := []byte(`{
-		"header": {"event_id": "evt_fs_1", "event_type": "im.message.receive_v1"},
-		"event": {
-			"message": {
-				"message_id": "om_123",
-				"root_id": "om_root_1",
-				"chat_id": "oc_chat_1",
-				"content": "{\"text\":\"summarize yesterday sales\"}"
-			}
-		}
-	}`)
-	hdr := make(http.Header)
-	hdr.Set("X-OAC-Timestamp", "1700000000")
-	hdr.Set("X-OAC-Signature", ComputeTriggerHMAC(secret, "1700000000", feishuBody))
-	ev, err := feishuAdapter.VerifyAndParse(hdr, feishuBody, secret, now)
-	if err != nil {
-		t.Fatalf("Feishu VerifyAndParse: %v", err)
-	}
-	if ev.ChatID != "oc_chat_1" || ev.ThreadID != "om_root_1" || ev.CorrelationKey != "oc_chat_1|om_root_1" || ev.Text != "summarize yesterday sales" {
-		t.Fatalf("unexpected feishu parsed event: %+v", ev)
 	}
 }

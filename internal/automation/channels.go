@@ -17,7 +17,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/webhooks"
 )
 
-// InboundChannelEvent is the normalized representation across webhook/Feishu channel ingress.
+// InboundChannelEvent is the normalized representation of channel ingress.
 type InboundChannelEvent struct {
 	EventID        string
 	ChatID         string
@@ -33,7 +33,6 @@ type OutboundReply struct {
 	SessionID      string
 	Text           string
 	ConsoleURL     string
-	BotAccessToken string
 }
 
 // ChannelAdapter normalizes inbound events and sends outbound replies for a channel provider.
@@ -158,174 +157,6 @@ func (a *WebhookChannelAdapter) SendReply(ctx context.Context, config map[string
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("outbound webhook channel reply returned status %d", resp.StatusCode)
-	}
-	return nil
-}
-
-// FeishuChannelAdapter normalizes Feishu bot events and sends topic replies.
-type FeishuChannelAdapter struct {
-	client *http.Client
-}
-
-func NewFeishuChannelAdapter(allowPrivateIPs bool) *FeishuChannelAdapter {
-	return &FeishuChannelAdapter{
-		client: webhooks.NewSSRFSafeHTTPClient(allowPrivateIPs, nil, 10*time.Second),
-	}
-}
-
-func (a *FeishuChannelAdapter) Provider() string { return "feishu" }
-
-func (a *FeishuChannelAdapter) VerifyAndParse(headers http.Header, body []byte, secret string, now time.Time) (*InboundChannelEvent, error) {
-	if secret != "" {
-		// Support both OAC standard HMAC and Feishu verification headers (`X-Lark-Request-Timestamp` + `X-Lark-Signature` = sha256(ts + nonce + encryptKey + body)).
-		if sig := strings.TrimSpace(headers.Get("X-OAC-Signature")); sig != "" {
-			if !VerifyTriggerHMAC(secret, strings.TrimSpace(headers.Get("X-OAC-Timestamp")), body, sig, now) {
-				return nil, fmt.Errorf("invalid feishu OAC HMAC signature")
-			}
-		} else {
-			ts := strings.TrimSpace(headers.Get("X-Lark-Request-Timestamp"))
-			nonce := strings.TrimSpace(headers.Get("X-Lark-Request-Nonce"))
-			larkSig := strings.TrimSpace(headers.Get("X-Lark-Signature"))
-			if ts == "" || larkSig == "" {
-				return nil, fmt.Errorf("missing feishu verification signature headers")
-			}
-			tsSec, err := strconv.ParseInt(ts, 10, 64)
-			if err != nil || absInt64(now.Unix()-tsSec) > 300 {
-				return nil, fmt.Errorf("stale or invalid feishu timestamp")
-			}
-			sum := sha256.Sum256([]byte(ts + nonce + secret + string(body)))
-			expected := hex.EncodeToString(sum[:])
-			if !hmac.Equal([]byte(strings.ToLower(larkSig)), []byte(expected)) {
-				return nil, fmt.Errorf("invalid feishu signature")
-			}
-		}
-	}
-
-	var envelope struct {
-		Header struct {
-			EventID   string `json:"event_id"`
-			EventType string `json:"event_type"`
-		} `json:"header"`
-		Event struct {
-			Message struct {
-				MessageID string `json:"message_id"`
-				RootID    string `json:"root_id"`
-				ParentID  string `json:"parent_id"`
-				ChatID    string `json:"chat_id"`
-				Content   string `json:"content"`
-			} `json:"message"`
-		} `json:"event"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("invalid feishu event JSON: %w", err)
-	}
-	msg := envelope.Event.Message
-	eventID := strings.TrimSpace(envelope.Header.EventID)
-	if eventID == "" {
-		eventID = strings.TrimSpace(msg.MessageID)
-	}
-	chatID := strings.TrimSpace(msg.ChatID)
-	if eventID == "" || chatID == "" {
-		return nil, fmt.Errorf("feishu event requires event_id and chat_id")
-	}
-	if len(chatID) > 128 || len(eventID) > 180 {
-		return nil, fmt.Errorf("feishu chat_id or event_id exceeds maximum length")
-	}
-	var text string
-	var contentObj struct {
-		Text string `json:"text"`
-	}
-	if json.Unmarshal([]byte(msg.Content), &contentObj) == nil && strings.TrimSpace(contentObj.Text) != "" {
-		text = strings.TrimSpace(contentObj.Text)
-	} else {
-		text = strings.TrimSpace(msg.Content)
-	}
-	if text == "" {
-		return nil, fmt.Errorf("feishu message content is empty")
-	}
-	threadID := strings.TrimSpace(msg.RootID)
-	if threadID == "" {
-		threadID = strings.TrimSpace(msg.MessageID)
-	}
-	if threadID == "" {
-		threadID = chatID
-	}
-	if len(threadID) > 120 {
-		threadID = threadID[:120]
-	}
-	corrKey := chatID + "|" + threadID
-	if len(corrKey) > 255 {
-		corrKey = corrKey[:255]
-	}
-	return &InboundChannelEvent{
-		EventID:        eventID,
-		ChatID:         chatID,
-		ThreadID:       threadID,
-		CorrelationKey: corrKey,
-		Text:           text,
-		ReplyTarget: map[string]any{
-			"chat_id":    chatID,
-			"thread_id":  threadID,
-			"message_id": strings.TrimSpace(msg.MessageID),
-		},
-	}, nil
-}
-
-func (a *FeishuChannelAdapter) SendReply(ctx context.Context, config map[string]any, _ string, reply OutboundReply) error {
-	apiBase, _ := config["api_base_url"].(string)
-	apiBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
-	if apiBase == "" {
-		return nil
-	}
-	msgID, _ := reply.ReplyTarget["message_id"].(string)
-	chatID, _ := reply.ReplyTarget["chat_id"].(string)
-
-	text := reply.Text
-	if reply.ConsoleURL != "" && !strings.Contains(text, reply.ConsoleURL) {
-		if text != "" {
-			text += "\n"
-		}
-		text += "Review required in Console: " + reply.ConsoleURL
-	}
-	contentJSON, _ := json.Marshal(map[string]any{"text": text})
-
-	var targetURL string
-	var payload map[string]any
-	if strings.TrimSpace(msgID) != "" {
-		targetURL = apiBase + "/open-apis/im/v1/messages/" + strings.TrimSpace(msgID) + "/reply"
-		payload = map[string]any{
-			"msg_type":        "text",
-			"content":         string(contentJSON),
-			"reply_in_thread": true,
-		}
-	} else {
-		targetURL = apiBase + "/open-apis/im/v1/messages?receive_id_type=chat_id"
-		payload = map[string]any{
-			"receive_id": chatID,
-			"msg_type":   "text",
-			"content":    string(contentJSON),
-		}
-	}
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if tok := strings.TrimSpace(reply.BotAccessToken); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("feishu outbound reply returned status %d", resp.StatusCode)
 	}
 	return nil
 }

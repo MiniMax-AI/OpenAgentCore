@@ -1,0 +1,395 @@
+package feishu
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A card that could not be sent within Feishu's de-duplication window is given up: after
+// it, sending again could put a second card in the chat.
+const cardSendWindow = time.Hour
+
+// sweep looks again at every conversation with unfinished messages. It is what resumes work
+// after a restart and retries what failed for a while: Feishu or the server not answering.
+func (s *Service) sweep() {
+	rows, err := s.db.QueryContext(s.ctx, "SELECT DISTINCT conversation_id FROM plugin_feishu_messages WHERE state IN ('new', 'queued', 'posting', 'running')")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			s.spawn(func() { s.advance(id, false) })
+		}
+	}
+}
+
+// advance moves a conversation's unfinished messages forward, in the order they arrived:
+// answers a command, gives a message its card, starts the next turn once the session is
+// free, and follows a turn that is running. It is safe to call at any time and any number of
+// times; wait says whether to queue behind a call already at work on the conversation.
+func (s *Service) advance(convID int64, wait bool) {
+	s.mu.Lock()
+	lock := s.convLocks[convID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		s.convLocks[convID] = lock
+	}
+	s.mu.Unlock()
+	if wait {
+		lock.Lock()
+	} else if !lock.TryLock() {
+		return
+	}
+	defer lock.Unlock()
+
+	ctx := s.ctx
+	conv, err := s.getConversation(ctx, "id = ?", convID)
+	if err != nil || conv == nil {
+		return
+	}
+	rt := s.runtime(conv.BotID)
+	if rt == nil {
+		return // the bot is off; its messages wait
+	}
+	b, err := s.getBot(ctx, conv.BotID)
+	if err != nil || b == nil {
+		return
+	}
+	open, err := s.openMessages(ctx, convID)
+	if err != nil {
+		return
+	}
+	busy := false // an earlier message has the session
+	for i := range open {
+		m := &open[i]
+		if m.State == stateNew {
+			if err := s.accept(ctx, rt, conv, m, busy); err != nil {
+				s.retryLater(rt, m, "answered", err)
+				return // keep the order; the sweep tries again
+			}
+		}
+		switch m.State {
+		case stateQueued, statePosting:
+			if busy {
+				continue
+			}
+			if err := s.startTurn(ctx, rt, b, conv, m); err != nil {
+				s.retryLater(rt, m, "started", err)
+				return
+			}
+			busy = m.State == stateRunning
+		case stateRunning:
+			s.follow(rt, conv, *m)
+			busy = true
+		}
+	}
+}
+
+func (s *Service) retryLater(rt *runtime, m *message, what string, err error) {
+	if s.ctx.Err() == nil {
+		log.Printf("feishu: bot %s: message %s is not %s yet, will try again: %v", rt.id, m.MessageID, what, err)
+	}
+}
+
+// replyTo is the message a card answers: in a private chat the message itself, in a group
+// the topic's first message, so every card lands in the topic.
+func replyTo(conv *conversation, m *message) (string, bool) {
+	if conv.ChatType == "p2p" {
+		return m.MessageID, false
+	}
+	return conv.Topic, true
+}
+
+// accept gives a new message its first answer. A command is carried out here, at once, even
+// while a turn is running; an ordinary message gets its card and joins the queue.
+func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m *message, busy bool) error {
+	target, inThread := replyTo(conv, m)
+	card := turnCard(rt.english, cardRunning, view{}, "")
+	outcome := ""
+	switch {
+	case time.Since(time.UnixMilli(m.CreatedAt)) > cardSendWindow:
+		_, err := s.setMessage(ctx, m, stateDone, cardDropped, stateNew)
+		return err
+	case m.Kind == kindUnsupported:
+		outcome = "refused"
+		card = noteCard(pick(rt.english, "目前只支持文字消息，请用文字再说一遍。", "Only text messages are supported for now. Please say it in text."))
+		if m.Body == "long" {
+			card = noteCard(pick(rt.english, "这条消息太长了，请缩短后再发。", "This message is too long. Please send a shorter one."))
+		}
+	case m.Kind == kindCommand:
+		text, err := s.runCommand(ctx, rt, conv, m)
+		if err != nil {
+			return err
+		}
+		outcome, card = "command", noteCard(text)
+	case busy:
+		card = turnCard(rt.english, cardQueued, view{}, "")
+	}
+	// The uuid makes a retry after a lost answer return the card already sent. It is made
+	// from Feishu's own message ID, so it means the same message whatever database this is.
+	id, err := rt.ops.ReplyCard(ctx, target, inThread, card, fmt.Sprintf("oac-%x", sha256.Sum256([]byte(m.MessageID)))[:40])
+	if errors.Is(err, ErrRefused) {
+		// Nothing can be shown for this message, e.g. it was recalled: it is not run either.
+		log.Printf("feishu: bot %s: message %s cannot be answered: %v", rt.id, m.MessageID, err)
+		_, err = s.setMessage(ctx, m, stateDone, cardDropped, stateNew)
+		return err
+	} else if err != nil {
+		return err
+	}
+	m.CardID = id
+	next := stateQueued
+	if outcome != "" {
+		next = stateDone
+	}
+	_, err = s.setMessage(ctx, m, next, outcome, stateNew)
+	return err
+}
+
+// runCommand carries out /clear, /stop or /help and returns the answer.
+func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversation, m *message) (string, error) {
+	if m.Body == "/help" {
+		return pick(rt.english,
+			"直接发消息即可对话。\n/clear 清空上下文，下一条消息开始新对话\n/stop 停止正在执行的任务\n/help 显示这段说明",
+			"Send a message to talk to the Agent.\n/clear forgets the context; your next message starts a new conversation\n/stop stops the task that is running\n/help shows this text"), nil
+	}
+	// Everything before the command that has not started is dropped, and the turn that
+	// has is interrupted. The follower of that turn closes its card when the session stops.
+	open, err := s.openMessages(ctx, conv.ID)
+	if err != nil {
+		return "", err
+	}
+	stopped := false
+	for i := range open {
+		prev := &open[i]
+		if prev.ID >= m.ID {
+			break
+		}
+		switch prev.State {
+		case stateRunning, statePosting:
+			if err := s.oac.interrupt(ctx, rt.group, prev.SessionID); err != nil && refused(err) == nil {
+				return "", err
+			}
+			stopped = true
+		case stateQueued:
+			if ok, err := s.setMessage(ctx, prev, stateDone, cardDropped, stateQueued); err != nil {
+				return "", err
+			} else if ok {
+				_ = rt.ops.UpdateCard(ctx, prev.CardID, turnCard(rt.english, cardDropped, view{}, ""))
+				stopped = true
+			}
+		}
+	}
+	if m.Body == "/stop" {
+		if !stopped {
+			return pick(rt.english, "现在没有正在执行的任务。", "Nothing is running right now."), nil
+		}
+		return pick(rt.english, "已停止。", "Stopped."), nil
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_conversations SET session_id = '' WHERE id = ?", conv.ID); err != nil {
+		return "", err
+	}
+	conv.SessionID = ""
+	if conv.ChatType == "p2p" {
+		return pick(rt.english, "已清空上下文，下一条消息开始新对话。", "Context cleared. Your next message starts a new conversation."), nil
+	}
+	return pick(rt.english, "已清空这个话题的上下文，接着在这里发消息即可开始新对话。", "Context cleared for this topic. Your next message here starts a new conversation."), nil
+}
+
+// sourceLine tells the Agent where a message came from. Its message ID is also how a
+// message already posted is recognised after a lost answer (postedMarker).
+//
+// It is a plain sentence on purpose. A bracketed line of key=value pairs reads to a model
+// like the context some other product injects, and one model then answered as that product.
+func sourceLine(conv *conversation, m *message) string {
+	where := "a Feishu private chat"
+	if conv.ChatType != "p2p" {
+		where = "a topic of a Feishu group"
+	}
+	return fmt.Sprintf("This message was sent to you in %s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+}
+
+func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
+
+// startTurn posts a queued message to the conversation's session, creating the session when
+// the conversation has none, and starts following the turn. An error means: try again later.
+// A refusal by the server is final and goes on the card.
+func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conversation, m *message) error {
+	fail := func(ae *apiError) error {
+		_ = rt.ops.UpdateCard(ctx, m.CardID, turnCard(rt.english, cardFailed, view{}, ae.Message))
+		_, err := s.setMessage(ctx, m, stateDone, cardFailed, m.State)
+		return err
+	}
+	// A message found in "posting" was being posted when the plugin stopped: it may be in
+	// the session already.
+	if m.State == statePosting {
+		seq, err := s.oac.findPosted(ctx, rt.group, m.SessionID, postedMarker(m))
+		if err != nil && refused(err) == nil {
+			return err
+		}
+		m.StartSeq = seq
+	}
+	for attempt := 0; m.StartSeq == 0; attempt++ {
+		if conv.SessionID == "" {
+			title := []rune(strings.SplitN(m.Body, "\n", 2)[0])
+			id, err := s.oac.createSession(ctx, rt.group, b.AgentID, b.EnvironmentID, string(title[:min(len(title), 60)]), conv.ChatType)
+			if ae := refused(err); ae != nil {
+				return fail(ae)
+			} else if err != nil {
+				return err
+			}
+			if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_conversations SET session_id = ? WHERE id = ?", id, conv.ID); err != nil {
+				return err
+			}
+			conv.SessionID = id
+		}
+		from := m.State
+		m.SessionID = conv.SessionID
+		if ok, err := s.setMessage(ctx, m, statePosting, "", from); err != nil || !ok && from != statePosting {
+			return err // no longer waiting: taken or dropped elsewhere
+		}
+		seq, err := s.oac.postMessage(ctx, rt.group, m.SessionID, sourceLine(conv, m)+"\n"+m.Body)
+		ae := refused(err)
+		switch {
+		case err == nil:
+			m.StartSeq = seq
+		case ae == nil:
+			return err
+		case attempt == 0 && (ae.Status == http.StatusNotFound || strings.Contains(ae.Message, "archived")):
+			// The session was deleted or archived on the server: the conversation goes on
+			// in a new one.
+			conv.SessionID = ""
+		default:
+			return fail(ae)
+		}
+	}
+	if _, err := s.setMessage(ctx, m, stateRunning, "", statePosting); err != nil {
+		return err
+	}
+	s.follow(rt, conv, *m)
+	return nil
+}
+
+// follow reads a running turn's events and keeps its card current until the turn ends. One
+// goroutine per turn; calling it again for the same turn does nothing. All it needs is in
+// the message's row, so a turn found running after a restart is followed the same way.
+func (s *Service) follow(rt *runtime, conv *conversation, m message) {
+	s.mu.Lock()
+	if s.following[m.ID] != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(rt.ctx)
+	s.following[m.ID] = cancel
+	s.mu.Unlock()
+
+	s.spawn(func() {
+		finished := s.followTurn(ctx, rt, &m)
+		cancel()
+		s.mu.Lock()
+		delete(s.following, m.ID)
+		s.mu.Unlock()
+		if finished {
+			s.advance(conv.ID, true)
+		}
+	})
+}
+
+func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (finished bool) {
+	events := make(chan sessionEvent, 64)
+	gone := make(chan error, 1)
+	go func() {
+		gone <- s.oac.stream(ctx, rt.group, m.SessionID, m.StartSeq, func(ev sessionEvent) {
+			select {
+			case events <- ev:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	tick := time.NewTicker(s.cardEvery)
+	defer tick.Stop()
+	var v view
+	// The first tick always draws: a card that said "queued" now says "working".
+	dirty, shown := true, ""
+	finish := func(status, reason string) bool {
+		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
+		// The final card matters most. Feishu not answering is waited out: the turn stays
+		// open and the sweep comes back to it. A card Feishu refuses is sent once more as
+		// plain text, so that what it cannot draw does not leave the person with "working";
+		// if that is refused too, the card itself is gone and the turn is closed without it.
+		for attempt := 0; ; attempt++ {
+			err := rt.ops.UpdateCard(ctx, m.CardID, card)
+			if errors.Is(err, ErrRefused) && card != plain {
+				log.Printf("feishu: bot %s: the final card of message %s was refused, sending it as plain text: %v", rt.id, m.MessageID, err)
+				card = plain
+				continue
+			}
+			if err == nil || errors.Is(err, ErrRefused) {
+				break
+			}
+			if attempt == 4 {
+				log.Printf("feishu: bot %s: the final card of message %s is not updated yet, will try again: %v", rt.id, m.MessageID, err)
+				return false
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(s.cardEvery):
+			}
+		}
+		_, err := s.setMessage(ctx, m, stateDone, status, stateRunning)
+		return err == nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case err := <-gone:
+			if ctx.Err() != nil {
+				return false
+			}
+			log.Printf("feishu: bot %s: session %s can no longer be read: %v", rt.id, m.SessionID, err)
+			reason := err.Error()
+			if ae := refused(err); ae != nil && ae.Status == http.StatusNotFound {
+				reason = pick(rt.english, "这个对话在服务端已经不存在了，再发一条消息会开始新的对话。", "the conversation no longer exists on the server. Send another message to start a new one.")
+			}
+			return finish(cardFailed, reason)
+		case ev := <-events:
+			if ev.Type == streamStart {
+				v = view{}
+				continue
+			}
+			v.apply(ev)
+			dirty = true
+			if ev.Type != "session.status_idle" || ev.StopReason == nil {
+				continue
+			}
+			switch stop := ev.StopReason.Type; stop {
+			case "end_turn":
+				return finish(cardCompleted, "")
+			case "interrupted":
+				return finish(cardStopped, "")
+			case "requires_action":
+				return finish(cardWaiting, waitingReason(rt.english, v, ev.StopReason.EventIDs))
+			default:
+				return finish(cardFailed, failureReason(rt.english, stop, v))
+			}
+		case <-tick.C:
+			if !dirty {
+				continue
+			}
+			dirty = false
+			if card := turnCard(rt.english, cardRunning, v, ""); card != shown && rt.ops.UpdateCard(ctx, m.CardID, card) == nil {
+				shown = card
+			}
+		}
+	}
+}

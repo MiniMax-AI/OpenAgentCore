@@ -1,0 +1,505 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
+)
+
+// fakeFeishu stands in for Feishu behind the two interfaces: it keeps the cards bots send
+// and lets a test deliver message events to a connected bot.
+type fakeFeishu struct {
+	mu       sync.Mutex
+	apps     map[string]string // app ID -> the secret Feishu knows
+	handlers map[string]func(context.Context, Message) error
+	replies  []fakeReply
+	byUUID   map[string]string
+	cards    map[string][]string    // card message ID -> every version, oldest first
+	failSend error                  // makes ReplyCard and UpdateCard fail
+	refuse   func(card string) bool // cards Feishu will not take as an update
+	recalled map[string]bool        // messages that can no longer be replied to
+}
+
+type fakeReply struct {
+	To       string
+	InThread bool
+	CardID   string
+}
+
+func newFakeFeishu() *fakeFeishu {
+	return &fakeFeishu{apps: map[string]string{}, handlers: map[string]func(context.Context, Message) error{}, byUUID: map[string]string{}, cards: map[string][]string{}, recalled: map[string]bool{}}
+}
+
+func (f *fakeFeishu) connect(appID, appSecret, brand string) (Operations, Transport) {
+	return &fakeBot{f: f, appID: appID, secret: appSecret}, &fakeBot{f: f, appID: appID, secret: appSecret}
+}
+
+type fakeBot struct {
+	f             *fakeFeishu
+	appID, secret string
+}
+
+func (b *fakeBot) BotInfo(context.Context) (string, string, error) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	if want, ok := b.f.apps[b.appID]; !ok || want != b.secret {
+		return "", "", errors.New("app access denied")
+	}
+	return "Bot of " + b.appID, "ou_bot_" + b.appID, nil
+}
+
+func (b *fakeBot) ReplyCard(_ context.Context, messageID string, inThread bool, card, uuid string) (string, error) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	if b.f.failSend != nil {
+		return "", b.f.failSend
+	}
+	if id := b.f.byUUID[uuid]; id != "" {
+		return id, nil
+	}
+	if b.f.recalled[messageID] {
+		return "", fmt.Errorf("%w: code 230011", ErrRefused)
+	}
+	id := fmt.Sprintf("om_card_%d", len(b.f.replies)+1)
+	b.f.byUUID[uuid] = id
+	b.f.replies = append(b.f.replies, fakeReply{To: messageID, InThread: inThread, CardID: id})
+	b.f.cards[id] = []string{card}
+	return id, nil
+}
+
+func (b *fakeBot) UpdateCard(_ context.Context, messageID, card string) error {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	if b.f.failSend != nil {
+		return b.f.failSend
+	}
+	if b.f.cards[messageID] == nil || (b.f.refuse != nil && b.f.refuse(card)) {
+		return fmt.Errorf("%w: code 230099", ErrRefused)
+	}
+	b.f.cards[messageID] = append(b.f.cards[messageID], card)
+	return nil
+}
+
+func (b *fakeBot) Run(ctx context.Context, handle func(context.Context, Message) error, state func(bool, error)) error {
+	b.f.mu.Lock()
+	b.f.handlers[b.appID] = handle
+	b.f.mu.Unlock()
+	state(true, nil)
+	<-ctx.Done()
+	b.f.mu.Lock()
+	delete(b.f.handlers, b.appID)
+	b.f.mu.Unlock()
+	return ctx.Err()
+}
+
+// deliver hands a message event to the bot, as the long connection would.
+func (f *fakeFeishu) deliver(t *testing.T, appID string, m Message) {
+	t.Helper()
+	var handle func(context.Context, Message) error
+	waitFor(t, "the bot to connect", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		handle = f.handlers[appID]
+		return handle != nil
+	})
+	if err := handle(context.Background(), m); err != nil {
+		t.Fatalf("the event was not acknowledged: %v", err)
+	}
+}
+
+// card returns the latest version of the nth card sent (from 1), as text to search in.
+func (f *fakeFeishu) card(n int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n > len(f.replies) {
+		return ""
+	}
+	versions := f.cards[f.replies[n-1].CardID]
+	return versions[len(versions)-1]
+}
+
+func (f *fakeFeishu) sent() []fakeReply {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeReply(nil), f.replies...)
+}
+
+// fakeServer is the part of the OAC server's /v1 API the plugin uses. A test plays the
+// Agent: it appends the events of a turn with emit.
+type fakeServer struct {
+	*httptest.Server
+	mu       sync.Mutex
+	agents   map[string][]named // by workspace
+	envs     map[string][]named
+	models   map[string][]string
+	sessions map[string]*fakeSession
+	order    []string // session IDs as created
+}
+
+type fakeSession struct {
+	group, agent, environment, title string
+	metadata                         map[string]string
+	events                           []fakeEvent
+	posts                            []string // the text of each user message
+	gone                             bool
+}
+
+type fakeEvent struct {
+	id   string
+	json []byte
+}
+
+const testToken = "plugin-secret"
+
+func newFakeServer(t *testing.T) *fakeServer {
+	s := &fakeServer{agents: map[string][]named{}, envs: map[string][]named{}, models: map[string][]string{}, sessions: map[string]*fakeSession{}}
+	mux := http.NewServeMux()
+	list := func(from map[string][]named) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			writeJSON(w, 200, map[string]any{"data": append([]named{}, from[r.Header.Get("X-OAC-Group-Id")]...)})
+		}
+	}
+	mux.HandleFunc("GET /v1/agents", list(s.agents))
+	mux.HandleFunc("GET /v1/environments", list(s.envs))
+	mux.HandleFunc("GET /v1/model_configs", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		out := []map[string]string{}
+		for _, alias := range s.models[r.Header.Get("X-OAC-Group-Id")] {
+			out = append(out, map[string]string{"model_alias": alias})
+		}
+		writeJSON(w, 200, map[string]any{"data": out})
+	})
+	mux.HandleFunc("POST /v1/agents", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name  string            `json:"name"`
+			Model map[string]string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		a := named{ID: "agent_created_" + req.Model["id"], Name: req.Name}
+		g := r.Header.Get("X-OAC-Group-Id")
+		s.agents[g] = append(s.agents[g], a)
+		writeJSON(w, 200, a)
+	})
+	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Agent       string            `json:"agent"`
+			Environment string            `json:"environment_id"`
+			Title       string            `json:"title"`
+			Metadata    map[string]string `json:"metadata"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		id := fmt.Sprintf("sess_%d", len(s.order)+1)
+		s.sessions[id] = &fakeSession{group: r.Header.Get("X-OAC-Group-Id"), agent: req.Agent, environment: req.Environment, title: req.Title, metadata: req.Metadata}
+		s.order = append(s.order, id)
+		writeJSON(w, 200, map[string]string{"id": id})
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Events []json.RawMessage `json:"events"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		sess := s.session(w, r)
+		if sess == nil {
+			return
+		}
+		var ev sessionEvent
+		_ = json.Unmarshal(req.Events[0], &ev)
+		running := sess.running()
+		id := s.append(sess, req.Events[0])
+		if ev.Type == "user.message" {
+			sess.posts = append(sess.posts, ev.text())
+		}
+		// The real server stops a running turn on an interrupt and reports it as such.
+		if ev.Type == "user.interrupt" && running {
+			s.append(sess, json.RawMessage(`{"type":"session.status_idle","stop_reason":{"type":"interrupted"}}`))
+		}
+		var echo map[string]any
+		_ = json.Unmarshal(req.Events[0], &echo)
+		echo["id"] = id
+		writeJSON(w, 200, map[string]any{"data": []any{echo}})
+	})
+	mux.HandleFunc("GET /v1/sessions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		sess := s.session(w, r)
+		if sess == nil {
+			return
+		}
+		out := []json.RawMessage{}
+		for i := len(sess.events) - 1; i >= 0; i-- {
+			if strings.Contains(string(sess.events[i].json), `"user.message"`) {
+				out = append(out, sess.events[i].json)
+			}
+		}
+		writeJSON(w, 200, map[string]any{"data": out})
+	})
+	mux.HandleFunc("GET /v1/sessions/{id}/events/stream", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		sess := s.session(w, r)
+		s.mu.Unlock()
+		if sess == nil {
+			return
+		}
+		// Like the real server, the stream starts at a log position; it does not know the
+		// ID of an event of a turn that is still running.
+		next, err := strconv.Atoi(r.URL.Query().Get("after_seq"))
+		if err != nil || r.Header.Get("Last-Event-ID") != "" {
+			writeError(w, &apiError{Status: 400, Message: "Unknown Last-Event-ID"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		for r.Context().Err() == nil {
+			s.mu.Lock()
+			gone := sess.gone
+			var batch []fakeEvent
+			if next < len(sess.events) {
+				batch = append(batch, sess.events[next:]...)
+				next = len(sess.events)
+			}
+			s.mu.Unlock()
+			if gone {
+				return // a deleted session's stream ends
+			}
+			for _, ev := range batch {
+				fmt.Fprintf(w, "id: %s\nevent: x\ndata: %s\n\n", ev.id, ev.json)
+			}
+			fmt.Fprint(w, "event: ping\ndata: {}\n\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-OAC-Plugin-Token") != testToken || r.Header.Get("X-OAC-Group-Id") == "" {
+			t.Errorf("the plugin called %s %s without its token or a workspace", r.Method, r.URL.Path)
+			w.WriteHeader(401)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// session finds the session of the request in the caller's workspace; s.mu is held.
+func (s *fakeServer) session(w http.ResponseWriter, r *http.Request) *fakeSession {
+	sess := s.sessions[r.PathValue("id")]
+	if sess == nil || sess.gone || sess.group != r.Header.Get("X-OAC-Group-Id") {
+		writeError(w, &apiError{Status: 404, Message: "session not found"})
+		return nil
+	}
+	return sess
+}
+
+func (s *fakeServer) append(sess *fakeSession, raw json.RawMessage) string {
+	var ev map[string]any
+	_ = json.Unmarshal(raw, &ev)
+	// An event's position in the log is its place in the session; only some IDs show it.
+	id, _ := ev["id"].(string)
+	if id == "" {
+		id = fmt.Sprintf("sevt_%d", len(sess.events)+1)
+		ev["id"] = id
+	}
+	b, _ := json.Marshal(ev)
+	sess.events = append(sess.events, fakeEvent{id: id, json: b})
+	return id
+}
+
+func (sess *fakeSession) running() bool {
+	for i := len(sess.events) - 1; i >= 0; i-- {
+		switch {
+		case strings.Contains(string(sess.events[i].json), `"session.status_idle"`):
+			return false
+		case strings.Contains(string(sess.events[i].json), `"user.message"`):
+			return true
+		}
+	}
+	return false
+}
+
+// edit changes what the server has, e.g. its agents, while the plugin may be calling it.
+func (s *fakeServer) edit(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+}
+
+// emit appends events to the nth session created (from 1), as the Agent's turn would.
+func (s *fakeServer) emit(n int, events ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ev := range events {
+		s.append(s.sessions[s.order[n-1]], json.RawMessage(ev))
+	}
+}
+
+func (s *fakeServer) sessionN(n int) *fakeSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n > len(s.order) {
+		return nil
+	}
+	return s.sessions[s.order[n-1]]
+}
+
+// posts returns the user messages the nth session has received.
+func (s *fakeServer) posts(n int) []string {
+	sess := s.sessionN(n)
+	if sess == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), sess.posts...)
+}
+
+func (s *fakeServer) sessionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.order)
+}
+
+// Events of a turn, as the real server sends them.
+func evTool(id, name, input string) string {
+	return fmt.Sprintf(`{"id":%q,"type":"agent.tool_use","name":%q,"input":%s}`, id, name, input)
+}
+func evResult(toolID string, failed bool) string {
+	return fmt.Sprintf(`{"type":"agent.tool_result","tool_use_id":%q,"is_error":%v,"content":[{"type":"text","text":"out"}]}`, toolID, failed)
+}
+func evSay(text string) string {
+	b, _ := json.Marshal(text)
+	return fmt.Sprintf(`{"type":"agent.message","content":[{"type":"text","text":%s}]}`, b)
+}
+func evIdle(stop string) string {
+	return fmt.Sprintf(`{"type":"session.status_idle","stop_reason":{"type":%q}}`, stop)
+}
+
+const evRunning = `{"type":"session.status_running"}`
+
+// world is a plugin wired to a fake Feishu and a fake server, on a database of its own.
+type world struct {
+	t      *testing.T
+	feishu *fakeFeishu
+	server *fakeServer
+	reg    *fakeRegistration
+	dsn    string
+	svc    *Service
+	api    *httptest.Server
+}
+
+const (
+	testGroup = "grp_a"
+	testApp   = "cli_0123456789abcdef"
+)
+
+func newWorld(t *testing.T) *world {
+	w := &world{t: t, feishu: newFakeFeishu(), server: newFakeServer(t), reg: newFakeRegistration(t), dsn: testmysql.New(t, "oac_feishu_test_")}
+	w.server.agents[testGroup] = []named{{ID: "agent_1", Name: "Assistant"}}
+	w.server.envs[testGroup] = []named{{ID: "env_1", Name: "default"}}
+	w.feishu.apps[testApp] = "app-secret-value"
+	w.start()
+	t.Cleanup(func() { w.svc.Close() })
+	return w
+}
+
+// start runs a plugin instance; with one already running it is a restart.
+func (w *world) start() {
+	w.t.Helper()
+	if w.svc != nil {
+		w.svc.Close()
+		w.api.Close()
+	}
+	db, err := store.OpenMySQL(context.Background(), w.dsn)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { db.Close() })
+	svc, err := New(Config{DB: db, ServerURL: w.server.URL, PluginToken: testToken, MasterKey: []byte(strings.Repeat("k", 32)), Connect: w.feishu.connect})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	svc.cardEvery, svc.sweepEvery, svc.pollEvery = 20*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
+	svc.reg = registrar{feishu: w.reg.feishu.URL, lark: w.reg.lark.URL}
+	if err := svc.Start(context.Background()); err != nil {
+		w.t.Fatal(err)
+	}
+	w.svc, w.api = svc, httptest.NewServer(svc.Handler())
+	w.t.Cleanup(w.api.Close)
+}
+
+// call makes a request to the plugin's API the way the server forwards one.
+func (w *world) call(method, path, group, body string) (int, map[string]any) {
+	w.t.Helper()
+	return callAPI(w.t, w.api.URL, method, path, map[string]string{"X-OAC-Plugin-Token": testToken, "X-OAC-Group-Id": group}, body)
+}
+
+func callAPI(t *testing.T, base, method, path string, headers map[string]string, body string) (int, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(method, base+path, strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+// addBot adds the test app as a bot and returns its ID.
+func (w *world) addBot() string {
+	w.t.Helper()
+	code, out := w.call("POST", "/bots", testGroup, `{"app_id":"`+testApp+`","app_secret":"app-secret-value"}`)
+	if code != 200 {
+		w.t.Fatalf("add bot: %d %v", code, out)
+	}
+	return out["id"].(string)
+}
+
+// say delivers a private text message from a person of the bot's tenant.
+func (w *world) say(messageID, sender, text string) {
+	w.t.Helper()
+	w.feishu.deliver(w.t, testApp, privateText(messageID, sender, text))
+}
+
+func privateText(messageID, sender, text string) Message {
+	content, _ := json.Marshal(map[string]string{"text": text})
+	return Message{TenantKey: "tenant_1", SenderTenant: "tenant_1", SenderType: "user", SenderID: sender, MessageID: messageID,
+		ChatID: "oc_dm_" + sender, ChatType: "p2p", Kind: "text", Content: string(content)}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// settle gives the plugin time to do something it should not do.
+func settle() { time.Sleep(150 * time.Millisecond) }

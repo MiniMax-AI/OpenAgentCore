@@ -12,6 +12,7 @@ below are given in full in [`docs/contracts.md`](./docs/contracts.md).
 | `cmd/oac-dispatcher` | The dispatcher alone |
 | `cmd/oac` | The installer: `oac install`, `apply`, `status`, `logs`, `uninstall` |
 | `cmd/fake-harness` | A minimal harness in Go, used in tests |
+| `cmd/oac-feishu` | The Feishu (Lark) plugin, a process of its own beside the server |
 | `internal/contracts` | Shared types, request validators, interfaces, and `schema.sql` |
 | `internal/store` | MySQL stores: event log, run queue, work queue, resources, outbox |
 | `internal/api` | HTTP API, Console routes, internal RPC, worker RPC |
@@ -26,6 +27,7 @@ below are given in full in [`docs/contracts.md`](./docs/contracts.md).
 | `internal/telemetry` | Metrics, traces and log redaction |
 | `internal/conformance`, `internal/integration` | Conformance and end-to-end tests |
 | `internal/testmysql` | Gives a test its own database |
+| `plugins/feishu` | The Feishu plugin: bots, scan-to-create, conversations and cards. Uses only the public `/v1` API and its own `plugin_feishu_` tables |
 | `apps/ma-console` | The Console: React, Vite, TypeScript. Served at `/ma/` |
 | `harnesses/minimax-code` | The Node harness: a driver, and a worker bundled for the sandbox |
 | `deploy/` | `install.sh`, files for each deployment mode, an observability stack, a config example |

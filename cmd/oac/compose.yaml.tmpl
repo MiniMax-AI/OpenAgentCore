@@ -69,6 +69,10 @@ services:
 {{- if .E2B}}
       E2B_API_KEY: "${E2B_API_KEY}"
 {{- end}}
+{{- if .Feishu}}
+      OAC_PLUGIN_URLS: "feishu=http://feishu:8090"
+      OAC_PLUGIN_TOKEN: "${OAC_PLUGIN_TOKEN}"
+{{- end}}
       # One server per install: a new one takes over the old one's sandboxes at once.
       OAC_DISPATCHER_OWNER_ID: "{{.Project}}"
     ports:
@@ -89,6 +93,29 @@ services:
 {{- if .ManagedMySQL}}
     depends_on:
       mysql:
+        condition: service_healthy
+{{- end}}
+{{- if .Feishu}}
+
+  # The Feishu plugin: people message a bot, and it talks to the server for them over the
+  # API. It connects out to Feishu; nothing connects in.
+  feishu:
+    image: "${OAC_IMAGE}"
+    restart: unless-stopped
+    init: true
+    command: ["oac-feishu", "-listen=:8090", "-server-url=http://server:8080"]
+    environment:
+{{- if .ManagedMySQL}}
+      OAC_MYSQL_DSN: "oac:${MYSQL_PASSWORD}@tcp(mysql:3306)/oac?parseTime=true&multiStatements=true"
+{{- else}}
+      OAC_MYSQL_DSN: "${OAC_MYSQL_DSN}"
+{{- end}}
+      OAC_MASTER_KEY: "${OAC_MASTER_KEY}"
+      OAC_PLUGIN_TOKEN: "${OAC_PLUGIN_TOKEN}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      server:
         condition: service_healthy
 {{- end}}
 {{- if or .ManagedMySQL .MicroSandbox}}
