@@ -1,6 +1,7 @@
 // Command oac installs and manages one OpenAgentCore core on a Docker host: the
 // oac-server container and, unless an external MySQL is given, a MySQL container.
 // Sandboxes, more runners, load balancers and monitoring are attached afterwards.
+// It also uses a server, this one or another, over the API: see client.go.
 package main
 
 import (
@@ -43,12 +44,38 @@ const (
 	composeFile  = "compose.yaml"
 	usageText    = `Usage: oac <command>
 
+Install and manage a server on this Docker host:
+
   install     Install the core and start it (rerun to upgrade)
   apply       Restart with the settings in .env
   status      Show the containers and the Console address
   logs        Follow the logs
   prune       Delete the workspaces of a sandbox kind this install no longer runs
   uninstall   Stop and remove the containers (--purge also deletes data and settings)
+
+Use a server, on this machine or another:
+
+  login <url>                Store the server address and an API key
+  run <task>                 Start a session with the task and print the agent's reply
+  send <session> <message>   Add a message to a session and print the agent's reply
+  events <session>           Print a session's events, one per line (-f keeps following)
+  ls [<kind>]                List sessions (the default), agents, environments or models
+  api <METHOD> <path>        Call any endpoint and print the response body
+                             (-d <json>, -d @file or -d @- sends a body)
+
+  login asks for email and password and creates an API key. "oac login --key-stdin <url>"
+  reads a key from stdin instead. With OAC_URL and OAC_API_KEY set, no login is needed.
+
+  run takes --agent and --env, a name or an id each; they are needed only when the
+  workspace has more than one. A task or message of "-" is read from stdin.
+  run and send wait for the agent to finish. stdout carries only its reply; the session id
+  ("session sess_...") and one line per tool call go to stderr. --json prints one object
+  {"session_id","status","stop_reason","reply"} instead, --no-wait returns at once, and
+  --timeout sets how long to wait (default 30m).
+  The exit status is 0 when the turn ended normally. It is 1, with the reason and the next
+  step on stderr, when the session failed, was archived or deleted, did not finish in time,
+  or waits for something such as permission for a tool call.
+  events, ls and api print JSON with --json; api exits 1 on an HTTP status of 400 or more.
 
 Run "oac <command> -h" for the flags of a command.`
 )
@@ -115,6 +142,8 @@ func run(args []string) error {
 		default:
 			return uninstall(home, purge)
 		}
+	case "login", "run", "send", "events", "ls", "api":
+		return clientCommand(args[0], args[1:])
 	case "version", "--version":
 		fmt.Println(version)
 		return nil
