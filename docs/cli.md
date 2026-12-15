@@ -4,6 +4,18 @@ Besides installing a server, `oac` can use one: start a session, wait for the ag
 print its reply. This is for scripts and for other agents that have a shell, in place of
 `curl`, `jq` and a polling loop. The server can be on this machine or another.
 
+## Get it
+
+On the machine the server was installed on, `oac` is `~/.oac/core/oac`. Anywhere else,
+download it from the release; it is one file:
+
+```bash
+curl -fsSL -o oac https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/oac-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+chmod +x oac
+```
+
+The examples below assume it is on your `PATH`.
+
 ## Login
 
 ```bash

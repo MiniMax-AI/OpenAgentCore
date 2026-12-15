@@ -45,7 +45,7 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 
 再执行一次最后一条命令可以看到会话的进展，也可以在 Console 里打开它。
 
-`oac` 命令一行就能做到同样的事，并且会等到回复，适合脚本和其他 Agent 调用：先 `oac login http://localhost:8080`，再 `oac run '写一首俳句到 /workspace/haiku.txt，然后读出来。'`。详见 [docs/cli.md](docs/cli.md)。
+`oac` 命令一行就能做到同样的事，并且会等到回复，适合脚本和其他 Agent 调用：先 `~/.oac/core/oac login http://localhost:8080`，再 `~/.oac/core/oac run '写一首俳句到 /workspace/haiku.txt，然后读出来。'`。详见 [docs/cli.md](docs/cli.md)。
 
 ## 组成
 
