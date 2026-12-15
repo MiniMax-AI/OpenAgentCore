@@ -174,8 +174,8 @@ dispatcher ran the session. It is not copied anywhere else.
 - To retire a sandbox host, stop its dispatcher; its sessions move on as above.
 - Changing `OAC_SANDBOX` to another kind of sandbox is the same move, without the wait:
   after `oac apply` every session continues in the new kind with an empty `/workspace`.
-  The files of the old kind stay on the host, so switching back before a session has run
-  again gives it its files back. `oac prune` deletes them.
+  The files of the old kind are kept, so switching back before a session has run again
+  gives it its files back. `oac prune` deletes them.
 - A session that moved and later returns to a host it once ran on starts empty there too:
   what it left behind is out of date and is removed.
 

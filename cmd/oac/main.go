@@ -311,7 +311,7 @@ func apply(home string) error {
 		if env.get("OAC_SANDBOX") != "" {
 			fmt.Printf("Sessions that ran in %s sandboxes continue in the new kind with an empty /workspace.\n", strings.Join(old, " and "))
 		}
-		fmt.Printf("Their old files are kept on this host in case you switch back. `%s prune` deletes them.\n", filepath.Join(home, "oac"))
+		fmt.Printf("Their old files are kept in case you switch back. `%s prune` deletes them.\n", filepath.Join(home, "oac"))
 	}
 	return nil
 }
