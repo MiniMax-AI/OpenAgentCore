@@ -442,8 +442,8 @@ func e2bShellQuote(s string) string {
 // script, because extracting them would reset the mode of directories that exist.
 func e2bPatchPlan(patches []contracts.RootfsPatch, fresh bool) (string, []dockerTarEntry, error) {
 	var files []dockerTarEntry
-	var sh strings.Builder
-	sh.WriteString("set -eu\ntrap 'rm -f \"$1\"' EXIT\n")
+	var sh, place strings.Builder
+	sh.WriteString("set -eu\ntrap 'rm -rf \"$1\" \"$1.d\"' EXIT\n")
 	now := time.Now()
 	for _, pt := range patches {
 		guest := pt.Path
@@ -492,9 +492,13 @@ func e2bPatchPlan(patches []contracts.RootfsPatch, fresh bool) (string, []docker
 		}
 		e.hdr.Typeflag, e.hdr.Name, e.hdr.Mode, e.hdr.ModTime = tar.TypeReg, guest[1:], int64(mode), now
 		files = append(files, e)
+		fmt.Fprintf(&place, "mkdir -p %s && mv -f \"$1.d\"%s %s\n", e2bShellQuote(path.Dir(guest)), q, q)
 	}
 	if len(files) > 0 {
-		sh.WriteString("tar -xf \"$1\" -C /\n")
+		// Unpacked beside the archive and then moved into place: a path may lead through
+		// a symlink (/root is one), which tar refuses to write through.
+		sh.WriteString("rm -rf \"$1.d\" && mkdir \"$1.d\" && tar -xf \"$1\" -C \"$1.d\"\n")
+		sh.WriteString(place.String())
 	}
 	return sh.String(), files, nil
 }

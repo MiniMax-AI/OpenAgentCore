@@ -465,7 +465,8 @@ func TestE2BCreateStartsSandboxAndWritesPatches(t *testing.T) {
 		"mkdir -p '/' && rm -rf '/root' && ln -s '/workspace/.home' '/root'\n",
 		"rm -rf '/mnt/session/events' && ln -s '/workspace/.ma/events/Sess_1' '/mnt/session/events'\n",
 		"[ -d '/workspace/.ma/exec-log/Sess_1' ] || mkdir -p -m 755 '/workspace/.ma/exec-log/Sess_1'\n",
-		"tar -xf \"$1\" -C /\n",
+		"tar -xf \"$1\" -C \"$1.d\"\n",
+		"mkdir -p '/opt/oac' && mv -f \"$1.d\"'/opt/oac/worker.mjs' '/opt/oac/worker.mjs'\n",
 	} {
 		if !strings.Contains(script, line) {
 			t.Errorf("patch script lacks %q:\n%s", line, script)
