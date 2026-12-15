@@ -51,7 +51,7 @@ func TestAPrivateChatIsOneConversationPerPerson(t *testing.T) {
 	if sess.agent != "agent_1" || sess.environment != "env_1" || sess.title != "What is in the repo?" || sess.metadata["source"] != "feishu" || sess.metadata["feishu_chat_type"] != "p2p" {
 		t.Errorf("session: %+v", sess)
 	}
-	want := "[Feishu message: chat_type=p2p sender_open_id=ou_a message_id=om_1. Your final reply is posted back to this conversation automatically.]\nWhat is in the repo?\nPlease list it."
+	want := "This message was sent to you in a Feishu private chat (message om_1, from ou_a). Your final reply is delivered there automatically.\nWhat is in the repo?\nPlease list it."
 	if got := w.server.posts(1)[0]; got != want {
 		t.Errorf("posted:\n%s\nwant:\n%s", got, want)
 	}
@@ -94,7 +94,7 @@ func TestAGroupTopicIsSharedByThoseWhoMentionedTheBot(t *testing.T) {
 		t.Error("a group message that does not mention the bot was taken")
 	}
 	// The bot's own mention is not part of what the Agent reads.
-	if got := w.server.posts(1)[0]; !strings.HasSuffix(got, "]\nlook into the checkout flow") || !strings.Contains(got, "chat_type=group") {
+	if got := w.server.posts(1)[0]; !strings.HasSuffix(got, ".\nlook into the checkout flow") || !strings.Contains(got, "a topic of a Feishu group") {
 		t.Errorf("posted: %q", got)
 	}
 	if sent := w.feishu.sent(); len(sent) != 1 || sent[0].To != "om_first" || !sent[0].InThread {
@@ -123,7 +123,7 @@ func TestAGroupTopicIsSharedByThoseWhoMentionedTheBot(t *testing.T) {
 	}
 	deliver(groupText("om_b_mention", "om_first", "ou_b", "@_user_1 @_user_2 take a look together", atBot, atJelly))
 	waitFor(t, "the colleague's mention", func() bool { return len(w.server.posts(1)) == 3 })
-	if got := w.server.posts(1)[2]; !strings.HasSuffix(got, "]\n@Jelly take a look together") || !strings.Contains(got, "sender_open_id=ou_b") {
+	if got := w.server.posts(1)[2]; !strings.HasSuffix(got, ".\n@Jelly take a look together") || !strings.Contains(got, "from ou_b)") {
 		t.Errorf("posted: %q", got)
 	}
 	w.finish(1, 3, "Together.")
@@ -186,7 +186,7 @@ func TestRichTextIsFlattenedAndOtherKindsAreDeclined(t *testing.T) {
 	post.Mentions = []Mention{atBot, atJelly}
 	w.feishu.deliver(t, testApp, post)
 	waitFor(t, "the rich text", func() bool { return len(w.server.posts(1)) == 1 })
-	if got, want := w.server.posts(1)[0], "]\nPlan\nRead the doc (https://example.com/d)@Jelly\n\n```go\nx := 1\n```"; !strings.HasSuffix(got, want) {
+	if got, want := w.server.posts(1)[0], ".\nPlan\nRead the doc (https://example.com/d)@Jelly\n\n```go\nx := 1\n```"; !strings.HasSuffix(got, want) {
 		t.Errorf("flattened: %q", got)
 	}
 	w.finish(1, 1, "Read.")

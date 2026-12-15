@@ -204,12 +204,20 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 	return pick(rt.english, "已清空这个话题的上下文，接着在这里发消息即可开始新对话。", "Context cleared for this topic. Your next message here starts a new conversation."), nil
 }
 
-// sourceLine tells the Agent where a message came from. Its message_id is also how a
-// message already posted is recognised after a lost answer.
+// sourceLine tells the Agent where a message came from. Its message ID is also how a
+// message already posted is recognised after a lost answer (postedMarker).
+//
+// It is a plain sentence on purpose. A bracketed line of key=value pairs reads to a model
+// like the context some other product injects, and one model then answered as that product.
 func sourceLine(conv *conversation, m *message) string {
-	return fmt.Sprintf("[Feishu message: chat_type=%s sender_open_id=%s message_id=%s. Your final reply is posted back to this conversation automatically.]",
-		conv.ChatType, m.SenderID, m.MessageID)
+	where := "a Feishu private chat"
+	if conv.ChatType != "p2p" {
+		where = "a topic of a Feishu group"
+	}
+	return fmt.Sprintf("This message was sent to you in %s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
 }
+
+func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 
 // startTurn posts a queued message to the conversation's session, creating the session when
 // the conversation has none, and starts following the turn. An error means: try again later.
@@ -223,7 +231,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 	// A message found in "posting" was being posted when the plugin stopped: it may be in
 	// the session already.
 	if m.State == statePosting {
-		seq, err := s.oac.findPosted(ctx, rt.group, m.SessionID, "message_id="+m.MessageID+".")
+		seq, err := s.oac.findPosted(ctx, rt.group, m.SessionID, postedMarker(m))
 		if err != nil && refused(err) == nil {
 			return err
 		}
