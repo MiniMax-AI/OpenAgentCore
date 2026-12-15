@@ -25,11 +25,13 @@ import (
 )
 
 const (
-	defaultE2BDomain  = "e2b.app"
-	defaultE2BTimeout = 10 * time.Minute
-	e2bEnvdPort       = "49983"
-	e2bAllTraffic     = "0.0.0.0/0"
-	e2bPatchTar       = "/tmp/oac-patches.tar"
+	defaultE2BDomain = "e2b.app"
+	// E2B's own base template has what the worker needs: sh, tar and Node.js.
+	defaultE2BTemplate = "base"
+	defaultE2BTimeout  = 10 * time.Minute
+	e2bEnvdPort        = "49983"
+	e2bAllTraffic      = "0.0.0.0/0"
+	e2bPatchTar        = "/tmp/oac-patches.tar"
 	// e2bExecTag marks the processes this provider starts, so a later Create can
 	// tell them from whatever the template itself runs.
 	e2bExecTag    = "oac-exec"
@@ -50,7 +52,7 @@ var e2bStreamIdle = 5 * time.Minute
 type E2BConfig struct {
 	APIKey string
 	// Template is the E2B template ID or name every sandbox starts from. It needs sh,
-	// tar and the Node.js the worker runs on. SandboxCreateOptions.ImageRef, MemoryMiB
+	// tar and the Node.js the worker runs on. Empty means E2B's base template. SandboxCreateOptions.ImageRef, MemoryMiB
 	// and CPUs are ignored: on E2B the template decides all three.
 	Template string
 	Domain   string // E2B deployment; empty means e2b.app
@@ -98,8 +100,11 @@ var (
 )
 
 func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
-	if cfg.APIKey == "" || cfg.Template == "" {
-		return nil, errors.New("the e2b provider needs an API key and a template")
+	if cfg.APIKey == "" {
+		return nil, errors.New("the e2b provider needs an API key (E2B_API_KEY)")
+	}
+	if cfg.Template == "" {
+		cfg.Template = defaultE2BTemplate
 	}
 	if cfg.Domain == "" {
 		cfg.Domain = defaultE2BDomain
@@ -908,6 +913,27 @@ func (p *E2BProvider) kill(ctx context.Context, id string) error {
 		return nil
 	}
 	return err
+}
+
+// Purge kills every sandbox of this scope, paused ones and their files included, and
+// reports how many there were.
+func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
+	found, err := p.find(ctx, "running,paused", nil)
+	if err != nil {
+		return 0, err
+	}
+	for _, sb := range found {
+		if err := p.kill(ctx, sb.ID); err != nil {
+			return 0, fmt.Errorf("kill sandbox %s: %w", sb.ID, err)
+		}
+	}
+	return len(found), nil
+}
+
+// Count is how many sandboxes this scope has, paused ones included.
+func (p *E2BProvider) Count(ctx context.Context) (int, error) {
+	found, err := p.find(ctx, "running,paused", nil)
+	return len(found), err
 }
 
 func (p *E2BProvider) RemoveVolume(ctx context.Context, volumeRef string) error {

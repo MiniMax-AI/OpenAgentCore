@@ -946,9 +946,9 @@ func TestE2BListAndScopeIsolation(t *testing.T) {
 	}
 }
 
-func TestE2BNeedsKeyAndTemplate(t *testing.T) {
-	if _, err := NewE2BProvider(E2BConfig{APIKey: "k"}); err == nil {
-		t.Fatal("NewE2BProvider accepted a config without a template")
+func TestE2BNeedsAKey(t *testing.T) {
+	if _, err := NewE2BProvider(E2BConfig{Template: "tpl"}); err == nil {
+		t.Fatal("NewE2BProvider accepted a config without an API key")
 	}
 	if _, err := NewE2BProvider(E2BConfig{APIKey: "k", Template: "tpl", PausedRetention: time.Minute}); err == nil {
 		t.Fatal("NewE2BProvider accepted a retention E2B refuses")

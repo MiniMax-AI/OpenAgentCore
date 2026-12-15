@@ -384,3 +384,34 @@ func TestMicroSandboxInstall(t *testing.T) {
 		t.Error("an unknown sandbox kind was accepted")
 	}
 }
+
+// E2B sandboxes run in the user's E2B account: the server gets the key and a name for this
+// install's sandboxes there, and nothing of the host.
+func TestE2BInstall(t *testing.T) {
+	env, err := newEnv("example/core:1", "127.0.0.1", "8080", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.set("OAC_SANDBOX", "e2b")
+	text, err := renderCompose(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope=" + e2bScope(env), `E2B_API_KEY: "${E2B_API_KEY}"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compose file lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "docker.sock") || strings.Contains(text, "/dev/kvm") || strings.Contains(text, "worker-public-url") {
+		t.Errorf("an E2B install is given part of the host, or asks for an address:\n%s", text)
+	}
+	// Two installs that share an E2B account must not see each other's sandboxes.
+	other, _ := newEnv("example/core:1", "127.0.0.1", "8080", "")
+	if a, b := e2bScope(env), e2bScope(other); a == b || !strings.HasPrefix(a, "oac-core-") {
+		t.Errorf("scopes %q and %q: want distinct names of this install", a, b)
+	}
+	env.set("OAC_SANDBOX", "")
+	if text, _ := renderCompose(env); strings.Contains(text, "E2B_API_KEY") {
+		t.Errorf("an install without E2B passes the key to the server:\n%s", text)
+	}
+}

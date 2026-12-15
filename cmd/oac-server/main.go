@@ -73,7 +73,7 @@ func main() {
 	dispatcherWebhookURL := flag.String("dispatcher-webhook-url", os.Getenv("OAC_DISPATCHER_WEBHOOK_URL"), "optional HTTP POST webhook URL notified on sandbox demand")
 	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id filter for dispatcher polling")
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
-	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from; it needs Node.js 22, sh and tar. The API key is read from E2B_API_KEY")
+	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")

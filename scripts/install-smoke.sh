@@ -2,9 +2,10 @@
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
-#   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox] [sandbox image]
+#   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
-# on this host needs a published one named as the fourth argument.
+# on this host needs a published one named as the fourth argument. e2b needs E2B_API_KEY
+# in the environment and creates sandboxes in that account, which it removes again.
 set -euo pipefail
 oac=$1 image=$2 sandbox=${3:-docker} sandbox_image=${4:-}
 home="$(mktemp -d)/core" port=18480 llm_port=18489
@@ -75,10 +76,15 @@ for _ in $(seq 1 60); do curl -fsS -o /dev/null "$base/readyz" && break; sleep 2
 say "$session" 'Run `cat /workspace/keep.txt`'
 reply "$session" 3 240
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: kept-1337"))' <<<"$events" >/dev/null
-jq -e '[.data[] | select(.type == "system.message") | .content[0].text] | any(contains("unchanged")) and (any(contains("is empty")) | not)' <<<"$events" >/dev/null
+# An E2B sandbox is paused and resumed, processes included, so there is nothing to say.
+if [[ "$sandbox" == e2b ]]; then
+  jq -e '[.data[] | select(.type == "system.message")] | length == 0' <<<"$events" >/dev/null
+else
+  jq -e '[.data[] | select(.type == "system.message") | .content[0].text] | any(contains("unchanged")) and (any(contains("is empty")) | not)' <<<"$events" >/dev/null
+fi
 
-if [[ "$sandbox" == microsandbox ]]; then
-  echo "A microVM with unrestricted networking reaches the internet"
+if [[ "$sandbox" != docker ]]; then
+  echo "A sandbox with unrestricted networking reaches the internet"
   say "$session" 'Run `curl -sS -o /dev/null -m 15 -w open-%{http_code} https://example.com 2>&1`'
   reply "$session" 4 120
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("open-200"))' <<<"$events" >/dev/null
@@ -101,10 +107,12 @@ if [[ "$sandbox" == microsandbox ]]; then
   jq -e '[.data[] | select(.type == "system.message") | .content[0].text | select(contains("/workspace is empty"))] | length == 1' <<<"$events" >/dev/null
   api /v1/cluster | jq -e '[.instances[] | select(.role == "dispatcher" and .status == "up") | .provider] == ["docker"]' >/dev/null
 
-  echo "The microVM files stay until oac prune"
-  [[ -n "$(docker volume ls -q --filter name='^oac-core_msb$')" ]]
-  "$home/oac" prune
-  [[ -z "$(docker volume ls -q --filter name='^oac-core_msb$')" ]]
+  echo "The old kind's files stay until oac prune"
+  [[ "$sandbox" != microsandbox || -n "$(docker volume ls -q --filter name='^oac-core_msb$')" ]]
+  pruned=$("$home/oac" prune)
+  echo "$pruned"
+  grep -q '^Deleted the workspaces' <<<"$pruned"
+  grep -q '^Nothing to delete' <<<"$("$home/oac" prune)"
 fi
 
 echo "Uninstall with --purge leaves nothing"
