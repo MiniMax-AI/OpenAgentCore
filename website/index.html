@@ -21,6 +21,14 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400..600&display=swap">
 <link rel="preload" as="image" href="art/coast-1920.webp" imagesrcset="art/coast-1280.webp 1280w, art/coast-1920.webp 1920w, art/coast-2880.webp 2880w" imagesizes="100vw" media="(min-width: 861px)">
 <link rel="stylesheet" href="site.css">
+<script>
+(function (d) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  d.className = window.WebGL2RenderingContext ? 'js gl' : 'js';
+  setTimeout(function () { d.classList.add('late'); }, 7000);
+})(document.documentElement);
+</script>
+<script src="live.js" defer></script>
 </head>
 <body>
 
@@ -44,10 +52,12 @@
     </div>
     <p class="note">Needs Docker on Linux. It starts the server and MySQL, then prints the address of the Console.</p>
   </div>
-  <picture class="hero-art">
-    <source media="(max-width: 860px)" srcset="art/coast-tall-800.webp 800w, art/coast-tall-1400.webp 1400w" sizes="100vw">
-    <img src="art/coast-1920.webp" srcset="art/coast-1280.webp 1280w, art/coast-1920.webp 1920w, art/coast-2880.webp 2880w" sizes="100vw" width="2880" height="1234" alt="">
-  </picture>
+  <div class="hero-art" data-live="coast">
+    <picture>
+      <source media="(max-width: 860px)" srcset="art/coast-tall-800.webp 800w, art/coast-tall-1400.webp 1400w" sizes="100vw">
+      <img src="art/coast-1920.webp" srcset="art/coast-1280.webp 1280w, art/coast-1920.webp 1920w, art/coast-2880.webp 2880w" sizes="100vw" width="2880" height="1234" alt="">
+    </picture>
+  </div>
 </header>
 
 <main>
@@ -61,19 +71,19 @@
     <h2>What you get</h2>
     <div class="plates">
       <figure>
-        <img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A stone aqueduct of many arches crossing a valley, painted in oils.">
+        <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A stone aqueduct of many arches crossing a valley, painted in oils."></div>
         <figcaption><h3>Sessions that keep going</h3><p>Every event of a session is stored in MySQL. A session survives a restart of the server, can be interrupted or given a new message while it works, and can be read back or streamed at any time.</p></figcaption>
       </figure>
       <figure>
-        <img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A small walled garden on a cliff above the sea, painted in oils.">
+        <div class="frame" data-live="garden"><img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A small walled garden on a cliff above the sea, painted in oils."></div>
         <figcaption><h3>A sandbox per session</h3><p>Commands and file edits run in a container, a microVM or an E2B sandbox, with a <code>/workspace</code> that outlives it. An idle sandbox is stopped and its files are kept.</p></figcaption>
       </figure>
       <figure>
-        <img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Five different sailing ships along one stone quay, painted in oils.">
+        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Five different sailing ships along one stone quay, painted in oils."></div>
         <figcaption><h3>Your models</h3><p>Any endpoint that speaks Anthropic Messages or OpenAI Chat Completions, including a local one such as Ollama.</p></figcaption>
       </figure>
       <figure>
-        <img src="art/arcades-900.webp" srcset="art/arcades-900.webp 900w, art/arcades-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Stone arcades climbing a hillside in tiers, the top one still under scaffolding, painted in oils.">
+        <div class="frame" data-live="arcades"><img src="art/arcades-900.webp" srcset="art/arcades-900.webp 900w, art/arcades-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Stone arcades climbing a hillside in tiers, the top one still under scaffolding, painted in oils."></div>
         <figcaption><h3>One container to start</h3><p>The control plane, the runners and the sandbox dispatchers are roles of the same binary and share only the database. Add processes when one machine is not enough.</p></figcaption>
       </figure>
     </div>
