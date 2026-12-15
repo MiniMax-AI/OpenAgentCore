@@ -66,9 +66,14 @@ jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(con
 [[ "$sandbox" != docker || -n "$(docker ps -q --filter label=oac.scope=oac-core)" ]]
 
 if [[ "$sandbox" == microsandbox ]]; then
+  echo "A microVM with unrestricted networking reaches the internet"
+  api "/v1/sessions/$session/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"Run `cat /etc/resolv.conf | tr \"\\n\" \" \"; curl -sS -o /dev/null -m 15 -w open-%{http_code} https://example.com 2>&1`"}]}]}' >/dev/null
+  reply "$session" 2 120
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("open-200"))' <<<"$events" >/dev/null
+
   echo "A limited environment reaches its allowed host and nothing else"
   limited=$(api /v1/environments "${json[@]}" -d '{"name":"limited","config":{"type":"cloud","networking":{"type":"limited","allowed_hosts":["example.com"]}}}' | jq -er .id)
-  session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$limited"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -s -o /dev/null -m 15 -w allowed-%{http_code} https://example.com; curl -s -o /dev/null -m 15 -w _other-%{http_code} https://www.wikipedia.org`"}]}]}' | jq -er .id)
+  session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$limited"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -sS -o /dev/null -m 15 -w allowed-%{http_code} https://example.com 2>&1; curl -sS -o /dev/null -m 15 -w _other-%{http_code} https://www.wikipedia.org 2>&1`"}]}]}' | jq -er .id)
   reply "$session" 1 120
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("allowed-200") and (contains("other-200") | not) and contains("_other-"))' <<<"$events" >/dev/null
 fi
