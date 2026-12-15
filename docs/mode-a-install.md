@@ -1,7 +1,7 @@
 # Build and run from source
 
 [`install.md`](./install.md) is the usual way to run OpenAgentCore. Build from source to work
-on the code, or to get MicroSandbox support, which the released image does not include.
+on the code.
 
 `scripts/install-mode-a.sh` builds the Console, the worker bundle, `oac-server` and
 `oac-dispatcher`, and puts them in one directory with a control script. The result is

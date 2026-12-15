@@ -65,10 +65,22 @@ reply "$session" 1 240
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("smoke-42"))' <<<"$events" >/dev/null
 [[ "$sandbox" != docker || -n "$(docker ps -q --filter label=oac.scope=oac-core)" ]]
 
+say() { api "/v1/sessions/$1/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"'"$2"'"}]}]}' >/dev/null; }
+
+echo "Files in /workspace survive a restart of the server"
+say "$session" 'Run `echo kept-$((7*191)) > /workspace/keep.txt`'
+reply "$session" 2 120
+docker restart oac-core-server-1 >/dev/null
+for _ in $(seq 1 60); do curl -fsS -o /dev/null "$base/readyz" && break; sleep 2; done
+say "$session" 'Run `cat /workspace/keep.txt`'
+reply "$session" 3 240
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: kept-1337"))' <<<"$events" >/dev/null
+jq -e '[.data[] | select(.type == "system.message") | .content[0].text] | any(contains("unchanged")) and (any(contains("is empty")) | not)' <<<"$events" >/dev/null
+
 if [[ "$sandbox" == microsandbox ]]; then
   echo "A microVM with unrestricted networking reaches the internet"
-  api "/v1/sessions/$session/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"Run `cat /etc/resolv.conf | tr \"\\n\" \" \"; curl -sS -o /dev/null -m 15 -w open-%{http_code} https://example.com 2>&1`"}]}]}' >/dev/null
-  reply "$session" 2 120
+  say "$session" 'Run `curl -sS -o /dev/null -m 15 -w open-%{http_code} https://example.com 2>&1`'
+  reply "$session" 4 120
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("open-200"))' <<<"$events" >/dev/null
 
   echo "A limited environment reaches its allowed host and nothing else"
