@@ -107,22 +107,22 @@ Under `/v1/console`, with the Console's cookie:
 |---|---|
 | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | Sign in with an account or an API key, sign out (`204`), who is signed in |
 | `POST /signup` | The first account; later ones when sign-up is open |
-| `GET /workspaces`, `POST /groups` | Every workspace with its size; a new workspace |
+| `GET /workspaces`, `POST /groups` | Every space with its size; a new space |
 | `GET`, `PATCH`, `DELETE /groups/{group_id}` | Read, rename (`{"name"}`), delete |
 | `GET`, `POST /groups/{group_id}/members` | List members; add one by `email` with a `role` |
 | `PATCH`, `DELETE /groups/{group_id}/members/{user_id}` | Change a role (`owner`, `admin`, `member`); remove (`204`) |
-| `GET`, `POST /api_keys`, `DELETE /api_keys/{id}` | The keys of the workspace in `X-Group-Id` |
+| `GET`, `POST /api_keys`, `DELETE /api_keys/{id}` | The keys of the space in `X-Group-Id` |
 
-The workspace, member and key routes are for an administrator signed in with an account;
+The space, member and key routes are for an administrator signed in with an account;
 `GET /workspaces` also takes an administrator's API key. Three things are refused with
 `409`:
 
-- Deleting the admin workspace, or a workspace that still has an agent that is not
-  archived, a session, or an automation that is not archived. Deleting a workspace revokes
+- Deleting the admin space, or a space that still has an agent that is not
+  archived, a session, or an automation that is not archived. Deleting a space revokes
   its API keys and edge dispatcher tokens and removes its memberships; what else it held
   stays in the database, unreachable.
-- Changing the role of a workspace's only owner, or removing them.
-- Removing the first account from the admin workspace.
+- Changing the role of a space's only owner, or removing them.
+- Removing the first account from the admin space.
 
 ## RPC
 
