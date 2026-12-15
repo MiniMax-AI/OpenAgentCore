@@ -97,23 +97,8 @@ func TestClusterEndpoint(t *testing.T) {
 		t.Fatalf("sandboxes of the caller's group: %+v", got.Sandboxes)
 	}
 
-	// Another group sees the same processes but none of this group's sandboxes.
-	code, got = get("/v1/cluster", other)
-	if code != http.StatusOK || len(got.Instances) != 2 || len(got.Sandboxes) != 0 {
-		t.Fatalf("other group: %d instances=%d sandboxes=%+v", code, len(got.Instances), got.Sandboxes)
-	}
-
-	// Once operator groups are named, everyone else is refused.
-	_, me, _ := doReq(t, cl, "GET", srv.URL+"/v1/console/me", "", "", owner, nil)
-	ownerGroup, _ := me["current_group_id"].(string)
-	if ownerGroup == "" {
-		t.Fatalf("no current group in /me: %v", me)
-	}
-	cp.ClusterAdmins = map[string]bool{ownerGroup: true}
-	if code, _ := get("/v1/cluster", owner); code != http.StatusOK {
-		t.Fatalf("operator group: want 200, got %d", code)
-	}
+	// The cluster belongs to the installation: an account outside the admin workspace is refused.
 	if code, _ := get("/v1/cluster", other); code != http.StatusForbidden {
-		t.Fatalf("non-operator group: want 403, got %d", code)
+		t.Fatalf("an account that is not an administrator: want 403, got %d", code)
 	}
 }

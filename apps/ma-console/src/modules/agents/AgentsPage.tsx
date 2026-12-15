@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { APIRequestError, type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type ModelConfig, type SkillHead } from '../../core/types';
+import { APIRequestError, type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type ModelName, type SkillHead } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 
 export const AgentsPage: React.FC = () => {
-  const { api, config, workspaceEpoch } = useAuth();
+  const { api, config, isAdmin, workspaceEpoch } = useAuth();
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [models, setModels] = useState<ModelConfig[]>([]);
+  const [models, setModels] = useState<ModelName[]>([]);
   const [skillsList, setSkillsList] = useState<SkillHead[]>([]);
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillRef[]>([]);
   const listReqRef = useRef(0);
@@ -422,24 +422,40 @@ export const AgentsPage: React.FC = () => {
                 />
               </div>
               <div className="grid-2">
-                <div className="field">
-                  <label htmlFor="ag-model">{t('Model Alias / ID')}</label>
-                  <input
-                    id="ag-model"
-                    data-testid="agent-model"
-                    list="model-alias-list"
-                    className="input"
-                    required
-                    value={modelId}
-                    onChange={(e) => setModelId(e.target.value)}
-                  />
-                  <datalist id="model-alias-list">
-                    <option value="default" />
-                    {models.map((m) => (
-                      <option key={m.model_alias} value={m.model_alias} />
-                    ))}
-                  </datalist>
-                </div>
+                {isAdmin ? (
+                  <div className="field">
+                    <label htmlFor="ag-model">{t('Model Alias / ID')}</label>
+                    <input
+                      id="ag-model"
+                      data-testid="agent-model"
+                      list="model-alias-list"
+                      className="input"
+                      required
+                      value={modelId}
+                      onChange={(e) => setModelId(e.target.value)}
+                    />
+                    <datalist id="model-alias-list">
+                      <option value="default" />
+                      {models.map((m) => (
+                        <option key={m.model_alias} value={m.model_alias} />
+                      ))}
+                    </datalist>
+                  </div>
+                ) : (
+                  // A user picks one of the installation's models by name; an agent made
+                  // elsewhere keeps the model it has.
+                  <div className="field">
+                    <label htmlFor="ag-model">{t('Model')}</label>
+                    <select id="ag-model" data-testid="agent-model" className="select" required value={modelId} onChange={(e) => setModelId(e.target.value)}>
+                      {[...new Set([...(editing ? [modelId] : []), ...models.map((m) => m.model_alias)])].map((alias) => (
+                        <option key={alias} value={alias}>{alias}</option>
+                      ))}
+                    </select>
+                    {models.length === 0 && (
+                      <p className="field-note">{t('No model is connected yet. Ask the administrator of this installation to connect one.')}</p>
+                    )}
+                  </div>
+                )}
                 <div className="field">
                   <label htmlFor="ag-harness">{t('Harness')}</label>
                   <select

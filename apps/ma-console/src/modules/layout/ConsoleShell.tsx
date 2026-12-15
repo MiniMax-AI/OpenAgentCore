@@ -6,6 +6,11 @@ export interface NavEntry {
   path: string;
   label: string;
   testId: string;
+  // Who sees it. Without it, everyone: the entry is about the workspace's own things.
+  //   admin: the installation, for administrators.
+  //   account: an administrator signed in with an account, who can hand out access.
+  //   user: everyone else, in place of the account page.
+  only?: 'admin' | 'account' | 'user';
 }
 
 interface NavGroup {
@@ -21,7 +26,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
       { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
-      { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster' },
+      { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster', only: 'admin' },
       { path: '/usage', label: t('Usage'), testId: 'nav-usage' },
     ],
   },
@@ -36,22 +41,24 @@ const NAV_GROUPS: NavGroup[] = [
       { path: '/vaults', label: t('Vaults'), testId: 'nav-vaults' },
       { path: '/memory', label: t('Memory'), testId: 'nav-memory' },
       { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
+      { path: '/webhooks', label: t('Webhooks'), testId: 'nav-webhooks' },
     ],
   },
   {
     id: 'infra',
     label: t('Infrastructure'),
     items: [
-      { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge' },
-      { path: '/webhooks', label: t('Webhooks'), testId: 'nav-webhooks' },
-      { path: '/models', label: t('Model Configs'), testId: 'nav-models' },
+      { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge', only: 'admin' },
+      { path: '/models', label: t('Model Configs'), testId: 'nav-models', only: 'admin' },
     ],
   },
   {
     id: 'system',
     label: t('System'),
     items: [
-      { path: '/account', label: t('Account & Keys'), testId: 'nav-account' },
+      { path: '/workspaces', label: t('Workspaces'), testId: 'nav-workspaces', only: 'admin' },
+      { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
+      { path: '/workspace', label: t('Workspace##mine'), testId: 'nav-workspace', only: 'user' },
     ],
   },
 ];
@@ -195,6 +202,14 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
           <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
         </svg>
       );
+    case '/workspaces':
+    case '/workspace':
+      return (
+        <svg {...props}>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+      );
     case '/models':
       return (
         <svg {...props}>
@@ -217,7 +232,12 @@ export const ConsoleShell: React.FC<{
   navigate: (subpath: string) => void;
   children: React.ReactNode;
 }> = ({ route, navigate, children }) => {
-  const { config, user, groups, currentGroupId, switchingGroup, banner, clearBanner, switchGroup, logout } = useAuth();
+  const { config, user, isAdmin, adminGroupId, groups, currentGroupId, switchingGroup, banner, clearBanner, switchGroup, logout } = useAuth();
+  const canSee = (item: NavEntry) =>
+    item.only === 'admin' ? isAdmin : item.only === 'account' ? isAdmin && !!user : item.only === 'user' ? !(isAdmin && user) : true;
+  // An administrator who has switched into someone else's workspace is told so on every page.
+  const visiting = isAdmin && !!adminGroupId && currentGroupId !== adminGroupId;
+  const workspaceName = groups.find((g) => g.group_id === currentGroupId)?.group_name || currentGroupId;
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     try {
       const saved = localStorage.getItem('oac_theme');
@@ -276,6 +296,7 @@ export const ConsoleShell: React.FC<{
           </svg>
         </button>
         <span className="brand-name">{config.brand || 'OpenAgentCore'}</span>
+        {visiting && <span className="mobile-bar-ws">{workspaceName}</span>}
       </header>
       <div className="sidebar-scrim" onClick={() => setNavOpen(false)} />
       <aside className="sidebar" id="console-sidebar">
@@ -302,12 +323,20 @@ export const ConsoleShell: React.FC<{
               </option>
             ))}
           </select>
+          {visiting && (
+            <p className="ws-note" data-testid="ws-visiting">
+              {t('You are in this workspace as an administrator.')}{' '}
+              <button type="button" className="text-link" disabled={switchingGroup} onClick={() => void switchGroup(adminGroupId)}>
+                {t('Back to your own')}
+              </button>
+            </p>
+          )}
         </div>
 
         <nav className="nav-list" aria-label={t('Main navigation')}>
           {NAV_GROUPS.map((group) => {
             const visibleItems = group.items.filter(
-              (item) => item.path !== '/automations' || config.automations_enabled !== false,
+              (item) => canSee(item) && (item.path !== '/automations' || config.automations_enabled !== false),
             );
             if (visibleItems.length === 0) return null;
             return (
@@ -362,7 +391,7 @@ export const ConsoleShell: React.FC<{
           </div>
           <div className="sidebar-account-row">
             <div className="user-email" title={user?.email}>
-              {user?.email}
+              {user ? user.email : t('Signed in with a key')}
             </div>
             <button type="button" data-testid="btn-logout" className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void logout()}>
               {t('Sign Out')}

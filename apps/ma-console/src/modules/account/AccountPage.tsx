@@ -7,14 +7,16 @@ const ROLE_LABEL: Record<string, string> = { owner: t('owner'), admin: t('admin'
 const STATUS_LABEL: Record<string, string> = { active: t('active'), revoked: t('revoked') };
 
 export const AccountPage: React.FC = () => {
-  const { api, user, groups, currentGroupId, currentRole, workspaceEpoch, switchGroup } = useAuth();
+  const { api, user, groups, currentGroupId, currentRole, adminGroupId, workspaceEpoch } = useAuth();
+  // Members and keys of the administrators' workspace run the whole installation, so the
+  // page says it where they are added.
+  const inAdminWorkspace = currentGroupId === adminGroupId;
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [keys, setKeys] = useState<APIKeyView[]>([]);
   const [createdKey, setCreatedKey] = useState<APIKeyCreated | null>(null);
   const [copied, setCopied] = useState(false);
 
   const activeWsName = groups.find((g) => g.group_id === currentGroupId)?.group_name || currentGroupId;
-  const [wsName, setWsName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
   const [memberRole, setMemberRole] = useState<'member' | 'admin'>('member');
   const [keyName, setKeyName] = useState('');
@@ -37,20 +39,6 @@ export const AccountPage: React.FC = () => {
     setError('');
     void load();
   }, [load, currentGroupId]);
-
-  const createWorkspace = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!wsName.trim()) return;
-    setError('');
-    try {
-      const grp = await api.createGroup(wsName.trim());
-      setWsName('');
-      setCreatedKey(null);
-      await switchGroup(grp.group_id);
-    } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : t('Failed to create workspace'));
-    }
-  };
 
   const addMember = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,86 +112,34 @@ export const AccountPage: React.FC = () => {
       </div>
 
       <div className="card">
-        <h2 className="card-title">{t('Workspaces')}</h2>
-        <form onSubmit={createWorkspace} className="row-gap" style={{ marginBottom: 14 }}>
-          <input
-            aria-label={t('New workspace name')}
-            data-testid="workspace-name-input"
-            className="input"
-            style={{ maxWidth: 280 }}
-            placeholder={t('New workspace name')}
-            value={wsName}
-            onChange={(e) => setWsName(e.target.value)}
-          />
-          <button type="submit" data-testid="btn-create-workspace" className="btn btn-primary">
-            {t('Create Workspace')}
-          </button>
-        </form>
-        <div className="table-wrap">
-          <table data-testid="workspaces-table">
-            <thead>
-              <tr>
-                <th>{t('Name')}</th>
-                <th>{t('Workspace ID')}</th>
-                <th>{t('Role')}</th>
-                <th>{t('Status')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {groups.map((g) => (
-                <tr key={g.group_id}>
-                  <td>{g.group_name}</td>
-                  <td className="mono">{g.group_id}</td>
-                  <td>{ROLE_LABEL[g.role] || g.role}</td>
-                  <td>
-                    {g.group_id === currentGroupId ? (
-                      <span className="pill pill-success">{t('active##current')}</span>
-                    ) : (
-                      <button
-                        type="button"
-                        data-testid={`btn-switch-group-${g.group_id}`}
-                        className="btn btn-sm"
-                        onClick={() => void switchGroup(g.group_id)}
-                      >
-                        {t('Switch')}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div className="card">
         <h2 className="card-title">{t('Workspace Members ({name})', { name: activeWsName })}</h2>
-        {(currentRole === 'owner' || currentRole === 'admin') && (
-          <form onSubmit={addMember} className="row-gap" style={{ marginBottom: 14 }}>
-            <input
-              aria-label={t('Member email')}
-              data-testid="member-email-input"
-              className="input"
-              style={{ maxWidth: 240 }}
-              type="email"
-              placeholder="teammate@example.com"
-              value={memberEmail}
-              onChange={(e) => setMemberEmail(e.target.value)}
-            />
-            <select
-              aria-label={t('Member role')}
-              data-testid="member-role-select"
-              className="select"
-              style={{ maxWidth: 130 }}
-              value={memberRole}
-              onChange={(e) => setMemberRole(e.target.value as 'member' | 'admin')}
-            >
-              <option value="member">{t('member')}</option>
-              <option value="admin">{t('admin')}</option>
-            </select>
-            <button type="submit" data-testid="btn-add-member" className="btn btn-primary">{t('Add Member')}</button>
-          </form>
+        {inAdminWorkspace && (
+          <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this workspace are administrators of the installation.')}</p>
         )}
+        <form onSubmit={addMember} className="row-gap" style={{ marginBottom: 14 }}>
+          <input
+            aria-label={t('Member email')}
+            data-testid="member-email-input"
+            className="input"
+            style={{ maxWidth: 240 }}
+            type="email"
+            placeholder="teammate@example.com"
+            value={memberEmail}
+            onChange={(e) => setMemberEmail(e.target.value)}
+          />
+          <select
+            aria-label={t('Member role')}
+            data-testid="member-role-select"
+            className="select"
+            style={{ maxWidth: 130 }}
+            value={memberRole}
+            onChange={(e) => setMemberRole(e.target.value as 'member' | 'admin')}
+          >
+            <option value="member">{t('member')}</option>
+            <option value="admin">{t('admin')}</option>
+          </select>
+          <button type="submit" data-testid="btn-add-member" className="btn btn-primary">{t('Add Member')}</button>
+        </form>
         <div className="table-wrap">
           <table data-testid="members-table">
             <thead>
@@ -230,6 +166,11 @@ export const AccountPage: React.FC = () => {
 
       <div className="card">
         <h2 className="card-title">{t('API Keys ({name})', { name: activeWsName })}</h2>
+        <p className="field-note" style={{ margin: '0 0 12px' }} data-testid="apikeys-note">
+          {inAdminWorkspace
+            ? t('A key of this workspace is an administrator key: it can change models and see the cluster. To give someone else access, create a workspace for them under Workspaces.')
+            : t('A key of this workspace signs its user in to the Console, the CLI and the API, and reaches this workspace only.')}
+        </p>
         <form onSubmit={createKey} className="row-gap" style={{ marginBottom: 14 }}>
           <input
             aria-label={t('API key name')}

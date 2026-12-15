@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,8 +47,6 @@ type ControlPlane struct {
 	AutomationEngine *automation.Engine
 	EdgeDispatchers  *store.EdgeDispatcherStore
 	Cluster          *store.ClusterRegistry
-	// ClusterAdmins limits the cluster map to these groups. Empty means every signed-in caller.
-	ClusterAdmins    map[string]bool
 	Telemetry        *telemetry.Telemetry
 	InternalKey      []byte
 	EnvBuilds        *store.EnvironmentBuildStore
@@ -159,15 +158,29 @@ func (cp *ControlPlane) effectiveAuthProvider() contracts.AuthProvider {
 	return nil
 }
 
-func (cp *ControlPlane) withConsoleAuth(requireSession bool, next func(http.ResponseWriter, *http.Request, *contracts.AuthPrincipal)) http.Handler {
+// withConsoleAuth lets in whoever the Console can be opened by: an account, or a
+// workspace's API key.
+func (cp *ControlPlane) withConsoleAuth(next func(http.ResponseWriter, *http.Request, *contracts.AuthPrincipal)) http.Handler {
 	return AuthMiddleware(cp.effectiveAuthProvider(), nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ := PrincipalFromContext(r.Context())
-		if requireSession && p.TokenType != "session" {
-			writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission, "Console session authentication is required."))
+		next(w, r, p)
+	}))
+}
+
+// withAdminAccount guards the routes that hand out access: workspaces, members and keys.
+// They take an administrator signed in with an account. A key cannot make keys, also
+// when it is an administrator's.
+func (cp *ControlPlane) withAdminAccount(what string, next func(http.ResponseWriter, *http.Request, *contracts.AuthPrincipal)) http.Handler {
+	return cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+		if !requireAdmin(w, p, what) {
+			return
+		}
+		if p.TokenType != "session" {
+			writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission, "An API key cannot "+what+". Sign in to the Console with an administrator account."))
 			return
 		}
 		next(w, r, p)
-	}))
+	})
 }
 
 func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +235,8 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 					Path:     r.URL.Path,
 					ClientIP: clientIP,
 				})
-				if prin, vErr := ap.Verify(bootCtx, strings.TrimSpace(ck.Value), ""); vErr == nil && prin != nil && prin.TokenType == "session" {
+				// The cookie holds an account's session token or, after signing in with one, an API key.
+				if prin, vErr := ap.Verify(bootCtx, strings.TrimSpace(ck.Value), ""); vErr == nil && prin != nil {
 					authenticated = true
 				}
 			}
@@ -284,9 +298,25 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Email    string `json:"email"`
 			Password string `json:"password"`
+			APIKey   string `json:"api_key"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			writeAPIError(w, http.StatusBadRequest, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "invalid JSON"))
+			return
+		}
+		if key := strings.TrimSpace(req.APIKey); key != "" {
+			// A workspace's API key signs in to the Console as it does to the API. The browser
+			// keeps it where it keeps an account's token: in the session cookie, out of reach of scripts.
+			p, vErr := cp.BuiltinAuth.Verify(r.Context(), key, "")
+			if vErr == nil && p.TokenType != "api_key" {
+				vErr = &contracts.ValidationError{Status: http.StatusUnauthorized, Payload: contracts.NewAPIError(contracts.ErrorTypeAuthentication, "Invalid API key.")}
+			}
+			if vErr != nil {
+				writeAPIError(w, vErr.Status, vErr.Payload)
+				return
+			}
+			setSessionCookie(w, r, key, 0)
+			writeJSON(w, http.StatusOK, map[string]any{"group_id": p.GroupID})
 			return
 		}
 		info, tok, err := cp.BuiltinAuth.Login(r.Context(), req.Email, req.Password)
@@ -298,44 +328,100 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"user": info, "token": tok})
 
 	case path == "/logout" && r.Method == http.MethodPost:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
-			if err := cp.BuiltinAuth.BumpSessionVersion(r.Context(), p.SubjectID); err != nil {
-				writeStoreError(w, err)
-				return
+		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+			// Signing out ends an account's sessions everywhere. A key stays valid; the browser only forgets it.
+			if p.TokenType == "session" {
+				if err := cp.BuiltinAuth.BumpSessionVersion(r.Context(), p.SubjectID); err != nil {
+					writeStoreError(w, err)
+					return
+				}
 			}
 			setSessionCookie(w, r, "", -1)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		}).ServeHTTP(w, r)
 
 	case path == "/me" && r.Method == http.MethodGet:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
-			user, groups, err := cp.BuiltinAuth.GetUserProfile(r.Context(), p.SubjectID)
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"user":             user,
+		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+			out := map[string]any{
 				"current_group_id": p.GroupID,
 				"role":             p.Attributes["role"],
-				"groups":           groups,
-			})
+				"is_admin":         p.Admin,
+			}
+			var groups []store.BuiltinGroupInfo
+			if p.TokenType == "session" {
+				user, memberships, err := cp.BuiltinAuth.GetUserProfile(r.Context(), p.SubjectID)
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+				out["user"], groups = user, memberships
+			}
+			// A key has one workspace and no account, and an administrator may have switched
+			// into a workspace they are not a member of.
+			if !slices.ContainsFunc(groups, func(g store.BuiltinGroupInfo) bool { return g.GroupID == p.GroupID }) {
+				g, err := cp.BuiltinAuth.GetGroup(r.Context(), p.GroupID)
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+				g.Role = p.Attributes["role"]
+				groups = append(groups, *g)
+			}
+			out["groups"] = groups
+			if p.Admin {
+				// Lets the Console say which workspace is the administrators' own.
+				adminGroup, err := cp.BuiltinAuth.AdminGroupID(r.Context())
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+				out["admin_group_id"] = adminGroup
+			}
+			writeJSON(w, http.StatusOK, out)
 		}).ServeHTTP(w, r)
 
-	case path == "/groups" && r.Method == http.MethodGet:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
-			_, groups, err := cp.BuiltinAuth.GetUserProfile(r.Context(), p.SubjectID)
+	case path == "/sandbox" && r.Method == http.MethodGet:
+		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, _ *contracts.AuthPrincipal) {
+			// Which sandbox the installation runs decides what an environment or a vault can
+			// offer, so everyone who builds agents may know it without seeing the cluster.
+			out := map[string]any{"online": false, "provider": ""}
+			if cp.Cluster != nil {
+				instances, _, err := cp.Cluster.List(r.Context())
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+				for _, in := range instances {
+					if in.Role == store.ClusterRoleDispatcher && in.Status == "up" {
+						out["online"] = true
+						if in.Provider != "" {
+							out["provider"] = in.Provider
+							break
+						}
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
+		}).ServeHTTP(w, r)
+
+	case path == "/workspaces" && r.Method == http.MethodGet:
+		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+			if !requireAdmin(w, p, "list the workspaces") {
+				return
+			}
+			list, err := cp.BuiltinAuth.ListWorkspaces(r.Context())
 			if err != nil {
 				writeStoreError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": groups})
+			writeJSON(w, http.StatusOK, map[string]any{"data": list})
 		}).ServeHTTP(w, r)
 
 	case path == "/groups" && r.Method == http.MethodPost:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+		cp.withAdminAccount("create workspaces", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			var req struct {
-				Name string `json:"name"`
+				Name    string `json:"name"`
+				WithKey bool   `json:"with_key"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 				writeAPIError(w, http.StatusBadRequest, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "invalid JSON"))
@@ -346,11 +432,22 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 				writeStoreError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, grp)
+			out := struct {
+				*store.BuiltinGroupInfo
+				FirstKey *store.BuiltinAPIKeyCreated `json:"first_key,omitempty"`
+			}{BuiltinGroupInfo: grp}
+			if req.WithKey {
+				// Giving someone access is one step: the new workspace comes with the key to hand over.
+				if out.FirstKey, err = cp.BuiltinAuth.CreateAPIKey(r.Context(), grp.GroupID, p.SubjectID, "first key", 0); err != nil {
+					writeStoreError(w, err)
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
 		}).ServeHTTP(w, r)
 
 	case path == "/groups/members" && r.Method == http.MethodGet:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+		cp.withAdminAccount("manage members", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			members, err := cp.BuiltinAuth.ListGroupMembers(r.Context(), p.GroupID)
 			if err != nil {
 				writeStoreError(w, err)
@@ -360,12 +457,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}).ServeHTTP(w, r)
 
 	case path == "/groups/members" && r.Method == http.MethodPost:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
-			role := p.Attributes["role"]
-			if role != "owner" && role != "admin" {
-				writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission, "insufficient_role: owner or admin required to add members"))
-				return
-			}
+		cp.withAdminAccount("manage members", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			var req struct {
 				Email string `json:"email"`
 				Role  string `json:"role"`
@@ -383,7 +475,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}).ServeHTTP(w, r)
 
 	case path == "/api_keys" && r.Method == http.MethodGet:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+		cp.withAdminAccount("manage API keys", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			keys, err := cp.BuiltinAuth.ListAPIKeys(r.Context(), p.GroupID)
 			if err != nil {
 				writeStoreError(w, err)
@@ -393,7 +485,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}).ServeHTTP(w, r)
 
 	case path == "/api_keys" && r.Method == http.MethodPost:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+		cp.withAdminAccount("manage API keys", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			var req struct {
 				Name  string `json:"name"`
 				TTLMs int64  `json:"ttl_ms"`
@@ -411,23 +503,11 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}).ServeHTTP(w, r)
 
 	case strings.HasPrefix(path, "/api_keys/") && r.Method == http.MethodDelete:
-		cp.withConsoleAuth(true, func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
+		cp.withAdminAccount("manage API keys", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			keyID := strings.TrimPrefix(path, "/api_keys/")
 			if keyID == "" {
 				writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown console route"))
 				return
-			}
-			role := p.Attributes["role"]
-			if role != "owner" && role != "admin" {
-				createdBy, gErr := cp.BuiltinAuth.GetAPIKeyCreator(r.Context(), p.GroupID, keyID)
-				if gErr != nil {
-					writeStoreError(w, gErr)
-					return
-				}
-				if createdBy != p.SubjectID {
-					writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission, "insufficient_role: only owner/admin or key creator may revoke this API key"))
-					return
-				}
 			}
 			if err := cp.BuiltinAuth.RevokeAPIKey(r.Context(), p.GroupID, keyID); err != nil {
 				writeStoreError(w, err)
@@ -493,10 +573,11 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 		cp.handleUsage(w, r, dialect, segs[1:])
 	case "edge_dispatchers":
 		p, _ := PrincipalFromContext(r.Context())
-		cp.handleEdgeDispatchers(w, r, p.GroupID, segs[1:])
+		if requireAdmin(w, p, "manage edge dispatchers") {
+			cp.handleEdgeDispatchers(w, r, p.GroupID, segs[1:])
+		}
 	case "cluster":
-		p, _ := PrincipalFromContext(r.Context())
-		cp.handleCluster(w, r, dialect, p.GroupID, segs[1:])
+		cp.handleCluster(w, r, dialect, segs[1:])
 	case "automations":
 		cp.handleAutomations(w, r, dialect, segs[1:])
 	case "channels":
@@ -1935,10 +2016,24 @@ func (cp *ControlPlane) handleThreadStream(w http.ResponseWriter, r *http.Reques
 // Model Configs (/v1/model_configs)
 // -----------------------------------------------------------------------------
 
+// modelForUser is what a workspace sees of a model: enough to choose it by name. The
+// address and the key stay with the administrator.
+type modelForUser struct {
+	ModelAlias    string `json:"model_alias"`
+	ProviderType  string `json:"provider_type"`
+	UpstreamModel string `json:"upstream_model"`
+}
+
 func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Request, rest []string) {
 	p, _ := PrincipalFromContext(r.Context())
 	if cp.Models == nil {
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "model_configs store unavailable"))
+		return
+	}
+	// Models are connected once for the whole installation, whichever workspace the caller
+	// is in. Everyone may list them to choose one by name; only an administrator changes
+	// them or sees where they point.
+	if r.Method != http.MethodGet && !requireAdmin(w, p, "connect or change models") {
 		return
 	}
 	switch len(rest) {
@@ -1947,6 +2042,16 @@ func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Reques
 			list, err := cp.Models.List(r.Context(), p.GroupID)
 			if err != nil {
 				writeStoreError(w, err)
+				return
+			}
+			if !p.Admin {
+				usable := []modelForUser{}
+				for _, v := range list {
+					if v.Enabled {
+						usable = append(usable, modelForUser{v.ModelAlias, v.ProviderType, v.UpstreamModel})
+					}
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"data": usable})
 				return
 			}
 			if list == nil {
@@ -1980,7 +2085,14 @@ func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Reques
 				writeStoreError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, v)
+			switch {
+			case p.Admin:
+				writeJSON(w, http.StatusOK, v)
+			case v.Enabled:
+				writeJSON(w, http.StatusOK, modelForUser{v.ModelAlias, v.ProviderType, v.UpstreamModel})
+			default: // a model nobody can use is not there for a user
+				writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, fmt.Sprintf("No model_config %s.", alias)))
+			}
 		case http.MethodPost, http.MethodPut, http.MethodPatch:
 			var in store.ModelConfigInput
 			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {

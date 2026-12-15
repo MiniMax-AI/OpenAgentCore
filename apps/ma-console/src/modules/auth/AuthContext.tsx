@@ -3,7 +3,7 @@ import { ConsoleAPI } from '../../core/api';
 import { DEFAULT_BOOTSTRAP, fetchBootstrapConfig } from '../../core/config';
 import { ConsoleHTTPClient } from '../../core/http';
 import { t } from '../../core/i18n';
-import { APIRequestError, type BannerAlert, type BootstrapConfig, type GroupInfo, type UserInfo } from '../../core/types';
+import { APIRequestError, type BannerAlert, type BootstrapConfig, type GroupInfo, type MeResponse, type UserInfo } from '../../core/types';
 
 const GROUP_STORAGE_KEY = 'oac_console_group_id';
 
@@ -11,7 +11,12 @@ interface AuthContextValue {
   loading: boolean;
   switchingGroup: boolean;
   config: BootstrapConfig;
+  signedIn: boolean;
+  // The account, or null when signed in with a workspace's API key.
   user: UserInfo | null;
+  // An administrator runs the installation and sees all of the Console; a user sees their workspace.
+  isAdmin: boolean;
+  adminGroupId: string;
   groups: GroupInfo[];
   currentGroupId: string;
   currentRole: string;
@@ -34,10 +39,8 @@ export const AuthProvider: React.FC<{
   const [loading, setLoading] = useState(true);
   const [switchingGroup, setSwitchingGroup] = useState(false);
   const [config, setConfig] = useState<BootstrapConfig>(DEFAULT_BOOTSTRAP);
-  const [user, setUser] = useState<UserInfo | null>(null);
-  const [groups, setGroups] = useState<GroupInfo[]>([]);
+  const [me, setMe] = useState<MeResponse | null>(null);
   const [currentGroupId, setCurrentGroupId] = useState<string>(() => localStorage.getItem(GROUP_STORAGE_KEY) || '');
-  const [currentRole, setCurrentRole] = useState<string>('member');
   const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
   const [banner, setBanner] = useState<BannerAlert | null>(null);
 
@@ -50,14 +53,12 @@ export const AuthProvider: React.FC<{
   const clearGroupStorage = useCallback(() => {
     groupIdRef.current = '';
     setCurrentGroupId('');
-    setCurrentRole('member');
+    setMe(null);
     localStorage.removeItem(GROUP_STORAGE_KEY);
   }, []);
 
   const handleUnauthorized = useCallback(() => {
     clearGroupStorage();
-    setUser(null);
-    setGroups([]);
     navigateRef.current('/login');
   }, [clearGroupStorage]);
 
@@ -89,16 +90,11 @@ export const AuthProvider: React.FC<{
     async (overrideGroupId?: string) => {
       try {
         const res = await api.me(overrideGroupId);
-        setUser(res.user);
-        setGroups(res.groups || []);
-        const effectiveGroup = res.current_group_id || res.groups?.[0]?.group_id || '';
-        setGroupSelection(effectiveGroup);
-        setCurrentRole(res.role || 'member');
+        setMe(res);
+        setGroupSelection(res.current_group_id || res.groups?.[0]?.group_id || '');
       } catch (err) {
         if (err instanceof APIRequestError && err.status === 401) {
           clearGroupStorage();
-          setUser(null);
-          setGroups([]);
           return;
         }
         throw err;
@@ -137,17 +133,10 @@ export const AuthProvider: React.FC<{
           meRes = await bootApi.me();
         }
         if (!active) return;
-        setUser(meRes.user);
-        setGroups(meRes.groups || []);
-        const gid = meRes.current_group_id || meRes.groups?.[0]?.group_id || '';
-        setGroupSelection(gid);
-        setCurrentRole(meRes.role || 'member');
+        setMe(meRes);
+        setGroupSelection(meRes.current_group_id || meRes.groups?.[0]?.group_id || '');
       } catch {
-        if (active) {
-          clearGroupStorage();
-          setUser(null);
-          setGroups([]);
-        }
+        if (active) clearGroupStorage();
       } finally {
         if (active) setLoading(false);
       }
@@ -190,8 +179,6 @@ export const AuthProvider: React.FC<{
       // Ignore if session already expired.
     }
     clearGroupStorage();
-    setUser(null);
-    setGroups([]);
     setBanner(null);
     onNavigate('/login');
   }, [api, clearGroupStorage, onNavigate]);
@@ -201,10 +188,13 @@ export const AuthProvider: React.FC<{
       loading,
       switchingGroup,
       config,
-      user,
-      groups,
+      signedIn: me !== null,
+      user: me?.user ?? null,
+      isAdmin: me?.is_admin === true,
+      adminGroupId: me?.admin_group_id || '',
+      groups: me?.groups || [],
       currentGroupId,
-      currentRole,
+      currentRole: me?.role || 'member',
       workspaceEpoch,
       banner,
       clearBanner: () => setBanner(null),
@@ -214,7 +204,7 @@ export const AuthProvider: React.FC<{
       logout,
       onUnauthorized: handleUnauthorized,
     }),
-    [loading, switchingGroup, config, user, groups, currentGroupId, currentRole, workspaceEpoch, banner, api, refreshMe, switchGroup, logout, handleUnauthorized]
+    [loading, switchingGroup, config, me, currentGroupId, workspaceEpoch, banner, api, refreshMe, switchGroup, logout, handleUnauthorized]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

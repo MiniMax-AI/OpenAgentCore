@@ -749,15 +749,17 @@ func list(args []string) error {
 		if name == nil {
 			name = "-"
 		}
-		// The API gives a time as RFC 3339 text, and for models as milliseconds.
-		updated := time.UnixMilli(0)
+		// The API gives a time as RFC 3339 text, and for models as milliseconds. The models a
+		// workspace key lists carry no time: they are the administrator's.
+		updated := "-"
 		switch v := x["updated_at"].(type) {
 		case string:
-			updated, _ = time.Parse(time.RFC3339, v)
+			ts, _ := time.Parse(time.RFC3339, v)
+			updated = ts.Local().Format("2006-01-02 15:04")
 		case float64:
-			updated = time.UnixMilli(int64(v))
+			updated = time.UnixMilli(int64(v)).Local().Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(table, "%v\t%v\t%s\t%s\n", id, name, status, updated.Local().Format("2006-01-02 15:04"))
+		fmt.Fprintf(table, "%v\t%v\t%s\t%s\n", id, name, status, updated)
 	}
 	return table.Flush()
 }

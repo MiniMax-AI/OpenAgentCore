@@ -38,10 +38,28 @@ export interface GroupInfo {
 }
 
 export interface MeResponse {
-  user: UserInfo;
+  // Absent when signed in with a workspace's API key: a key has no account.
+  user?: UserInfo;
   current_group_id: string;
   role: string;
   groups: GroupInfo[];
+  // An administrator runs the installation: its cluster, models and workspaces.
+  is_admin: boolean;
+  // The administrators' own workspace; only an administrator is told.
+  admin_group_id?: string;
+}
+
+// A workspace as the administrator's overview shows it: how much is in it, none of its content.
+export interface WorkspaceSummary {
+  group_id: string;
+  group_name: string;
+  created_at: number;
+  agents: number;
+  sessions: number;
+  last_active_at: number;
+  input_tokens: number;
+  output_tokens: number;
+  active_ms: number;
 }
 
 export interface GroupMember {
@@ -74,11 +92,16 @@ export interface APIKeyCreated {
   created_at: number;
 }
 
-export interface ModelConfig {
-  group_id: string;
+// What everyone sees of a model: enough to choose it by name.
+export interface ModelName {
   model_alias: string;
   provider_type: 'anthropic-messages' | 'openai-completions';
   upstream_model: string;
+}
+
+// The rest is the administrator's: where the model is and how it is called.
+export interface ModelConfig extends ModelName {
+  group_id: string;
   base_url: string;
   thinking_level: string;
   headers?: Record<string, string>;

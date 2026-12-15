@@ -40,6 +40,7 @@ import type {
   VaultCredential,
   VaultOAuthConnectResult,
   ClusterView,
+  WorkspaceSummary,
 } from './types';
 
 export class ConsoleAPI {
@@ -68,6 +69,10 @@ export class ConsoleAPI {
     return this.http.request('POST', `${this.cBase}/login`, { email, password });
   }
 
+  loginWithKey(apiKey: string): Promise<{ group_id: string }> {
+    return this.http.request('POST', `${this.cBase}/login`, { api_key: apiKey });
+  }
+
   logout(): Promise<{ ok: boolean }> {
     return this.http.request('POST', `${this.cBase}/logout`);
   }
@@ -81,8 +86,17 @@ export class ConsoleAPI {
     );
   }
 
-  createGroup(name: string): Promise<GroupInfo> {
-    return this.http.request('POST', `${this.cBase}/groups`, { name });
+  listWorkspaces(): Promise<{ data: WorkspaceSummary[] }> {
+    return this.http.request('GET', `${this.cBase}/workspaces`);
+  }
+
+  // A new workspace comes with its first API key, which is all its user needs.
+  createWorkspace(name: string): Promise<GroupInfo & { first_key: APIKeyCreated }> {
+    return this.http.request('POST', `${this.cBase}/groups`, { name, with_key: true });
+  }
+
+  getSandbox(): Promise<{ online: boolean; provider: string }> {
+    return this.http.request('GET', `${this.cBase}/sandbox`);
   }
 
   listMembers(): Promise<{ data: GroupMember[] }> {
@@ -105,7 +119,7 @@ export class ConsoleAPI {
     return this.http.request('DELETE', `${this.cBase}/api_keys/${encodeURIComponent(keyId)}`);
   }
 
-  // Model Configs
+  // Model Configs. A user's list holds the usable models with their ModelName fields only.
   listModels(): Promise<{ data: ModelConfig[] }> {
     return this.http.request('GET', `${this.aBase}/model_configs`);
   }

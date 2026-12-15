@@ -24,9 +24,10 @@ checksum, and runs `oac install`. When it finishes it prints the Console address
 and create an account; the Console then takes you through connecting a model, creating an
 agent and sending the first message.
 
-Sign-up closes once that first account exists, so do this right after installing. To let
-more people register, set `OAC_ALLOW_SIGNUP=true` in `.env` and run `oac apply`; set it back
-when they are in.
+Sign-up closes once that first account exists, so do this right after installing. That
+account is the administrator. Everyone else needs no account: the administrator creates a
+workspace for them and sends its API key, which signs them in to the Console, the CLI and
+the API. See [Who can do what](access.md).
 
 Flags go after `bash -s --`:
 

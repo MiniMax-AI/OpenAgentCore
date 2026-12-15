@@ -3,6 +3,7 @@ const start: Record<string, string> = {
   'Get started': '快速开始',
   'This workspace is set up.': '这个工作区已经配置好了。',
   'Three steps to your first agent reply.': '三步拿到 Agent 的第一条回复。',
+  'Two steps to your first agent reply.': '两步拿到 Agent 的第一条回复。',
   // step 1
   'Connect a model': '连接模型',
   '{model} at {address}': '{model}（{address}）',
@@ -26,6 +27,7 @@ const start: Record<string, string> = {
   'Let it run commands and edit files': '允许它运行命令、编辑文件',
   'This needs a sandbox, and none is attached yet. Without one the agent can still talk and call MCP or custom tools. {link}': '这需要沙箱，目前还没有接入。没有沙箱，Agent 仍然可以对话，也能调用 MCP 和自定义工具。{link}',
   'How to attach a sandbox': '如何接入沙箱',
+  'This needs a sandbox, and this installation has none attached yet. Without one the agent can still talk and call MCP or custom tools. The administrator can attach one.': '这需要沙箱，而当前部署还没有接入。没有沙箱，Agent 仍然可以对话，也能调用 MCP 和自定义工具。接入沙箱要找管理员。',
   'Create agent': '创建 Agent',
   'Could not create the agent.': 'Agent 创建失败。',
   // step 3
@@ -41,7 +43,9 @@ const start: Record<string, string> = {
   // all three done
   'Where to go next': '接下来',
   '{link} to talk to your agents and watch them work.': '{link}：与 Agent 对话，看它们如何工作。',
+  '{link} to give someone else access: a workspace of their own and its key.': '{link}：给别人开通使用，为对方新建工作区并拿到密钥。',
   '{link} to create an API key and call the API from your own code.': '{link}：创建 API 密钥，在自己的代码里调用 API。',
+  '{link} to use the same key with the CLI and the API.': '{link}：看看同一个密钥怎么用在命令行和 API 上。',
   '{link} to see every running part of this install.': '{link}：查看这套部署里每个运行中的组件。',
   'Attach a sandbox': '接入沙箱',
   '{link} so agents can run commands and edit files.': '{link}，让 Agent 能运行命令、编辑文件。',
