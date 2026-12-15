@@ -15,11 +15,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -52,6 +54,7 @@ Install and manage a server on this Docker host:
   logs        Follow the logs
   prune       Delete the workspaces of a sandbox kind this install no longer runs
   uninstall   Stop and remove the containers (--purge also deletes data and settings)
+  plugin      List the plugins; "plugin enable feishu" and "plugin disable feishu" switch one
 
 Use a server, on this machine or another:
 
@@ -62,6 +65,10 @@ Use a server, on this machine or another:
   ls [<kind>]                List sessions (the default), agents, environments or models
   api <METHOD> <path>        Call any endpoint and print the response body
                              (-d <json>, -d @file or -d @- sends a body)
+  feishu add                 Connect an agent to Feishu: scan the code it shows, and the
+                             bot it creates answers in private chats and where it is
+                             mentioned. Needs the feishu plugin. Also: feishu ls,
+                             feishu set <bot>, feishu rm <bot>
 
   login asks for email and password and creates an API key. "oac login --key-stdin <url>"
   reads a key from stdin instead. With OAC_URL and OAC_API_KEY set, no login is needed.
@@ -142,7 +149,9 @@ func run(args []string) error {
 		default:
 			return uninstall(home, purge)
 		}
-	case "login", "run", "send", "events", "ls", "api":
+	case "plugin":
+		return plugin(args[1:])
+	case "login", "run", "send", "events", "ls", "api", "feishu":
 		return clientCommand(args[0], args[1:])
 	case "version", "--version":
 		fmt.Println(version)
@@ -527,6 +536,7 @@ func renderCompose(env *envSet) (string, error) {
 		"ManagedMySQL":  env.get("OAC_MYSQL_DSN") == "",
 		"RPCPort":       env.get("OAC_RPC_PORT") != "",
 		"WorkerPort":    env.get("OAC_WORKER_PORT") != "",
+		"Feishu":        enabled(env, "feishu"),
 	})
 	return out.String(), err
 }
@@ -825,4 +835,87 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_TOKEN_SECRET=" + secret(),
 		"OAC_WORK_SECRET=" + secret(),
 	}}, nil
+}
+
+// plugins are the optional parts an install can run beside the server.
+var plugins = map[string]string{
+	"feishu": "People talk to an agent by messaging a Feishu or Lark bot",
+}
+
+// enabled reports whether .env turns the plugin on.
+func enabled(env *envSet, name string) bool {
+	for _, p := range strings.Split(env.get("OAC_PLUGINS"), ",") {
+		if strings.TrimSpace(p) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func plugin(args []string) error {
+	fs := flag.NewFlagSet("plugin", flag.ContinueOnError)
+	dir := fs.String("install-dir", "", "installation directory (default: where this oac is, or ~/.oac/core)")
+	usage := errors.New("usage: oac plugin [ls | enable <name> | disable <name>]")
+	if len(args) == 0 {
+		args = []string{"ls"}
+	}
+	action, name := args[0], ""
+	if action == "enable" || action == "disable" {
+		if len(args) < 2 {
+			return usage
+		}
+		name, args = args[1], args[1:]
+	} else if action != "ls" {
+		return usage
+	}
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	home, err := findInstall(*dir)
+	if err != nil {
+		return err
+	}
+	env, err := loadInstall(home)
+	if err != nil {
+		return err
+	}
+	if action == "ls" {
+		for _, n := range slices.Sorted(maps.Keys(plugins)) {
+			state := "off"
+			if enabled(env, n) {
+				state = "on"
+			}
+			fmt.Printf("%-8s %-4s %s\n", n, state, plugins[n])
+		}
+		return nil
+	}
+	if plugins[name] == "" {
+		return fmt.Errorf("there is no plugin %q. `oac plugin ls` lists them", name)
+	}
+	var on []string
+	for n := range plugins {
+		if (n != name && enabled(env, n)) || (n == name && action == "enable") {
+			on = append(on, n)
+		}
+	}
+	slices.Sort(on)
+	env.set("OAC_PLUGINS", strings.Join(on, ","))
+	if env.get("OAC_PLUGIN_TOKEN") == "" {
+		// The secret the server and its plugins share.
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		env.set("OAC_PLUGIN_TOKEN", hex.EncodeToString(b))
+	}
+	if err := writeFile(filepath.Join(home, envFile), env.String()); err != nil {
+		return err
+	}
+	if err := apply(home); err != nil {
+		return err
+	}
+	if action == "enable" && name == "feishu" {
+		fmt.Println("\nThe Feishu plugin is on. Connect an agent with: oac feishu add")
+	}
+	return nil
 }

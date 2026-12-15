@@ -223,8 +223,8 @@ func (c *oacClient) postMessage(ctx context.Context, group, sessionID, text stri
 }
 
 // findPosted looks among the session's latest user messages for one that carries marker and
-// returns its position, or 0. A plugin call gets no Idempotency-Key handling from the server,
-// so this is how a post whose answer was lost is recognised instead of being sent twice.
+// returns its position, or 0. Every message carries its Feishu message_id, so a post whose
+// answer was lost is recognised by what it says, however long ago that was.
 func (c *oacClient) findPosted(ctx context.Context, group, sessionID, marker string) (int64, error) {
 	var out eventPage
 	if err := c.call(ctx, group, http.MethodGet, "/v1/sessions/"+sessionID+"/events?types=user.message&order=desc&limit=20", nil, &out); err != nil {

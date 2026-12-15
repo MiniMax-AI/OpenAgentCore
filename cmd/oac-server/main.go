@@ -60,7 +60,7 @@ func main() {
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
 	var pluginFlags multiFlag
-	flag.Var(&pluginFlags, "plugin", "forward /v1/plugins/<name>/ to a plugin process, as name=http://host:port (repeatable; needs OAC_PLUGIN_TOKEN)")
+	flag.Var(&pluginFlags, "plugin", "forward /v1/plugins/<name>/ to a plugin process, as name=http://host:port (repeatable, or OAC_PLUGIN_URLS with commas; needs OAC_PLUGIN_TOKEN)")
 	allowSignup := flag.Bool("allow-signup", envOr("OAC_ALLOW_SIGNUP", "") == "true", "keep sign-up open after the first account exists")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
@@ -484,6 +484,9 @@ func main() {
 	traceUIURL := strings.TrimSpace(os.Getenv("OAC_TRACE_UI_URL"))
 	if traceUIURL == "" && maCfg != nil {
 		traceUIURL = strings.TrimSpace(maCfg.Telemetry.TraceUIURL)
+	}
+	if len(pluginFlags) == 0 && os.Getenv("OAC_PLUGIN_URLS") != "" {
+		pluginFlags = strings.Split(os.Getenv("OAC_PLUGIN_URLS"), ",")
 	}
 	plugins, err := api.ParsePlugins(pluginFlags)
 	if err != nil {

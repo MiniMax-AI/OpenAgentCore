@@ -68,7 +68,7 @@ func (cp *ControlPlane) handlePlugins(w http.ResponseWriter, r *http.Request, re
 	}
 	target := cp.Plugins[rest[0]]
 	if target == nil || p.TokenType == pluginTokenType {
-		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, fmt.Sprintf("Plugin %q is not enabled on this installation.", rest[0])))
+		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, fmt.Sprintf("Plugin %q is not enabled on this installation. Where the server is installed, run: oac plugin enable %s", rest[0], rest[0])))
 		return
 	}
 	proxy := &httputil.ReverseProxy{

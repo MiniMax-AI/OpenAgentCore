@@ -6,6 +6,8 @@ require github.com/go-sql-driver/mysql v1.9.2
 
 require golang.org/x/text v0.41.0
 
+require rsc.io/qr v0.2.0
+
 require (
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/gorilla/websocket v1.5.0 // indirect

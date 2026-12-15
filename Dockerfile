@@ -18,11 +18,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd cmd
 COPY internal internal
+COPY plugins plugins
 # MicroSandbox needs cgo and exists for amd64 only, so it is compiled in when amd64 is built
 # on amd64. Every other build leaves it out, and the binary says so when asked for it.
 RUN if [ "$TARGETARCH" = amd64 ] && [ "$BUILDARCH" = amd64 ]; then cgo=1 tags="microsandbox microsandbox_ffi_path"; else cgo=0 tags=; fi && \
     CGO_ENABLED=$cgo go build -tags "$tags" -o /out/oac-server ./cmd/oac-server && \
     CGO_ENABLED=$cgo go build -tags "$tags" -o /out/oac-dispatcher ./cmd/oac-dispatcher && \
+    CGO_ENABLED=0 go build -o /out/oac-feishu ./cmd/oac-feishu && \
     CGO_ENABLED=0 go build -o /out/fake-harness ./cmd/fake-harness
 
 # The MicroSandbox runtime (amd64 only): the msb command, the kernel library it loads and the
@@ -65,6 +67,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 COPY --from=go-builder /out/oac-server /usr/local/bin/oac-server
 COPY --from=go-builder /out/oac-dispatcher /usr/local/bin/oac-dispatcher
+COPY --from=go-builder /out/oac-feishu /usr/local/bin/oac-feishu
 COPY --from=go-builder /out/fake-harness /usr/local/bin/fake-harness
 COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
