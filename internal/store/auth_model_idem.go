@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
@@ -64,6 +65,33 @@ type ModelConfigStore struct {
 	db        *sql.DB
 	masterKey []byte
 	clock     func() int64
+	admin     adminWorkspace
+}
+
+// adminWorkspace finds the installation's admin workspace: the first workspace ever
+// created, which is the first account's own. Its members administer the installation.
+// It never changes once it exists, so it is looked up once.
+type adminWorkspace struct {
+	db *sql.DB
+	id atomic.Pointer[string]
+}
+
+// ID returns "" while the installation has no workspace yet.
+func (a *adminWorkspace) ID(ctx context.Context) (string, error) {
+	if id := a.id.Load(); id != nil {
+		return *id, nil
+	}
+	var id string
+	err := a.db.QueryRowContext(ctx,
+		`SELECT group_id FROM local_groups ORDER BY created_at ASC, group_id ASC LIMIT 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	a.id.Store(&id)
+	return id, nil
 }
 
 func NewModelConfigStore(db *sql.DB, masterKey []byte, clock func() int64) (*ModelConfigStore, error) {
@@ -72,7 +100,19 @@ func NewModelConfigStore(db *sql.DB, masterKey []byte, clock func() int64) (*Mod
 	}
 	mk := make([]byte, 32)
 	copy(mk, masterKey)
-	return &ModelConfigStore{db: db, masterKey: mk, clock: clock}, nil
+	return &ModelConfigStore{db: db, masterKey: mk, clock: clock, admin: adminWorkspace{db: db}}, nil
+}
+
+// installGroup is the group a model config is stored under. Model configs belong to the
+// installation, not to a workspace: they are kept under the admin workspace and every
+// workspace reads the same ones. Static-key and http auth have no accounts and so no
+// admin workspace; there each group keeps its own, as before.
+func (s *ModelConfigStore) installGroup(ctx context.Context, groupID string) (string, error) {
+	admin, err := s.admin.ID(ctx)
+	if err != nil || admin != "" {
+		return admin, err
+	}
+	return normGroup(groupID), nil
 }
 
 func (s *ModelConfigStore) nowMs(ctx context.Context) (int64, error) {
@@ -153,7 +193,10 @@ func validModelAddress(raw string) bool {
 }
 
 func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConfigInput) (*ModelConfigView, error) {
-	groupID = normGroup(groupID)
+	groupID, err := s.installGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
 	alias := strings.TrimSpace(in.ModelAlias)
 	if alias == "" {
 		return nil, &InvalidInputError{Message: "model_alias is required"}
@@ -319,7 +362,10 @@ func (s *ModelConfigStore) scanRow(row interface{ Scan(...any) error }) (ModelCo
 }
 
 func (s *ModelConfigStore) Get(ctx context.Context, groupID, modelAlias string) (*ModelConfigView, error) {
-	groupID = normGroup(groupID)
+	groupID, err := s.installGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
 	v, _, _, err := s.scanRow(s.db.QueryRowContext(ctx,
 		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
 		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
@@ -337,7 +383,10 @@ func (s *ModelConfigStore) Get(ctx context.Context, groupID, modelAlias string) 
 }
 
 func (s *ModelConfigStore) List(ctx context.Context, groupID string) ([]ModelConfigView, error) {
-	groupID = normGroup(groupID)
+	groupID, err := s.installGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
 		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
@@ -361,7 +410,10 @@ func (s *ModelConfigStore) List(ctx context.Context, groupID string) ([]ModelCon
 }
 
 func (s *ModelConfigStore) Delete(ctx context.Context, groupID, modelAlias string) error {
-	groupID = normGroup(groupID)
+	groupID, err := s.installGroup(ctx, groupID)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM model_configs WHERE group_id = ? AND model_alias = ?`,
 		groupID, modelAlias,
@@ -375,19 +427,19 @@ func (s *ModelConfigStore) Delete(ctx context.Context, groupID, modelAlias strin
 	return nil
 }
 
-// ResolveDriverLLMConfig decrypts the enabled model_config for (groupID, modelAlias),
-// falling back to ("*", modelAlias) if present.
+// ResolveDriverLLMConfig decrypts the enabled model_config a session in groupID runs with.
 func (s *ModelConfigStore) ResolveDriverLLMConfig(ctx context.Context, groupID, modelAlias string) (contracts.DriverLLMConfig, error) {
-	groupID = normGroup(groupID)
+	groupID, err := s.installGroup(ctx, groupID)
+	if err != nil {
+		return contracts.DriverLLMConfig{}, err
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
 		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
 		        enabled, created_at, updated_at
 		 FROM model_configs
-		 WHERE (group_id = ? OR group_id = '*') AND model_alias = ? AND enabled = 1
-		 ORDER BY CASE WHEN group_id = ? THEN 0 ELSE 1 END ASC
-		 LIMIT 1`,
-		groupID, modelAlias, groupID,
+		 WHERE group_id = ? AND model_alias = ? AND enabled = 1`,
+		groupID, modelAlias,
 	)
 	if err != nil {
 		return contracts.DriverLLMConfig{}, err
@@ -639,6 +691,7 @@ type BuiltinAuthProvider struct {
 	tokenSecret []byte
 	tokenTTL    time.Duration
 	clock       func() int64
+	admin       adminWorkspace
 }
 
 func NewBuiltinAuthProvider(db *sql.DB, tokenSecret []byte, clock func() int64) (*BuiltinAuthProvider, error) {
@@ -652,6 +705,7 @@ func NewBuiltinAuthProvider(db *sql.DB, tokenSecret []byte, clock func() int64) 
 		tokenSecret: sec,
 		tokenTTL:    7 * 24 * time.Hour,
 		clock:       clock,
+		admin:       adminWorkspace{db: db},
 	}, nil
 }
 
@@ -1051,6 +1105,81 @@ func (p *BuiltinAuthProvider) CreateGroup(ctx context.Context, userID, groupName
 	}, nil
 }
 
+// AdminGroupID returns the admin workspace: the first workspace ever created. Accounts
+// that are members of it, and its API keys, administer the installation. It is "" until
+// the first account exists.
+func (p *BuiltinAuthProvider) AdminGroupID(ctx context.Context) (string, error) {
+	return p.admin.ID(ctx)
+}
+
+// GetGroup returns one workspace. Role is left empty: it belongs to a membership.
+func (p *BuiltinAuthProvider) GetGroup(ctx context.Context, groupID string) (*BuiltinGroupInfo, error) {
+	g := BuiltinGroupInfo{GroupID: groupID, Status: "active"}
+	err := p.db.QueryRowContext(ctx,
+		`SELECT group_name, created_at, updated_at FROM local_groups WHERE group_id = ? ORDER BY created_at ASC LIMIT 1`,
+		groupID,
+	).Scan(&g.GroupName, &g.CreatedAt, &g.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Workspace %s not found.", groupID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+// WorkspaceSummary is what an administrator sees of a workspace without entering it:
+// how much is in it and how much it has run, none of its content.
+type WorkspaceSummary struct {
+	GroupID      string `json:"group_id"`
+	GroupName    string `json:"group_name"`
+	CreatedAt    int64  `json:"created_at"`
+	Agents       int64  `json:"agents"`
+	Sessions     int64  `json:"sessions"`
+	LastActiveAt int64  `json:"last_active_at"` // the newest event of any session; 0 when there is none
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	ActiveMs     int64  `json:"active_ms"`
+}
+
+// ListWorkspaces returns every workspace of the installation, oldest first.
+func (p *BuiltinAuthProvider) ListWorkspaces(ctx context.Context) ([]WorkspaceSummary, error) {
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Active time is counted as the usage endpoint counts it: a segment still open runs until now.
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT g.group_id, g.group_name, g.created_at,
+		        (SELECT COUNT(*) FROM agent_heads a WHERE a.group_id = g.group_id AND a.archived_at IS NULL),
+		        (SELECT COUNT(*) FROM session_metadata m WHERE m.group_id = g.group_id AND m.deleted_at IS NULL),
+		        (SELECT COALESCE(MAX(s.last_created_at), 0) FROM session_metadata m
+		           JOIN sessions s ON s.session_id = m.session_id WHERE m.group_id = g.group_id),
+		        COALESCE(u.input_tokens, 0), COALESCE(u.output_tokens, 0), COALESCE(u.active_ms, 0)
+		 FROM (SELECT group_id, MAX(group_name) AS group_name, MIN(created_at) AS created_at
+		         FROM local_groups GROUP BY group_id) g
+		 LEFT JOIN (SELECT group_id, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+		                   SUM(CASE WHEN ended_at IS NOT NULL THEN active_ms ELSE GREATEST(0, ? - started_at) END) AS active_ms
+		              FROM runtime_segments GROUP BY group_id) u ON u.group_id = g.group_id
+		 ORDER BY g.created_at ASC, g.group_id ASC`,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []WorkspaceSummary{}
+	for rows.Next() {
+		var w WorkspaceSummary
+		if err := rows.Scan(&w.GroupID, &w.GroupName, &w.CreatedAt, &w.Agents, &w.Sessions, &w.LastActiveAt,
+			&w.InputTokens, &w.OutputTokens, &w.ActiveMs); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
 // ListGroupMembers lists active members of a workspace ordered by join time.
 func (p *BuiltinAuthProvider) ListGroupMembers(ctx context.Context, groupID string) ([]BuiltinGroupMemberView, error) {
 	groupID = normGroup(groupID)
@@ -1173,22 +1302,6 @@ func (p *BuiltinAuthProvider) ListAPIKeys(ctx context.Context, groupID string) (
 	return keys, nil
 }
 
-func (p *BuiltinAuthProvider) GetAPIKeyCreator(ctx context.Context, groupID, keyID string) (string, error) {
-	groupID = normGroup(groupID)
-	var createdBy string
-	err := p.db.QueryRowContext(ctx,
-		`SELECT created_by FROM local_api_keys WHERE key_id = ? AND group_id = ? AND revoked_at = 0`,
-		keyID, groupID,
-	).Scan(&createdBy)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("No active API key %s.", keyID))
-	}
-	if err != nil {
-		return "", err
-	}
-	return createdBy, nil
-}
-
 func (p *BuiltinAuthProvider) RevokeAPIKey(ctx context.Context, groupID, keyID string) error {
 	groupID = normGroup(groupID)
 	now, err := p.nowMs(ctx)
@@ -1236,17 +1349,42 @@ func (p *BuiltinAuthProvider) Verify(ctx context.Context, credential string, exp
 		if err != nil {
 			return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
 		}
-		var groupID, role string
-		if explicitGroupID != "" {
+		adminGroup, err := p.admin.ID(ctx)
+		if err != nil {
+			return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
+		}
+		memberOf := func(groupID string) (role string, err error) {
 			err = p.db.QueryRowContext(ctx,
-				`SELECT group_id, role FROM local_groups WHERE group_id = ? AND user_id = ? AND status = 'active'`,
-				explicitGroupID, claims.UserID,
-			).Scan(&groupID, &role)
+				`SELECT role FROM local_groups WHERE group_id = ? AND user_id = ? AND status = 'active'`,
+				groupID, claims.UserID,
+			).Scan(&role)
+			return role, err
+		}
+		groupID := explicitGroupID
+		var role string
+		if groupID != "" {
+			role, err = memberOf(groupID)
 		} else {
 			err = p.db.QueryRowContext(ctx,
 				`SELECT group_id, role FROM local_groups WHERE user_id = ? AND status = 'active' ORDER BY created_at ASC LIMIT 1`,
 				claims.UserID,
 			).Scan(&groupID, &role)
+		}
+		// An account administers the installation while it is a member of the admin
+		// workspace, also when it has switched into another workspace.
+		admin := err == nil && groupID == adminGroup
+		if !admin && adminGroup != "" {
+			if _, mErr := memberOf(adminGroup); mErr == nil {
+				admin = true
+			} else if !errors.Is(mErr, sql.ErrNoRows) {
+				return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, mErr.Error())
+			}
+		}
+		if errors.Is(err, sql.ErrNoRows) && admin {
+			// An administrator may switch into any workspace that exists.
+			role = "admin"
+			var one int
+			err = p.db.QueryRowContext(ctx, `SELECT 1 FROM local_groups WHERE group_id = ? LIMIT 1`, groupID).Scan(&one)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, authErr403("Caller does not belong to the requested group.")
@@ -1258,6 +1396,7 @@ func (p *BuiltinAuthProvider) Verify(ctx context.Context, credential string, exp
 			GroupID:   groupID,
 			SubjectID: claims.UserID,
 			TokenType: "session",
+			Admin:     admin,
 			Attributes: map[string]string{
 				"role":  role,
 				"email": claims.Email,
@@ -1289,11 +1428,17 @@ func (p *BuiltinAuthProvider) Verify(ctx context.Context, credential string, exp
 	if subj == "" {
 		subj = keyID
 	}
+	adminGroup, err := p.admin.ID(ctx)
+	if err != nil {
+		return nil, newValidationErr(http.StatusInternalServerError, contracts.ErrorTypeAPI, err.Error())
+	}
 	return &contracts.AuthPrincipal{
 		GroupID:   groupID,
 		SubjectID: subj,
 		TokenID:   keyID,
 		TokenType: "api_key",
+		// A key of the admin workspace administers the installation; every other key is a user.
+		Admin: groupID == adminGroup,
 		Attributes: map[string]string{
 			"role": "member",
 		},
@@ -1321,6 +1466,8 @@ func (p *StaticKeyAuthProvider) Verify(_ context.Context, credential string, _ s
 		if subtle.ConstantTimeCompare([]byte(credential), []byte(k)) == 1 {
 			out := principal
 			out.GroupID = normGroup(out.GroupID)
+			// A static key has no accounts or workspaces behind it; it keeps the full access it always had.
+			out.Admin = true
 			return &out, nil
 		}
 	}
@@ -1582,9 +1729,11 @@ func (p *HTTPAuthProvider) callUpstream(
 		attrs["role"] = parsed.Role
 	}
 	return &contracts.AuthPrincipal{
-		GroupID:    parsed.GroupID,
-		SubjectID:  parsed.Principal.ID,
-		TokenType:  scheme,
+		GroupID:   parsed.GroupID,
+		SubjectID: parsed.Principal.ID,
+		TokenType: scheme,
+		// The upstream decides who gets in; whoever it allows keeps the full access they always had.
+		Admin:      true,
 		Attributes: attrs,
 	}, nil, parsed.TTLSeconds
 }

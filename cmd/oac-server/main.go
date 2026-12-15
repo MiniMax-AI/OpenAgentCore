@@ -510,7 +510,6 @@ func main() {
 		WorkQueue:        wq,
 		EdgeDispatchers:  edgeDispatchers,
 		Cluster:          clusterReg,
-		ClusterAdmins:    clusterAdminGroups(os.Getenv("OAC_CLUSTER_ADMIN_GROUPS")),
 		Telemetry:        tel,
 		InternalKey:      []byte(internalKey),
 		Harnesses:        harnesses,
@@ -785,17 +784,6 @@ func main() {
 	_ = tel.Shutdown(telCtx)
 	telCancel()
 	_ = fmt.Sprintf("") // keep fmt import used if conditional branches change
-}
-
-// clusterAdminGroups parses a comma-separated list of group IDs allowed to see the cluster map.
-func clusterAdminGroups(raw string) map[string]bool {
-	out := map[string]bool{}
-	for _, g := range strings.Split(raw, ",") {
-		if g = strings.TrimSpace(g); g != "" {
-			out[g] = true
-		}
-	}
-	return out
 }
 
 // workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no

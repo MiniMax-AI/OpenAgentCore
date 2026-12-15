@@ -28,6 +28,7 @@ const common: Record<string, string> = {
   Session: '会话',
   Environment: '环境',
   Model: '模型',
+  'No model is connected yet. Ask the administrator of this installation to connect one.': '还没有连接模型，请联系管理员连接。',
   Type: '类型',
   Version: '版本',
   Unreachable: '无法连接',

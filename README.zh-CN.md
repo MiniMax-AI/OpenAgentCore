@@ -25,6 +25,8 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/
 
 Console 有中文和英文两种界面，默认跟随浏览器语言，侧边栏可以切换。
 
+你创建的这个账号就是管理员。要让别人用，在 **Workspaces** 里给对方新建一个工作区，把它的 API key 发过去：对方用这个 key 就能登录 Console、使用命令行和 API，并且只看得到这一个工作区。详见[谁能做什么](docs/access.md)。
+
 同一个 Agent 也可以通过 API 调用。在 **Account & Keys** 里创建一个 key，然后：
 
 ```bash
@@ -63,6 +65,7 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 | 我想 | 从这里开始 |
 | --- | --- |
 | 安装、升级、接沙箱、扩容 | [安装](docs/install.md) |
+| 让别人也能用 | [谁能做什么](docs/access.md) |
 | 把各部分分到不同机器上 | [部署模式](docs/deployment-modes.md) |
 | 了解设计 | [架构](docs/architecture.md) |
 | 查 API、存储结构和 Harness 协议 | [契约](docs/contracts.md) |

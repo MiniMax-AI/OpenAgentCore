@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t, tn } from '../../core/i18n';
-import { APIRequestError, type Agent, type BudgetLimit, type Environment, type FileMetadata, type MemoryStore, type ModelConfig, type Session, type Vault } from '../../core/types';
+import { APIRequestError, type Agent, type BudgetLimit, type Environment, type FileMetadata, type MemoryStore, type ModelName, type Session, type Vault } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 
 const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), terminated: t('terminated') };
@@ -10,7 +10,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
   const [sessions, setSessions] = useState<Session[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [envs, setEnvs] = useState<Environment[]>([]);
-  const [models, setModels] = useState<ModelConfig[]>([]);
+  const [models, setModels] = useState<ModelName[]>([]);
   const [files, setFiles] = useState<FileMetadata[]>([]);
   const [vaults, setVaults] = useState<Vault[]>([]);
   const [memoryStores, setMemoryStores] = useState<MemoryStore[]>([]);

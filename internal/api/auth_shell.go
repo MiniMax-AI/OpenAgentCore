@@ -46,6 +46,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// requireAdmin answers for every administrator-only route. It lets an administrator
+// through and tells anyone else whom to ask; what completes "Only an administrator can".
+func requireAdmin(w http.ResponseWriter, p *contracts.AuthPrincipal, what string) bool {
+	if p != nil && p.Admin {
+		return true
+	}
+	writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission,
+		"Only an administrator can "+what+". Ask the administrator of this installation."))
+	return false
+}
+
 // AuthMiddleware sanitizes forged identity headers, resolves credentials via AuthProvider,
 // and optionally enforces 24h Idempotency-Key deduplication on mutating POST requests.
 func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStore, next http.Handler) http.Handler {
@@ -72,6 +83,10 @@ func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStor
 		} else if ck, err := r.Cookie("oac_session"); err == nil && strings.TrimSpace(ck.Value) != "" {
 			credential = strings.TrimSpace(ck.Value)
 			scheme = "cookie"
+			// The Console keeps an API key in this cookie when someone signs in with one.
+			if strings.HasPrefix(credential, "oac_") {
+				scheme = "api_key"
+			}
 		}
 
 		explicitGroupID := strings.TrimSpace(r.Header.Get("X-Group-Id"))

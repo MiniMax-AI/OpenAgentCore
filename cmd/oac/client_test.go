@@ -55,6 +55,10 @@ func (f *fakeServer) start(t *testing.T) {
 			reply(w, 200, list(f.agents, "agent_"))
 		case "GET /v1/environments":
 			reply(w, 200, list(f.environments, "env_"))
+		case "GET /v1/model_configs": // as a workspace key sees them
+			reply(w, 200, map[string]any{"data": []any{map[string]any{"model_alias": "default", "provider_type": "anthropic-messages", "upstream_model": "MiniMax-M2.7"}}})
+		case "GET /v1/cluster":
+			reply(w, 403, map[string]any{"error": map[string]any{"message": "Only an administrator can see the cluster. Ask the administrator of this installation."}})
 		case "POST /v1/sessions":
 			json.NewDecoder(r.Body).Decode(&f.created)
 			reply(w, 200, map[string]any{"id": "sess_1"})
@@ -346,5 +350,18 @@ func TestAPIPrintsTheBodyAndFailsOnAnHTTPError(t *testing.T) {
 	t.Cleanup(func() { stdin = os.Stdin })
 	if _, _, err = output(t, "api", "POST", "/v1/sessions", "-d", "@-"); err != nil || f.created["agent"] != "x" {
 		t.Errorf("body from stdin: %v %v", f.created, err)
+	}
+}
+
+func TestAWorkspaceKeyListsModelsAndIsToldWhomToAsk(t *testing.T) {
+	(&fakeServer{}).start(t)
+	out, _, err := output(t, "ls", "models")
+	if err != nil || strings.Join(strings.Fields(strings.Split(out, "\n")[1]), " ") != "default MiniMax-M2.7 enabled -" {
+		t.Errorf("out = %q err = %v", out, err)
+	}
+	// What an administrator-only route answers reaches the terminal as the server wrote it.
+	out, _, err = output(t, "api", "GET", "/v1/cluster")
+	if err == nil || err.Error() != "HTTP 403" || !strings.Contains(out, "Ask the administrator of this installation.") {
+		t.Errorf("out = %q err = %v", out, err)
 	}
 }

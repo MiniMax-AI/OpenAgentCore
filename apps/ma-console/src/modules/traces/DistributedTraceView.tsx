@@ -241,7 +241,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   navigate,
   showOpenSession = false,
 }) => {
-  const { api, config, workspaceEpoch } = useAuth();
+  const { api, config, isAdmin, workspaceEpoch } = useAuth();
   const [trace, setTrace] = useState<SessionTrace | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(sessionId));
   const [error, setError] = useState('');
@@ -344,10 +344,10 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
     return () => window.clearInterval(id);
   }, [livePoll, loadTrace, sessionId]);
 
-  // Heartbeat state for the map. Callers outside the operator groups get no cluster view,
-  // and the map then shows only what this session's trace names.
+  // Heartbeat state for the map. The cluster is the administrator's to see; for a user the
+  // map shows only what this session's trace names.
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !isAdmin) return;
     let on = true;
     const load = () => {
       api.getCluster().then(
@@ -361,7 +361,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
       on = false;
       if (id !== null) window.clearInterval(id);
     };
-  }, [api, sessionId, livePoll, workspaceEpoch]);
+  }, [api, sessionId, isAdmin, livePoll, workspaceEpoch]);
 
   useEffect(() => {
     if (!selectedSpan) return;

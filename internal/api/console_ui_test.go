@@ -196,7 +196,8 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	}
 	teamBetaID := grpBody["group_id"].(string)
 
-	// Switch to Team Beta via X-Group-Id, invite collab@example.com as member, then verify member cannot invite.
+	// Switch to Team Beta via X-Group-Id, invite collab@example.com as member. Members and keys
+	// are the administrator's to manage; collab, a member of Team Beta only, is refused.
 	rAddMem, memBody, memRaw := doReq(t, noRedirect, "POST", srv.URL+"/v1/console/groups/members", "", teamBetaID, u1Cookies, map[string]any{
 		"email": "collab@example.com", "role": "member",
 	})
@@ -208,15 +209,15 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 		"email": "anyone@example.com", "role": "member",
 	})
 	if rMemberInvite.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 when role=member invites, got %d", rMemberInvite.StatusCode)
+		t.Fatalf("expected 403 when a user invites, got %d", rMemberInvite.StatusCode)
 	}
 
-	rListMem, listMemBody, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/groups/members", "", teamBetaID, u2Cookies, nil)
+	rListMem, listMemBody, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/groups/members", "", teamBetaID, u1Cookies, nil)
 	if rListMem.StatusCode != 200 || len(listMemBody["data"].([]any)) != 2 {
 		t.Fatalf("GET /groups/members unexpected: %d %v", rListMem.StatusCode, listMemBody)
 	}
 
-	// API Key create, list, /me rejects API key with 403, revoke, list shows revoked_at != 0.
+	// API Key create, list, revoke.
 	rCreateKey, keyBody, keyRaw := doReq(t, noRedirect, "POST", srv.URL+"/v1/console/api_keys", "", teamBetaID, u1Cookies, map[string]any{"name": "ci-key"})
 	if rCreateKey.StatusCode != 200 || keyBody["api_key"] == "" {
 		t.Fatalf("POST /api_keys failed: %d %s", rCreateKey.StatusCode, keyRaw)
@@ -224,10 +225,6 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	plainKey := keyBody["api_key"].(string)
 	keyID := keyBody["key_id"].(string)
 
-	rMeWithKey, _, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/me", plainKey, "", nil, nil)
-	if rMeWithKey.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 on /v1/console/me with API key, got %d", rMeWithKey.StatusCode)
-	}
 	// Runtime api_key cannot list, mint, or revoke API keys.
 	rKeyList, _, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/api_keys", plainKey, "", nil, nil)
 	if rKeyList.StatusCode != http.StatusForbidden {
@@ -242,10 +239,10 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 		t.Fatalf("expected 403 on DELETE /api_keys with API key, got %d", rKeyDel.StatusCode)
 	}
 
-	// role=member cannot revoke another user's key, while owner can revoke it.
+	// A user cannot revoke a key, while the administrator can.
 	rMemberRevoke, _, _ := doReq(t, noRedirect, "DELETE", srv.URL+"/v1/console/api_keys/"+keyID, "", teamBetaID, u2Cookies, nil)
 	if rMemberRevoke.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 when member revokes owner's key, got %d", rMemberRevoke.StatusCode)
+		t.Fatalf("expected 403 when a user revokes a key, got %d", rMemberRevoke.StatusCode)
 	}
 
 	rListKeys, listKeysBody, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/api_keys", "", teamBetaID, u1Cookies, nil)

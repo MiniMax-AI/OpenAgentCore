@@ -26,6 +26,13 @@ A caller sends an API key in `x-api-key` or `Authorization: Bearer`, or the Cons
 `oac_session` cookie. An API key belongs to one group, and `X-Group-Id` is ignored with it.
 Request headers that start with `x-verified-` or `x-ma-verified-` are dropped on arrival.
 
+An account that is a member of the admin workspace, or an API key of that workspace, is an
+administrator. `cluster`, `edge_dispatchers`, writes to `model_configs`, and the Console
+routes for workspaces, members and API keys answer `403` to anyone else. `model_configs`
+belong to the installation: every group reads the same list, and a caller who is not an
+administrator gets only `model_alias`, `provider_type` and `upstream_model` of the enabled
+ones. See [Who can do what](./access.md).
+
 The config file can replace the built-in accounts with fixed keys (`auth.use: static-key`)
 or an HTTP service (`auth.use: http`).
 

@@ -20,8 +20,13 @@ import { MemoryStoresPage } from './modules/memory/MemoryStoresPage';
 import { UsagePage } from './modules/usage/UsagePage';
 import { VaultsPage } from './modules/vaults/VaultsPage';
 import { WebhooksPage } from './modules/webhooks/WebhooksPage';
+import { WorkspacePage } from './modules/workspaces/WorkspacePage';
+import { WorkspacesPage } from './modules/workspaces/WorkspacesPage';
 
 const BASE_PATH = '/ma';
+
+// Pages about the installation. A user who follows a link to one is told why it is not theirs.
+const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/workspaces', '/account'];
 
 function normalizeSubpath(pathname: string): string {
   let sub = pathname.startsWith(BASE_PATH) ? pathname.slice(BASE_PATH.length) : pathname;
@@ -35,21 +40,21 @@ const AppRouter: React.FC<{
   route: string;
   navigate: (subpath: string, replace?: boolean) => void;
 }> = ({ route, navigate }) => {
-  const { loading, user, config, api, currentGroupId } = useAuth();
+  const { loading, signedIn, user, isAdmin, config, api, currentGroupId } = useAuth();
 
   useEffect(() => {
     if (loading) return;
-    if (!user && route !== '/login') {
+    if (!signedIn && route !== '/login') {
       navigate('/login', true);
-    } else if (user && route === '/login') {
+    } else if (signedIn && route === '/login') {
       navigate('/sessions', true);
     }
-  }, [loading, user, route, navigate]);
+  }, [loading, signedIn, route, navigate]);
 
   // A workspace with no sessions opens on the setup steps instead of an empty table. This
   // happens once per workspace and browser session, so Sessions stays reachable afterwards.
   useEffect(() => {
-    if (loading || !user || route !== '/sessions') return;
+    if (loading || !signedIn || route !== '/sessions') return;
     const key = `oac.start.${currentGroupId}`;
     try {
       if (window.sessionStorage.getItem(key)) return;
@@ -65,19 +70,25 @@ const AppRouter: React.FC<{
     return () => {
       on = false;
     };
-  }, [loading, user, route, currentGroupId, api, navigate]);
+  }, [loading, signedIn, route, currentGroupId, api, navigate]);
 
   if (loading) {
     return <div className="empty-state">{t('Loading OpenAgentCore Console...')}</div>;
   }
 
-  if (!user || route === '/login') {
+  if (!signedIn || route === '/login') {
     return <LoginPage onAuthenticated={() => navigate('/sessions', true)} />;
   }
 
   const routePath = route.split('?')[0];
   let content: React.ReactNode;
-  if (routePath.startsWith('/sessions/')) {
+  if (!isAdmin && ADMIN_ROUTES.includes(routePath)) {
+    content = (
+      <div className="empty-state" data-testid="admin-only">
+        {t('This page is for the administrators of this installation.')}
+      </div>
+    );
+  } else if (routePath.startsWith('/sessions/')) {
     const rawSid = routePath.slice('/sessions/'.length).split('/')[0];
     let sid = rawSid;
     try {
@@ -114,8 +125,13 @@ const AppRouter: React.FC<{
     content = <ModelsPage />;
   } else if (routePath === '/usage') {
     content = <UsagePage navigate={navigate} />;
-  } else if (routePath === '/account') {
+  } else if (routePath === '/workspaces') {
+    content = <WorkspacesPage />;
+  } else if (routePath === '/account' && user) {
     content = <AccountPage />;
+  } else if (routePath === '/account' || routePath === '/workspace') {
+    // A key has no account to manage; its page is the workspace it belongs to.
+    content = <WorkspacePage />;
   } else {
     content = <SessionsPage navigate={navigate} />;
   }

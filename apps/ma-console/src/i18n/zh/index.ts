@@ -16,6 +16,7 @@ import cluster from './cluster';
 import usage from './usage';
 import start from './start';
 import account from './account';
+import workspaces from './workspaces';
 import app from './app';
 import server from './server';
 
@@ -41,6 +42,7 @@ export const parts: Record<string, Record<string, string>> = {
   usage,
   start,
   account,
+  workspaces,
   app,
   server,
 };

@@ -153,14 +153,13 @@ is set, and `404` otherwise. It is served without authentication, on the public 
 in `internal/telemetry/metrics.go`.
 
 **Cluster map.** `GET /v1/cluster`, shown in Console > Cluster, lists every control plane,
-runner and dispatcher with the number of leases it holds, plus the caller's group's sandboxes
-that have not stopped.
+runner and dispatcher with the number of leases it holds, plus the sandboxes of the
+caller's workspace that have not stopped. It is for [administrators](access.md); other
+callers get `403`.
 
 - Each process refreshes its row about every 5 seconds. It is reported `down` after 20
   seconds without a refresh, unless it still holds an unexpired lease, and dropped after 120
   seconds. A clean shutdown removes the row at once.
-- Every signed-in caller sees the map. To limit it, set `OAC_CLUSTER_ADMIN_GROUPS` on the
-  control plane to a comma-separated list of group IDs; other callers get `403`.
 
 `GET /v1/sessions/{id}/trace` names the runner and dispatcher that handled each turn and
 sandbox.

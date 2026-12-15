@@ -5,6 +5,7 @@ import { useAuth } from '../auth/AuthContext';
 
 // The shortest path from a fresh install to an agent's first reply: connect a model,
 // create an agent, send a message. Each step is skipped once the workspace has what it makes.
+// Connecting a model is the administrator's step; a user starts at the agent.
 
 interface Provider {
   id: string;
@@ -39,7 +40,7 @@ function failure(err: unknown, fallback: string): string {
 }
 
 export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, isAdmin, user, workspaceEpoch } = useAuth();
   const [loaded, setLoaded] = useState(false);
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -59,6 +60,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const [instructions, setInstructions] = useState(t('You are a helpful assistant. Be concise and say when you are unsure.'));
   const [withTools, setWithTools] = useState(false);
 
+  const [agentModel, setAgentModel] = useState('');
   const [agentId, setAgentId] = useState('');
   const [message, setMessage] = useState('');
 
@@ -68,7 +70,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
       api.listAgents(),
       api.listEnvironments(),
       api.listSessions(false, undefined, 1),
-      api.getCluster(),
+      api.getSandbox(),
     ]);
     if (m.status === 'fulfilled') setModels(m.value.data || []);
     if (a.status === 'fulfilled') {
@@ -77,7 +79,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     }
     if (e.status === 'fulfilled') setEnvironments(e.value.data || []);
     if (s.status === 'fulfilled') setHasSession((s.value.data || []).length > 0);
-    const online = c.status === 'fulfilled' && c.value.instances.some((i) => i.role === 'dispatcher' && i.status === 'up');
+    const online = c.status === 'fulfilled' && c.value.online;
     setSandboxOnline(online);
     setWithTools(online);
     setLoaded(true);
@@ -88,7 +90,9 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     void load();
   }, [load, workspaceEpoch]);
 
-  const model = useMemo(() => models.find((m) => m.enabled) || null, [models]);
+  // A user's list holds only the models that can be used.
+  const usable = useMemo(() => models.filter((m) => !isAdmin || m.enabled), [models, isAdmin]);
+  const model = usable.find((m) => m.model_alias === agentModel) || usable[0] || null;
   const current: StepId | 'done' = !model ? 'model' : agents.length === 0 ? 'agent' : !hasSession ? 'message' : 'done';
 
   const pickProvider = (p: Provider) => {
@@ -161,13 +165,15 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     return <div className="empty-state">{t('Loading...')}</div>;
   }
 
-  const order: StepId[] = ['model', 'agent', 'message'];
+  // Without a model a user has no step to take: both of theirs wait for the administrator.
+  const order: StepId[] = isAdmin ? ['model', 'agent', 'message'] : ['agent', 'message'];
   const stateOf = (id: StepId): 'done' | 'current' | 'todo' => {
     if (current === 'done') return 'done';
     const at = order.indexOf(current);
     const i = order.indexOf(id);
-    return i < at ? 'done' : i === at ? 'current' : 'todo';
+    return at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo';
   };
+  const numberOf = (id: StepId) => order.indexOf(id) + 1;
   const pickedAgent = agents.find((a) => a.id === agentId) || agents[0];
 
   return (
@@ -176,15 +182,20 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
         <div>
           <h1 className="page-title">{t('Get started')}</h1>
           <p className="page-subtitle">
-            {current === 'done' ? t('This workspace is set up.') : t('Three steps to your first agent reply.')}
+            {current === 'done' ? t('This workspace is set up.') : isAdmin ? t('Three steps to your first agent reply.') : t('Two steps to your first agent reply.')}
           </p>
         </div>
       </div>
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {!isAdmin && !model && (
+        <div className="alert" data-testid="start-no-model">
+          {t('No model is connected yet. Ask the administrator of this installation to connect one.')}
+        </div>
+      )}
 
       <ol className="st-steps">
-        <Step n={1} state={stateOf('model')} title={t('Connect a model')}
+        {isAdmin && <Step n={1} state={stateOf('model')} title={t('Connect a model')}
           summary={model ? t('{model} at {address}', { model: model.upstream_model, address: model.base_url.replace(/^https?:\/\//, '') }) : ''}
           action={{ label: t('Model Configs'), go: () => navigate('/models') }}>
           <p className="st-lead">{t('The model your agents think with. The key is stored encrypted and never shown again.')}</p>
@@ -220,9 +231,9 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
               {busy ? t('Connecting...') : t('Connect model')}
             </button>
           </form>
-        </Step>
+        </Step>}
 
-        <Step n={2} state={stateOf('agent')} title={t('Create an agent')}
+        <Step n={numberOf('agent')} state={stateOf('agent')} title={t('Create an agent')}
           summary={pickedAgent ? pickedAgent.name : ''}
           action={{ label: t('Agents'), go: () => navigate('/agents') }}>
           <p className="st-lead">{t('An agent is a model plus instructions and tools. You can change all of it later.')}</p>
@@ -231,6 +242,15 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
               <label htmlFor="st-agent-name">{t('Name')}</label>
               <input id="st-agent-name" className="input" value={agentName} onChange={(e) => setAgentName(e.target.value)} required />
             </div>
+            {usable.length > 1 && (
+              <div className="field">
+                <label htmlFor="st-agent-model">{t('Model')}</label>
+                <select id="st-agent-model" data-testid="start-agent-model" className="input select" value={model?.model_alias || ''}
+                  onChange={(e) => setAgentModel(e.target.value)}>
+                  {usable.map((m) => <option key={m.model_alias} value={m.model_alias}>{m.model_alias}</option>)}
+                </select>
+              </div>
+            )}
             <div className="field">
               <label htmlFor="st-instructions">{t('Instructions')}</label>
               <textarea id="st-instructions" className="textarea" rows={3} value={instructions}
@@ -242,9 +262,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
             </label>
             {!sandboxOnline && (
               <p className="st-note">
-                {tn('This needs a sandbox, and none is attached yet. Without one the agent can still talk and call MCP or custom tools. {link}', {
-                  link: <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">{t('How to attach a sandbox')}</a>,
-                })}
+                {isAdmin
+                  ? tn('This needs a sandbox, and none is attached yet. Without one the agent can still talk and call MCP or custom tools. {link}', {
+                      link: <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">{t('How to attach a sandbox')}</a>,
+                    })
+                  : t('This needs a sandbox, and this installation has none attached yet. Without one the agent can still talk and call MCP or custom tools. The administrator can attach one.')}
               </p>
             )}
             <button type="submit" className="btn btn-primary" data-testid="start-create-agent" disabled={busy}>
@@ -253,7 +275,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
           </form>
         </Step>
 
-        <Step n={3} state={stateOf('message')} title={t('Send the first message')}
+        <Step n={numberOf('message')} state={stateOf('message')} title={t('Send the first message')}
           summary={hasSession ? t('Done##step') : ''}
           action={{ label: t('Sessions'), go: () => navigate('/sessions') }}>
           <p className="st-lead">{t('This starts a session: one conversation with the agent, kept with its full history.')}</p>
@@ -288,9 +310,16 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
           <h2 className="card-title">{t('Where to go next')}</h2>
           <ul>
             <li>{tn('{link} to talk to your agents and watch them work.', { link: <button type="button" className="text-link" onClick={() => navigate('/sessions')}>{t('Sessions')}</button> })}</li>
-            <li>{tn('{link} to create an API key and call the API from your own code.', { link: <button type="button" className="text-link" onClick={() => navigate('/account')}>{t('Account & Keys')}</button> })}</li>
-            <li>{tn('{link} to see every running part of this install.', { link: <button type="button" className="text-link" onClick={() => navigate('/cluster')}>{t('Cluster')}</button> })}</li>
-            {!sandboxOnline && (
+            {isAdmin && user ? (
+              <>
+                <li>{tn('{link} to give someone else access: a workspace of their own and its key.', { link: <button type="button" className="text-link" onClick={() => navigate('/workspaces')}>{t('Workspaces')}</button> })}</li>
+                <li>{tn('{link} to create an API key and call the API from your own code.', { link: <button type="button" className="text-link" onClick={() => navigate('/account')}>{t('Account & Keys')}</button> })}</li>
+              </>
+            ) : (
+              <li>{tn('{link} to use the same key with the CLI and the API.', { link: <button type="button" className="text-link" onClick={() => navigate('/workspace')}>{t('Workspace##mine')}</button> })}</li>
+            )}
+            {isAdmin && <li>{tn('{link} to see every running part of this install.', { link: <button type="button" className="text-link" onClick={() => navigate('/cluster')}>{t('Cluster')}</button> })}</li>}
+            {isAdmin && !sandboxOnline && (
               <li>{tn('{link} so agents can run commands and edit files.', { link: <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">{t('Attach a sandbox')}</a> })}</li>
             )}
           </ul>

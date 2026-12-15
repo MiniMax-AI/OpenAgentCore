@@ -27,9 +27,9 @@ type ClusterResponse struct {
 	Harnesses      []ClusterHarness        `json:"harnesses"`
 }
 
-// handleCluster serves GET /v1/cluster. Instances are deployment-wide, so a multi-tenant
-// deployment names the groups allowed to see them; sandboxes are limited to the caller's group.
-func (cp *ControlPlane) handleCluster(w http.ResponseWriter, r *http.Request, dialect contracts.Dialect, groupID string, sub []string) {
+// handleCluster serves GET /v1/cluster to administrators. Instances are installation-wide;
+// sandboxes are limited to the workspace the administrator is in.
+func (cp *ControlPlane) handleCluster(w http.ResponseWriter, r *http.Request, dialect contracts.Dialect, sub []string) {
 	if cp.Cluster == nil || dialect == contracts.DialectCMA || len(sub) != 0 {
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "route not found"))
 		return
@@ -38,8 +38,8 @@ func (cp *ControlPlane) handleCluster(w http.ResponseWriter, r *http.Request, di
 		writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "method not allowed"))
 		return
 	}
-	if len(cp.ClusterAdmins) > 0 && !cp.ClusterAdmins[groupID] {
-		writeAPIError(w, http.StatusForbidden, contracts.NewAPIError(contracts.ErrorTypePermission, "the cluster map is limited to operator groups"))
+	p, _ := PrincipalFromContext(r.Context())
+	if !requireAdmin(w, p, "see the cluster") {
 		return
 	}
 
@@ -69,7 +69,7 @@ func (cp *ControlPlane) handleCluster(w http.ResponseWriter, r *http.Request, di
 		return
 	}
 	out.NowMs, out.Instances = nowMs, instances
-	if sandboxes, err := cp.Cluster.Sandboxes(ctx, groupID, 100); err == nil {
+	if sandboxes, err := cp.Cluster.Sandboxes(ctx, p.GroupID, 100); err == nil {
 		out.Sandboxes = sandboxes
 	}
 	writeJSON(w, http.StatusOK, out)

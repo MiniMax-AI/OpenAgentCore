@@ -1494,10 +1494,13 @@ type WorkFailer interface {
 // -----------------------------------------------------------------------------
 
 type AuthPrincipal struct {
-	GroupID    string            `json:"groupId"`
-	SubjectID  string            `json:"subjectId"`
-	TokenID    string            `json:"tokenId,omitempty"`
-	TokenType  string            `json:"tokenType,omitempty"`
+	GroupID   string `json:"groupId"`
+	SubjectID string `json:"subjectId"`
+	TokenID   string `json:"tokenId,omitempty"`
+	TokenType string `json:"tokenType,omitempty"`
+	// Admin is set by the auth provider: the caller administers the installation (its
+	// cluster, models and workspaces), not only the workspace in GroupID.
+	Admin      bool              `json:"admin,omitempty"`
 	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
