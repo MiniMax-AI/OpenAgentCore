@@ -1,3 +1,5 @@
+![One core. Many agents. Open infrastructure for AI agents.](docs/assets/banner.jpg)
+
 # OpenAgentCore
 
 Managed Agents 的开源实现。定义一次 Agent，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。
