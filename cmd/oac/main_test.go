@@ -358,3 +358,29 @@ func TestAnUnrelatedEnvBesideTheBinaryIsNotAnInstall(t *testing.T) {
 		t.Error("a directory named explicitly was accepted although oac did not install it")
 	}
 }
+
+// MicroSandbox is the other kind an install can run: the server gets /dev/kvm and a volume
+// for the microVMs' files, and not the Docker socket.
+func TestMicroSandboxInstall(t *testing.T) {
+	env, err := newEnv("example/core:1", "127.0.0.1", "8080", "oac:pw@tcp(db.internal:3306)/oac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.set("OAC_SANDBOX", "microsandbox")
+	text, err := renderCompose(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-sandbox-provider=microsandbox", "-msb-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", `devices: ["/dev/kvm"]`, "msb:/var/lib/oac-msb", "\nvolumes:\n  msb:\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compose file lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "docker.sock") || strings.Contains(text, "mysql:") {
+		t.Errorf("a MicroSandbox install with its own database has the Docker socket or a MySQL volume:\n%s", text)
+	}
+	env.set("OAC_SANDBOX", "firecracker")
+	if _, err := renderCompose(env); err == nil {
+		t.Error("an unknown sandbox kind was accepted")
+	}
+}

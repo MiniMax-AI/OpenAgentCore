@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +33,7 @@ const (
 // MicroSandboxConfig configures the L0 MicroSandboxProvider (KVM-isolated VM + persistent named volume).
 type MicroSandboxConfig struct {
 	MSBHome                 string
+	RuntimeDir              string // bin/msb and lib/libkrunfw.so* to link into MSBHome
 	MSBPath                 string
 	LibkrunfwPath           string
 	DefaultImage            string
@@ -82,6 +85,11 @@ func NewMicroSandboxProvider(cfg MicroSandboxConfig) (*MicroSandboxProvider, err
 	if cfg.DefaultVolumeQuotaMiB == 0 {
 		cfg.DefaultVolumeQuotaMiB = defaultMSBVolumeQuotaMiB
 	}
+	if cfg.RuntimeDir != "" && cfg.MSBHome != "" {
+		if err := linkMSBRuntime(cfg.MSBHome, cfg.RuntimeDir); err != nil {
+			return nil, fmt.Errorf("prepare microsandbox home: %w", err)
+		}
+	}
 	rtCfg := microsandbox.RuntimeConfig{
 		Home:          cfg.MSBHome,
 		MSBPath:       cfg.MSBPath,
@@ -114,7 +122,61 @@ func NewMicroSandboxProvider(cfg MicroSandboxConfig) (*MicroSandboxProvider, err
 	}, nil
 }
 
+// linkMSBRuntime makes home, a directory that keeps volumes and images across upgrades,
+// use the runtime files of the running release: home/bin/msb and home/lib/libkrunfw.so*
+// become links into runtimeDir. msb loads the library through LD_LIBRARY_PATH.
+func linkMSBRuntime(home, runtimeDir string) error {
+	for _, sub := range []string{"bin", "lib"} {
+		entries, err := os.ReadDir(filepath.Join(runtimeDir, sub))
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			return err
+		}
+		for _, e := range entries {
+			link := filepath.Join(home, sub, e.Name())
+			if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if err := os.Symlink(filepath.Join(runtimeDir, sub, e.Name()), link); err != nil {
+				return err
+			}
+		}
+	}
+	lib := filepath.Join(home, "lib")
+	if cur := os.Getenv("LD_LIBRARY_PATH"); cur != "" {
+		lib += ":" + cur
+	}
+	return os.Setenv("LD_LIBRARY_PATH", lib)
+}
+
 func (m *MicroSandboxProvider) Name() string { return "microsandbox" }
+
+// Home names the directory that holds the volumes. The name is a random ID kept in that
+// directory, so it follows the data: a wiped or replaced directory is a new home.
+func (m *MicroSandboxProvider) Home(context.Context) (string, error) {
+	home := m.cfg.MSBHome
+	if home == "" {
+		home = os.Getenv("MSB_HOME")
+	}
+	if home == "" {
+		return "", errors.New("the microsandbox home directory is not set")
+	}
+	file := filepath.Join(home, "oac-home-id")
+	if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+		return "microsandbox:" + strings.TrimSpace(string(b)), nil
+	}
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	id := hex.EncodeToString(raw[:])
+	if err := os.WriteFile(file, []byte(id+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	return "microsandbox:" + id, nil
+}
 
 func (m *MicroSandboxProvider) Capabilities() Capabilities {
 	return Capabilities{PersistentVolume: true}

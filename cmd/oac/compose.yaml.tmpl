@@ -35,6 +35,17 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks: [default, sandbox]
+{{- else if .MicroSandbox}}
+    # Sandboxes are microVMs on this host, started from this same image unless
+    # OAC_SANDBOX_IMAGE names another. The server needs /dev/kvm and has to run without
+    # Docker's default confinement to boot them. Their volumes are in the msb volume. One
+    # that has run nothing for 30 minutes is removed; its /workspace stays.
+    command: ["oac-server", "-role=all", "-sandbox-provider=microsandbox", "-msb-home=/var/lib/oac-msb", "-msb-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-sandbox-idle=30m", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    devices: ["/dev/kvm"]
+    group_add: ["{{.KVMGID}}"]
+    security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]
+    volumes:
+      - msb:/var/lib/oac-msb
 {{- else}}
     command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
 {{- end}}
@@ -70,9 +81,16 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+{{- end}}
+{{- if or .ManagedMySQL .MicroSandbox}}
 
 volumes:
+{{- if .ManagedMySQL}}
   mysql:
+{{- end}}
+{{- if .MicroSandbox}}
+  msb:
+{{- end}}
 {{- end}}
 {{- if .DockerSandbox}}
 

@@ -15,6 +15,7 @@ var errMicroSandboxNotEnabled = errors.New("microsandbox provider requires build
 // MicroSandboxConfig configures the L0 MicroSandboxProvider when compiled with -tags microsandbox.
 type MicroSandboxConfig struct {
 	MSBHome                 string
+	RuntimeDir              string // bin/msb and lib/libkrunfw.so* to link into MSBHome
 	MSBPath                 string
 	LibkrunfwPath           string
 	DefaultImage            string

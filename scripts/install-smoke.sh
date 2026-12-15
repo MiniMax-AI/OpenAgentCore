@@ -2,9 +2,11 @@
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
-#   scripts/install-smoke.sh <oac command> <core image>
+#   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox] [sandbox image]
+# MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
+# on this host needs a published one named as the fourth argument.
 set -euo pipefail
-oac=$1 image=$2
+oac=$1 image=$2 sandbox=${3:-docker} sandbox_image=${4:-}
 home="$(mktemp -d)/core" port=18480 llm_port=18489
 base="http://127.0.0.1:$port"
 json=(-H 'content-type: application/json')
@@ -22,7 +24,11 @@ finish() {
 }
 trap finish EXIT
 
-"$oac" install --install-dir "$home" --image "$image" --host 127.0.0.1 --web-port $port --sandbox docker
+"$oac" install --install-dir "$home" --image "$image" --host 127.0.0.1 --web-port $port --sandbox "$sandbox"
+if [[ -n "$sandbox_image" ]]; then
+  sed -i "s|^OAC_SANDBOX_IMAGE=.*|OAC_SANDBOX_IMAGE=$sandbox_image|" "$home/.env"
+  "$home/oac" apply
+fi
 
 echo "A new install asks its first visitor to sign up"
 curl -fsS "$base/v1/console/bootstrap" | jq -e '.first_run == true and .allow_signup == true' >/dev/null
@@ -38,21 +44,34 @@ key=$(curl -fsS -b "$jar" "$base/v1/console/api_keys" "${json[@]}" -d '{"name":"
 api() { curl -fsS "$base$1" -H "x-api-key: $key" "${@:2}"; }
 
 echo "The sandbox dispatcher is online"
-api /v1/cluster | jq -e '[.instances[] | select(.role == "dispatcher" and .status == "up")] | length > 0' >/dev/null
+api /v1/cluster | jq -e --arg kind "$sandbox" '[.instances[] | select(.role == "dispatcher" and .status == "up" and .provider == $kind)] | length > 0' >/dev/null
 
 echo "First message runs a command in a sandbox"
 api /v1/model_configs "${json[@]}" -d '{"model_alias":"default","provider_type":"anthropic-messages","upstream_model":"scripted","base_url":"http://host.docker.internal:'$llm_port'","api_key":"none"}' >/dev/null
 environment=$(api /v1/environments "${json[@]}" -d '{"name":"default","config":{"type":"cloud","networking":{"type":"unrestricted"}}}' | jq -er .id)
 agent=$(api /v1/agents "${json[@]}" -d '{"name":"Assistant","model":{"id":"default"},"system":"You are a helpful assistant.","tools":[{"type":"agent_toolset_20260401"}]}' | jq -er .id)
 session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `echo smoke-$((6*7))`"}]}]}' | jq -er .id)
-for _ in $(seq 1 90); do
-  events=$(api "/v1/sessions/$session/events?limit=100")
-  if jq -e '[.data[] | select(.type == "agent.message")] | length > 0' <<<"$events" >/dev/null; then break; fi
-  sleep 2
-done
-jq -r '.data[] | "  \(.type)  \(.content[0].text // "")"' <<<"$events"
+# Waits for the session's nth reply and leaves its events in $events.
+reply() {
+  for _ in $(seq 1 "${3:-90}"); do
+    events=$(api "/v1/sessions/$1/events?limit=100")
+    if jq -e --argjson n "$2" '[.data[] | select(.type == "agent.message")] | length >= $n' <<<"$events" >/dev/null; then break; fi
+    sleep 2
+  done
+  jq -r '.data[] | "  \(.type)  \(.content[0].text // "")"' <<<"$events"
+}
+# The first microVM also pulls its image.
+reply "$session" 1 240
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("smoke-42"))' <<<"$events" >/dev/null
-[[ -n "$(docker ps -q --filter label=oac.scope=oac-core)" ]]
+[[ "$sandbox" != docker || -n "$(docker ps -q --filter label=oac.scope=oac-core)" ]]
+
+if [[ "$sandbox" == microsandbox ]]; then
+  echo "A limited environment reaches its allowed host and nothing else"
+  limited=$(api /v1/environments "${json[@]}" -d '{"name":"limited","config":{"type":"cloud","networking":{"type":"limited","allowed_hosts":["example.com"]}}}' | jq -er .id)
+  session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$limited"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -s -o /dev/null -m 15 -w allowed-%{http_code} https://example.com; curl -s -o /dev/null -m 15 -w _other-%{http_code} https://www.wikipedia.org`"}]}]}' | jq -er .id)
+  reply "$session" 1 120
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("allowed-200") and (contains("other-200") | not) and contains("_other-"))' <<<"$events" >/dev/null
+fi
 
 echo "Uninstall with --purge leaves nothing"
 "$home/oac" uninstall --purge >/dev/null
