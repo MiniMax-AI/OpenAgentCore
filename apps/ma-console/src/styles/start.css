@@ -87,11 +87,8 @@
   white-space: nowrap;
 }
 
-.st-lead {
-  margin: 4px 0 16px;
-  font-size: 14px;
-  line-height: 21px;
-  color: var(--ink-2);
+.st-body form {
+  margin-top: 12px;
 }
 
 .st-seg {
@@ -175,11 +172,3 @@
   color: var(--ink-2);
 }
 
-.st-next ul {
-  margin: 0;
-  padding-left: 18px;
-}
-
-.st-next li {
-  margin-bottom: 4px;
-}

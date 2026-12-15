@@ -13,7 +13,6 @@ const traces: Record<string, string> = {
   'Open session {name}': '打开会话 {name}',
   // toolbar
   'Select a session': '选择一个会话',
-  'Loading trace...': '正在加载追踪…',
   'Failed to load trace': '加载追踪失败',
   'Select trace ID': '选择追踪 ID',
   View: '视图',

@@ -1,7 +1,6 @@
 const cluster: Record<string, string> = {
   // page header
   'Failed to load the cluster map': '加载集群拓扑失败',
-  'Loading…': '加载中…',
   '{n} processes': '{n} 个进程',
   '{n} process, all reachable': '{n} 个进程，全部在线',
   '{n} processes, all reachable': '{n} 个进程，全部在线',
@@ -22,7 +21,6 @@ const cluster: Record<string, string> = {
   'Open trace': '查看追踪',
   // instance table and details
   Processes: '进程',
-  'Every control plane, runner and dispatcher reports a heartbeat every few seconds. Click a box or a row on the map for details.': '控制面、Runner 和调度器每隔几秒上报一次心跳。点击拓扑图上的方框或其中一行查看详情。',
   'No process has registered yet.': '还没有进程注册。',
   Role: '角色',
   Instance: '实例',
@@ -58,15 +56,6 @@ const cluster: Record<string, string> = {
   Dispatchers: '调度器',
   Sandboxes: '沙箱',
   Observability: '可观测性',
-  'Your program, the console or a webhook sends messages into the system from here.': '你的程序、Console 或 Webhook 从这里向系统发消息。',
-  'The entry point. It checks identity, writes each message to the event log and streams results back.': '系统入口。校验身份，把每条消息写进事件日志，再把结果流式返回。',
-  'An append-only event log in MySQL, the single source of truth. Queues and leases live here too.': '存在 MySQL 里的事件日志，只追加不修改，所有状态以它为准。队列和租约也存在这里。',
-  'Stateless workers. A runner claims the lease for a session, then drives the harness through the agent loop. Add or remove instances freely.': '无状态的工作进程。Runner 拿到会话的租约后，驱动 Harness 跑 Agent 循环。实例可以随时增减。',
-  'The model APIs that runners call.': 'Runner 调用的模型 API。',
-  'Owns sandbox lifecycle: claims work from the control plane, creates and reclaims sandboxes. It can also run inside a private network as an edge dispatcher.': '负责沙箱的生命周期：从控制面领取任务，创建和回收沙箱。也可以作为边缘调度器部署在私有网络里。',
-  'One isolated sandbox per session: a Docker container, or a microVM with the microsandbox provider. The agent’s commands run inside and results go back over Worker RPC.': '每个会话一个隔离的沙箱：Docker 容器，或由 microsandbox 提供的微虚拟机。Agent 的命令在里面执行，结果通过 Worker RPC 传回。',
-  'Outside services the agent reaches through MCP or custom tools.': 'Agent 通过 MCP 或自定义工具访问的外部服务。',
-  'Health checks, metrics and traces reported by every component.': '各组件上报的健康检查、指标和追踪。',
   // map rows
   'None yet': '暂无',
   '{n} more': '还有 {n} 个',

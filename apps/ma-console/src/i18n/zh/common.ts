@@ -1,6 +1,5 @@
 // Texts that many pages share. A page's own file does not repeat these.
 const common: Record<string, string> = {
-  Actions: '操作',
   Status: '状态',
   Refresh: '刷新',
   Close: '关闭',
@@ -11,7 +10,6 @@ const common: Record<string, string> = {
   Archived: '已归档',
   'Include archived': '包含已归档',
   Description: '描述',
-  'Optional description': '描述（可选）',
   Save: '保存',
   'Saving...': '保存中…',
   Edit: '编辑',
@@ -28,7 +26,6 @@ const common: Record<string, string> = {
   Session: '会话',
   Environment: '环境',
   Model: '模型',
-  'No model is connected yet. Ask the administrator of this installation to connect one.': '还没有连接模型，请联系管理员连接。',
   Type: '类型',
   Version: '版本',
   Unreachable: '无法连接',

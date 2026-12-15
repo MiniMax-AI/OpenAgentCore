@@ -28,7 +28,7 @@ const WEBHOOK_STATUS_LABEL: Record<string, string> = { enabled: t('enabled'), di
 export const AutomationsPage: React.FC<{
   navigate: (subpath: string) => void;
 }> = ({ navigate }) => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [items, setItems] = useState<Automation[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [envs, setEnvs] = useState<Environment[]>([]);
@@ -178,11 +178,6 @@ export const AutomationsPage: React.FC<{
   };
 
   const handlePreviewSchedule = async () => {
-    if (!scheduleCron.trim()) {
-      setPreviewTimes([]);
-      setPreviewError(t('Leave cron empty for manual-only or webhook-triggered automations.'));
-      return;
-    }
     const startEpoch = epochRef.current;
     setPreviewing(true);
     setPreviewError('');
@@ -204,12 +199,12 @@ export const AutomationsPage: React.FC<{
   const submitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!agentId || !envId) {
-      setFormError(t('Please select an Agent and an Environment.'));
+      setFormError(t('Select both an Agent and an Environment first.'));
       return;
     }
     const msgText = initialMessageText.trim();
     if (!msgText) {
-      setFormError(t('Initial message is required.'));
+      setFormError(t('Message is required.'));
       return;
     }
     const startEpoch = epochRef.current;
@@ -391,7 +386,7 @@ export const AutomationsPage: React.FC<{
       setCopied(true);
     } catch {
       setCopied(false);
-      setCopyError(t('Clipboard unavailable — please select and copy the trigger secret manually.'));
+      setCopyError(t('Clipboard unavailable. Select the secret and copy it.'));
     } finally {
       ta.remove();
     }
@@ -419,14 +414,16 @@ export const AutomationsPage: React.FC<{
             {t('Include archived')}
           </label>
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button
-            type="button"
-            data-testid="btn-new-automation"
-            className="btn btn-primary"
-            onClick={openCreate}
-          >
-            {t('New Automation')}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="btn-new-automation"
+              className="btn btn-primary"
+              onClick={openCreate}
+            >
+              {t('New Automation')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -440,7 +437,7 @@ export const AutomationsPage: React.FC<{
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
             <div>
-              {tn('Webhook signing secret for {url} ({id}). Save it now — it cannot be shown again:', { url: <strong>{revealedWebhookSecret.url}</strong>, id: revealedWebhookSecret.id })}
+              {tn('Webhook signing secret for {url} ({id}), shown once:', { url: <strong>{revealedWebhookSecret.url}</strong>, id: revealedWebhookSecret.id })}
             </div>
             <button type="button" className="btn btn-sm" onClick={() => setRevealedWebhookSecret(null)}>
               {t('Dismiss')}
@@ -458,7 +455,7 @@ export const AutomationsPage: React.FC<{
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
             <div>
-              {tn('Inbound HMAC trigger secret for {name} ({id}). Save it now — it cannot be shown again:', { name: <strong>{revealedSecret.name}</strong>, id: revealedSecret.id })}
+              {tn('Trigger secret for {name} ({id}), shown once:', { name: <strong>{revealedSecret.name}</strong>, id: revealedSecret.id })}
             </div>
             <div className="row-gap">
               <button type="button" className="btn btn-sm" onClick={() => void copySecret(revealedSecret.secret)}>
@@ -499,14 +496,14 @@ export const AutomationsPage: React.FC<{
               <th>{t('Next Run')}</th>
               <th>{t('Status')}</th>
               <th>{t('Last Run')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading automations...')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No automations yet. Create one with New Automation to start sessions on a schedule or from a webhook.')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('No automations yet.')}</td></tr>
             ) : (
               items.map((dep) => (
                 <tr key={dep.id} data-testid={`auto-row-${dep.id}`}>
@@ -556,15 +553,17 @@ export const AutomationsPage: React.FC<{
                     <div className="row-gap" style={{ flexWrap: 'wrap' }}>
                       {dep.status !== 'archived' && (
                         <>
-                          <button
-                            type="button"
-                            data-testid={`btn-run-auto-${dep.id}`}
-                            className="btn btn-sm btn-primary"
-                            disabled={Boolean(busyIds[dep.id])}
-                            onClick={() => void runAction(dep.id, () => api.triggerAutomationRun(dep.id))}
-                          >
-                            {t('Run Now')}
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              data-testid={`btn-run-auto-${dep.id}`}
+                              className="btn btn-sm btn-primary"
+                              disabled={Boolean(busyIds[dep.id])}
+                              onClick={() => void runAction(dep.id, () => api.triggerAutomationRun(dep.id))}
+                            >
+                              {t('Run Now')}
+                            </button>
+                          )}
                           {dep.status === 'active' ? (
                             <button
                               type="button"
@@ -586,14 +585,17 @@ export const AutomationsPage: React.FC<{
                               {t('Unpause')}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={Boolean(busyIds[dep.id])}
-                            onClick={() => openEdit(dep)}
-                          >
-                            {t('Edit')}
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              data-testid={`btn-edit-auto-${dep.id}`}
+                              className="btn btn-sm"
+                              disabled={Boolean(busyIds[dep.id])}
+                              onClick={() => openEdit(dep)}
+                            >
+                              {t('Edit')}
+                            </button>
+                          )}
                         </>
                       )}
                       <button
@@ -607,6 +609,7 @@ export const AutomationsPage: React.FC<{
                       {dep.status !== 'archived' && (
                         <button
                           type="button"
+                          data-testid={`btn-archive-auto-${dep.id}`}
                           className="btn btn-sm btn-danger"
                           disabled={Boolean(busyIds[dep.id])}
                           onClick={() => void runAction(dep.id, () => api.archiveAutomation(dep.id))}
@@ -623,7 +626,7 @@ export const AutomationsPage: React.FC<{
         </table>
       </div>
 
-      {modalOpen && (
+      {canEdit && modalOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Automation') : t('New Automation')}>
             <div className="modal-header">
@@ -631,10 +634,12 @@ export const AutomationsPage: React.FC<{
               <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             <div className="alert" style={{ marginBottom: 12, fontSize: 12 }}>
-              {tn("Unattended run tip: configure the selected Agent's tool permission policy to {alwaysAllow} or {auto} so scheduled runs do not stall on manual approvals.", {
-                alwaysAllow: <code className="mono">always_allow</code>,
-                auto: <code className="mono">auto</code>,
-              })}
+              <span>
+                {tn("Scheduled runs stall on manual approvals: set the Agent's tool permission to {alwaysAllow} or {auto}.", {
+                  alwaysAllow: <code className="mono">always_allow</code>,
+                  auto: <code className="mono">auto</code>,
+                })}
+              </span>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submitForm}>
@@ -647,7 +652,6 @@ export const AutomationsPage: React.FC<{
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="daily-standup-digest"
                 />
               </div>
               <div className="field">
@@ -657,7 +661,6 @@ export const AutomationsPage: React.FC<{
                   className="input"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder={t('Optional description')}
                 />
               </div>
               <div className="row-gap">
@@ -671,7 +674,7 @@ export const AutomationsPage: React.FC<{
                     value={agentId}
                     onChange={(e) => setAgentId(e.target.value)}
                   >
-                    <option value="">{t('Select Agent...')}</option>
+                    <option value="" />
                     {agentId && !agents.some((a) => a.id === agentId) && (
                       <option value={agentId}>{t('{id} (archived / unlisted)', { id: agentId })}</option>
                     )}
@@ -690,7 +693,7 @@ export const AutomationsPage: React.FC<{
                     value={envId}
                     onChange={(e) => setEnvId(e.target.value)}
                   >
-                    <option value="">{t('Select Environment...')}</option>
+                    <option value="" />
                     {envId && !envs.some((ev) => ev.id === envId) && (
                       <option value={envId}>{t('{id} (archived / unlisted)', { id: envId })}</option>
                     )}
@@ -707,11 +710,10 @@ export const AutomationsPage: React.FC<{
                   className="input"
                   value={sessionTitle}
                   onChange={(e) => setSessionTitle(e.target.value)}
-                  placeholder={t('Scheduled Run')}
                 />
               </div>
               <div className="field">
-                <label htmlFor="auto-init-msg">{t('Initial User Message')}</label>
+                <label htmlFor="auto-init-msg">{t('Message')}</label>
                 <textarea
                   id="auto-init-msg"
                   data-testid="auto-init-msg"
@@ -720,12 +722,11 @@ export const AutomationsPage: React.FC<{
                   rows={3}
                   value={initialMessageText}
                   onChange={(e) => setInitialMessageText(e.target.value)}
-                  placeholder={t('Summarize open tickets and post the digest.')}
                 />
               </div>
               <div className="row-gap">
                 <div className="field" style={{ flex: 2 }}>
-                  <label htmlFor="auto-cron">{t('Cron Expression (5 fields, empty = manual/trigger)')}</label>
+                  <label htmlFor="auto-cron">{t('Cron (5 fields; empty = no schedule)')}</label>
                   <input
                     id="auto-cron"
                     data-testid="auto-cron"
@@ -742,7 +743,6 @@ export const AutomationsPage: React.FC<{
                     className="input mono"
                     value={scheduleTimezone}
                     onChange={(e) => setScheduleTimezone(e.target.value)}
-                    placeholder="UTC"
                   />
                 </div>
                 <div className="field" style={{ alignSelf: 'flex-end' }}>
@@ -750,7 +750,7 @@ export const AutomationsPage: React.FC<{
                     type="button"
                     data-testid="btn-preview-cron"
                     className="btn"
-                    disabled={previewing || saving}
+                    disabled={previewing || saving || !scheduleCron.trim()}
                     onClick={() => void handlePreviewSchedule()}
                   >
                     {previewing ? t('Checking...') : t('Preview Next 3')}
@@ -765,7 +765,7 @@ export const AutomationsPage: React.FC<{
               )}
               <div className="row-gap">
                 <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-overlap">{t('Overlap Policy')}</label>
+                  <label htmlFor="auto-overlap">{t('Overlap')}</label>
                   <select
                     id="auto-overlap"
                     className="select"
@@ -777,7 +777,7 @@ export const AutomationsPage: React.FC<{
                   </select>
                 </div>
                 <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-wh">{t('Workspace Webhook Callback (optional)')}</label>
+                  <label htmlFor="auto-wh">{t('Webhook callback (optional)')}</label>
                   <select
                     id="auto-wh"
                     className="select"
@@ -791,20 +791,19 @@ export const AutomationsPage: React.FC<{
                     {webhooks.map((w) => (
                       <option key={w.id} value={w.id}>{w.url} ({WEBHOOK_STATUS_LABEL[w.status] ?? w.status})</option>
                     ))}
-                    <option value="__create__">{t('+ Create new webhook endpoint...')}</option>
+                    <option value="__create__">{t('+ New Webhook')}</option>
                   </select>
                 </div>
               </div>
               {webhookEndpointId === '__create__' && (
                 <div className="field">
-                  <label htmlFor="auto-wh-new">{t('New Webhook Callback URL')}</label>
+                  <label htmlFor="auto-wh-new">{t('Callback URL')}</label>
                   <input
                     id="auto-wh-new"
                     className="input"
                     type="url"
                     value={newWebhookUrl}
                     onChange={(e) => setNewWebhookUrl(e.target.value)}
-                    placeholder="https://hooks.example.com/oac"
                   />
                 </div>
               )}
@@ -816,7 +815,7 @@ export const AutomationsPage: React.FC<{
                       checked={enableTrigger}
                       onChange={(e) => setEnableTrigger(e.target.checked)}
                     />
-                    {t('Enable Inbound HMAC Webhook Trigger (POST /v1/hooks/triggers/<id>)')}
+                    {t('Enable Inbound HMAC Webhook Trigger')}
                   </label>
                 ) : (
                   <label className="check-row">
@@ -832,7 +831,7 @@ export const AutomationsPage: React.FC<{
               <div className="modal-footer">
                 <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="btn-submit-auto" className="btn btn-primary" disabled={saving}>
-                  {saving ? t('Saving...') : editing ? t('Save Changes') : t('Create Automation')}
+                  {saving ? t('Saving...') : editing ? t('Save') : t('Create')}
                 </button>
               </div>
             </form>
@@ -844,7 +843,7 @@ export const AutomationsPage: React.FC<{
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('Run History for {name}', { name: runsModalDep.name })} style={{ maxWidth: 820 }}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('Run History — {name}', { name: runsModalDep.name })}</h2>
+              <h2 className="modal-title">{t('Run History for {name}', { name: runsModalDep.name })}</h2>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -870,9 +869,9 @@ export const AutomationsPage: React.FC<{
                 </thead>
                 <tbody>
                   {runsLoading ? (
-                    <tr><td colSpan={5} className="empty-state">{t('Loading runs...')}</td></tr>
+                    <tr><td colSpan={5} className="empty-state">{t('Loading...')}</td></tr>
                   ) : runs.length === 0 ? (
-                    <tr><td colSpan={5} className="empty-state">{t('No runs recorded yet.')}</td></tr>
+                    <tr><td colSpan={5} className="empty-state">{t('No runs yet.')}</td></tr>
                   ) : (
                     runs.map((r) => (
                       <tr key={r.id}>

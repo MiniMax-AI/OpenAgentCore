@@ -12,7 +12,7 @@ const BUILD_STATUS_LABEL: Record<string, string> = {
 };
 
 export const EnvironmentsPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [envs, setEnvs] = useState<Environment[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -222,9 +222,11 @@ export const EnvironmentsPage: React.FC = () => {
             {t('Include archived')}
           </label>
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button type="button" data-testid="btn-new-env" className="btn btn-primary" onClick={openCreate}>
-            {t('New Environment')}
-          </button>
+          {canEdit && (
+            <button type="button" data-testid="btn-new-env" className="btn btn-primary" onClick={openCreate}>
+              {t('New Environment')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -239,14 +241,14 @@ export const EnvironmentsPage: React.FC = () => {
               <th>{t('Runtime')}</th>
               <th>{t('Networking')}</th>
               <th>{t('Status')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading environments...')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
             ) : envs.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No environments yet. Create one with New Environment; every session runs in one.')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('No environments yet.')}</td></tr>
             ) : (
               envs.map((env) => {
                 const nw = env.networking || { type: 'limited' };
@@ -308,9 +310,11 @@ export const EnvironmentsPage: React.FC = () => {
                         </button>
                         {!env.archived_at && (
                           <>
-                            <button type="button" className="btn btn-sm" onClick={() => openEdit(env)}>
-                              {t('Edit')}
-                            </button>
+                            {canEdit && (
+                              <button type="button" data-testid={`btn-edit-env-${env.name}`} className="btn btn-sm" onClick={() => openEdit(env)}>
+                                {t('Edit')}
+                              </button>
+                            )}
                             <button
                               type="button"
                               data-testid={`btn-archive-env-${env.name}`}
@@ -339,7 +343,7 @@ export const EnvironmentsPage: React.FC = () => {
         </table>
       </div>
 
-      {modalOpen && (
+      {canEdit && modalOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Environment') : t('New Environment')}>
             <div className="modal-header">
@@ -355,7 +359,6 @@ export const EnvironmentsPage: React.FC = () => {
                   data-testid="env-name"
                   className="input"
                   required
-                  placeholder="sandbox-default"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
@@ -366,13 +369,12 @@ export const EnvironmentsPage: React.FC = () => {
                   id="env-desc"
                   data-testid="env-desc"
                   className="input"
-                  placeholder={t('Optional description')}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="env-type">{t('Environment Runtime')}</label>
+                <label htmlFor="env-type">{t('Runtime')}</label>
                 <select
                   id="env-type"
                   data-testid="env-type"
@@ -391,7 +393,6 @@ export const EnvironmentsPage: React.FC = () => {
                     id="env-edge-pool"
                     data-testid="env-edge-pool"
                     className="input"
-                    placeholder="vpc-us-east-1"
                     maxLength={128}
                     value={edgePool}
                     onChange={(e) => setEdgePool(e.target.value)}
@@ -399,7 +400,7 @@ export const EnvironmentsPage: React.FC = () => {
                 </div>
               )}
               <div className="field">
-                <label htmlFor="env-net-type">{t('Networking Mode')}</label>
+                <label htmlFor="env-net-type">{t('Networking')}</label>
                 <select
                   id="env-net-type"
                   data-testid="env-net-type"
@@ -417,8 +418,8 @@ export const EnvironmentsPage: React.FC = () => {
                 {noLimited && (
                   <p className="field-note" data-testid="env-net-note">
                     {netType === 'limited'
-                      ? t('Sessions in this environment will not start: this installation runs {sandbox} sandboxes, which cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })
-                      : t('Limited networking is not available: this installation runs {sandbox} sandboxes, which cannot restrict network access.', { sandbox: sandbox.label })}
+                      ? t('Sessions in this environment will not start: {sandbox} sandboxes cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })
+                      : t('Limited is not available: {sandbox} sandboxes cannot restrict network access.', { sandbox: sandbox.label })}
                   </p>
                 )}
               </div>
@@ -430,7 +431,7 @@ export const EnvironmentsPage: React.FC = () => {
                     checked={allowMcpServers}
                     onChange={(e) => setAllowMcpServers(e.target.checked)}
                   />
-                  {t('Allow Remote MCP Servers (allow_mcp_servers)')}
+                  {t('Allow remote MCP servers')}
                 </label>
               </div>
               {netType === 'limited' && (
@@ -454,7 +455,7 @@ export const EnvironmentsPage: React.FC = () => {
                     checked={allowPkgManagers}
                     onChange={(e) => setAllowPkgManagers(e.target.checked)}
                   />
-                  {t('Allow Package Managers at Runtime (allow_package_managers)')}
+                  {t('Allow package managers at runtime')}
                 </label>
               </div>
               <div className="field">
@@ -498,9 +499,9 @@ export const EnvironmentsPage: React.FC = () => {
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('Builds for {name}', { name: buildsModalEnv.name })}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('Builds — {name}', { name: buildsModalEnv.name })}</h2>
+              <h2 className="modal-title">{t('Builds for {name}', { name: buildsModalEnv.name })}</h2>
               <div className="row-gap">
-                <button
+                {canEdit && <button
                   type="button"
                   data-testid="btn-trigger-env-build"
                   className="btn btn-sm btn-primary"
@@ -545,7 +546,7 @@ export const EnvironmentsPage: React.FC = () => {
                   }}
                 >
                   {buildBusy ? t('Working...') : t('Trigger Build')}
-                </button>
+                </button>}
                 <button type="button" className="btn btn-sm" disabled={buildBusy} onClick={() => { setModalError(''); setBuildsModalEnv(null); }}>{t('Close')}</button>
               </div>
             </div>
@@ -559,12 +560,12 @@ export const EnvironmentsPage: React.FC = () => {
                   <tr>
                     <th>{t('Build ID')}</th>
                     <th>{t('Status')}</th>
-                    <th>{t('Logs')}</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
                   {builds.length === 0 ? (
-                    <tr><td colSpan={3} className="empty-state">{t('No builds recorded.')}</td></tr>
+                    <tr><td colSpan={3} className="empty-state">{t('No builds yet.')}</td></tr>
                   ) : (
                     builds.map((b) => (
                       <tr key={b.id}>

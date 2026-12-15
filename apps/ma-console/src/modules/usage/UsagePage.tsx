@@ -61,7 +61,7 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
         <div>
           <h1 className="page-title">{t('Usage')}</h1>
           <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }} data-testid="usage-total-active">
-            {t('Total Active Runtime: {seconds}s ({ms} ms)', { seconds: (totalActiveMs / 1000).toFixed(2), ms: totalActiveMs })}
+            {t('Total active runtime: {seconds}s', { seconds: (totalActiveMs / 1000).toFixed(2) })}
           </div>
         </div>
         <div className="page-actions">
@@ -97,10 +97,10 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
           </thead>
           <tbody>
             {loading && segments.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">{t('Loading segments...')}</td></tr>
+              <tr><td colSpan={8} className="empty-state">{t('Loading...')}</td></tr>
             ) : segments.length === 0 ? (
               <tr><td colSpan={8} className="empty-state">
-                {sessionFilter.trim() ? t('No usage for this session ID.') : t('No usage yet. Runtime appears here after a session has run.')}
+                {sessionFilter.trim() ? t('No usage for this session ID.') : t('No usage yet.')}
               </td></tr>
             ) : (
               segments.map((seg) => (

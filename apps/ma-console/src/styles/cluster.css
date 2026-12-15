@@ -270,14 +270,6 @@
   word-break: break-word;
 }
 
-.cl-about {
-  margin: 6px 0 0;
-  max-width: 76ch;
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--ink-2);
-}
-
 .cl-kv {
   display: grid;
   grid-template-columns: auto 1fr;

@@ -20,19 +20,18 @@ import { MemoryStoresPage } from './modules/memory/MemoryStoresPage';
 import { UsagePage } from './modules/usage/UsagePage';
 import { VaultsPage } from './modules/vaults/VaultsPage';
 import { WebhooksPage } from './modules/webhooks/WebhooksPage';
-import { WorkspacePage } from './modules/workspaces/WorkspacePage';
 import { WorkspacesPage } from './modules/workspaces/WorkspacesPage';
 
 const BASE_PATH = '/ma';
 
 // Pages about the installation. A user who follows a link to one is told why it is not theirs.
 const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/workspaces', '/account'];
+// A user's pages: what their workspace holds, and what its sessions did.
+const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory', '/environments', '/webhooks', '/sessions', '/traces', '/usage'];
 
 function normalizeSubpath(pathname: string): string {
-  let sub = pathname.startsWith(BASE_PATH) ? pathname.slice(BASE_PATH.length) : pathname;
-  if (!sub || sub === '/') {
-    return '/sessions';
-  }
+  const sub = pathname.startsWith(BASE_PATH) ? pathname.slice(BASE_PATH.length) : pathname;
+  if (!sub) return '/';
   return sub.startsWith('/') ? sub : '/' + sub;
 }
 
@@ -42,19 +41,25 @@ const AppRouter: React.FC<{
 }> = ({ route, navigate }) => {
   const { loading, signedIn, user, isAdmin, config, api, currentGroupId } = useAuth();
 
+  const routePath = route.split('?')[0];
+  // An administrator starts on Sessions, a user on Agents. A user who follows a link to a
+  // page they do not have lands on Agents too.
+  const home = isAdmin ? '/sessions' : '/agents';
+  const known = isAdmin || ADMIN_ROUTES.includes(routePath) || USER_ROUTES.includes(routePath) || routePath.startsWith('/sessions/');
+
   useEffect(() => {
     if (loading) return;
     if (!signedIn && route !== '/login') {
       navigate('/login', true);
-    } else if (signedIn && route === '/login') {
-      navigate('/sessions', true);
+    } else if (signedIn && (route === '/login' || routePath === '/' || !known)) {
+      navigate(home, true);
     }
-  }, [loading, signedIn, route, navigate]);
+  }, [loading, signedIn, route, routePath, known, home, navigate]);
 
   // A workspace with no sessions opens on the setup steps instead of an empty table. This
   // happens once per workspace and browser session, so Sessions stays reachable afterwards.
   useEffect(() => {
-    if (loading || !signedIn || route !== '/sessions') return;
+    if (loading || !signedIn || !isAdmin || route !== '/sessions') return;
     const key = `oac.start.${currentGroupId}`;
     try {
       if (window.sessionStorage.getItem(key)) return;
@@ -70,22 +75,24 @@ const AppRouter: React.FC<{
     return () => {
       on = false;
     };
-  }, [loading, signedIn, route, currentGroupId, api, navigate]);
+  }, [loading, signedIn, isAdmin, route, currentGroupId, api, navigate]);
 
   if (loading) {
-    return <div className="empty-state">{t('Loading OpenAgentCore Console...')}</div>;
+    return <div className="empty-state">{t('Loading...')}</div>;
   }
 
   if (!signedIn || route === '/login') {
-    return <LoginPage onAuthenticated={() => navigate('/sessions', true)} />;
+    return <LoginPage />;
+  }
+  if (routePath === '/' || !known) {
+    return null;
   }
 
-  const routePath = route.split('?')[0];
   let content: React.ReactNode;
   if (!isAdmin && ADMIN_ROUTES.includes(routePath)) {
     content = (
       <div className="empty-state" data-testid="admin-only">
-        {t('This page is for the administrators of this installation.')}
+        {t('Administrators only.')}
       </div>
     );
   } else if (routePath.startsWith('/sessions/')) {
@@ -129,9 +136,6 @@ const AppRouter: React.FC<{
     content = <WorkspacesPage />;
   } else if (routePath === '/account' && user) {
     content = <AccountPage />;
-  } else if (routePath === '/account' || routePath === '/workspace') {
-    // A key has no account to manage; its page is the workspace it belongs to.
-    content = <WorkspacePage />;
   } else {
     content = <SessionsPage navigate={navigate} />;
   }

@@ -4,7 +4,6 @@ import type { Agent, ClusterView, Environment, Session, SessionTrace } from '../
 import { useAuth } from '../auth/AuthContext';
 import { ClusterMap } from './ClusterMap';
 import {
-  GROUP_ABOUT,
   GROUP_TITLES,
   buildClusterModel,
   formatAgo,
@@ -186,7 +185,6 @@ export const ClusterPage: React.FC<{
     detail = (
       <>
         <h2><span className={`cl-dot is-${selInst.status}`} />{selInst.id}</h2>
-        <p className="cl-about">{GROUP_ABOUT[selInst.group]}</p>
         <dl className="cl-kv" data-testid="cluster-instance-detail">
           {rows.filter((r) => r[1]).map(([k, v, bad], i) => (
             <React.Fragment key={i}>
@@ -197,22 +195,17 @@ export const ClusterPage: React.FC<{
         </dl>
       </>
     );
-  } else if (selGroup) {
-    const list = model.groups[selGroup as InstanceGroup];
+  } else if (model.groups[selGroup as InstanceGroup]?.length) {
     detail = (
       <>
         <h2>{GROUP_TITLES[selGroup as GroupId]}</h2>
-        <p className="cl-about">{GROUP_ABOUT[selGroup as GroupId]}</p>
-        {list && list.length > 0 && instanceTable(list, false)}
+        {instanceTable(model.groups[selGroup as InstanceGroup], false)}
       </>
     );
   } else {
     detail = (
       <>
         <h2>{t('Processes')}</h2>
-        <p className="cl-about">
-          {t('Every control plane, runner and dispatcher reports a heartbeat every few seconds. Click a box or a row on the map for details.')}
-        </p>
         {processes.length > 0 ? instanceTable(processes, true) : <div className="empty-state">{t('No process has registered yet.')}</div>}
       </>
     );
@@ -225,7 +218,7 @@ export const ClusterPage: React.FC<{
           <h1 className="page-title">{t('Cluster')}</h1>
           <p className="page-subtitle">
             {!cluster
-              ? t('Loading…')
+              ? t('Loading...')
               : down
                 ? registered.length === 1 ? t('{n} process, {down} unreachable', { n: registered.length, down }) : t('{n} processes, {down} unreachable', { n: registered.length, down })
                 : registered.length === 0

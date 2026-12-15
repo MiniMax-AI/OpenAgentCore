@@ -17,7 +17,7 @@ function rememberedMode(): Mode {
   }
 }
 
-export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticated }) => {
+export const LoginPage: React.FC = () => {
   const { api, config, refreshMe, clearBanner } = useAuth();
   const [mode, setMode] = useState<Mode>(config.allow_signup && config.first_run ? 'signup' : rememberedMode);
   const [email, setEmail] = useState('');
@@ -48,10 +48,9 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
       }
       // A refused attempt (sign-up closed, rate limit) must not follow the user into the console as a banner.
       clearBanner();
-      onAuthenticated();
     } catch (err) {
       if (mode === 'key' && err instanceof APIRequestError && err.status === 401) {
-        setError(t('This API key is not valid. Check that you copied all of it, or ask your administrator for a new one.'));
+        setError(t('This API key is not valid. Copy it again in full, or ask your administrator for a new one.'));
       } else if (err instanceof APIRequestError) {
         setError(err.message);
       } else {
@@ -105,11 +104,9 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
                 type="password"
                 required
                 autoComplete="off"
-                placeholder="oac_..."
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
               />
-              <p className="field-note">{t('The key of your workspace. The administrator of this installation gives it to you.')}</p>
             </div>
           ) : (
             <>
@@ -122,7 +119,6 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
                   type="email"
                   required
                   autoComplete="email"
-                  placeholder="developer@example.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                 />
@@ -137,7 +133,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
                   required
                   minLength={6}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  placeholder={mode === 'signup' ? t('At least 6 characters') : t('Password')}
+                  placeholder={mode === 'signup' ? t('At least 6 characters') : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />

@@ -12,7 +12,7 @@ const CRED_TYPE_LABEL: Record<string, string> = {
 const NET_LABEL: Record<string, string> = { limited: t('limited'), unrestricted: t('unrestricted') };
 
 export const VaultsPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const sandbox = useSandbox();
   const [vaults, setVaults] = useState<Vault[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -349,14 +349,16 @@ export const VaultsPage: React.FC = () => {
             {t('Include archived')}
           </label>
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button
-            type="button"
-            data-testid="btn-new-vault"
-            className="btn btn-primary"
-            onClick={() => { setVaultFormErr(''); setVaultModalOpen(true); }}
-          >
-            {t('New Vault')}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="btn-new-vault"
+              className="btn btn-primary"
+              onClick={() => { setVaultFormErr(''); setVaultModalOpen(true); }}
+            >
+              {t('New Vault')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -366,18 +368,18 @@ export const VaultsPage: React.FC = () => {
         <table data-testid="vaults-table">
           <thead>
             <tr>
-              <th>{t('Display Name')}</th>
-              <th>{t('Vault ID')}</th>
+              <th>{t('Name')}</th>
+              <th>{t('ID')}</th>
               <th>{t('Status')}</th>
               <th>{t('Updated')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={5} className="empty-state">{t('Loading vaults...')}</td></tr>
+              <tr><td colSpan={5} className="empty-state">{t('Loading...')}</td></tr>
             ) : vaults.length === 0 ? (
-              <tr><td colSpan={5} className="empty-state">{t('No vaults yet. Create one with New Vault to store credentials for sessions.')}</td></tr>
+              <tr><td colSpan={5} className="empty-state">{t('No vaults yet.')}</td></tr>
             ) : (
               vaults.map((v) => (
                 <tr key={v.id} data-testid={`vault-row-${v.id}`}>
@@ -432,7 +434,7 @@ export const VaultsPage: React.FC = () => {
             <h2 style={{ margin: 0, fontSize: 16 }}>
               {tn('Credentials in {name} ({id})', { name: selectedVault.display_name, id: <span className="mono">{selectedVault.id}</span> })}
             </h2>
-            {!selectedVault.archived_at && (
+            {canEdit && !selectedVault.archived_at && (
               <div className="row-gap">
                 <button
                   type="button"
@@ -466,14 +468,14 @@ export const VaultsPage: React.FC = () => {
                   <th>{t('Type')}</th>
                   <th>{t('Scope')}</th>
                   <th>{t('Status')}</th>
-                  <th>{t('Actions')}</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
                 {credsLoading ? (
-                  <tr><td colSpan={6} className="empty-state">{t('Loading credentials...')}</td></tr>
+                  <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
                 ) : creds.length === 0 ? (
-                  <tr><td colSpan={6} className="empty-state">{t('No credentials stored in this vault.')}</td></tr>
+                  <tr><td colSpan={6} className="empty-state">{t('No credentials yet.')}</td></tr>
                 ) : (
                   creds.map((c) => (
                     <tr key={c.id} data-testid={`cred-row-${c.id}`}>
@@ -496,7 +498,7 @@ export const VaultsPage: React.FC = () => {
                       </td>
                       <td>
                         <div className="row-gap">
-                          {!c.archived_at && c.auth.type === 'mcp_oauth' && (
+                          {canEdit && !c.archived_at && c.auth.type === 'mcp_oauth' && (
                             <button
                               type="button"
                               data-testid={`btn-refresh-cred-${c.id}`}
@@ -542,7 +544,7 @@ export const VaultsPage: React.FC = () => {
         </div>
       )}
 
-      {vaultModalOpen && (
+      {canEdit && vaultModalOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Vault')}>
             <div className="modal-header">
@@ -552,13 +554,12 @@ export const VaultsPage: React.FC = () => {
             {vaultFormErr && <div className="alert alert-error">{vaultFormErr}</div>}
             <form onSubmit={submitVault}>
               <div className="field">
-                <label htmlFor="v-name">{t('Display Name')}</label>
+                <label htmlFor="v-name">{t('Name')}</label>
                 <input
                   id="v-name"
                   data-testid="vault-display-name"
                   className="input"
                   required
-                  placeholder={t('Production Credentials')}
                   value={vaultName}
                   onChange={(e) => setVaultName(e.target.value)}
                 />
@@ -576,7 +577,7 @@ export const VaultsPage: React.FC = () => {
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={closeVaultModal}>{t('Cancel')}</button>
                 <button type="submit" data-testid="vault-submit" className="btn btn-primary" disabled={savingVault}>
-                  {savingVault ? t('Creating...') : t('Create Vault')}
+                  {savingVault ? t('Creating...') : t('Create')}
                 </button>
               </div>
             </form>
@@ -584,7 +585,7 @@ export const VaultsPage: React.FC = () => {
         </div>
       )}
 
-      {credModalOpen && selectedVault && (
+      {canEdit && credModalOpen && selectedVault && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('Add Credential')}>
             <div className="modal-header">
@@ -594,7 +595,7 @@ export const VaultsPage: React.FC = () => {
             {credFormErr && <div className="alert alert-error">{credFormErr}</div>}
             <form onSubmit={submitCred}>
               <div className="field">
-                <label htmlFor="c-type">{t('Credential Type')}</label>
+                <label htmlFor="c-type">{t('Type')}</label>
                 <select
                   id="c-type"
                   data-testid="cred-type"
@@ -608,12 +609,12 @@ export const VaultsPage: React.FC = () => {
                 </select>
                 {credType === 'environment_variable' && sandbox != null && !sandbox.secretsStayOutside && (
                   <p className="field-note" data-testid="cred-type-note">
-                    {t('Sessions that use this credential will not start: it is meant to stay outside the sandbox, and this installation\'s {sandbox} sandboxes cannot do that. It needs MicroSandbox.', { sandbox: sandbox.label })}
+                    {t('Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs MicroSandbox.', { sandbox: sandbox.label })}
                   </p>
                 )}
               </div>
               <div className="field">
-                <label htmlFor="c-disp">{t('Display Name (optional)')}</label>
+                <label htmlFor="c-disp">{t('Name (optional)')}</label>
                 <input
                   id="c-disp"
                   data-testid="cred-display-name"
@@ -648,7 +649,7 @@ export const VaultsPage: React.FC = () => {
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="c-net">{t('Networking Scope')}</label>
+                    <label htmlFor="c-net">{t('Networking')}</label>
                     <select
                       id="c-net"
                       className="select"
@@ -719,11 +720,11 @@ export const VaultsPage: React.FC = () => {
         </div>
       )}
 
-      {oauthOpen && selectedVault && (
+      {canEdit && oauthOpen && selectedVault && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('Connect MCP OAuth')}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('Connect MCP OAuth — {name}', { name: selectedVault.display_name })}</h2>
+              <h2 className="modal-title">{t('Connect MCP OAuth')}</h2>
               <button type="button" className="btn btn-sm" onClick={closeOAuthModal}>{t('Close')}</button>
             </div>
             {oauthErr && <div className="alert alert-error">{oauthErr}</div>}
@@ -740,7 +741,7 @@ export const VaultsPage: React.FC = () => {
                   </span>
                 )}
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  {t('Open the link to authorize, then refresh credentials in this vault once complete.')}
+                  {t('Open the link to authorize, then refresh the credentials of this vault.')}
                 </div>
               </div>
             )}
@@ -758,11 +759,10 @@ export const VaultsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="oa-disp">{t('Display Name (optional)')}</label>
+                <label htmlFor="oa-disp">{t('Name (optional)')}</label>
                 <input
                   id="oa-disp"
                   className="input"
-                  placeholder={t('My MCP Server OAuth')}
                   value={oauthDisplayName}
                   onChange={(e) => setOauthDisplayName(e.target.value)}
                 />
@@ -772,13 +772,12 @@ export const VaultsPage: React.FC = () => {
                 <input
                   id="oa-cid"
                   className="input mono"
-                  placeholder="client_..."
                   value={oauthClientId}
                   onChange={(e) => setOauthClientId(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="oa-redir">{t('Redirect URI (optional; defaults to this server callback)')}</label>
+                <label htmlFor="oa-redir">{t('Redirect URI (optional)')}</label>
                 <input
                   id="oa-redir"
                   className="input mono"
@@ -792,7 +791,6 @@ export const VaultsPage: React.FC = () => {
                 <input
                   id="oa-scopes"
                   className="input mono"
-                  placeholder="mcp:tools read:data"
                   value={oauthScopes}
                   onChange={(e) => setOauthScopes(e.target.value)}
                 />

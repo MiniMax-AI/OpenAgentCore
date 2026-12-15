@@ -1,20 +1,17 @@
 // Memory page.
 const memory: Record<string, string> = {
   // store list
-  'Notes that agents keep between sessions. A store attached to a session is mounted under /mnt/memory/.': 'Agent 跨会话保留的笔记。挂载到会话的记忆库会出现在 /mnt/memory/ 下。',
   'New Memory Store': '新建记忆库',
-  'Loading memory stores...': '正在加载记忆库…',
-  'No memory stores yet. Create one with New Memory Store, then attach it when you start a session.': '还没有记忆库。点“新建记忆库”创建一个，新建会话时挂载上去。',
+  'No memory stores yet.': '还没有记忆库。',
   // one store
   '· archived (read-only except delete)': '· 已归档（只读，仅可删除）',
   'Memories ({n})': '记忆（{n}）',
   'Versions ({n})': '版本（{n}）',
   'New Memory': '新建记忆',
-  'Loading store contents...': '正在加载记忆库内容…',
-  'No memories in this store yet.': '这个记忆库里还没有记忆。',
+  'No memories yet.': '还没有记忆。',
   Path: '路径',
-  'Content Preview': '内容预览',
-  'No audit versions recorded yet.': '还没有版本记录。',
+  Content: '内容',
+  'No versions yet.': '还没有版本记录。',
   'Version ID': '版本 ID',
   Operation: '操作类型',
   Actor: '操作者',
@@ -26,11 +23,7 @@ const memory: Record<string, string> = {
   Redact: '抹除',
   // store and memory forms
   'Edit Memory Store': '编辑记忆库',
-  'Create Memory Store': '创建记忆库',
-  'Project Knowledge': '项目知识',
-  'Persistent architecture decisions': '需要长期保留的架构决策',
   'Edit Memory': '编辑记忆',
-  'Create Memory': '创建记忆',
   'Content (UTF-8, max 100 KiB)': '内容（UTF-8，最大 100 KiB）',
   'Store name is required.': '请填写记忆库名称。',
   'Metadata must be a JSON object': '元数据必须是 JSON 对象',

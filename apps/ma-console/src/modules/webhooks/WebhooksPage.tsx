@@ -23,7 +23,7 @@ const ENDPOINT_STATUS_LABEL: Record<string, string> = { enabled: t('enabled'), d
 const DELIVERY_STATUS_LABEL: Record<string, string> = { pending: t('pending'), dlq: t('dlq') };
 
 export const WebhooksPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
   const [loading, setLoading] = useState(true);
@@ -153,20 +153,22 @@ export const WebhooksPage: React.FC = () => {
         <h1 className="page-title">{t('Webhooks')}</h1>
         <div className="page-actions">
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button
-            type="button"
-            data-testid="btn-new-webhook"
-            className="btn btn-primary"
-            onClick={() => {
-              setUrl('');
-              setDescription('');
-              setEventTypesText('');
-              setFormError('');
-              setModalOpen(true);
-            }}
-          >
-            {t('New Webhook Endpoint')}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="btn-new-webhook"
+              className="btn btn-primary"
+              onClick={() => {
+                setUrl('');
+                setDescription('');
+                setEventTypesText('');
+                setFormError('');
+                setModalOpen(true);
+              }}
+            >
+              {t('New Webhook')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -175,7 +177,7 @@ export const WebhooksPage: React.FC = () => {
       {revealedSecret && (
         <div className="card" data-testid="webhook-secret-reveal">
           <div style={{ fontWeight: 600, marginBottom: 6 }}>
-            {tn('Signing Secret Created for {id} (shown once — save now)', { id: <span className="mono">{revealedSecret.id}</span> })}
+            {tn('Signing secret for {id}, shown once:', { id: <span className="mono">{revealedSecret.id}</span> })}
           </div>
           <div className="row-gap">
             <code data-testid="webhook-secret-value" className="mono" style={{ padding: '4px 8px', background: 'var(--inset)', borderRadius: 4, wordBreak: 'break-all' }}>
@@ -202,14 +204,14 @@ export const WebhooksPage: React.FC = () => {
               <th>{t('Endpoint')}</th>
               <th>{t('Event Types')}</th>
               <th>{t('Status')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={4} className="empty-state">{t('Loading webhook endpoints...')}</td></tr>
+              <tr><td colSpan={4} className="empty-state">{t('Loading...')}</td></tr>
             ) : endpoints.length === 0 ? (
-              <tr><td colSpan={4} className="empty-state">{t('No webhook endpoints yet. Add one with New Webhook Endpoint to receive events at your URL.')}</td></tr>
+              <tr><td colSpan={4} className="empty-state">{t('No webhooks yet.')}</td></tr>
             ) : (
               endpoints.map((ep) => (
                 <tr key={ep.id} data-testid={`webhook-row-${ep.id}`}>
@@ -291,23 +293,22 @@ export const WebhooksPage: React.FC = () => {
         </div>
       )}
 
-      {modalOpen && (
+      {canEdit && modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Webhook Endpoint')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Webhook')}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('New Webhook Endpoint')}</h2>
+              <h2 className="modal-title">{t('New Webhook')}</h2>
               <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submitCreate}>
               <div className="field">
-                <label htmlFor="wh-url">{t('Target URL')}</label>
+                <label htmlFor="wh-url">URL</label>
                 <input
                   id="wh-url"
                   data-testid="webhook-url-input"
                   className="input mono"
                   required
-                  placeholder="https://example.com/webhooks/oac"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                 />
@@ -318,13 +319,12 @@ export const WebhooksPage: React.FC = () => {
                   id="wh-desc"
                   data-testid="webhook-desc-input"
                   className="input"
-                  placeholder={t('Production event consumer')}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="wh-events">{t('Subscribed Event Types (comma/newline separated, empty = all)')}</label>
+                <label htmlFor="wh-events">{t('Event types (comma or newline separated; empty = all)')}</label>
                 <textarea
                   id="wh-events"
                   data-testid="webhook-events-input"
@@ -337,7 +337,7 @@ export const WebhooksPage: React.FC = () => {
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="webhook-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? t('Creating...') : t('Create Endpoint')}
+                  {saving ? t('Creating...') : t('Create')}
                 </button>
               </div>
             </form>

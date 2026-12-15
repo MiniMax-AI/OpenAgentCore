@@ -4,7 +4,7 @@ import { useAuth } from '../auth/AuthContext';
 import { t } from '../../core/i18n';
 
 export const FilesPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [files, setFiles] = useState<FileMetadata[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -104,14 +104,16 @@ export const FilesPage: React.FC = () => {
         <h1 className="page-title">{t('Files')}</h1>
         <div className="page-actions">
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button
-            type="button"
-            data-testid="btn-new-file"
-            className="btn btn-primary"
-            onClick={() => { setFormError(''); setPickedFile(null); setTtlSeconds(''); setUploadOpen(true); }}
-          >
-            {t('Upload File')}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="btn-new-file"
+              className="btn btn-primary"
+              onClick={() => { setFormError(''); setPickedFile(null); setTtlSeconds(''); setUploadOpen(true); }}
+            >
+              {t('Upload File')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -122,18 +124,18 @@ export const FilesPage: React.FC = () => {
           <thead>
             <tr>
               <th>{t('Filename')}</th>
-              <th>{t('File ID')}</th>
-              <th>{t('MIME Type')}</th>
+              <th>{t('ID')}</th>
+              <th>{t('Type')}</th>
               <th>{t('Size')}</th>
               <th>{t('Created')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading files...')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
             ) : files.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No files yet. Upload one with Upload File, then mount it when you start a session.')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('No files yet.')}</td></tr>
             ) : (
               files.map((f) => (
                 <tr key={f.id} data-testid={`file-row-${f.id}`}>
@@ -169,7 +171,7 @@ export const FilesPage: React.FC = () => {
         </table>
       </div>
 
-      {uploadOpen && (
+      {canEdit && uploadOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('Upload File')}>
             <div className="modal-header">

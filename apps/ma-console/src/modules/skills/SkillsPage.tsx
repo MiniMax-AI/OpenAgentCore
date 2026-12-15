@@ -6,7 +6,7 @@ import { t } from '../../core/i18n';
 const SOURCE_LABEL: Record<string, string> = { custom: t('custom') };
 
 export const SkillsPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [skills, setSkills] = useState<SkillHead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -174,9 +174,11 @@ export const SkillsPage: React.FC = () => {
         <h1 className="page-title">{t('Skills')}</h1>
         <div className="page-actions">
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button type="button" data-testid="btn-new-skill" className="btn btn-primary" onClick={() => { setFormError(''); setPickedFiles([]); setCreateOpen(true); }}>
-            {t('Upload Skill')}
-          </button>
+          {canEdit && (
+            <button type="button" data-testid="btn-new-skill" className="btn btn-primary" onClick={() => { setFormError(''); setPickedFiles([]); setCreateOpen(true); }}>
+              {t('Upload Skill')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -186,19 +188,19 @@ export const SkillsPage: React.FC = () => {
         <table data-testid="skills-table">
           <thead>
             <tr>
-              <th>{t('Display Name')}</th>
+              <th>{t('Name')}</th>
               <th>{t('Slug / ID')}</th>
               <th>{t('Latest Version')}</th>
               <th>{t('Source')}</th>
               <th>{t('Updated')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading skills...')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
             ) : skills.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No skills yet. Upload one with Upload Skill, then attach it to an agent.')}</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('No skills yet.')}</td></tr>
             ) : (
               skills.map((sk) => (
                 <tr key={sk.id} data-testid={`skill-row-${sk.id}`}>
@@ -237,7 +239,7 @@ export const SkillsPage: React.FC = () => {
         </table>
       </div>
 
-      {createOpen && (
+      {canEdit && createOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={t('Upload Skill')}>
             <div className="modal-header">
@@ -258,7 +260,7 @@ export const SkillsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="sk-disp">{t('Display Name (optional)')}</label>
+                <label htmlFor="sk-disp">{t('Name (optional)')}</label>
                 <input
                   id="sk-disp"
                   data-testid="skill-display-name"
@@ -279,7 +281,7 @@ export const SkillsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="sk-md">{t('SKILL.md Content')}</label>
+                <label htmlFor="sk-md">SKILL.md</label>
                 <textarea
                   id="sk-md"
                   data-testid="skill-md"
@@ -313,7 +315,7 @@ export const SkillsPage: React.FC = () => {
                   <tr>
                     <th>{t('Version')}</th>
                     <th>{t('Description')}</th>
-                    <th>{t('Actions')}</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -350,28 +352,31 @@ export const SkillsPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
-            <div className="field">
-              <label htmlFor="sk-ver-md">{t('Publish New Version (SKILL.md)')}</label>
-              <textarea
-                id="sk-ver-md"
-                data-testid="skill-version-md"
-                className="textarea mono"
-                value={verSkillMd}
-                onChange={(e) => setVerSkillMd(e.target.value)}
-              />
-            </div>
-            <div className="modal-footer">
-              <button type="button" className="btn" onClick={closeVersions}>{t('Close')}</button>
-              <button
-                type="button"
-                data-testid="btn-skill-upload-version"
-                className="btn btn-primary"
-                disabled={verLoading}
-                onClick={() => void uploadVersion()}
-              >
-                {t('Publish Version')}
-              </button>
-            </div>
+            {canEdit && (
+              <>
+                <div className="field">
+                  <label htmlFor="sk-ver-md">{t('New version (SKILL.md)')}</label>
+                  <textarea
+                    id="sk-ver-md"
+                    data-testid="skill-version-md"
+                    className="textarea mono"
+                    value={verSkillMd}
+                    onChange={(e) => setVerSkillMd(e.target.value)}
+                  />
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    data-testid="btn-skill-upload-version"
+                    className="btn btn-primary"
+                    disabled={verLoading}
+                    onClick={() => void uploadVersion()}
+                  >
+                    {t('Publish Version')}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

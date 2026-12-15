@@ -23,7 +23,7 @@ function formatActor(actor: MemoryVersion['created_by']): string {
 }
 
 export const MemoryStoresPage: React.FC = () => {
-  const { api, workspaceEpoch } = useAuth();
+  const { api, canEdit, workspaceEpoch } = useAuth();
   const [stores, setStores] = useState<MemoryStore[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -358,12 +358,7 @@ export const MemoryStoresPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('Memory')}</h1>
-          <div style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
-            {t('Notes that agents keep between sessions. A store attached to a session is mounted under /mnt/memory/.')}
-          </div>
-        </div>
+        <h1 className="page-title">{t('Memory')}</h1>
         <div className="page-actions">
           <label className="check-row" style={{ marginRight: 8 }}>
             <input
@@ -374,14 +369,16 @@ export const MemoryStoresPage: React.FC = () => {
             />
             <span>{t('Include archived')}</span>
           </label>
-          <button
-            type="button"
-            data-testid="btn-create-memory-store"
-            className="btn btn-primary"
-            onClick={openCreateStore}
-          >
-            {t('New Memory Store')}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              data-testid="btn-create-memory-store"
+              className="btn btn-primary"
+              onClick={openCreateStore}
+            >
+              {t('New Memory Store')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -389,9 +386,9 @@ export const MemoryStoresPage: React.FC = () => {
 
       <div className="card">
         {loading ? (
-          <div className="empty-state">{t('Loading memory stores...')}</div>
+          <div className="empty-state">{t('Loading...')}</div>
         ) : stores.length === 0 ? (
-          <div className="empty-state">{t('No memory stores yet. Create one with New Memory Store, then attach it when you start a session.')}</div>
+          <div className="empty-state">{t('No memory stores yet.')}</div>
         ) : (
           <div className="table-wrap">
             <table>
@@ -401,7 +398,7 @@ export const MemoryStoresPage: React.FC = () => {
                   <th>{t('Description')}</th>
                   <th>{t('Status')}</th>
                   <th>{t('Updated')}</th>
-                  <th style={{ textAlign: 'right' }}>{t('Actions')}</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -430,7 +427,7 @@ export const MemoryStoresPage: React.FC = () => {
                       <td className="mono" style={{ fontSize: 12 }}>{new Date(st.updated_at).toLocaleString()}</td>
                       <td style={{ textAlign: 'right' }}>
                         <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
-                          {!st.archived_at && (
+                          {canEdit && !st.archived_at && (
                             <button
                               type="button"
                               className="btn btn-sm"
@@ -495,7 +492,7 @@ export const MemoryStoresPage: React.FC = () => {
               >
                 {t('Versions ({n})', { n: versions.length })}
               </button>
-              {!selectedStore.archived_at && (
+              {canEdit && !selectedStore.archived_at && (
                 <button
                   type="button"
                   data-testid="btn-create-memory"
@@ -509,19 +506,19 @@ export const MemoryStoresPage: React.FC = () => {
           </div>
 
           {detailLoading ? (
-            <div className="empty-state">{t('Loading store contents...')}</div>
+            <div className="empty-state">{t('Loading...')}</div>
           ) : detailTab === 'memories' ? (
             memories.length === 0 ? (
-              <div className="empty-state">{t('No memories in this store yet.')}</div>
+              <div className="empty-state">{t('No memories yet.')}</div>
             ) : (
               <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
                       <th>{t('Path')}</th>
-                      <th>{t('Content Preview')}</th>
+                      <th>{t('Content')}</th>
                       <th>SHA-256</th>
-                      <th style={{ textAlign: 'right' }}>{t('Actions')}</th>
+                      <th />
                     </tr>
                   </thead>
                   <tbody>
@@ -536,7 +533,7 @@ export const MemoryStoresPage: React.FC = () => {
                         <td className="mono" style={{ fontSize: 11 }}>{m.content_sha256.slice(0, 12)}</td>
                         <td style={{ textAlign: 'right' }}>
                           <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
-                            {!selectedStore.archived_at && (
+                            {canEdit && !selectedStore.archived_at && (
                               <button
                                 type="button"
                                 className="btn btn-sm"
@@ -563,7 +560,7 @@ export const MemoryStoresPage: React.FC = () => {
               </div>
             )
           ) : versions.length === 0 ? (
-            <div className="empty-state">{t('No audit versions recorded yet.')}</div>
+            <div className="empty-state">{t('No versions yet.')}</div>
           ) : (
             <div className="table-wrap">
               <table>
@@ -574,7 +571,7 @@ export const MemoryStoresPage: React.FC = () => {
                     <th>{t('Path')}</th>
                     <th>{t('Actor')}</th>
                     <th>{t('Status')}</th>
-                    <th style={{ textAlign: 'right' }}>{t('Actions')}</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -592,7 +589,7 @@ export const MemoryStoresPage: React.FC = () => {
                         )}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        {!v.redacted_at && (
+                        {canEdit && !v.redacted_at && (
                           <button
                             type="button"
                             className="btn btn-sm btn-danger"
@@ -612,10 +609,10 @@ export const MemoryStoresPage: React.FC = () => {
         </div>
       )}
 
-      {storeModalOpen && (
+      {canEdit && storeModalOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal">
-            <h2 className="modal-title">{editingStore ? t('Edit Memory Store') : t('Create Memory Store')}</h2>
+            <h2 className="modal-title">{editingStore ? t('Edit Memory Store') : t('New Memory Store')}</h2>
             <form onSubmit={(e) => void submitStore(e)}>
               <div className="field">
                 <label htmlFor="ms-name">{t('Name')}</label>
@@ -625,7 +622,6 @@ export const MemoryStoresPage: React.FC = () => {
                   className="input"
                   value={storeName}
                   onChange={(e) => setStoreName(e.target.value)}
-                  placeholder={t('Project Knowledge')}
                 />
               </div>
               <div className="field">
@@ -636,7 +632,6 @@ export const MemoryStoresPage: React.FC = () => {
                   className="input"
                   value={storeDesc}
                   onChange={(e) => setStoreDesc(e.target.value)}
-                  placeholder={t('Persistent architecture decisions')}
                 />
               </div>
               <div className="field">
@@ -669,10 +664,10 @@ export const MemoryStoresPage: React.FC = () => {
         </div>
       )}
 
-      {memModalOpen && (
+      {canEdit && memModalOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal">
-            <h2 className="modal-title">{editingMem ? t('Edit Memory') : t('Create Memory')}</h2>
+            <h2 className="modal-title">{editingMem ? t('Edit Memory') : t('New Memory')}</h2>
             <form onSubmit={(e) => void submitMemory(e)}>
               <div className="field">
                 <label htmlFor="mem-path">{t('Path')}</label>

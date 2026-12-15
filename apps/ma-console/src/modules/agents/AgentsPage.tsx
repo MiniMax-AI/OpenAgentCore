@@ -4,7 +4,7 @@ import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 
 export const AgentsPage: React.FC = () => {
-  const { api, config, isAdmin, workspaceEpoch } = useAuth();
+  const { api, config, canEdit, workspaceEpoch } = useAuth();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [models, setModels] = useState<ModelName[]>([]);
   const [skillsList, setSkillsList] = useState<SkillHead[]>([]);
@@ -306,9 +306,11 @@ export const AgentsPage: React.FC = () => {
             {t('Include archived')}
           </label>
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button type="button" data-testid="btn-new-agent" className="btn btn-primary" onClick={openCreate}>
-            {t('New Agent')}
-          </button>
+          {canEdit && (
+            <button type="button" data-testid="btn-new-agent" className="btn btn-primary" onClick={openCreate}>
+              {t('New Agent')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -325,14 +327,14 @@ export const AgentsPage: React.FC = () => {
               <th>{t('Harness')}</th>
               <th>{t('Tools')}</th>
               <th>{t('Status')}</th>
-              <th>{t('Actions')}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={8} className="empty-state">{t('Loading agents...')}</td></tr>
+              <tr><td colSpan={8} className="empty-state">{t('Loading...')}</td></tr>
             ) : agents.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">{t('No agents yet. Create one with New Agent.')}</td></tr>
+              <tr><td colSpan={8} className="empty-state">{t('No agents yet.')}</td></tr>
             ) : (
               agents.map((a) => {
                 const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';
@@ -363,14 +365,16 @@ export const AgentsPage: React.FC = () => {
                     <td>
                       {!a.archived_at && (
                         <div className="row-gap">
-                          <button
-                            type="button"
-                            data-testid={`btn-edit-agent-${a.name}`}
-                            className="btn btn-sm"
-                            onClick={() => openEdit(a)}
-                          >
-                            {t('Edit')}
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              data-testid={`btn-edit-agent-${a.name}`}
+                              className="btn btn-sm"
+                              onClick={() => openEdit(a)}
+                            >
+                              {t('Edit')}
+                            </button>
+                          )}
                           <button
                             type="button"
                             data-testid={`btn-archive-agent-${a.name}`}
@@ -390,7 +394,7 @@ export const AgentsPage: React.FC = () => {
         </table>
       </div>
 
-      {modalOpen && (
+      {canEdit && modalOpen && (
         <div className="modal-backdrop">
           <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Agent') : t('New Agent')}>
             <div className="modal-header">
@@ -406,7 +410,6 @@ export const AgentsPage: React.FC = () => {
                   data-testid="agent-name"
                   className="input"
                   required
-                  placeholder="coding-agent"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
@@ -416,46 +419,29 @@ export const AgentsPage: React.FC = () => {
                 <input
                   id="ag-desc"
                   className="input"
-                  placeholder={t('Optional description')}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
               <div className="grid-2">
-                {isAdmin ? (
-                  <div className="field">
-                    <label htmlFor="ag-model">{t('Model Alias / ID')}</label>
-                    <input
-                      id="ag-model"
-                      data-testid="agent-model"
-                      list="model-alias-list"
-                      className="input"
-                      required
-                      value={modelId}
-                      onChange={(e) => setModelId(e.target.value)}
-                    />
-                    <datalist id="model-alias-list">
-                      <option value="default" />
-                      {models.map((m) => (
-                        <option key={m.model_alias} value={m.model_alias} />
-                      ))}
-                    </datalist>
-                  </div>
-                ) : (
-                  // A user picks one of the installation's models by name; an agent made
-                  // elsewhere keeps the model it has.
-                  <div className="field">
-                    <label htmlFor="ag-model">{t('Model')}</label>
-                    <select id="ag-model" data-testid="agent-model" className="select" required value={modelId} onChange={(e) => setModelId(e.target.value)}>
-                      {[...new Set([...(editing ? [modelId] : []), ...models.map((m) => m.model_alias)])].map((alias) => (
-                        <option key={alias} value={alias}>{alias}</option>
-                      ))}
-                    </select>
-                    {models.length === 0 && (
-                      <p className="field-note">{t('No model is connected yet. Ask the administrator of this installation to connect one.')}</p>
-                    )}
-                  </div>
-                )}
+                <div className="field">
+                  <label htmlFor="ag-model">{t('Model')}</label>
+                  <input
+                    id="ag-model"
+                    data-testid="agent-model"
+                    list="model-alias-list"
+                    className="input"
+                    required
+                    value={modelId}
+                    onChange={(e) => setModelId(e.target.value)}
+                  />
+                  <datalist id="model-alias-list">
+                    <option value="default" />
+                    {models.map((m) => (
+                      <option key={m.model_alias} value={m.model_alias} />
+                    ))}
+                  </datalist>
+                </div>
                 <div className="field">
                   <label htmlFor="ag-harness">{t('Harness')}</label>
                   <select
@@ -494,11 +480,11 @@ export const AgentsPage: React.FC = () => {
                     checked={enableToolset}
                     onChange={(e) => setEnableToolset(e.target.checked)}
                   />
-                  {t('Built-in tools (agent_toolset_20260401)')}
+                  {t('Built-in tools')}
                 </label>
                 {enableToolset && (
                   <div className="field">
-                    <label htmlFor="ag-policy">{t('Tool Permission Policy')}</label>
+                    <label htmlFor="ag-policy">{t('Tool permission')}</label>
                     <select
                       id="ag-policy"
                       data-testid="agent-policy"
@@ -513,24 +499,19 @@ export const AgentsPage: React.FC = () => {
                 )}
               </div>
               {enableToolset && (
-                <div className="field">
-                  <label>{t('Web Tools')}</label>
-                  <div className="row-gap">
-                    <label className="check-row">
-                      <input
-                        type="checkbox"
-                        data-testid="agent-web-fetch"
-                        checked={enableWebFetch}
-                        onChange={(e) => setEnableWebFetch(e.target.checked)}
-                      />
-                      web_fetch
-                    </label>
-                  </div>
-                </div>
+                <label className="check-row" style={{ marginBottom: 14 }}>
+                  <input
+                    type="checkbox"
+                    data-testid="agent-web-fetch"
+                    checked={enableWebFetch}
+                    onChange={(e) => setEnableWebFetch(e.target.checked)}
+                  />
+                  web_fetch
+                </label>
               )}
               <div className="field">
                 <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                  <label style={{ marginBottom: 0 }}>{t('Remote MCP Servers')}</label>
+                  <label style={{ marginBottom: 0 }}>{t('MCP servers')}</label>
                   <button
                     type="button"
                     data-testid="agent-add-mcp"
@@ -550,12 +531,10 @@ export const AgentsPage: React.FC = () => {
                       ])
                     }
                   >
-                    {t('+ Add MCP Server')}
+                    {t('Add')}
                   </button>
                 </div>
-                {mcpRows.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '6px 0', textAlign: 'left' }}>{t('No remote MCP servers configured.')}</div>
-                ) : (
+                {mcpRows.length > 0 && (
                   <div className="col-gap">
                     {mcpRows.map((row, idx) => (
                       <div key={row.id} className="row-gap" style={{ alignItems: 'center' }}>
@@ -613,7 +592,7 @@ export const AgentsPage: React.FC = () => {
               <div className="field">
                 <label>{t('Skills (optional)')}</label>
                 {skillsList.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>{t('No skills in this workspace yet. Upload one on the Skills page.')}</div>
+                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>{t('No skills yet.')}</div>
                 ) : (
                   <div className="col-gap" style={{ maxHeight: 140, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {skillsList.map((sk) => {
@@ -658,7 +637,7 @@ export const AgentsPage: React.FC = () => {
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="agent-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? t('Saving...') : editing ? t('Save New Version') : t('Create Agent')}
+                  {saving ? t('Saving...') : editing ? t('Save New Version') : t('Create')}
                 </button>
               </div>
             </form>

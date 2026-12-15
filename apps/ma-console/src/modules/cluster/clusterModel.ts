@@ -52,18 +52,6 @@ export const GROUP_TITLES: Record<GroupId, string> = {
   obs: t('Observability'),
 };
 
-export const GROUP_ABOUT: Record<GroupId, string> = {
-  app: t('Your program, the console or a webhook sends messages into the system from here.'),
-  cp: t('The entry point. It checks identity, writes each message to the event log and streams results back.'),
-  log: t('An append-only event log in MySQL, the single source of truth. Queues and leases live here too.'),
-  runner: t('Stateless workers. A runner claims the lease for a session, then drives the harness through the agent loop. Add or remove instances freely.'),
-  model: t('The model APIs that runners call.'),
-  disp: t('Owns sandbox lifecycle: claims work from the control plane, creates and reclaims sandboxes. It can also run inside a private network as an edge dispatcher.'),
-  sandbox: t('One isolated sandbox per session: a Docker container, or a microVM with the microsandbox provider. The agent’s commands run inside and results go back over Worker RPC.'),
-  tools: t('Outside services the agent reaches through MCP or custom tools.'),
-  obs: t('Health checks, metrics and traces reported by every component.'),
-};
-
 // Which wires a component's work travels on.
 export const HOPS: Record<GroupId, WireId[]> = {
   app: ['app'],

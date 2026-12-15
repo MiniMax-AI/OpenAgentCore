@@ -65,7 +65,7 @@ export const SessionDetailPage: React.FC<{
   sessionId: string;
   navigate: (subpath: string) => void;
 }> = ({ sessionId, navigate }) => {
-  const { api, config, currentGroupId, workspaceEpoch, onUnauthorized } = useAuth();
+  const { api, canEdit, config, currentGroupId, workspaceEpoch, onUnauthorized } = useAuth();
   const [session, setSession] = useState<Session | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
@@ -526,7 +526,7 @@ export const SessionDetailPage: React.FC<{
         const secStr = budgetSecInput.trim();
         const usdStr = budgetUsdInput.trim();
         if (!tokStr && !secStr && !usdStr) {
-          setError(t('Specify at least one raised budget field (max_tokens, max_active_seconds, or max USD).'));
+          setError(t('Fill in at least one budget field.'));
           return;
         }
         const limitObj: BudgetLimit = { type: 'limit' };
@@ -576,7 +576,7 @@ export const SessionDetailPage: React.FC<{
   const isTerminated = !session || session.status === 'terminated' || !!session.archived_at;
 
   return (
-    <div className={activeTab === 'timeline' ? 'session-layout' : ''}>
+    <div className={activeTab === 'timeline' ? 'session-layout' : ''} data-testid="session-page">
       <div className="page-header" style={{ marginBottom: 12 }}>
         <div>
           <div className="row-gap">
@@ -690,7 +690,7 @@ export const SessionDetailPage: React.FC<{
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>{t('Thread ID')}</th><th>{t('Parent')}</th><th>{t('Status')}</th><th>{t('Active (s)')}</th><th>{t('Tokens (in/out)')}</th><th>{t('Actions')}</th></tr>
+                <tr><th>{t('Thread ID')}</th><th>{t('Parent')}</th><th>{t('Status')}</th><th>{t('Active (s)')}</th><th>{t('Tokens (in/out)')}</th><th /></tr>
               </thead>
               <tbody>
                 {threads.length === 0 && (
@@ -719,7 +719,7 @@ export const SessionDetailPage: React.FC<{
           {selectedThreadId && (
             <div style={{ marginTop: 12 }} data-testid="thread-events-viewer">
               <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                <strong className="mono">{t('Thread Events: {id}', { id: selectedThreadId })}</strong>
+                <strong className="mono">{selectedThreadId}</strong>
                 <button type="button" className="btn btn-sm" onClick={() => setSelectedThreadId(null)}>{t('Close')}</button>
               </div>
               <pre className="pre-box">{JSON.stringify(threadEvents, null, 2)}</pre>
@@ -730,22 +730,24 @@ export const SessionDetailPage: React.FC<{
 
       {activeTab === 'outcomes' && (
         <div className="timeline" data-testid="tab-outcomes">
+          {canEdit && (
           <form onSubmit={defineOutcome} style={{ marginBottom: 16 }}>
             <div className="field">
-              <label>{t('Outcome Description')}</label>
-              <input data-testid="outcome-description" className="input" placeholder={t('Deliver verified report...')} value={outDesc} onChange={(e) => setOutDesc(e.target.value)} />
+              <label>{t('Description')}</label>
+              <input data-testid="outcome-description" className="input" value={outDesc} onChange={(e) => setOutDesc(e.target.value)} />
             </div>
             <div className="field">
-              <label>{t('Text Rubric')}</label>
-              <textarea data-testid="outcome-rubric" className="textarea" placeholder={t('Grading criteria...')} value={outRubric} onChange={(e) => setOutRubric(e.target.value)} />
+              <label>{t('Rubric')}</label>
+              <textarea data-testid="outcome-rubric" className="textarea" value={outRubric} onChange={(e) => setOutRubric(e.target.value)} />
             </div>
             <div className="row-gap">
               <input data-testid="outcome-max-iter" className="input" style={{ width: 90 }} type="number" min="1" max="20" value={outMaxIter} onChange={(e) => setOutMaxIter(e.target.value)} />
               <button type="submit" data-testid="btn-define-outcome" className="btn btn-primary" disabled={isTerminated || actionBusy || !outDesc.trim() || !outRubric.trim()}>{t('Define Outcome')}</button>
             </div>
           </form>
+          )}
           {outcomes.length === 0 ? (
-            <div className="empty-state">{t('No outcomes defined yet.')}</div>
+            <div className="empty-state">{t('No outcomes yet.')}</div>
           ) : (
             outcomes.map((oc) => (
               <div key={oc.outcome_id} className="msg-tool" data-testid={`outcome-card-${oc.outcome_id}`}>
@@ -765,13 +767,14 @@ export const SessionDetailPage: React.FC<{
         <div className="timeline" data-testid="tab-budget">
           <div className="msg-tool">
             <div><strong>{t('Active Seconds:')}</strong> {(session?.stats?.active_seconds ?? 0).toFixed(2)}s · <strong>{t('Duration:')}</strong> {(session?.stats?.duration_seconds ?? 0).toFixed(1)}s</div>
-            <div className="mono" style={{ marginTop: 6 }}>
+            <div className="mono" style={{ marginTop: 6, overflowWrap: 'anywhere' }}>
               <strong>{t('Usage:')}</strong> {JSON.stringify(session?.usage || {})}
             </div>
-            <div className="mono" style={{ marginTop: 6 }} data-testid="session-budget-json">
-              <strong>{t('Current Budget:')}</strong> {session?.budget ? JSON.stringify(session.budget) : t('none (a budget can only be set when the session is created)')}
+            <div className="mono" style={{ marginTop: 6, overflowWrap: 'anywhere' }} data-testid="session-budget-json">
+              <strong>{t('Budget:')}</strong> {session?.budget ? JSON.stringify(session.budget) : t('none (cannot be added later)')}
             </div>
           </div>
+          {canEdit && (
           <div style={{ marginTop: 12 }}>
             <div className="row-gap" style={{ gap: 8 }}>
               <input data-testid="update-budget-tokens" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="1" placeholder={t('new max_tokens')} value={budgetTokInput} onChange={(e) => setBudgetTokInput(e.target.value)} />
@@ -781,6 +784,7 @@ export const SessionDetailPage: React.FC<{
               <button type="button" data-testid="btn-remove-budget" className="btn btn-danger" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(true)}>{t('Remove Budget')}</button>
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -863,11 +867,12 @@ export const SessionDetailPage: React.FC<{
                     <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.id}</span>
                   </div>
                   <pre className="pre-box">{JSON.stringify(ev.input || {}, null, 2)}</pre>
-                  {pending && (
+                  {pending && canEdit && (
                     <div className="row-gap" style={{ marginTop: 10 }}>
                       <input
+                        data-testid={`custom-tool-reply-${ev.id}`}
                         className="input"
-                        placeholder={t('Enter custom tool JSON/text response...')}
+                        placeholder={t('Result (JSON or text)')}
                         value={customReplies[ev.id] || ''}
                         onChange={(e) => setCustomReplies((prev) => ({ ...prev, [ev.id]: e.target.value }))}
                       />
@@ -942,14 +947,14 @@ export const SessionDetailPage: React.FC<{
       </div>
       )}
 
-      {activeTab === 'timeline' && (
+      {activeTab === 'timeline' && canEdit && (
       <form className="composer" onSubmit={sendMessage}>
         <textarea
           aria-label={t('Message input')}
           data-testid="session-composer"
           className="textarea"
           disabled={isTerminated || sending}
-          placeholder={isTerminated ? t('Session is archived or terminated.') : t('Send a prompt to the agent (Enter to send, Shift+Enter for newline)...')}
+          placeholder={isTerminated ? t('Session is archived or terminated.') : t('Enter to send, Shift+Enter for a new line')}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {

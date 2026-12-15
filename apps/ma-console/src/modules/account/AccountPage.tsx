@@ -87,8 +87,6 @@ export const AccountPage: React.FC = () => {
     }
   };
 
-  const cmaBase = `${window.location.origin}/cma`;
-
   return (
     <div>
       <div className="page-header">
@@ -98,23 +96,23 @@ export const AccountPage: React.FC = () => {
       {error && <div className="alert alert-error" data-testid="account-error">{error}</div>}
 
       <div className="card">
-        <h2 className="card-title">{t('Current Account')}</h2>
+        <h2 className="card-title">{t('Account')}</h2>
         <div className="grid-2">
           <div>
             <div><strong>{t('Email:')}</strong> {user?.email}</div>
             <div><strong>{t('User ID:')}</strong> <span className="mono">{user?.user_id}</span></div>
           </div>
           <div>
-            <div><strong>{t('Active Workspace:')}</strong> <span className="mono" data-testid="active-group-id">{currentGroupId}</span></div>
+            <div><strong>{t('Workspace:')}</strong> <span className="mono" data-testid="active-group-id">{currentGroupId}</span></div>
             <div><strong>{t('Role:')}</strong> {ROLE_LABEL[currentRole] || currentRole}</div>
           </div>
         </div>
       </div>
 
       <div className="card">
-        <h2 className="card-title">{t('Workspace Members ({name})', { name: activeWsName })}</h2>
+        <h2 className="card-title">{t('Members ({name})', { name: activeWsName })}</h2>
         {inAdminWorkspace && (
-          <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this workspace are administrators of the installation.')}</p>
+          <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this workspace administer the installation.')}</p>
         )}
         <form onSubmit={addMember} className="row-gap" style={{ marginBottom: 14 }}>
           <input
@@ -123,7 +121,7 @@ export const AccountPage: React.FC = () => {
             className="input"
             style={{ maxWidth: 240 }}
             type="email"
-            placeholder="teammate@example.com"
+            placeholder={t('Email')}
             value={memberEmail}
             onChange={(e) => setMemberEmail(e.target.value)}
           />
@@ -138,7 +136,7 @@ export const AccountPage: React.FC = () => {
             <option value="member">{t('member')}</option>
             <option value="admin">{t('admin')}</option>
           </select>
-          <button type="submit" data-testid="btn-add-member" className="btn btn-primary">{t('Add Member')}</button>
+          <button type="submit" data-testid="btn-add-member" className="btn btn-primary">{t('Add')}</button>
         </form>
         <div className="table-wrap">
           <table data-testid="members-table">
@@ -166,28 +164,28 @@ export const AccountPage: React.FC = () => {
 
       <div className="card">
         <h2 className="card-title">{t('API Keys ({name})', { name: activeWsName })}</h2>
-        <p className="field-note" style={{ margin: '0 0 12px' }} data-testid="apikeys-note">
-          {inAdminWorkspace
-            ? t('A key of this workspace is an administrator key: it can change models and see the cluster. To give someone else access, create a workspace for them under Workspaces.')
-            : t('A key of this workspace signs its user in to the Console, the CLI and the API, and reaches this workspace only.')}
-        </p>
+        {inAdminWorkspace && (
+          <p className="field-note" style={{ margin: '0 0 12px' }} data-testid="apikeys-note">
+            {t('Keys of this workspace are administrator keys. To give someone else access, create a workspace for them under Workspaces.')}
+          </p>
+        )}
         <form onSubmit={createKey} className="row-gap" style={{ marginBottom: 14 }}>
           <input
             aria-label={t('API key name')}
             data-testid="apikey-name-input"
             className="input"
             style={{ maxWidth: 260 }}
-            placeholder={t('Key label (e.g. sdk-dev)')}
+            placeholder={t('Name')}
             value={keyName}
             onChange={(e) => setKeyName(e.target.value)}
           />
-          <button type="submit" data-testid="btn-create-apikey" className="btn btn-primary">{t('Create API Key')}</button>
+          <button type="submit" data-testid="btn-create-apikey" className="btn btn-primary">{t('Create')}</button>
         </form>
 
         {createdKey && (
           <div className="alert alert-success" style={{ flexDirection: 'column', alignItems: 'stretch' }} data-testid="created-api-key-banner">
             <div className="row-gap" style={{ justifyContent: 'space-between' }}>
-              <strong>{t('Save this API key now — it will not be shown again:')}</strong>
+              <strong>{t('API key, shown once:')}</strong>
               <button type="button" className="btn btn-sm" onClick={() => void copyPlainKey()}>
                 {copied ? t('Copied') : t('Copy Key')}
               </button>
@@ -195,11 +193,6 @@ export const AccountPage: React.FC = () => {
             <div className="mono" data-testid="created-api-key-value" style={{ fontWeight: 700, wordBreak: 'break-all' }}>
               {createdKey.api_key}
             </div>
-            <pre className="pre-box">{`import Anthropic from '@anthropic-ai/sdk';
-const client = new Anthropic({
-  apiKey: '${createdKey.api_key}',
-  baseURL: '${cmaBase}',
-});`}</pre>
           </div>
         )}
 
@@ -211,12 +204,12 @@ const client = new Anthropic({
                 <th>{t('Key ID')}</th>
                 <th>{t('Prefix')}</th>
                 <th>{t('Status')}</th>
-                <th>{t('Actions')}</th>
+                <th />
               </tr>
             </thead>
             <tbody>
               {keys.length === 0 ? (
-                <tr><td colSpan={5} className="empty-state">{t('No API keys created for this workspace yet.')}</td></tr>
+                <tr><td colSpan={5} className="empty-state">{t('No API keys yet.')}</td></tr>
               ) : (
                 keys.map((k) => {
                   const revoked = k.revoked_at > 0;
