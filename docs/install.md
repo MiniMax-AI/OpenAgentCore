@@ -52,6 +52,7 @@ Everything lives in the installation directory: `.env` (settings and secrets), `
 ```bash
 ~/.oac/core/oac status       # containers and the Console address
 ~/.oac/core/oac logs         # follow the logs
+~/.oac/core/oac prune        # delete the workspaces of a sandbox kind no longer in use
 ~/.oac/core/oac apply        # restart with the settings in .env
 ~/.oac/core/oac uninstall    # stop; add --purge to delete data and settings too
 ```
@@ -148,9 +149,12 @@ dispatcher ran the session. It is not copied anywhere else.
   session. It starts with an empty `/workspace`, and the session shows a notice that says
   so. The conversation is in the database and is not affected.
 - To retire a sandbox host, stop its dispatcher; its sessions move on as above.
-- Changing `OAC_SANDBOX` to another kind of sandbox is the same move: every session
-  continues in the new kind with an empty `/workspace`. The files of the old kind stay on
-  the host until `oac uninstall --purge`.
+- Changing `OAC_SANDBOX` to another kind of sandbox is the same move, without the wait:
+  after `oac apply` every session continues in the new kind with an empty `/workspace`.
+  The files of the old kind stay on the host, so switching back before a session has run
+  again gives it its files back. `oac prune` deletes them.
+- A session that moved and later returns to a host it once ran on starts empty there too:
+  what it left behind is out of date and is removed.
 
 ## Scale out
 

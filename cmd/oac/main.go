@@ -43,6 +43,7 @@ const (
   apply       Restart with the settings in .env
   status      Show the containers and the Console address
   logs        Follow the logs
+  prune       Delete the workspaces of a sandbox kind this install no longer runs
   uninstall   Stop and remove the containers (--purge also deletes data and settings)
 
 Run "oac <command> -h" for the flags of a command.`
@@ -76,7 +77,7 @@ func run(args []string) error {
 	switch args[0] {
 	case "install":
 		return install(args[1:])
-	case "apply", "status", "logs", "uninstall":
+	case "apply", "status", "logs", "prune", "uninstall":
 		fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		dir := fs.String("install-dir", "", "installation directory (default: where this oac is, or ~/.oac/core)")
 		purge := false
@@ -105,6 +106,8 @@ func run(args []string) error {
 			return nil
 		case "logs":
 			return compose(home, "logs", "--tail", "100", "-f")
+		case "prune":
+			return prune(home)
 		default:
 			return uninstall(home, purge)
 		}
@@ -285,7 +288,67 @@ func apply(home string) error {
 	}
 	if env.get("OAC_SANDBOX") != "docker" {
 		// Nothing manages the sandboxes of a setting that was just turned off.
-		return removeSandboxes(false)
+		if err := removeSandboxes(false); err != nil {
+			return err
+		}
+	}
+	if old := oldWorkspaces(env); len(old) > 0 {
+		if env.get("OAC_SANDBOX") != "" {
+			fmt.Printf("Sessions that ran in %s sandboxes continue in the new kind with an empty /workspace.\n", strings.Join(old, " and "))
+		}
+		fmt.Printf("Their old files are kept on this host in case you switch back. `%s prune` deletes them.\n", filepath.Join(home, "oac"))
+	}
+	return nil
+}
+
+// oldWorkspaces names the sandbox kinds whose session files are on this host although the
+// install no longer runs them.
+func oldWorkspaces(env *envSet) []string {
+	has := func(filter string) bool {
+		out, _ := exec.Command("docker", "volume", "ls", "-q", "--filter", filter).Output()
+		return len(bytes.TrimSpace(out)) > 0
+	}
+	var kinds []string
+	if env.get("OAC_SANDBOX") != "docker" && has("label=oac.scope="+project) {
+		kinds = append(kinds, "Docker")
+	}
+	if env.get("OAC_SANDBOX") != "microsandbox" && has("name=^"+project+"_msb$") {
+		kinds = append(kinds, "MicroSandbox")
+	}
+	return kinds
+}
+
+// prune deletes those files.
+func prune(home string) error {
+	env, err := loadInstall(home)
+	if err != nil {
+		return err
+	}
+	old := oldWorkspaces(env)
+	if len(old) == 0 {
+		fmt.Println("Nothing to delete: this host has no workspaces of a sandbox kind the install no longer runs.")
+		return nil
+	}
+	if env.get("OAC_SANDBOX") != "docker" {
+		if err := removeSandboxes(true); err != nil {
+			return err
+		}
+	}
+	if env.get("OAC_SANDBOX") != "microsandbox" {
+		if err := removeMicroVMFiles(); err != nil {
+			return fmt.Errorf("%v. Run `%s apply` first if .env was just changed", err, filepath.Join(home, "oac"))
+		}
+	}
+	fmt.Printf("Deleted the workspaces of the earlier %s sandboxes.\n", strings.Join(old, " and "))
+	return nil
+}
+
+// removeMicroVMFiles deletes the volume that holds the microVMs' files. A Compose file that
+// no longer runs microVMs does not name it, so `compose down --volumes` leaves it.
+func removeMicroVMFiles() error {
+	out, err := exec.Command("docker", "volume", "rm", project+"_msb").CombinedOutput()
+	if err != nil && !bytes.Contains(bytes.ToLower(out), []byte("no such volume")) {
+		return fmt.Errorf("remove the microVM files: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -337,6 +400,9 @@ func uninstall(home string, purge bool) error {
 	if !purge {
 		fmt.Printf("Stopped. Data and settings are kept in %s; `%s apply` starts it again.\n", home, filepath.Join(home, "oac"))
 		return nil
+	}
+	if err := removeMicroVMFiles(); err != nil {
+		return err
 	}
 	if !removeFiles(home) {
 		fmt.Printf("Removed the install. %s holds other files and is kept.\n", home)

@@ -359,12 +359,13 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			updatedAt  int64
 			hadRow     bool
 			prevHome   string
+			movedFrom  string
 		)
 		err = tx.QueryRowContext(ctx,
-			`SELECT generation, state, lease_until, updated_at, home
+			`SELECT generation, state, lease_until, updated_at, home, moved_from
 			 FROM work WHERE session_id = ? FOR UPDATE`,
 			sessionID,
-		).Scan(&curGen, &curState, &leaseUntil, &updatedAt, &prevHome)
+		).Scan(&curGen, &curState, &leaseUntil, &updatedAt, &prevHome, &movedFrom)
 		if errors.Is(err, sql.ErrNoRows) {
 			hadRow = false
 			curGen = 0
@@ -373,6 +374,16 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			return err
 		} else {
 			hadRow = true
+		}
+		// The files are where the session last ran and was told so. A claim from anywhere
+		// else is a move, and stays one through failed attempts until the session is told.
+		filesAt := prevHome
+		if movedFrom != "" {
+			filesAt = movedFrom
+		}
+		movedFrom = ""
+		if filesAt != "" && filesAt != home {
+			movedFrom = filesAt
 		}
 
 		reclaimed := false
@@ -438,9 +449,9 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 		} else {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE work
-				 SET generation = ?, state = 'starting', owner = ?, home = ?, lease_until = ?, started_at = ?, updated_at = ?
+				 SET generation = ?, state = 'starting', owner = ?, home = ?, moved_from = ?, lease_until = ?, started_at = ?, updated_at = ?
 				 WHERE session_id = ?`,
-				newGen, owner, home, nowMs+handoffWaitMs, nowMs, nowMs, sessionID,
+				newGen, owner, home, movedFrom, nowMs+handoffWaitMs, nowMs, nowMs, sessionID,
 			); err != nil {
 				return err
 			}
@@ -668,7 +679,7 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			Secret:     token,
 			Spec:       spec,
 
-			PreviousHome: prevHome,
+			PreviousHome: movedFrom,
 		}
 		return nil
 	})
@@ -1320,6 +1331,10 @@ func (q *MySQLWorkQueue) ReportDegradedRebuild(ctx context.Context, sessionID st
 	var tnf *ThreadNotFoundError
 	if errors.As(err, &tnf) {
 		return nil
+	}
+	if err == nil && strings.TrimSpace(detail) == contracts.RebuildWorkspaceLost {
+		// Told once: from here on the files are where the session runs now.
+		_, err = q.db.ExecContext(ctx, `UPDATE work SET moved_from = '' WHERE session_id = ?`, sessionID)
 	}
 	return err
 }

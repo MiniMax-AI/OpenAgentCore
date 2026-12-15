@@ -474,6 +474,12 @@ func TestDispatcherFailsWorkAfterRepeatedStartFailures(t *testing.T) {
 // handleWorkItem right after the notices have been sent.
 type startOnlyProvider struct {
 	refusingProvider
+	cleared *[]string // volumes removed
+}
+
+func (p startOnlyProvider) RemoveVolume(_ context.Context, ref string) error {
+	*p.cleared = append(*p.cleared, ref)
+	return nil
 }
 
 func (startOnlyProvider) Create(_ context.Context, o contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
@@ -483,9 +489,11 @@ func (startOnlyProvider) ExecStream(context.Context, string, contracts.ExecStrea
 	return nil, errors.New("no worker in this test")
 }
 
-// A session that comes from another home is told its files are gone; one that returns to
-// its own home is told the sandbox restarted and the files are still there.
+// A session that comes from another home is told its files are gone, and what it may have
+// left on this host earlier is removed first; one that runs where its files are is told the
+// sandbox restarted and the files are still there.
 func TestDispatcherTellsAMovedSessionItsFilesAreGone(t *testing.T) {
+	var cleared []string
 	notice := func(previousHome string) string {
 		table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
 		if err != nil {
@@ -496,14 +504,15 @@ func TestDispatcherTellsAMovedSessionItsFilesAreGone(t *testing.T) {
 			PollScope:       contracts.WorkPollScope{Home: "docker:host-b:default"},
 			RebuildReporter: func(_ context.Context, _ string, _ int64, detail string) error { got = detail; return nil },
 		}
-		NewWithStateStore(cfg, &failRecorder{}, startOnlyProvider{}, table).handleWorkItem(context.Background(),
+		cleared = nil
+		NewWithStateStore(cfg, &failRecorder{}, startOnlyProvider{cleared: &cleared}, table).handleWorkItem(context.Background(),
 			&contracts.WorkItem{WorkID: "work_2_sess_z", SessionID: "sess_z", Generation: 2, Secret: "tok_z", PreviousHome: previousHome})
 		return got
 	}
-	if got := notice("docker:host-a:default"); got != contracts.RebuildWorkspaceLost {
-		t.Fatalf("from another home: notice %q, want %q", got, contracts.RebuildWorkspaceLost)
+	if got := notice("docker:host-a:default"); got != contracts.RebuildWorkspaceLost || len(cleared) != 1 {
+		t.Fatalf("from another home: notice %q, cleared %v; want %q and its old volume cleared", got, cleared, contracts.RebuildWorkspaceLost)
 	}
-	if got := notice("docker:host-b:default"); got != "" {
-		t.Fatalf("back in its own home: notice %q, want the plain restart notice", got)
+	if got := notice(""); got != "" || len(cleared) != 0 {
+		t.Fatalf("in its own home: notice %q, cleared %v; want the plain restart notice and the volume kept", got, cleared)
 	}
 }
