@@ -40,6 +40,8 @@ export const AutomationsPage: React.FC<{
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Automation | null>(null);
+  // A user opens the form of an automation to read it: every field disabled, nothing to save.
+  const viewing = canEdit ? null : editing;
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [agentId, setAgentId] = useState('');
@@ -508,7 +510,11 @@ export const AutomationsPage: React.FC<{
               items.map((dep) => (
                 <tr key={dep.id} data-testid={`auto-row-${dep.id}`}>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{dep.name}</div>
+                    {canEdit ? (
+                      <div style={{ fontWeight: 600 }}>{dep.name}</div>
+                    ) : (
+                      <button type="button" className="text-link" data-testid={`auto-open-${dep.id}`} onClick={() => openEdit(dep)}>{dep.name}</button>
+                    )}
                     <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{dep.id}</div>
                     {dep.description && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{dep.description}</div>}
                   </td>
@@ -626,214 +632,225 @@ export const AutomationsPage: React.FC<{
         </table>
       </div>
 
-      {canEdit && modalOpen && (
+      {modalOpen && (canEdit || editing) && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Automation') : t('New Automation')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={viewing ? viewing.name : editing ? t('Edit Automation') : t('New Automation')}>
             <div className="modal-header">
-              <h2 className="modal-title">{editing ? t('Edit {name}', { name: editing.name }) : t('New Automation')}</h2>
+              <h2 className="modal-title">{viewing ? viewing.name : editing ? t('Edit {name}', { name: editing.name }) : t('New Automation')}</h2>
               <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
-            <div className="alert" style={{ marginBottom: 12, fontSize: 12 }}>
-              <span>
-                {tn("Scheduled runs stall on manual approvals: set the Agent's tool permission to {alwaysAllow} or {auto}.", {
-                  alwaysAllow: <code className="mono">always_allow</code>,
-                  auto: <code className="mono">auto</code>,
-                })}
-              </span>
-            </div>
+            {!viewing && (
+              <div className="alert" style={{ marginBottom: 12, fontSize: 12 }}>
+                <span>
+                  {tn("Scheduled runs stall on manual approvals: set the Agent's tool permission to {alwaysAllow} or {auto}.", {
+                    alwaysAllow: <code className="mono">always_allow</code>,
+                    auto: <code className="mono">auto</code>,
+                  })}
+                </span>
+              </div>
+            )}
             {formError && <div className="alert alert-error">{formError}</div>}
-            <form onSubmit={submitForm}>
-              <div className="field">
-                <label htmlFor="auto-name">{t('Name')}</label>
-                <input
-                  id="auto-name"
-                  data-testid="auto-name"
-                  className="input"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="auto-desc">{t('Description')}</label>
-                <input
-                  id="auto-desc"
-                  className="input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-              <div className="row-gap">
-                <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-agent">{t('Agent')}</label>
-                  <select
-                    id="auto-agent"
-                    data-testid="auto-agent"
-                    className="select"
-                    required
-                    value={agentId}
-                    onChange={(e) => setAgentId(e.target.value)}
-                  >
-                    <option value="" />
-                    {agentId && !agents.some((a) => a.id === agentId) && (
-                      <option value={agentId}>{t('{id} (archived / unlisted)', { id: agentId })}</option>
-                    )}
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name} ({a.id})</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-env">{t('Environment')}</label>
-                  <select
-                    id="auto-env"
-                    data-testid="auto-env"
-                    className="select"
-                    required
-                    value={envId}
-                    onChange={(e) => setEnvId(e.target.value)}
-                  >
-                    <option value="" />
-                    {envId && !envs.some((ev) => ev.id === envId) && (
-                      <option value={envId}>{t('{id} (archived / unlisted)', { id: envId })}</option>
-                    )}
-                    {envs.map((ev) => (
-                      <option key={ev.id} value={ev.id}>{ev.name} ({ev.id})</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="field">
-                <label htmlFor="auto-sess-title">{t('Session Title (optional)')}</label>
-                <input
-                  id="auto-sess-title"
-                  className="input"
-                  value={sessionTitle}
-                  onChange={(e) => setSessionTitle(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="auto-init-msg">{t('Message')}</label>
-                <textarea
-                  id="auto-init-msg"
-                  data-testid="auto-init-msg"
-                  className="textarea"
-                  required
-                  rows={3}
-                  value={initialMessageText}
-                  onChange={(e) => setInitialMessageText(e.target.value)}
-                />
-              </div>
-              <div className="row-gap">
-                <div className="field" style={{ flex: 2 }}>
-                  <label htmlFor="auto-cron">{t('Cron (5 fields; empty = no schedule)')}</label>
+            <form onSubmit={viewing ? (e) => e.preventDefault() : submitForm}>
+              <fieldset className="form-lock" disabled={!!viewing}>
+                <div className="field">
+                  <label htmlFor="auto-name">{t('Name')}</label>
                   <input
-                    id="auto-cron"
-                    data-testid="auto-cron"
-                    className="input mono"
-                    value={scheduleCron}
-                    onChange={(e) => setScheduleCron(e.target.value)}
-                    placeholder="0 9 * * mon-fri"
+                    id="auto-name"
+                    data-testid="auto-name"
+                    className="input"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
                   />
                 </div>
-                <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-tz">{t('IANA Timezone')}</label>
+                <div className="field">
+                  <label htmlFor="auto-desc">{t('Description')}</label>
                   <input
-                    id="auto-tz"
-                    className="input mono"
-                    value={scheduleTimezone}
-                    onChange={(e) => setScheduleTimezone(e.target.value)}
+                    id="auto-desc"
+                    className="input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
                   />
                 </div>
-                <div className="field" style={{ alignSelf: 'flex-end' }}>
-                  <button
-                    type="button"
-                    data-testid="btn-preview-cron"
-                    className="btn"
-                    disabled={previewing || saving || !scheduleCron.trim()}
-                    onClick={() => void handlePreviewSchedule()}
-                  >
-                    {previewing ? t('Checking...') : t('Preview Next 3')}
+                <div className="row-gap">
+                  <div className="field" style={{ flex: 1 }}>
+                    <label htmlFor="auto-agent">{t('Agent')}</label>
+                    <select
+                      id="auto-agent"
+                      data-testid="auto-agent"
+                      className="select"
+                      required
+                      value={agentId}
+                      onChange={(e) => setAgentId(e.target.value)}
+                    >
+                      <option value="" />
+                      {agentId && !agents.some((a) => a.id === agentId) && (
+                        <option value={agentId}>{t('{id} (archived / unlisted)', { id: agentId })}</option>
+                      )}
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name} ({a.id})</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field" style={{ flex: 1 }}>
+                    <label htmlFor="auto-env">{t('Environment')}</label>
+                    <select
+                      id="auto-env"
+                      data-testid="auto-env"
+                      className="select"
+                      required
+                      value={envId}
+                      onChange={(e) => setEnvId(e.target.value)}
+                    >
+                      <option value="" />
+                      {envId && !envs.some((ev) => ev.id === envId) && (
+                        <option value={envId}>{t('{id} (archived / unlisted)', { id: envId })}</option>
+                      )}
+                      {envs.map((ev) => (
+                        <option key={ev.id} value={ev.id}>{ev.name} ({ev.id})</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="auto-sess-title">{t('Session Title (optional)')}</label>
+                  <input
+                    id="auto-sess-title"
+                    className="input"
+                    value={sessionTitle}
+                    onChange={(e) => setSessionTitle(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="auto-init-msg">{t('Message')}</label>
+                  <textarea
+                    id="auto-init-msg"
+                    data-testid="auto-init-msg"
+                    className="textarea"
+                    required
+                    rows={3}
+                    value={initialMessageText}
+                    onChange={(e) => setInitialMessageText(e.target.value)}
+                  />
+                </div>
+                <div className="row-gap">
+                  <div className="field" style={{ flex: 2 }}>
+                    <label htmlFor="auto-cron">{t('Cron (5 fields; empty = no schedule)')}</label>
+                    <input
+                      id="auto-cron"
+                      data-testid="auto-cron"
+                      className="input mono"
+                      value={scheduleCron}
+                      onChange={(e) => setScheduleCron(e.target.value)}
+                      placeholder="0 9 * * mon-fri"
+                    />
+                  </div>
+                  <div className="field" style={{ flex: 1 }}>
+                    <label htmlFor="auto-tz">{t('IANA Timezone')}</label>
+                    <input
+                      id="auto-tz"
+                      className="input mono"
+                      value={scheduleTimezone}
+                      onChange={(e) => setScheduleTimezone(e.target.value)}
+                    />
+                  </div>
+                  <div className="field" style={viewing ? { display: 'none' } : { alignSelf: 'flex-end' }}>
+                    <button
+                      type="button"
+                      data-testid="btn-preview-cron"
+                      className="btn"
+                      disabled={previewing || saving || !scheduleCron.trim()}
+                      onClick={() => void handlePreviewSchedule()}
+                    >
+                      {previewing ? t('Checking...') : t('Preview Next 3')}
+                    </button>
+                  </div>
+                </div>
+                {previewError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)', marginBottom: 8 }}>{previewError}</div>}
+                {previewTimes.length > 0 && (
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 10 }}>
+                    {t('Next 3 runs: {times}', { times: previewTimes.join(' | ') })}
+                  </div>
+                )}
+                <div className="row-gap">
+                  <div className="field" style={{ flex: 1 }}>
+                    <label htmlFor="auto-overlap">{t('Overlap')}</label>
+                    <select
+                      id="auto-overlap"
+                      className="select"
+                      value={overlapPolicy}
+                      onChange={(e) => setOverlapPolicy(e.target.value as 'forbid' | 'allow')}
+                    >
+                      <option value="forbid">{t('forbid (skip if previous session still running)')}</option>
+                      <option value="allow">{t('allow (concurrent sessions permitted)')}</option>
+                    </select>
+                  </div>
+                  <div className="field" style={{ flex: 1 }}>
+                    <label htmlFor="auto-wh">{t('Webhook callback (optional)')}</label>
+                    <select
+                      id="auto-wh"
+                      className="select"
+                      value={webhookEndpointId}
+                      onChange={(e) => setWebhookEndpointId(e.target.value)}
+                    >
+                      <option value="">{t('None')}</option>
+                      {webhookEndpointId && webhookEndpointId !== '__create__' && !webhooks.some((w) => w.id === webhookEndpointId) && (
+                        <option value={webhookEndpointId}>{t('{id} (archived / unlisted)', { id: webhookEndpointId })}</option>
+                      )}
+                      {webhooks.map((w) => (
+                        <option key={w.id} value={w.id}>{w.url} ({WEBHOOK_STATUS_LABEL[w.status] ?? w.status})</option>
+                      ))}
+                      <option value="__create__">{t('+ New Webhook')}</option>
+                    </select>
+                  </div>
+                </div>
+                {webhookEndpointId === '__create__' && (
+                  <div className="field">
+                    <label htmlFor="auto-wh-new">{t('Callback URL')}</label>
+                    <input
+                      id="auto-wh-new"
+                      className="input"
+                      type="url"
+                      value={newWebhookUrl}
+                      onChange={(e) => setNewWebhookUrl(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="field">
+                  {!editing ? (
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        checked={enableTrigger}
+                        onChange={(e) => setEnableTrigger(e.target.checked)}
+                      />
+                      {t('Enable Inbound HMAC Webhook Trigger')}
+                    </label>
+                  ) : viewing ? (
+                    <label className="check-row">
+                      <input type="checkbox" checked={viewing.trigger_enabled} readOnly />
+                      {t('Enable Inbound HMAC Webhook Trigger')}
+                    </label>
+                  ) : (
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        checked={rotateTrigger}
+                        onChange={(e) => setRotateTrigger(e.target.checked)}
+                      />
+                      {editing.trigger_enabled ? t('Rotate Inbound Trigger Secret') : t('Enable Inbound HMAC Webhook Trigger')}
+                    </label>
+                  )}
+                </div>
+              </fieldset>
+              {!viewing && (
+                <div className="modal-footer">
+                  <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
+                  <button type="submit" data-testid="btn-submit-auto" className="btn btn-primary" disabled={saving}>
+                    {saving ? t('Saving...') : editing ? t('Save') : t('Create')}
                   </button>
                 </div>
-              </div>
-              {previewError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)', marginBottom: 8 }}>{previewError}</div>}
-              {previewTimes.length > 0 && (
-                <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 10 }}>
-                  {t('Next 3 runs: {times}', { times: previewTimes.join(' | ') })}
-                </div>
               )}
-              <div className="row-gap">
-                <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-overlap">{t('Overlap')}</label>
-                  <select
-                    id="auto-overlap"
-                    className="select"
-                    value={overlapPolicy}
-                    onChange={(e) => setOverlapPolicy(e.target.value as 'forbid' | 'allow')}
-                  >
-                    <option value="forbid">{t('forbid (skip if previous session still running)')}</option>
-                    <option value="allow">{t('allow (concurrent sessions permitted)')}</option>
-                  </select>
-                </div>
-                <div className="field" style={{ flex: 1 }}>
-                  <label htmlFor="auto-wh">{t('Webhook callback (optional)')}</label>
-                  <select
-                    id="auto-wh"
-                    className="select"
-                    value={webhookEndpointId}
-                    onChange={(e) => setWebhookEndpointId(e.target.value)}
-                  >
-                    <option value="">{t('None')}</option>
-                    {webhookEndpointId && webhookEndpointId !== '__create__' && !webhooks.some((w) => w.id === webhookEndpointId) && (
-                      <option value={webhookEndpointId}>{t('{id} (archived / unlisted)', { id: webhookEndpointId })}</option>
-                    )}
-                    {webhooks.map((w) => (
-                      <option key={w.id} value={w.id}>{w.url} ({WEBHOOK_STATUS_LABEL[w.status] ?? w.status})</option>
-                    ))}
-                    <option value="__create__">{t('+ New Webhook')}</option>
-                  </select>
-                </div>
-              </div>
-              {webhookEndpointId === '__create__' && (
-                <div className="field">
-                  <label htmlFor="auto-wh-new">{t('Callback URL')}</label>
-                  <input
-                    id="auto-wh-new"
-                    className="input"
-                    type="url"
-                    value={newWebhookUrl}
-                    onChange={(e) => setNewWebhookUrl(e.target.value)}
-                  />
-                </div>
-              )}
-              <div className="field">
-                {!editing ? (
-                  <label className="check-row">
-                    <input
-                      type="checkbox"
-                      checked={enableTrigger}
-                      onChange={(e) => setEnableTrigger(e.target.checked)}
-                    />
-                    {t('Enable Inbound HMAC Webhook Trigger')}
-                  </label>
-                ) : (
-                  <label className="check-row">
-                    <input
-                      type="checkbox"
-                      checked={rotateTrigger}
-                      onChange={(e) => setRotateTrigger(e.target.checked)}
-                    />
-                    {editing.trigger_enabled ? t('Rotate Inbound Trigger Secret') : t('Enable Inbound HMAC Webhook Trigger')}
-                  </label>
-                )}
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
-                <button type="submit" data-testid="btn-submit-auto" className="btn btn-primary" disabled={saving}>
-                  {saving ? t('Saving...') : editing ? t('Save') : t('Create')}
-                </button>
-              </div>
             </form>
           </div>
         </div>

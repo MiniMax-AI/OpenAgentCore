@@ -32,6 +32,8 @@ export const MemoryStoresPage: React.FC = () => {
   // Store modal (create or edit)
   const [storeModalOpen, setStoreModalOpen] = useState(false);
   const [editingStore, setEditingStore] = useState<MemoryStore | null>(null);
+  // A user opens the form of a store to read it: every field disabled, nothing to save.
+  const viewingStore = canEdit ? null : editingStore;
   const [storeName, setStoreName] = useState('');
   const [storeDesc, setStoreDesc] = useState('');
   const [storeMeta, setStoreMeta] = useState('{}');
@@ -470,7 +472,11 @@ export const MemoryStoresPage: React.FC = () => {
         <div className="card" data-testid="memory-store-detail" style={{ marginTop: 16 }}>
           <div className="page-header" style={{ marginBottom: 12 }}>
             <div>
-              <h2 className="card-title" style={{ margin: 0 }}>{selectedStore.name}</h2>
+              <h2 className="card-title" style={{ margin: 0 }}>
+                {canEdit ? selectedStore.name : (
+                  <button type="button" className="text-link" data-testid="memory-store-open" onClick={() => openEditStore(selectedStore)}>{selectedStore.name}</button>
+                )}
+              </h2>
               <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
                 {selectedStore.id} {selectedStore.archived_at ? t('· archived (read-only except delete)') : ''}
               </div>
@@ -609,56 +615,64 @@ export const MemoryStoresPage: React.FC = () => {
         </div>
       )}
 
-      {canEdit && storeModalOpen && (
+      {storeModalOpen && (canEdit || editingStore) && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal">
-            <h2 className="modal-title">{editingStore ? t('Edit Memory Store') : t('New Memory Store')}</h2>
-            <form onSubmit={(e) => void submitStore(e)}>
-              <div className="field">
-                <label htmlFor="ms-name">{t('Name')}</label>
-                <input
-                  id="ms-name"
-                  data-testid="memory-store-name-input"
-                  className="input"
-                  value={storeName}
-                  onChange={(e) => setStoreName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="ms-desc">{t('Description')}</label>
-                <input
-                  id="ms-desc"
-                  data-testid="memory-store-desc-input"
-                  className="input"
-                  value={storeDesc}
-                  onChange={(e) => setStoreDesc(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="ms-meta">{t('Metadata JSON')}</label>
-                <textarea
-                  id="ms-meta"
-                  data-testid="memory-store-meta-input"
-                  className="textarea mono"
-                  rows={3}
-                  value={storeMeta}
-                  onChange={(e) => setStoreMeta(e.target.value)}
-                />
-              </div>
-              {storeFormErr && <div className="alert alert-error">{storeFormErr}</div>}
-              <div className="modal-footer">
-                <button type="button" className="btn" onClick={closeStoreModal} disabled={savingStore}>
-                  {t('Cancel')}
-                </button>
-                <button
-                  type="submit"
-                  data-testid="btn-save-memory-store"
-                  className="btn btn-primary"
-                  disabled={savingStore}
-                >
-                  {savingStore ? t('Saving...') : t('Save')}
-                </button>
-              </div>
+            <h2 className="modal-title">{viewingStore ? viewingStore.name : editingStore ? t('Edit Memory Store') : t('New Memory Store')}</h2>
+            <form onSubmit={(e) => (viewingStore ? e.preventDefault() : void submitStore(e))}>
+              <fieldset className="form-lock" disabled={!!viewingStore}>
+                <div className="field">
+                  <label htmlFor="ms-name">{t('Name')}</label>
+                  <input
+                    id="ms-name"
+                    data-testid="memory-store-name-input"
+                    className="input"
+                    value={storeName}
+                    onChange={(e) => setStoreName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ms-desc">{t('Description')}</label>
+                  <input
+                    id="ms-desc"
+                    data-testid="memory-store-desc-input"
+                    className="input"
+                    value={storeDesc}
+                    onChange={(e) => setStoreDesc(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ms-meta">{t('Metadata JSON')}</label>
+                  <textarea
+                    id="ms-meta"
+                    data-testid="memory-store-meta-input"
+                    className="textarea mono"
+                    rows={3}
+                    value={storeMeta}
+                    onChange={(e) => setStoreMeta(e.target.value)}
+                  />
+                </div>
+                {storeFormErr && <div className="alert alert-error">{storeFormErr}</div>}
+              </fieldset>
+              {viewingStore ? (
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={closeStoreModal}>{t('Close')}</button>
+                </div>
+              ) : (
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={closeStoreModal} disabled={savingStore}>
+                    {t('Cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="btn-save-memory-store"
+                    className="btn btn-primary"
+                    disabled={savingStore}
+                  >
+                    {savingStore ? t('Saving...') : t('Save')}
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         </div>

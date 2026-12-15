@@ -79,6 +79,8 @@ export const AgentsPage: React.FC = () => {
   }, [load]);
 
   const defaultHarness = config.harnesses?.[0]?.id || 'minimax-code';
+  // A user opens the form of an agent to read it: every field disabled, nothing to save.
+  const viewing = canEdit ? null : editing;
 
   const openCreate = () => {
     setEditing(null);
@@ -342,7 +344,11 @@ export const AgentsPage: React.FC = () => {
                 return (
                   <tr key={a.id} data-testid={`agent-row-${a.name}`}>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{a.name}</div>
+                      {canEdit ? (
+                        <div style={{ fontWeight: 600 }}>{a.name}</div>
+                      ) : (
+                        <button type="button" className="text-link" data-testid={`agent-open-${a.name}`} onClick={() => openEdit(a)}>{a.name}</button>
+                      )}
                       {a.description && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{a.description}</div>}
                     </td>
                     <td className="mono">{a.id}</td>
@@ -394,252 +400,256 @@ export const AgentsPage: React.FC = () => {
         </table>
       </div>
 
-      {canEdit && modalOpen && (
+      {modalOpen && (canEdit || editing) && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Agent') : t('New Agent')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={viewing ? viewing.name : editing ? t('Edit Agent') : t('New Agent')}>
             <div className="modal-header">
-              <h2 className="modal-title">{editing ? t('Edit {name} (v{version})', { name: editing.name, version: editing.version }) : t('New Agent')}</h2>
+              <h2 className="modal-title">{viewing ? `${viewing.name} v${viewing.version}` : editing ? t('Edit {name} (v{version})', { name: editing.name, version: editing.version }) : t('New Agent')}</h2>
               <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
-            <form onSubmit={submit}>
-              <div className="field">
-                <label htmlFor="ag-name">{t('Name')}</label>
-                <input
-                  id="ag-name"
-                  data-testid="agent-name"
-                  className="input"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="ag-desc">{t('Description')}</label>
-                <input
-                  id="ag-desc"
-                  className="input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-              <div className="grid-2">
+            <form onSubmit={viewing ? (e) => e.preventDefault() : submit}>
+              <fieldset className="form-lock" disabled={!!viewing}>
                 <div className="field">
-                  <label htmlFor="ag-model">{t('Model')}</label>
+                  <label htmlFor="ag-name">{t('Name')}</label>
                   <input
-                    id="ag-model"
-                    data-testid="agent-model"
-                    list="model-alias-list"
+                    id="ag-name"
+                    data-testid="agent-name"
                     className="input"
                     required
-                    value={modelId}
-                    onChange={(e) => setModelId(e.target.value)}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
                   />
-                  <datalist id="model-alias-list">
-                    <option value="default" />
-                    {models.map((m) => (
-                      <option key={m.model_alias} value={m.model_alias} />
-                    ))}
-                  </datalist>
                 </div>
                 <div className="field">
-                  <label htmlFor="ag-harness">{t('Harness')}</label>
-                  <select
-                    id="ag-harness"
-                    data-testid="agent-harness"
-                    className="select"
-                    value={harnessId}
-                    onChange={(e) => setHarnessId(e.target.value)}
-                  >
-                    {(config.harnesses || []).map((h) => (
-                      <option key={`${h.id}@${h.version}`} value={h.id}>
-                        {h.id}@{h.version}
-                      </option>
-                    ))}
-                    {!(config.harnesses || []).some((h) => h.id === harnessId) && harnessId && (
-                      <option value={harnessId}>{harnessId}</option>
-                    )}
-                  </select>
-                </div>
-              </div>
-              <div className="field">
-                <label htmlFor="ag-system">{t('System Prompt')}</label>
-                <textarea
-                  id="ag-system"
-                  data-testid="agent-system"
-                  className="textarea"
-                  value={systemPrompt}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
-                />
-              </div>
-              <div className="grid-2">
-                <label className="check-row" style={{ marginBottom: 14 }}>
+                  <label htmlFor="ag-desc">{t('Description')}</label>
                   <input
-                    type="checkbox"
-                    data-testid="agent-toolset"
-                    checked={enableToolset}
-                    onChange={(e) => setEnableToolset(e.target.checked)}
+                    id="ag-desc"
+                    className="input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
                   />
-                  {t('Built-in tools')}
-                </label>
-                {enableToolset && (
+                </div>
+                <div className="grid-2">
                   <div className="field">
-                    <label htmlFor="ag-policy">{t('Tool permission')}</label>
+                    <label htmlFor="ag-model">{t('Model')}</label>
+                    <input
+                      id="ag-model"
+                      data-testid="agent-model"
+                      list="model-alias-list"
+                      className="input"
+                      required
+                      value={modelId}
+                      onChange={(e) => setModelId(e.target.value)}
+                    />
+                    <datalist id="model-alias-list">
+                      <option value="default" />
+                      {models.map((m) => (
+                        <option key={m.model_alias} value={m.model_alias} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="ag-harness">{t('Harness')}</label>
                     <select
-                      id="ag-policy"
-                      data-testid="agent-policy"
+                      id="ag-harness"
+                      data-testid="agent-harness"
                       className="select"
-                      value={permPolicy}
-                      onChange={(e) => setPermPolicy(e.target.value as 'always_allow' | 'always_ask')}
+                      value={harnessId}
+                      onChange={(e) => setHarnessId(e.target.value)}
                     >
-                      <option value="always_allow">{t('always_allow')}</option>
-                      <option value="always_ask">{t('always_ask')}</option>
+                      {(config.harnesses || []).map((h) => (
+                        <option key={`${h.id}@${h.version}`} value={h.id}>
+                          {h.id}@{h.version}
+                        </option>
+                      ))}
+                      {!(config.harnesses || []).some((h) => h.id === harnessId) && harnessId && (
+                        <option value={harnessId}>{harnessId}</option>
+                      )}
                     </select>
                   </div>
-                )}
-              </div>
-              {enableToolset && (
-                <label className="check-row" style={{ marginBottom: 14 }}>
-                  <input
-                    type="checkbox"
-                    data-testid="agent-web-fetch"
-                    checked={enableWebFetch}
-                    onChange={(e) => setEnableWebFetch(e.target.checked)}
+                </div>
+                <div className="field">
+                  <label htmlFor="ag-system">{t('System Prompt')}</label>
+                  <textarea
+                    id="ag-system"
+                    data-testid="agent-system"
+                    className="textarea"
+                    value={systemPrompt}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
                   />
-                  web_fetch
-                </label>
-              )}
-              <div className="field">
-                <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                  <label style={{ marginBottom: 0 }}>{t('MCP servers')}</label>
-                  <button
-                    type="button"
-                    data-testid="agent-add-mcp"
-                    className="btn btn-sm"
-                    onClick={() =>
-                      setMcpRows((prev) => [
-                        ...prev,
-                        {
-                          id: `mcp-row-${nextRowIdRef.current++}`,
-                          type: 'url',
-                          name: '',
-                          url: '',
-                          policy: 'always_ask',
-                          hasToolset: true,
-                          toolsetEnabled: true,
-                        },
-                      ])
-                    }
-                  >
-                    {t('Add')}
+                </div>
+                <div className="grid-2">
+                  <label className="check-row" style={{ marginBottom: 14 }}>
+                    <input
+                      type="checkbox"
+                      data-testid="agent-toolset"
+                      checked={enableToolset}
+                      onChange={(e) => setEnableToolset(e.target.checked)}
+                    />
+                    {t('Built-in tools')}
+                  </label>
+                  {enableToolset && (
+                    <div className="field">
+                      <label htmlFor="ag-policy">{t('Tool permission')}</label>
+                      <select
+                        id="ag-policy"
+                        data-testid="agent-policy"
+                        className="select"
+                        value={permPolicy}
+                        onChange={(e) => setPermPolicy(e.target.value as 'always_allow' | 'always_ask')}
+                      >
+                        <option value="always_allow">{t('always_allow')}</option>
+                        <option value="always_ask">{t('always_ask')}</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+                {enableToolset && (
+                  <label className="check-row" style={{ marginBottom: 14 }}>
+                    <input
+                      type="checkbox"
+                      data-testid="agent-web-fetch"
+                      checked={enableWebFetch}
+                      onChange={(e) => setEnableWebFetch(e.target.checked)}
+                    />
+                    web_fetch
+                  </label>
+                )}
+                <div className="field" style={viewing && mcpRows.length === 0 ? { display: 'none' } : undefined}>
+                  <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                    <label style={{ marginBottom: 0 }}>{t('MCP servers')}</label>
+                    <button
+                      type="button"
+                      data-testid="agent-add-mcp"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setMcpRows((prev) => [
+                          ...prev,
+                          {
+                            id: `mcp-row-${nextRowIdRef.current++}`,
+                            type: 'url',
+                            name: '',
+                            url: '',
+                            policy: 'always_ask',
+                            hasToolset: true,
+                            toolsetEnabled: true,
+                          },
+                        ])
+                      }
+                    >
+                      {t('Add')}
+                    </button>
+                  </div>
+                  {mcpRows.length > 0 && (
+                    <div className="col-gap">
+                      {mcpRows.map((row, idx) => (
+                        <div key={row.id} className="row-gap" style={{ alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            data-testid={`agent-mcp-name-${idx}`}
+                            className="input"
+                            style={{ flex: '1 1 120px' }}
+                            placeholder="server-name"
+                            value={row.name}
+                            onChange={(e) =>
+                              setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, name: e.target.value } : r)))
+                            }
+                          />
+                          <input
+                            type="url"
+                            data-testid={`agent-mcp-url-${idx}`}
+                            className="input"
+                            style={{ flex: '2 1 200px' }}
+                            placeholder="https://mcp.example.com/mcp"
+                            value={row.url}
+                            onChange={(e) =>
+                              setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, url: e.target.value } : r)))
+                            }
+                          />
+                          <select
+                            data-testid={`agent-mcp-policy-${idx}`}
+                            className="select"
+                            style={{ width: 130 }}
+                            value={row.policy}
+                            onChange={(e) =>
+                              setMcpRows((prev) =>
+                                prev.map((r) =>
+                                  r.id === row.id ? { ...r, policy: e.target.value as 'always_allow' | 'always_ask' } : r
+                                )
+                              )
+                            }
+                          >
+                            <option value="always_ask">{t('always_ask')}</option>
+                            <option value="always_allow">{t('always_allow')}</option>
+                          </select>
+                          <button
+                            type="button"
+                            data-testid={`agent-mcp-remove-${idx}`}
+                            className="btn btn-sm"
+                            onClick={() => setMcpRows((prev) => prev.filter((r) => r.id !== row.id))}
+                          >
+                            {t('Remove')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="field">
+                  <label>{t('Skills (optional)')}</label>
+                  {skillsList.length === 0 ? (
+                    <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>{t('No skills yet.')}</div>
+                  ) : (
+                    <div className="col-gap" style={{ maxHeight: 140, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
+                      {skillsList.map((sk) => {
+                        const existing = selectedSkills.find((s) => s.skill_id === sk.id);
+                        const checked = !!existing;
+                        return (
+                          <label key={sk.id} className="check-row">
+                            <input
+                              type="checkbox"
+                              data-testid={`agent-skill-${sk.id}`}
+                              checked={checked}
+                              onChange={(e) => {
+                                setSelectedSkills((prev) =>
+                                  e.target.checked
+                                    ? [...prev, { type: 'custom', skill_id: sk.id }]
+                                    : prev.filter((x) => x.skill_id !== sk.id)
+                                );
+                              }}
+                            />
+                            <span>
+                              {sk.display_name}{' '}
+                              <span className="mono">
+                                ({sk.name || sk.id} {existing?.version ? t('pinned v{version}', { version: existing.version }) : t('latest v{version}', { version: sk.latest_version_id })})
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+                <div className="field">
+                  <label htmlFor="ag-custom-tools">{t('Custom Tools JSON (optional array)')}</label>
+                  <textarea
+                    id="ag-custom-tools"
+                    className="textarea mono"
+                    placeholder='[{"type":"custom","name":"lookup","description":"...","input_schema":{"type":"object"}}]'
+                    value={customToolsJson}
+                    onChange={(e) => setCustomToolsJson(e.target.value)}
+                  />
+                </div>
+              </fieldset>
+              {!viewing && (
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
+                  <button type="submit" data-testid="agent-submit" className="btn btn-primary" disabled={saving}>
+                    {saving ? t('Saving...') : editing ? t('Save New Version') : t('Create')}
                   </button>
                 </div>
-                {mcpRows.length > 0 && (
-                  <div className="col-gap">
-                    {mcpRows.map((row, idx) => (
-                      <div key={row.id} className="row-gap" style={{ alignItems: 'center' }}>
-                        <input
-                          type="text"
-                          data-testid={`agent-mcp-name-${idx}`}
-                          className="input"
-                          style={{ flex: '1 1 120px' }}
-                          placeholder="server-name"
-                          value={row.name}
-                          onChange={(e) =>
-                            setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, name: e.target.value } : r)))
-                          }
-                        />
-                        <input
-                          type="url"
-                          data-testid={`agent-mcp-url-${idx}`}
-                          className="input"
-                          style={{ flex: '2 1 200px' }}
-                          placeholder="https://mcp.example.com/mcp"
-                          value={row.url}
-                          onChange={(e) =>
-                            setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, url: e.target.value } : r)))
-                          }
-                        />
-                        <select
-                          data-testid={`agent-mcp-policy-${idx}`}
-                          className="select"
-                          style={{ width: 130 }}
-                          value={row.policy}
-                          onChange={(e) =>
-                            setMcpRows((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id ? { ...r, policy: e.target.value as 'always_allow' | 'always_ask' } : r
-                              )
-                            )
-                          }
-                        >
-                          <option value="always_ask">{t('always_ask')}</option>
-                          <option value="always_allow">{t('always_allow')}</option>
-                        </select>
-                        <button
-                          type="button"
-                          data-testid={`agent-mcp-remove-${idx}`}
-                          className="btn btn-sm"
-                          onClick={() => setMcpRows((prev) => prev.filter((r) => r.id !== row.id))}
-                        >
-                          {t('Remove')}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="field">
-                <label>{t('Skills (optional)')}</label>
-                {skillsList.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>{t('No skills yet.')}</div>
-                ) : (
-                  <div className="col-gap" style={{ maxHeight: 140, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
-                    {skillsList.map((sk) => {
-                      const existing = selectedSkills.find((s) => s.skill_id === sk.id);
-                      const checked = !!existing;
-                      return (
-                        <label key={sk.id} className="check-row">
-                          <input
-                            type="checkbox"
-                            data-testid={`agent-skill-${sk.id}`}
-                            checked={checked}
-                            onChange={(e) => {
-                              setSelectedSkills((prev) =>
-                                e.target.checked
-                                  ? [...prev, { type: 'custom', skill_id: sk.id }]
-                                  : prev.filter((x) => x.skill_id !== sk.id)
-                              );
-                            }}
-                          />
-                          <span>
-                            {sk.display_name}{' '}
-                            <span className="mono">
-                              ({sk.name || sk.id} {existing?.version ? t('pinned v{version}', { version: existing.version }) : t('latest v{version}', { version: sk.latest_version_id })})
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              <div className="field">
-                <label htmlFor="ag-custom-tools">{t('Custom Tools JSON (optional array)')}</label>
-                <textarea
-                  id="ag-custom-tools"
-                  className="textarea mono"
-                  placeholder='[{"type":"custom","name":"lookup","description":"...","input_schema":{"type":"object"}}]'
-                  value={customToolsJson}
-                  onChange={(e) => setCustomToolsJson(e.target.value)}
-                />
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
-                <button type="submit" data-testid="agent-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? t('Saving...') : editing ? t('Save New Version') : t('Create')}
-                </button>
-              </div>
+              )}
             </form>
           </div>
         </div>

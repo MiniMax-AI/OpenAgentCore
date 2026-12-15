@@ -43,7 +43,9 @@ vaults, memory stores, environments and webhooks, and its sessions, traces and u
 a user can
 
 - look: every list, session timelines, traces, usage, memory contents, build logs and run
-  history, and download files and skills;
+  history, and download files and skills. The name of an agent, an environment, an
+  automation, a vault or a credential opens its settings, as does the title of an open
+  memory store: the administrator's form with every field disabled. Secrets are never shown;
 - stop: interrupt a running session, pause or resume an automation, disable or re-enable a
   webhook, allow or deny a tool call that waits for confirmation;
 - remove: archive or delete.

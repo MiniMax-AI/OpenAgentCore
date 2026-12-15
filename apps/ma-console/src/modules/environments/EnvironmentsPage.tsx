@@ -20,6 +20,8 @@ export const EnvironmentsPage: React.FC = () => {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Environment | null>(null);
+  // A user opens the form of an environment to read it: every field disabled, nothing to save.
+  const viewing = canEdit ? null : editing;
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [envType, setEnvType] = useState<'cloud' | 'self_hosted'>('cloud');
@@ -259,7 +261,11 @@ export const EnvironmentsPage: React.FC = () => {
                 return (
                   <tr key={env.id} data-testid={`env-row-${env.name}`}>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{env.name}</div>
+                      {canEdit ? (
+                        <div style={{ fontWeight: 600 }}>{env.name}</div>
+                      ) : (
+                        <button type="button" className="text-link" data-testid={`env-open-${env.name}`} onClick={() => openEdit(env)}>{env.name}</button>
+                      )}
                       {env.description && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{env.description}</div>}
                     </td>
                     <td className="mono">{env.id}</td>
@@ -343,153 +349,157 @@ export const EnvironmentsPage: React.FC = () => {
         </table>
       </div>
 
-      {canEdit && modalOpen && (
+      {modalOpen && (canEdit || editing) && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Environment') : t('New Environment')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={viewing ? viewing.name : editing ? t('Edit Environment') : t('New Environment')}>
             <div className="modal-header">
-              <h2 className="modal-title">{editing ? t('Edit {name}', { name: editing.name }) : t('New Environment')}</h2>
+              <h2 className="modal-title">{viewing ? viewing.name : editing ? t('Edit {name}', { name: editing.name }) : t('New Environment')}</h2>
               <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
-            <form onSubmit={submit}>
-              <div className="field">
-                <label htmlFor="env-name">{t('Name')}</label>
-                <input
-                  id="env-name"
-                  data-testid="env-name"
-                  className="input"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="env-desc">{t('Description')}</label>
-                <input
-                  id="env-desc"
-                  data-testid="env-desc"
-                  className="input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="env-type">{t('Runtime')}</label>
-                <select
-                  id="env-type"
-                  data-testid="env-type"
-                  className="select"
-                  value={envType}
-                  onChange={(e) => setEnvType(e.target.value as 'cloud' | 'self_hosted')}
-                >
-                  <option value="cloud">{t('cloud (sandboxes run by this installation)')}</option>
-                  <option value="self_hosted">{t('self_hosted (sandboxes run by an edge dispatcher)')}</option>
-                </select>
-              </div>
-              {envType === 'self_hosted' && (
+            <form onSubmit={viewing ? (e) => e.preventDefault() : submit}>
+              <fieldset className="form-lock" disabled={!!viewing}>
                 <div className="field">
-                  <label htmlFor="env-edge-pool">{t('Edge Pool (optional)')}</label>
+                  <label htmlFor="env-name">{t('Name')}</label>
                   <input
-                    id="env-edge-pool"
-                    data-testid="env-edge-pool"
+                    id="env-name"
+                    data-testid="env-name"
                     className="input"
-                    maxLength={128}
-                    value={edgePool}
-                    onChange={(e) => setEdgePool(e.target.value)}
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
                   />
                 </div>
-              )}
-              <div className="field">
-                <label htmlFor="env-net-type">{t('Networking')}</label>
-                <select
-                  id="env-net-type"
-                  data-testid="env-net-type"
-                  className="select"
-                  value={netType}
-                  onChange={(e) => {
-                    const next = e.target.value as 'unrestricted' | 'limited';
-                    setNetType(next);
-                    setAllowMcpServers(next === 'unrestricted');
-                  }}
-                >
-                  <option value="unrestricted">{t('unrestricted')}</option>
-                  <option value="limited" disabled={noLimited && netType !== 'limited'}>{t('limited')}</option>
-                </select>
-                {noLimited && (
-                  <p className="field-note" data-testid="env-net-note">
-                    {netType === 'limited'
-                      ? t('Sessions in this environment will not start: {sandbox} sandboxes cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })
-                      : t('Limited is not available: {sandbox} sandboxes cannot restrict network access.', { sandbox: sandbox.label })}
-                  </p>
-                )}
-              </div>
-              <div className="field">
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    data-testid="env-allow-mcp"
-                    checked={allowMcpServers}
-                    onChange={(e) => setAllowMcpServers(e.target.checked)}
-                  />
-                  {t('Allow remote MCP servers')}
-                </label>
-              </div>
-              {netType === 'limited' && (
                 <div className="field">
-                  <label htmlFor="env-allowed-hosts">{t('Allowed Hosts (comma or newline separated)')}</label>
-                  <textarea
-                    id="env-allowed-hosts"
-                    data-testid="env-allowed-hosts"
-                    className="textarea mono"
-                    placeholder="api.example.com&#10;*.github.com"
-                    value={allowedHostsText}
-                    onChange={(e) => setAllowedHostsText(e.target.value)}
+                  <label htmlFor="env-desc">{t('Description')}</label>
+                  <input
+                    id="env-desc"
+                    data-testid="env-desc"
+                    className="input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
                   />
+                </div>
+                <div className="field">
+                  <label htmlFor="env-type">{t('Runtime')}</label>
+                  <select
+                    id="env-type"
+                    data-testid="env-type"
+                    className="select"
+                    value={envType}
+                    onChange={(e) => setEnvType(e.target.value as 'cloud' | 'self_hosted')}
+                  >
+                    <option value="cloud">{t('cloud (sandboxes run by this installation)')}</option>
+                    <option value="self_hosted">{t('self_hosted (sandboxes run by an edge dispatcher)')}</option>
+                  </select>
+                </div>
+                {envType === 'self_hosted' && (
+                  <div className="field">
+                    <label htmlFor="env-edge-pool">{t('Edge Pool (optional)')}</label>
+                    <input
+                      id="env-edge-pool"
+                      data-testid="env-edge-pool"
+                      className="input"
+                      maxLength={128}
+                      value={edgePool}
+                      onChange={(e) => setEdgePool(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="field">
+                  <label htmlFor="env-net-type">{t('Networking')}</label>
+                  <select
+                    id="env-net-type"
+                    data-testid="env-net-type"
+                    className="select"
+                    value={netType}
+                    onChange={(e) => {
+                      const next = e.target.value as 'unrestricted' | 'limited';
+                      setNetType(next);
+                      setAllowMcpServers(next === 'unrestricted');
+                    }}
+                  >
+                    <option value="unrestricted">{t('unrestricted')}</option>
+                    <option value="limited" disabled={noLimited && netType !== 'limited'}>{t('limited')}</option>
+                  </select>
+                  {noLimited && (!viewing || netType === 'limited') && (
+                    <p className="field-note" data-testid="env-net-note">
+                      {netType === 'limited'
+                        ? t('Sessions in this environment will not start: {sandbox} sandboxes cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })
+                        : t('Limited is not available: {sandbox} sandboxes cannot restrict network access.', { sandbox: sandbox.label })}
+                    </p>
+                  )}
+                </div>
+                <div className="field">
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      data-testid="env-allow-mcp"
+                      checked={allowMcpServers}
+                      onChange={(e) => setAllowMcpServers(e.target.checked)}
+                    />
+                    {t('Allow remote MCP servers')}
+                  </label>
+                </div>
+                {netType === 'limited' && (
+                  <div className="field">
+                    <label htmlFor="env-allowed-hosts">{t('Allowed Hosts (comma or newline separated)')}</label>
+                    <textarea
+                      id="env-allowed-hosts"
+                      data-testid="env-allowed-hosts"
+                      className="textarea mono"
+                      placeholder="api.example.com&#10;*.github.com"
+                      value={allowedHostsText}
+                      onChange={(e) => setAllowedHostsText(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="field">
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      data-testid="env-allow-pkg-managers"
+                      checked={allowPkgManagers}
+                      onChange={(e) => setAllowPkgManagers(e.target.checked)}
+                    />
+                    {t('Allow package managers at runtime')}
+                  </label>
+                </div>
+                <div className="field">
+                  <label>{t('Packages to preinstall (optional; starts a build in the background)')}</label>
+                  <div className="row-gap" style={{ gap: 8 }}>
+                    <input
+                      data-testid="env-pkg-apt"
+                      className="input mono"
+                      placeholder="apt: jq, curl"
+                      value={aptText}
+                      onChange={(e) => setAptText(e.target.value)}
+                    />
+                    <input
+                      data-testid="env-pkg-npm"
+                      className="input mono"
+                      placeholder="npm: tsx"
+                      value={npmText}
+                      onChange={(e) => setNpmText(e.target.value)}
+                    />
+                    <input
+                      data-testid="env-pkg-pip"
+                      className="input mono"
+                      placeholder="pip: pandas"
+                      value={pipText}
+                      onChange={(e) => setPipText(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </fieldset>
+              {!viewing && (
+                <div className="modal-footer">
+                  <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
+                  <button type="submit" data-testid="env-submit" className="btn btn-primary" disabled={saving}>
+                    {saving ? t('Saving...') : t('Save')}
+                  </button>
                 </div>
               )}
-              <div className="field">
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    data-testid="env-allow-pkg-managers"
-                    checked={allowPkgManagers}
-                    onChange={(e) => setAllowPkgManagers(e.target.checked)}
-                  />
-                  {t('Allow package managers at runtime')}
-                </label>
-              </div>
-              <div className="field">
-                <label>{t('Packages to preinstall (optional; starts a build in the background)')}</label>
-                <div className="row-gap" style={{ gap: 8 }}>
-                  <input
-                    data-testid="env-pkg-apt"
-                    className="input mono"
-                    placeholder="apt: jq, curl"
-                    value={aptText}
-                    onChange={(e) => setAptText(e.target.value)}
-                  />
-                  <input
-                    data-testid="env-pkg-npm"
-                    className="input mono"
-                    placeholder="npm: tsx"
-                    value={npmText}
-                    onChange={(e) => setNpmText(e.target.value)}
-                  />
-                  <input
-                    data-testid="env-pkg-pip"
-                    className="input mono"
-                    placeholder="pip: pandas"
-                    value={pipText}
-                    onChange={(e) => setPipText(e.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
-                <button type="submit" data-testid="env-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? t('Saving...') : t('Save')}
-                </button>
-              </div>
             </form>
           </div>
         </div>
