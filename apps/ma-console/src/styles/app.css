@@ -934,3 +934,11 @@ tbody tr:hover td {
     min-width: 100%;
   }
 }
+
+/* What a choice in the field above will do, when that is not obvious. */
+.field-note {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}

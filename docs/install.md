@@ -78,9 +78,9 @@ install more. To start from another image, set `OAC_SANDBOX_IMAGE`; it must cont
 - The server is given the Docker socket, which is full control of Docker on this host.
 - Sandboxes share the host kernel and have open outbound networking. They sit on their own
   Docker network, where they reach the server but not the database.
-- An environment with limited networking, or a session that uses vault credentials, gets
-  an error on its first command: Docker cannot enforce either. Use an environment with
-  unrestricted networking.
+- Docker cannot restrict a sandbox's network access or keep a vault secret out of the
+  sandbox. The Console says so where those are configured, and a session that needs either
+  gets an error on its first command. Use an environment with unrestricted networking.
 
 ### Somewhere else
 
@@ -112,6 +112,20 @@ networking; it needs a Linux amd64 host with `/dev/kvm` and a dispatcher built w
 MicroSandbox support, see [`mode-a-install.md`](./mode-a-install.md). For a dispatcher inside
 a private network that only makes outbound connections, see Mode D in
 [`deployment-modes.md`](./deployment-modes.md).
+
+### Where a session's files live
+
+`/workspace` is kept by the sandbox host: with Docker, in a volume on the machine whose
+dispatcher ran the session. It is not copied anywhere else.
+
+- A session always goes back to the dispatcher that has its files, also after that
+  dispatcher restarts or is upgraded.
+- When that dispatcher has not been heard from for two minutes, another one continues the
+  session. It starts with an empty `/workspace`, and the session shows a notice that says
+  so. The conversation is in the database and is not affected.
+- To retire a sandbox host, stop its dispatcher; its sessions move on as above.
+- Changing `OAC_SANDBOX` to another kind of sandbox is the same move: every session
+  continues in the new kind with an empty `/workspace`. An install runs one kind at a time.
 
 ## Scale out
 

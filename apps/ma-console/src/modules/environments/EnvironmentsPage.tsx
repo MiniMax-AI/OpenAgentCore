@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Environment, type EnvironmentBuild, type EnvironmentNetworking, type EnvironmentPackages } from '../../core/types';
+import { useSandbox } from '../../core/sandbox';
 import { useAuth } from '../auth/AuthContext';
 
 export const EnvironmentsPage: React.FC = () => {
@@ -16,6 +17,8 @@ export const EnvironmentsPage: React.FC = () => {
   const [envType, setEnvType] = useState<'cloud' | 'self_hosted'>('cloud');
   const [edgePool, setEdgePool] = useState('');
   const [netType, setNetType] = useState<'unrestricted' | 'limited'>('unrestricted');
+  const sandbox = useSandbox();
+  const noLimited = sandbox != null && !sandbox.limitedNetworking;
   const [allowMcpServers, setAllowMcpServers] = useState(false);
   const [allowedHostsText, setAllowedHostsText] = useState('');
   const [allowPkgManagers, setAllowPkgManagers] = useState(false);
@@ -401,8 +404,15 @@ export const EnvironmentsPage: React.FC = () => {
                   }}
                 >
                   <option value="unrestricted">unrestricted</option>
-                  <option value="limited">limited</option>
+                  <option value="limited" disabled={noLimited && netType !== 'limited'}>limited</option>
                 </select>
+                {noLimited && (
+                  <p className="field-note" data-testid="env-net-note">
+                    {netType === 'limited'
+                      ? `Sessions in this environment will not start: this installation runs ${sandbox.label} sandboxes, which cannot restrict network access. Choose unrestricted, or run MicroSandbox.`
+                      : `Limited networking is not available: this installation runs ${sandbox.label} sandboxes, which cannot restrict network access.`}
+                  </p>
+                )}
               </div>
               <div className="field">
                 <label className="check-row">

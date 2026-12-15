@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 const (
@@ -28,7 +30,8 @@ type ClusterInstance struct {
 	Role            string `json:"role"`
 	Kind            string `json:"kind,omitempty"`
 	Addr            string `json:"addr,omitempty"`
-	Status          string `json:"status"` // up | down
+	Provider        string `json:"provider,omitempty"` // a dispatcher's sandbox provider
+	Status          string `json:"status"`             // up | down
 	Load            int    `json:"load"`   // leases the instance holds right now
 	LastHeartbeatMs int64  `json:"last_heartbeat_ms"`
 }
@@ -73,6 +76,20 @@ func clusterPeer(ctx context.Context) (string, bool) {
 // interval return without touching MySQL, so queue polls can call it on every iteration.
 // Registration is best effort: a failed write is retried by the next call.
 func (c *ClusterRegistry) Touch(ctx context.Context, role, id, kind, addr string) {
+	c.touch(ctx, role, id, kind, addr, "", "")
+}
+
+// TouchDispatcher is Touch for a dispatcher, which also says which sandboxes it runs and
+// where it keeps their files.
+func (c *ClusterRegistry) TouchDispatcher(ctx context.Context, id string, scope contracts.WorkPollScope) {
+	kind := ""
+	if scope.EnvironmentType == "self_hosted" {
+		kind = ClusterKindEdge
+	}
+	c.touch(ctx, ClusterRoleDispatcher, id, kind, clusterAddr(ctx), strings.TrimSpace(scope.Provider), strings.TrimSpace(scope.Home))
+}
+
+func (c *ClusterRegistry) touch(ctx context.Context, role, id, kind, addr, provider, home string) {
 	id = strings.TrimSpace(id)
 	if c == nil || c.db == nil || id == "" {
 		return
@@ -95,10 +112,11 @@ func (c *ClusterRegistry) Touch(ctx context.Context, role, id, kind, addr string
 	c.mu.Unlock()
 
 	_, err := c.db.ExecContext(ctx,
-		`INSERT INTO cluster_instances (role, instance_id, kind, addr, last_heartbeat_ms)
-		 VALUES (?, ?, ?, ?, `+nowMsSQL+`)
-		 ON DUPLICATE KEY UPDATE kind = VALUES(kind), addr = VALUES(addr), last_heartbeat_ms = VALUES(last_heartbeat_ms)`,
-		role, id, kind, addr,
+		`INSERT INTO cluster_instances (role, instance_id, kind, addr, provider, home, last_heartbeat_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, `+nowMsSQL+`)
+		 ON DUPLICATE KEY UPDATE kind = VALUES(kind), addr = VALUES(addr), provider = VALUES(provider),
+		   home = VALUES(home), last_heartbeat_ms = VALUES(last_heartbeat_ms)`,
+		role, id, kind, addr, provider, home,
 	)
 	if err != nil {
 		c.mu.Lock()
@@ -170,7 +188,7 @@ func (c *ClusterRegistry) List(ctx context.Context) ([]ClusterInstance, int64, e
 	}
 
 	rows, err := c.db.QueryContext(ctx,
-		`SELECT role, instance_id, kind, addr, last_heartbeat_ms FROM cluster_instances ORDER BY role, instance_id`)
+		`SELECT role, instance_id, kind, addr, provider, last_heartbeat_ms FROM cluster_instances ORDER BY role, instance_id`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -178,7 +196,7 @@ func (c *ClusterRegistry) List(ctx context.Context) ([]ClusterInstance, int64, e
 	out := make([]ClusterInstance, 0)
 	for rows.Next() {
 		var in ClusterInstance
-		if err := rows.Scan(&in.Role, &in.ID, &in.Kind, &in.Addr, &in.LastHeartbeatMs); err != nil {
+		if err := rows.Scan(&in.Role, &in.ID, &in.Kind, &in.Addr, &in.Provider, &in.LastHeartbeatMs); err != nil {
 			return nil, 0, err
 		}
 		in.Load = loads[in.Role+"/"+in.ID]

@@ -49,6 +49,8 @@ services:
       OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET}"
       OAC_WORK_SECRET: "${OAC_WORK_SECRET}"
       OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
+      # One server per install: a new one takes over the old one's sandboxes at once.
+      OAC_DISPATCHER_OWNER_ID: "{{.Project}}"
     ports:
       - "${OAC_HOST}:${OAC_WEB_PORT}:8080"
 {{- if .RPCPort}}

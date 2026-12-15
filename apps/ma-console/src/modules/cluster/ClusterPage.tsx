@@ -172,6 +172,7 @@ export const ClusterPage: React.FC<{
       ['Status', STATUS_TEXT[selInst.status], selInst.status === 'down'],
       ['Address', selInst.addr || ''],
       ['Kind', selInst.kind === 'edge' ? 'Edge dispatcher (self-hosted environments only)' : selInst.kind || ''],
+      ['Sandbox', selInst.provider || ''],
       ['Load', selInst.load == null ? '' : selInst.group === 'disp' ? plural(selInst.load, 'active sandbox', 'active sandboxes') : plural(selInst.load, 'active turn')],
       ['Last heartbeat', selInst.lastHeartbeatMs ? formatAgo(model.nowMs, selInst.lastHeartbeatMs) : ''],
       ['Owner', selInst.owner || ''],

@@ -16,6 +16,7 @@ export interface MapInstance {
   status: InstanceStatus;
   addr?: string;
   kind?: string;
+  provider?: string;
   load?: number;
   owner?: string;
   state?: string;
@@ -155,7 +156,7 @@ export function buildClusterModel(
   for (const in_ of cluster?.instances || []) {
     const group = roleGroup[in_.role];
     if (!group) continue;
-    add(group, in_.id, { status: in_.status, addr: in_.addr, kind: in_.kind, load: in_.load, lastHeartbeatMs: in_.last_heartbeat_ms });
+    add(group, in_.id, { status: in_.status, addr: in_.addr, kind: in_.kind, provider: in_.provider, load: in_.load, lastHeartbeatMs: in_.last_heartbeat_ms });
   }
   if (cluster) {
     add('log', 'mysql', { status: cluster.store_status === 'up' ? 'up' : 'down' });

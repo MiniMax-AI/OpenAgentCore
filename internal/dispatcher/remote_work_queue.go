@@ -140,6 +140,11 @@ func (q *RemoteWorkQueue) pollInternal(ctx context.Context, owner string, blockM
 	return &item, nil
 }
 
+func (q *RemoteWorkQueue) Beat(ctx context.Context, owner string, scope contracts.WorkPollScope) error {
+	_, err := q.callRPC(ctx, "queue.beat", "", owner, scope)
+	return err
+}
+
 func (q *RemoteWorkQueue) Ack(ctx context.Context, workID, owner string) error {
 	_, err := q.callRPC(ctx, "queue.ack", newRPCRequestID(), workID, owner)
 	return err

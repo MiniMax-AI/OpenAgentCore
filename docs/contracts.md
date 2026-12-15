@@ -16,6 +16,10 @@ to one needs a change everywhere it is assumed. The types and request validators
 | Events | Only the event types and fields in `cmaFields` (`internal/store/projection.go`); `agent.thinking` carries no text | As stored |
 | `model_configs`, `cluster`, `automations`, `channels` | `404` | Served |
 
+`/v1` has one event type that Managed Agents does not: `system.message`, a notice about the
+session's sandbox, for example that it was restarted or that the session moved to another
+sandbox host and its files did not come along. The agent is told the same text.
+
 ### Authentication
 
 A caller sends an API key in `x-api-key` or `Authorization: Bearer`, or the Console's

@@ -211,6 +211,19 @@ func (p *DockerProvider) call(ctx context.Context, method, apiPath string, body,
 }
 
 // EnsureVolume ignores quotaMiB: Docker's local volume driver has no portable quota.
+// Home names the Docker daemon and scope that hold this provider's volumes. The daemon's ID
+// survives restarts and differs between machines, and it changes if its data is wiped.
+func (p *DockerProvider) Home(ctx context.Context) (string, error) {
+	var info struct{ ID string }
+	if err := p.call(ctx, http.MethodGet, "/info", nil, &info); err != nil {
+		return "", err
+	}
+	if info.ID == "" {
+		return "", errors.New("the Docker daemon reported no ID")
+	}
+	return "docker:" + info.ID + ":" + p.cfg.Scope, nil
+}
+
 func (p *DockerProvider) EnsureVolume(ctx context.Context, volumeRef string, _ uint32) error {
 	return p.call(ctx, http.MethodPost, "/volumes/create", map[string]any{
 		"Name":   sanitizeSandboxName(volumeRef),

@@ -469,3 +469,41 @@ func TestDispatcherFailsWorkAfterRepeatedStartFailures(t *testing.T) {
 		t.Fatalf("Fail calls = %q, want exactly %q", wq.calls, want)
 	}
 }
+
+// startOnlyProvider creates a sandbox and then fails to start the worker, which ends
+// handleWorkItem right after the notices have been sent.
+type startOnlyProvider struct {
+	refusingProvider
+}
+
+func (startOnlyProvider) Create(_ context.Context, o contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
+	return &contracts.SandboxInstance{InstanceRef: o.SandboxName, VolumeRef: o.VolumeName, State: "running"}, nil
+}
+func (startOnlyProvider) ExecStream(context.Context, string, contracts.ExecStreamSpec, io.Writer, io.Writer) (contracts.ExecHandle, error) {
+	return nil, errors.New("no worker in this test")
+}
+
+// A session that comes from another home is told its files are gone; one that returns to
+// its own home is told the sandbox restarted and the files are still there.
+func TestDispatcherTellsAMovedSessionItsFilesAreGone(t *testing.T) {
+	notice := func(previousHome string) string {
+		table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := "none"
+		cfg := Config{
+			PollScope:       contracts.WorkPollScope{Home: "docker:host-b:default"},
+			RebuildReporter: func(_ context.Context, _ string, _ int64, detail string) error { got = detail; return nil },
+		}
+		NewWithStateStore(cfg, &failRecorder{}, startOnlyProvider{}, table).handleWorkItem(context.Background(),
+			&contracts.WorkItem{WorkID: "work_2_sess_z", SessionID: "sess_z", Generation: 2, Secret: "tok_z", PreviousHome: previousHome})
+		return got
+	}
+	if got := notice("docker:host-a:default"); got != contracts.RebuildWorkspaceLost {
+		t.Fatalf("from another home: notice %q, want %q", got, contracts.RebuildWorkspaceLost)
+	}
+	if got := notice("docker:host-b:default"); got != "" {
+		t.Fatalf("back in its own home: notice %q, want the plain restart notice", got)
+	}
+}

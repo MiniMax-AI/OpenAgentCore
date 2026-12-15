@@ -426,6 +426,17 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 
 		case "system.message":
 			p.flushRunning()
+			// A notice about the sandbox (restarted, or moved without its files). Managed
+			// Agents has no such event; it is shown because whoever reads the session
+			// needs to know why files or packages are gone. The copy that goes to the
+			// model is a record and is not shown twice.
+			if text, _ := body["text"].(string); rec == nil && text != "" {
+				p.emit(map[string]any{
+					"type":    "system.message",
+					"id":      id,
+					"content": []map[string]any{{"type": "text", "text": text}},
+				})
+			}
 
 		case "span.outcome_evaluation_start", "span.outcome_evaluation_ongoing":
 			p.emit(map[string]any{

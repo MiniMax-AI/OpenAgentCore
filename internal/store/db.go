@@ -96,6 +96,9 @@ func applyAdditiveMigrations(ctx context.Context, db *sql.DB) error {
 		{"skills", "active_guard", "ALTER TABLE skills ADD COLUMN active_guard VARCHAR(64) NOT NULL DEFAULT '' AFTER skill_md"},
 		{"skills", "deleted_at", "ALTER TABLE skills ADD COLUMN deleted_at BIGINT NULL AFTER active_guard"},
 		{"events", "trace_ctx", "ALTER TABLE events ADD COLUMN trace_ctx VARCHAR(128) NULL DEFAULT NULL AFTER body"},
+		{"cluster_instances", "provider", "ALTER TABLE cluster_instances ADD COLUMN provider VARCHAR(32) NOT NULL DEFAULT '' AFTER addr"},
+		{"cluster_instances", "home", "ALTER TABLE cluster_instances ADD COLUMN home VARCHAR(191) NOT NULL DEFAULT '' AFTER provider"},
+		{"work", "home", "ALTER TABLE work ADD COLUMN home VARCHAR(191) NOT NULL DEFAULT '' AFTER sandbox_id"},
 	}
 	for _, c := range checks {
 		var cnt int

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Vault, type VaultCredential, VaultOAuthConnectResult } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { useSandbox } from '../../core/sandbox';
 
 export const VaultsPage: React.FC = () => {
   const { api, workspaceEpoch } = useAuth();
+  const sandbox = useSandbox();
   const [vaults, setVaults] = useState<Vault[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -596,6 +598,12 @@ export const VaultsPage: React.FC = () => {
                   <option value="static_bearer">static_bearer</option>
                   <option value="mcp_oauth">mcp_oauth</option>
                 </select>
+                {credType === 'environment_variable' && sandbox != null && !sandbox.secretsStayOutside && (
+                  <p className="field-note" data-testid="cred-type-note">
+                    Sessions that use this credential will not start: it is meant to stay outside the sandbox, and this
+                    installation's {sandbox.label} sandboxes cannot do that. It needs MicroSandbox.
+                  </p>
+                )}
               </div>
               <div className="field">
                 <label htmlFor="c-disp">Display Name (optional)</label>

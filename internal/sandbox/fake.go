@@ -35,6 +35,7 @@ type fakeVM struct {
 // FakeSandboxOptions configures FakeSandboxProvider for fast deterministic testing.
 type FakeSandboxOptions struct {
 	BaseDir    string
+	Home       string // overrides the reported home
 	NodeBinary string
 	WorkerPath string // fallback host path for /opt/oac/worker.mjs if not staged via Patches
 
@@ -115,6 +116,14 @@ func (f *FakeSandboxProvider) Close() error {
 }
 
 func (f *FakeSandboxProvider) Name() string { return "fake" }
+
+// Home is the directory that holds the volumes, unless a test names another.
+func (f *FakeSandboxProvider) Home(context.Context) (string, error) {
+	if f.opts.Home != "" {
+		return f.opts.Home, nil
+	}
+	return "fake:" + f.baseDir, nil
+}
 
 func (f *FakeSandboxProvider) Capabilities() Capabilities {
 	return Capabilities{PersistentVolume: true}
