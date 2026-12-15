@@ -23,6 +23,8 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/
 
 这会启动服务和 MySQL，并打印 Console 地址。打开它，创建账号，按三步走：接入模型、创建 Agent、发第一条消息。去掉 `-s -- --sandbox docker` 就是不带沙箱安装，Agent 能对话和调用 MCP 工具，但不能执行命令。参数、升级和卸载见[安装文档](docs/install.md)。
 
+Console 有中文和英文两种界面，默认跟随浏览器语言，侧边栏可以切换。
+
 同一个 Agent 也可以通过 API 调用。在 **Account & Keys** 里创建一个 key，然后：
 
 ```bash

@@ -1,3 +1,4 @@
+import { t } from '../../core/i18n';
 import type { Agent, ClusterView, Environment, SessionTrace, TraceSpan } from '../../core/types';
 
 // The boxes on the cluster map, left to right, top row then bottom row.
@@ -40,27 +41,27 @@ export interface ClusterModel {
 }
 
 export const GROUP_TITLES: Record<GroupId, string> = {
-  app: 'Clients',
-  cp: 'Control plane',
-  log: 'Event log',
-  runner: 'Runners',
-  model: 'Models',
-  disp: 'Dispatchers',
-  sandbox: 'Sandboxes',
-  tools: 'Tools',
-  obs: 'Observability',
+  app: t('Clients'),
+  cp: t('Control plane'),
+  log: t('Event log'),
+  runner: t('Runners'),
+  model: t('Models'),
+  disp: t('Dispatchers'),
+  sandbox: t('Sandboxes'),
+  tools: t('Tools'),
+  obs: t('Observability'),
 };
 
 export const GROUP_ABOUT: Record<GroupId, string> = {
-  app: 'Your program, the console or a webhook sends messages into the system from here.',
-  cp: 'The entry point. It checks identity, writes each message to the event log and streams results back.',
-  log: 'An append-only event log in MySQL, the single source of truth. Queues and leases live here too.',
-  runner: 'Stateless workers. A runner claims the lease for a session, then drives the harness through the agent loop. Add or remove instances freely.',
-  model: 'The model APIs that runners call.',
-  disp: 'Owns sandbox lifecycle: claims work from the control plane, creates and reclaims sandboxes. It can also run inside a private network as an edge dispatcher.',
-  sandbox: 'One isolated sandbox per session: a Docker container, or a microVM with the microsandbox provider. The agent’s commands run inside and results go back over Worker RPC.',
-  tools: 'Outside services the agent reaches through MCP or custom tools.',
-  obs: 'Health checks, metrics and traces reported by every component.',
+  app: t('Your program, the console or a webhook sends messages into the system from here.'),
+  cp: t('The entry point. It checks identity, writes each message to the event log and streams results back.'),
+  log: t('An append-only event log in MySQL, the single source of truth. Queues and leases live here too.'),
+  runner: t('Stateless workers. A runner claims the lease for a session, then drives the harness through the agent loop. Add or remove instances freely.'),
+  model: t('The model APIs that runners call.'),
+  disp: t('Owns sandbox lifecycle: claims work from the control plane, creates and reclaims sandboxes. It can also run inside a private network as an edge dispatcher.'),
+  sandbox: t('One isolated sandbox per session: a Docker container, or a microVM with the microsandbox provider. The agent’s commands run inside and results go back over Worker RPC.'),
+  tools: t('Outside services the agent reaches through MCP or custom tools.'),
+  obs: t('Health checks, metrics and traces reported by every component.'),
 };
 
 // Which wires a component's work travels on.
@@ -251,10 +252,10 @@ export function formatDuration(ms: number): string {
 
 export function formatAgo(nowMs: number, thenMs: number): string {
   const s = Math.max(0, Math.round((nowMs - thenMs) / 1000));
-  if (s < 60) return `${s} s ago`;
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86_400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86_400)} d ago`;
+  if (s < 60) return t('{n} s ago', { n: s });
+  if (s < 3600) return t('{n} min ago', { n: Math.round(s / 60) });
+  if (s < 86_400) return t('{n} h ago', { n: Math.round(s / 3600) });
+  return t('{n} d ago', { n: Math.round(s / 86_400) });
 }
 
 // Session-scoped sandbox work ids are long; keep the part that tells them apart.

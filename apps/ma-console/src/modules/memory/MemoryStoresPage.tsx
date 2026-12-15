@@ -6,6 +6,13 @@ import {
   type MemoryVersion,
 } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { t } from '../../core/i18n';
+
+const OPERATION_LABEL: Record<string, string> = {
+  created: t('created'),
+  modified: t('modified'),
+  deleted: t('deleted'),
+};
 
 function formatActor(actor: MemoryVersion['created_by']): string {
   if (!actor) return 'system';
@@ -95,7 +102,7 @@ export const MemoryStoresPage: React.FC = () => {
       setSelectedStore((prev) => (prev ? list.find((s) => s.id === prev.id) || null : null));
     } catch (err) {
       if (reqId !== listReqRef.current || opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load memory stores');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load memory stores'));
     } finally {
       if (reqId === listReqRef.current && opEpoch === epochRef.current) setLoading(false);
     }
@@ -138,7 +145,7 @@ export const MemoryStoresPage: React.FC = () => {
         setVersions(allVers);
       } catch (err) {
         if (reqId !== detailReqRef.current || opEpoch !== epochRef.current) return;
-        setError(err instanceof APIRequestError ? err.message : 'Failed to load store contents');
+        setError(err instanceof APIRequestError ? err.message : t('Failed to load store contents'));
       } finally {
         if (reqId === detailReqRef.current && opEpoch === epochRef.current) setDetailLoading(false);
       }
@@ -173,7 +180,7 @@ export const MemoryStoresPage: React.FC = () => {
   const submitStore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!storeName.trim()) {
-      setStoreFormErr('Store name is required.');
+      setStoreFormErr(t('Store name is required.'));
       return;
     }
     const parsedMeta: Record<string, string> = {};
@@ -181,16 +188,16 @@ export const MemoryStoresPage: React.FC = () => {
       try {
         const obj = JSON.parse(storeMeta);
         if (!obj || Array.isArray(obj) || typeof obj !== 'object') {
-          throw new Error('Metadata must be a JSON object');
+          throw new Error(t('Metadata must be a JSON object'));
         }
         for (const [k, v] of Object.entries(obj)) {
           if (typeof v !== 'string') {
-            throw new Error(`Metadata value for "${k}" must be a string`);
+            throw new Error(t('Metadata value for "{k}" must be a string', { k }));
           }
           parsedMeta[k] = v;
         }
       } catch (err) {
-        setStoreFormErr(err instanceof Error ? err.message : 'Invalid metadata JSON');
+        setStoreFormErr(err instanceof Error ? err.message : t('Invalid metadata JSON'));
         return;
       }
     }
@@ -227,7 +234,7 @@ export const MemoryStoresPage: React.FC = () => {
       await loadStores();
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setStoreFormErr(err instanceof APIRequestError ? err.message : 'Failed to save store');
+      setStoreFormErr(err instanceof APIRequestError ? err.message : t('Failed to save store'));
     } finally {
       if (opEpoch === epochRef.current) setSavingStore(false);
     }
@@ -242,7 +249,7 @@ export const MemoryStoresPage: React.FC = () => {
       await loadStores();
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to archive memory store');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to archive memory store'));
     }
   };
 
@@ -260,7 +267,7 @@ export const MemoryStoresPage: React.FC = () => {
       await loadStores();
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete memory store');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete memory store'));
     }
   };
 
@@ -284,7 +291,7 @@ export const MemoryStoresPage: React.FC = () => {
     e.preventDefault();
     if (!selectedStore) return;
     if (!memPath.trim().startsWith('/')) {
-      setMemFormErr('Memory path must start with "/".');
+      setMemFormErr(t('Memory path must start with "/".'));
       return;
     }
     const targetStoreId = selectedStore.id;
@@ -312,7 +319,7 @@ export const MemoryStoresPage: React.FC = () => {
       await loadStoreDetails(targetStoreId);
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setMemFormErr(err instanceof APIRequestError ? err.message : 'Failed to save memory');
+      setMemFormErr(err instanceof APIRequestError ? err.message : t('Failed to save memory'));
     } finally {
       if (opEpoch === epochRef.current) setSavingMem(false);
     }
@@ -329,7 +336,7 @@ export const MemoryStoresPage: React.FC = () => {
       await loadStoreDetails(targetStoreId);
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete memory');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete memory'));
     }
   };
 
@@ -344,7 +351,7 @@ export const MemoryStoresPage: React.FC = () => {
       await loadStoreDetails(targetStoreId);
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to redact memory version');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to redact memory version'));
     }
   };
 
@@ -352,9 +359,9 @@ export const MemoryStoresPage: React.FC = () => {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Memory</h1>
+          <h1 className="page-title">{t('Memory')}</h1>
           <div style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
-            Notes that agents keep between sessions. A store attached to a session is mounted under /mnt/memory/.
+            {t('Notes that agents keep between sessions. A store attached to a session is mounted under /mnt/memory/.')}
           </div>
         </div>
         <div className="page-actions">
@@ -365,7 +372,7 @@ export const MemoryStoresPage: React.FC = () => {
               checked={includeArchived}
               onChange={(e) => setIncludeArchived(e.target.checked)}
             />
-            <span>Include archived</span>
+            <span>{t('Include archived')}</span>
           </label>
           <button
             type="button"
@@ -373,7 +380,7 @@ export const MemoryStoresPage: React.FC = () => {
             className="btn btn-primary"
             onClick={openCreateStore}
           >
-            New Memory Store
+            {t('New Memory Store')}
           </button>
         </div>
       </div>
@@ -382,19 +389,19 @@ export const MemoryStoresPage: React.FC = () => {
 
       <div className="card">
         {loading ? (
-          <div className="empty-state">Loading memory stores...</div>
+          <div className="empty-state">{t('Loading memory stores...')}</div>
         ) : stores.length === 0 ? (
-          <div className="empty-state">No memory stores yet. Create one with New Memory Store, then attach it when you start a session.</div>
+          <div className="empty-state">{t('No memory stores yet. Create one with New Memory Store, then attach it when you start a session.')}</div>
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Description</th>
-                  <th>Status</th>
-                  <th>Updated</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
+                  <th>{t('Name')}</th>
+                  <th>{t('Description')}</th>
+                  <th>{t('Status')}</th>
+                  <th>{t('Updated')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('Actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -417,7 +424,7 @@ export const MemoryStoresPage: React.FC = () => {
                       <td>{st.description || <span style={{ color: 'var(--ink-muted)' }}>—</span>}</td>
                       <td>
                         <span className={`pill ${st.archived_at ? 'pill-warn' : 'pill-idle'}`}>
-                          {st.archived_at ? 'archived' : 'active'}
+                          {st.archived_at ? t('archived') : t('active##in-use')}
                         </span>
                       </td>
                       <td className="mono" style={{ fontSize: 12 }}>{new Date(st.updated_at).toLocaleString()}</td>
@@ -430,7 +437,7 @@ export const MemoryStoresPage: React.FC = () => {
                               data-testid={`edit-memory-store-${st.id}`}
                               onClick={() => openEditStore(st)}
                             >
-                              Edit
+                              {t('Edit')}
                             </button>
                           )}
                           {!st.archived_at && (
@@ -440,7 +447,7 @@ export const MemoryStoresPage: React.FC = () => {
                               data-testid={`archive-memory-store-${st.id}`}
                               onClick={() => void handleArchiveStore(st)}
                             >
-                              Archive
+                              {t('Archive')}
                             </button>
                           )}
                           <button
@@ -449,7 +456,7 @@ export const MemoryStoresPage: React.FC = () => {
                             data-testid={`delete-memory-store-${st.id}`}
                             onClick={() => void handleDeleteStore(st)}
                           >
-                            Delete
+                            {t('Delete')}
                           </button>
                         </div>
                       </td>
@@ -468,7 +475,7 @@ export const MemoryStoresPage: React.FC = () => {
             <div>
               <h2 className="card-title" style={{ margin: 0 }}>{selectedStore.name}</h2>
               <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                {selectedStore.id} {selectedStore.archived_at ? '· archived (read-only except delete)' : ''}
+                {selectedStore.id} {selectedStore.archived_at ? t('· archived (read-only except delete)') : ''}
               </div>
             </div>
             <div className="row-gap">
@@ -478,7 +485,7 @@ export const MemoryStoresPage: React.FC = () => {
                 className={`btn btn-sm ${detailTab === 'memories' ? 'btn-primary' : ''}`}
                 onClick={() => setDetailTab('memories')}
               >
-                Memories ({memories.length})
+                {t('Memories ({n})', { n: memories.length })}
               </button>
               <button
                 type="button"
@@ -486,7 +493,7 @@ export const MemoryStoresPage: React.FC = () => {
                 className={`btn btn-sm ${detailTab === 'versions' ? 'btn-primary' : ''}`}
                 onClick={() => setDetailTab('versions')}
               >
-                Versions ({versions.length})
+                {t('Versions ({n})', { n: versions.length })}
               </button>
               {!selectedStore.archived_at && (
                 <button
@@ -495,26 +502,26 @@ export const MemoryStoresPage: React.FC = () => {
                   className="btn btn-sm btn-primary"
                   onClick={openCreateMem}
                 >
-                  New Memory
+                  {t('New Memory')}
                 </button>
               )}
             </div>
           </div>
 
           {detailLoading ? (
-            <div className="empty-state">Loading store contents...</div>
+            <div className="empty-state">{t('Loading store contents...')}</div>
           ) : detailTab === 'memories' ? (
             memories.length === 0 ? (
-              <div className="empty-state">No memories in this store yet.</div>
+              <div className="empty-state">{t('No memories in this store yet.')}</div>
             ) : (
               <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th>Path</th>
-                      <th>Content Preview</th>
+                      <th>{t('Path')}</th>
+                      <th>{t('Content Preview')}</th>
                       <th>SHA-256</th>
-                      <th style={{ textAlign: 'right' }}>Actions</th>
+                      <th style={{ textAlign: 'right' }}>{t('Actions')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -536,7 +543,7 @@ export const MemoryStoresPage: React.FC = () => {
                                 data-testid={`edit-memory-${m.id}`}
                                 onClick={() => openEditMem(m)}
                               >
-                                Edit
+                                {t('Edit')}
                               </button>
                             )}
                             <button
@@ -545,7 +552,7 @@ export const MemoryStoresPage: React.FC = () => {
                               data-testid={`delete-memory-${m.id}`}
                               onClick={() => void handleDeleteMemory(m)}
                             >
-                              Delete
+                              {t('Delete')}
                             </button>
                           </div>
                         </td>
@@ -556,32 +563,32 @@ export const MemoryStoresPage: React.FC = () => {
               </div>
             )
           ) : versions.length === 0 ? (
-            <div className="empty-state">No audit versions recorded yet.</div>
+            <div className="empty-state">{t('No audit versions recorded yet.')}</div>
           ) : (
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>Version ID</th>
-                    <th>Operation</th>
-                    <th>Path</th>
-                    <th>Actor</th>
-                    <th>Status</th>
-                    <th style={{ textAlign: 'right' }}>Actions</th>
+                    <th>{t('Version ID')}</th>
+                    <th>{t('Operation')}</th>
+                    <th>{t('Path')}</th>
+                    <th>{t('Actor')}</th>
+                    <th>{t('Status')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('Actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {versions.map((v) => (
                     <tr key={v.id}>
                       <td className="mono" style={{ fontSize: 12 }}>{v.id}</td>
-                      <td><span className="pill pill-idle">{v.operation}</span></td>
-                      <td className="mono">{v.path ?? <span style={{ color: 'var(--ink-muted)' }}>[redacted]</span>}</td>
+                      <td><span className="pill pill-idle">{OPERATION_LABEL[v.operation] ?? v.operation}</span></td>
+                      <td className="mono">{v.path ?? <span style={{ color: 'var(--ink-muted)' }}>{t('[redacted]')}</span>}</td>
                       <td className="mono" style={{ fontSize: 12 }}>{formatActor(v.created_by)}</td>
                       <td>
                         {v.redacted_at ? (
-                          <span className="pill pill-warn">redacted</span>
+                          <span className="pill pill-warn">{t('redacted')}</span>
                         ) : (
-                          <span className="pill pill-idle">active</span>
+                          <span className="pill pill-idle">{t('active')}</span>
                         )}
                       </td>
                       <td style={{ textAlign: 'right' }}>
@@ -592,7 +599,7 @@ export const MemoryStoresPage: React.FC = () => {
                             data-testid={`redact-version-${v.id}`}
                             onClick={() => void handleRedactVersion(v)}
                           >
-                            Redact
+                            {t('Redact')}
                           </button>
                         )}
                       </td>
@@ -608,32 +615,32 @@ export const MemoryStoresPage: React.FC = () => {
       {storeModalOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal">
-            <h2 className="modal-title">{editingStore ? 'Edit Memory Store' : 'Create Memory Store'}</h2>
+            <h2 className="modal-title">{editingStore ? t('Edit Memory Store') : t('Create Memory Store')}</h2>
             <form onSubmit={(e) => void submitStore(e)}>
               <div className="field">
-                <label htmlFor="ms-name">Name</label>
+                <label htmlFor="ms-name">{t('Name')}</label>
                 <input
                   id="ms-name"
                   data-testid="memory-store-name-input"
                   className="input"
                   value={storeName}
                   onChange={(e) => setStoreName(e.target.value)}
-                  placeholder="Project Knowledge"
+                  placeholder={t('Project Knowledge')}
                 />
               </div>
               <div className="field">
-                <label htmlFor="ms-desc">Description</label>
+                <label htmlFor="ms-desc">{t('Description')}</label>
                 <input
                   id="ms-desc"
                   data-testid="memory-store-desc-input"
                   className="input"
                   value={storeDesc}
                   onChange={(e) => setStoreDesc(e.target.value)}
-                  placeholder="Persistent architecture decisions"
+                  placeholder={t('Persistent architecture decisions')}
                 />
               </div>
               <div className="field">
-                <label htmlFor="ms-meta">Metadata JSON</label>
+                <label htmlFor="ms-meta">{t('Metadata JSON')}</label>
                 <textarea
                   id="ms-meta"
                   data-testid="memory-store-meta-input"
@@ -646,7 +653,7 @@ export const MemoryStoresPage: React.FC = () => {
               {storeFormErr && <div className="alert alert-error">{storeFormErr}</div>}
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={closeStoreModal} disabled={savingStore}>
-                  Cancel
+                  {t('Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -654,7 +661,7 @@ export const MemoryStoresPage: React.FC = () => {
                   className="btn btn-primary"
                   disabled={savingStore}
                 >
-                  {savingStore ? 'Saving...' : 'Save'}
+                  {savingStore ? t('Saving...') : t('Save')}
                 </button>
               </div>
             </form>
@@ -665,10 +672,10 @@ export const MemoryStoresPage: React.FC = () => {
       {memModalOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal">
-            <h2 className="modal-title">{editingMem ? 'Edit Memory' : 'Create Memory'}</h2>
+            <h2 className="modal-title">{editingMem ? t('Edit Memory') : t('Create Memory')}</h2>
             <form onSubmit={(e) => void submitMemory(e)}>
               <div className="field">
-                <label htmlFor="mem-path">Path</label>
+                <label htmlFor="mem-path">{t('Path')}</label>
                 <input
                   id="mem-path"
                   data-testid="memory-path-input"
@@ -679,7 +686,7 @@ export const MemoryStoresPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="mem-content">Content (UTF-8, max 100 KiB)</label>
+                <label htmlFor="mem-content">{t('Content (UTF-8, max 100 KiB)')}</label>
                 <textarea
                   id="mem-content"
                   data-testid="memory-content-input"
@@ -692,7 +699,7 @@ export const MemoryStoresPage: React.FC = () => {
               {memFormErr && <div className="alert alert-error">{memFormErr}</div>}
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={closeMemModal} disabled={savingMem}>
-                  Cancel
+                  {t('Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -700,7 +707,7 @@ export const MemoryStoresPage: React.FC = () => {
                   className="btn btn-primary"
                   disabled={savingMem}
                 >
-                  {savingMem ? 'Saving...' : 'Save'}
+                  {savingMem ? t('Saving...') : t('Save')}
                 </button>
               </div>
             </form>

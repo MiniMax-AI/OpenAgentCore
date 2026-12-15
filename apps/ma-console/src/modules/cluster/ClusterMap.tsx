@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../../core/i18n';
 import {
   GROUP_TITLES,
   HOPS,
@@ -56,15 +57,15 @@ const BOXES: Record<MapVariant, Box[]> = {
 
 const WIRE_LABELS: Record<WireId, string> = {
   app: 'HTTP / SSE',
-  log: 'Events',
-  runner: 'Lease / bell',
-  model: 'Model call',
-  disp: 'Internal RPC: claim sandbox work',
-  sandbox: 'Create / run',
-  back: 'Worker RPC: tool results',
+  log: t('Events'),
+  runner: t('Lease / bell'),
+  model: t('Model call'),
+  disp: t('Internal RPC: claim sandbox work'),
+  sandbox: t('Create / run'),
+  back: t('Worker RPC: tool results'),
   tools: 'MCP',
 };
-const COMPACT_WIRE_LABELS: Partial<Record<WireId, string>> = { disp: 'Internal RPC', back: 'Worker RPC' };
+const COMPACT_WIRE_LABELS: Partial<Record<WireId, string>> = { disp: t('Internal RPC'), back: 'Worker RPC' };
 
 type Row =
   | { t: 'inst'; inst: MapInstance }
@@ -73,10 +74,10 @@ type Row =
   | { t: 'note'; text: string };
 
 function instanceRows(list: MapInstance[], max: number): Row[] {
-  if (list.length === 0) return [{ t: 'note', text: 'None yet' }];
+  if (list.length === 0) return [{ t: 'note', text: t('None yet') }];
   const shown = list.slice(0, list.length > max ? max - 1 : max);
   const rows: Row[] = shown.map((inst) => ({ t: 'inst', inst }));
-  if (list.length > shown.length) rows.push({ t: 'note', text: `${list.length - shown.length} more` });
+  if (list.length > shown.length) rows.push({ t: 'note', text: t('{n} more', { n: list.length - shown.length }) });
   return rows;
 }
 
@@ -97,20 +98,20 @@ function buildRows(model: ClusterModel, variant: MapVariant): Record<GroupId, Ro
     };
   }
   return {
-    app: [plain('SDK / API'), plain('Console'), plain('Webhooks')],
+    app: [plain('SDK / API'), plain('Console'), plain(t('Webhooks'))],
     cp: [
       ...instanceRows(g.cp, 3),
-      { t: 'sub', label: 'Inside' },
-      ...['REST / SSE API', 'Internal RPC', 'Worker RPC', 'Outbox delivery', 'Automation engine'].map((n) => plain(n)),
+      { t: 'sub', label: t('Inside') },
+      ...['REST / SSE API', t('Internal RPC'), 'Worker RPC', t('Outbox delivery'), t('Automation engine')].map((n) => plain(n)),
     ],
     log: [
       ...instanceRows(g.log, 2),
-      { t: 'sub', label: 'What it stores' },
-      plain('Event log', 'events', true),
-      plain('Run leases', 'run_leases', true),
-      plain('Work queue', 'work', true),
-      plain('Sandboxes', 'sandboxes', true),
-      plain('Outbox', 'outbox', true),
+      { t: 'sub', label: t('What it stores') },
+      plain(t('Event log'), 'events', true),
+      plain(t('Run leases'), 'run_leases', true),
+      plain(t('Work queue'), 'work', true),
+      plain(t('Sandboxes'), 'sandboxes', true),
+      plain(t('Outbox'), 'outbox', true),
     ],
     runner: [
       ...instanceRows(g.runner, 4),
@@ -124,16 +125,16 @@ function buildRows(model: ClusterModel, variant: MapVariant): Record<GroupId, Ro
       ...instanceRows(g.sandbox, 5),
       ...(model.environments.length > 0
         ? [
-            { t: 'sub', label: 'Environments' } as Row,
-            ...model.environments.slice(0, 2).map((e) => plain(e.name, e.kind === 'self_hosted' ? 'Self-hosted' : e.kind === 'cloud' ? 'Cloud' : e.kind)),
+            { t: 'sub', label: t('Environments') } as Row,
+            ...model.environments.slice(0, 2).map((e) => plain(e.name, e.kind === 'self_hosted' ? t('Self-hosted') : e.kind === 'cloud' ? t('Cloud') : e.kind)),
           ]
         : []),
     ],
     tools: instanceRows(g.tools, 4),
     obs: [
-      { t: 'plain', name: 'Health check', meta: model.storeUp ? 'OK' : 'Failing', status: model.storeUp ? 'up' : 'down' },
-      plain('Prometheus metrics', model.metricsEnabled ? 'On' : 'Off'),
-      plain('Tracing', `${model.tracedSessions} session${model.tracedSessions === 1 ? '' : 's'}`),
+      { t: 'plain', name: t('Health check'), meta: model.storeUp ? t('OK') : t('Failing'), status: model.storeUp ? 'up' : 'down' },
+      plain(t('Prometheus metrics'), model.metricsEnabled ? t('On') : t('Off')),
+      plain(t('Tracing'), model.tracedSessions === 1 ? t('{n} session', { n: model.tracedSessions }) : t('{n} sessions', { n: model.tracedSessions })),
     ],
   };
 }
@@ -147,17 +148,17 @@ function countLabel(list: MapInstance[] | undefined): { text: string; bad: boole
   const known = list.filter((x) => x.status === 'up' || x.status === 'down');
   if (known.length === 0) return { text: String(list.length), bad: false };
   const up = known.filter((x) => x.status === 'up').length;
-  return { text: `${up}/${known.length} online`, bad: up < known.length };
+  return { text: t('{up}/{total} online', { up, total: known.length }), bad: up < known.length };
 }
 
-const STATE_LABELS: Record<string, string> = { queued: 'Queued', starting: 'Starting', active: 'Running', stopped: 'Stopped' };
+const STATE_LABELS: Record<string, string> = { queued: t('Queued'), starting: t('Starting'), active: t('Running'), stopped: t('Stopped') };
 
 function instanceMeta(inst: MapInstance, nowMs: number): { text: string; mono: boolean; bad: boolean } {
   if (inst.status === 'down') {
     const silent = inst.lastHeartbeatMs ? Math.max(0, Math.round((nowMs - inst.lastHeartbeatMs) / 1000)) : 0;
-    return { text: silent ? `Silent for ${silent} s` : 'Unreachable', mono: false, bad: true };
+    return { text: silent ? t('Silent for {n} s', { n: silent }) : t('Unreachable'), mono: false, bad: true };
   }
-  if (inst.kind === 'edge') return { text: 'Edge', mono: false, bad: false };
+  if (inst.kind === 'edge') return { text: t('Edge'), mono: false, bad: false };
   if (inst.addr && inst.addr !== inst.id) return { text: inst.addr, mono: true, bad: false };
   if (inst.state) return { text: STATE_LABELS[inst.state] || inst.state, mono: false, bad: false };
   return { text: '', mono: false, bad: false };

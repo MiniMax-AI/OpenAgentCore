@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../../core/i18n';
 import type { ClusterView, SessionTrace, TraceSpan } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { ClusterMap } from '../cluster/ClusterMap';
@@ -38,18 +39,27 @@ const SERVICE_COLORS: Record<string, string> = {
 };
 
 const FRIENDLY_SERVICE_LABELS: Record<string, string> = {
-  client: 'Client',
-  'oac-api': 'API Gateway',
-  'event-log': 'Event Log',
-  'oac-runner': 'Runner',
-  'harness-driver': 'Driver',
+  client: t('Client'),
+  'oac-api': t('API Gateway'),
+  'event-log': t('Event Log'),
+  'oac-runner': t('Runner'),
+  'harness-driver': t('Driver'),
   'llm-upstream': 'LLM',
-  'mcp-server': 'MCP Server',
-  'web-fetch': 'Web Fetch',
-  'oac-dispatcher': 'Dispatcher',
-  'microvm-worker': 'Sandbox',
-  subagent: 'Subagents',
+  'mcp-server': t('MCP Server'),
+  'web-fetch': t('Web Fetch'),
+  'oac-dispatcher': t('Dispatcher'),
+  'microvm-worker': t('Sandbox'),
+  subagent: t('Subagents'),
 };
+
+const SESSION_STATUS_LABEL: Record<string, string> = {
+  running: t('running'),
+  idle: t('idle'),
+  rescheduling: t('rescheduling'),
+  terminated: t('terminated'),
+};
+
+const SPAN_STATUS_LABEL: Record<string, string> = { ok: t('ok'), running: t('running'), error: t('error') };
 
 function serviceColor(svc: string): string {
   return SERVICE_COLORS[svc] || 'var(--series-1)';
@@ -57,13 +67,13 @@ function serviceColor(svc: string): string {
 
 function friendlySpanLabel(span: TraceSpan): string {
   const n = span.name || '';
-  if (n === 'turn.main') return 'Main Turn';
-  if (n.startsWith('turn.')) return `Turn (${n.slice(5)})`;
-  if (n === 'user.message') return 'User prompt';
+  if (n === 'turn.main') return t('Main Turn');
+  if (n.startsWith('turn.')) return t('Turn ({name})', { name: n.slice(5) });
+  if (n === 'user.message') return t('User prompt');
   if (n.startsWith('llm.')) return n.slice(4);
   if (n.startsWith('tool.')) return n.slice(5);
-  if (n.startsWith('work.')) return `Sandbox ${n.slice(5).replace('_', ' ')}`;
-  if (n.startsWith('worker.rpc.')) return `RPC: ${n.slice(11)}`;
+  if (n.startsWith('work.')) return t('Sandbox {name}', { name: n.slice(5).replace('_', ' ') });
+  if (n.startsWith('worker.rpc.')) return t('RPC: {name}', { name: n.slice(11) });
   return n;
 }
 
@@ -84,10 +94,6 @@ function formatNum(n: number): string {
 function compactId(id: string): string {
   if (id.length <= 16) return id;
   return `${id.slice(0, 8)}…${id.slice(-4)}`;
-}
-
-function plural(n: number, singular: string, pluralForm?: string): string {
-  return `${n} ${n === 1 ? singular : (pluralForm || `${singular}s`)}`;
 }
 
 function unwrapPreviewText(raw: string): string {
@@ -318,7 +324,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
       });
     } catch (err) {
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to load trace');
+      setError(err instanceof Error ? err.message : t('Failed to load trace'));
     } finally {
       if (mountedRef.current && seq === reqSeqRef.current) {
         setLoading(false);
@@ -500,7 +506,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   if (!sessionId) {
     return (
       <div className="trace-frame">
-        <div className="empty-state">Select a session</div>
+        <div className="empty-state">{t('Select a session')}</div>
       </div>
     );
   }
@@ -508,7 +514,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   if (loading && !trace) {
     return (
       <div className="trace-frame">
-        <div className="empty-state">Loading trace...</div>
+        <div className="empty-state">{t('Loading trace...')}</div>
       </div>
     );
   }
@@ -527,9 +533,11 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
 
   const hopsBreakdown = trace
     ? [
-        trace.summary.sandbox_calls > 0 ? `${trace.summary.sandbox_calls} sandbox` : null,
-        trace.summary.mcp_calls > 0 ? `${trace.summary.mcp_calls} mcp` : null,
-        trace.summary.tool_calls > 0 ? plural(trace.summary.tool_calls, 'tool') : null,
+        trace.summary.sandbox_calls > 0 ? t('{n} sandbox', { n: trace.summary.sandbox_calls }) : null,
+        trace.summary.mcp_calls > 0 ? t('{n} mcp', { n: trace.summary.mcp_calls }) : null,
+        trace.summary.tool_calls > 0
+          ? trace.summary.tool_calls === 1 ? t('{n} tool', { n: trace.summary.tool_calls }) : t('{n} tools', { n: trace.summary.tool_calls })
+          : null,
       ]
         .filter(Boolean)
         .join(' · ') || '—'
@@ -551,12 +559,12 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
               {sessionTitle || compactId(sessionId)}
             </span>
           )}
-          <span className={`pill ${pillClass}`}>{trace?.session_status || (isRunning ? 'running' : 'idle')}</span>
+          <span className={`pill ${pillClass}`}>{trace?.session_status ? SESSION_STATUS_LABEL[trace.session_status] || trace.session_status : isRunning ? t('running') : t('idle')}</span>
           {traceIDs.length > 0 && (
             <>
               {traceIDs.length > 1 ? (
                 <select
-                  aria-label="Select trace ID"
+                  aria-label={t('Select trace ID')}
                   className="trace-id-chip"
                   value={activeTraceId}
                   onChange={(e) => setSelectedTraceId(e.target.value)}
@@ -575,14 +583,14 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                 onClick={() => copyText('trace', activeTraceId)}
               >
                 <span>{compactId(activeTraceId)}</span>
-                <span className="trace-id-chip-action">{copiedKey === 'trace' ? 'Copied' : 'Copy'}</span>
+                <span className="trace-id-chip-action">{copiedKey === 'trace' ? t('Copied') : t('Copy')}</span>
               </button>
             </>
           )}
         </div>
 
         <div className="trace-toolbar-right">
-          <div className="trace-segmented" role="group" aria-label="View">
+          <div className="trace-segmented" role="group" aria-label={t('View')}>
             {(['split', 'topology', 'waterfall'] as ViewMode[]).map((m) => (
               <button
                 key={m}
@@ -590,7 +598,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                 className={viewMode === m ? 'is-active' : ''}
                 onClick={() => setViewMode(m)}
               >
-                {m === 'split' ? 'Overview' : m === 'topology' ? 'Map' : 'Waterfall'}
+                {m === 'split' ? t('Overview') : m === 'topology' ? t('Map') : t('Waterfall')}
               </button>
             ))}
           </div>
@@ -600,11 +608,11 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
             className={`btn btn-sm ${livePoll ? 'trace-btn-active' : 'btn-ghost'}`}
             onClick={() => setLivePoll((v) => !v)}
           >
-            {livePoll ? 'Live' : 'Paused'}
+            {livePoll ? t('Live') : t('Paused')}
           </button>
 
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => void loadTrace(false)}>
-            Refresh
+            {t('Refresh')}
           </button>
 
           {externalUrl && (
@@ -627,15 +635,15 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
           {/* Soft KPI Strip */}
           <div className="trace-kpi-strip">
             <div className="trace-kpi-cell">
-              <div className="trace-kpi-label">Duration</div>
+              <div className="trace-kpi-label">{t('Duration')}</div>
               <div className="trace-kpi-value">{formatMs(trace.summary.total_duration_ms)}</div>
               <div className="trace-kpi-sub">
-                {plural(trace.summary.turn_count, 'turn')} · {plural(traceSpans.length, 'span')}
+                {trace.summary.turn_count === 1 ? t('{n} turn', { n: trace.summary.turn_count }) : t('{n} turns', { n: trace.summary.turn_count })} · {traceSpans.length === 1 ? t('{n} span', { n: traceSpans.length }) : t('{n} spans', { n: traceSpans.length })}
               </div>
             </div>
 
             <div className="trace-kpi-cell">
-              <div className="trace-kpi-label">Critical path</div>
+              <div className="trace-kpi-label">{t('Critical path')}</div>
               <div className="trace-kpi-value">{formatMs(trace.summary.critical_path_ms)}</div>
               <div className="trace-crit-meter">
                 <div className="trace-crit-meter-fill" style={{ width: `${critPct}%` }} />
@@ -644,26 +652,28 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
             </div>
 
             <div className="trace-kpi-cell">
-              <div className="trace-kpi-label">Model calls</div>
+              <div className="trace-kpi-label">{t('Model calls')}</div>
               <div className="trace-kpi-value">{trace.summary.llm_calls}</div>
               <div className="trace-kpi-sub">
-                {formatNum(trace.summary.input_tokens)} in · {formatNum(trace.summary.output_tokens)} out
+                {t('{input} in · {output} out', { input: formatNum(trace.summary.input_tokens), output: formatNum(trace.summary.output_tokens) })}
               </div>
             </div>
 
             <div className="trace-kpi-cell">
-              <div className="trace-kpi-label">Services</div>
+              <div className="trace-kpi-label">{t('Services')}</div>
               <div className="trace-kpi-value">{(trace.nodes || []).length}</div>
               <div className="trace-kpi-sub">{hopsBreakdown}</div>
             </div>
 
             <div className={`trace-kpi-cell ${hasErrors ? 'is-error-bg' : ''}`}>
-              <div className="trace-kpi-label">Errors</div>
+              <div className="trace-kpi-label">{t('Errors')}</div>
               <div className={`trace-kpi-value ${hasErrors ? 'is-error' : ''}`}>
                 {trace.summary.error_count}
               </div>
               <div className="trace-kpi-sub">
-                {trace.summary.child_threads > 0 ? plural(trace.summary.child_threads, 'subagent') : '—'}
+                {trace.summary.child_threads > 0
+                  ? trace.summary.child_threads === 1 ? t('{n} subagent', { n: trace.summary.child_threads }) : t('{n} subagents', { n: trace.summary.child_threads })
+                  : '—'}
               </div>
             </div>
           </div>
@@ -673,17 +683,17 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
             <div className="trace-frame">
               <div className="trace-frame-header">
                 <div className="trace-frame-title">
-                  <span>Map</span>
+                  <span>{t('Map')}</span>
                   {selectedLabel && (
                     <button type="button" className="trace-chip is-active" onClick={() => setMapSelection(null)}>
-                      Showing: {selectedLabel} ×
+                      {t('Showing: {name} ×', { name: selectedLabel })}
                     </button>
                   )}
                 </div>
                 <div className="cl-legend">
-                  <span><i className="cl-dot is-up" />Online</span>
-                  <span><i className="cl-dot is-seen" />Seen only in traces</span>
-                  <span><i className="cl-dot is-down" />Unreachable</span>
+                  <span><i className="cl-dot is-up" />{t('Online')}</span>
+                  <span><i className="cl-dot is-seen" />{t('Seen only in traces')}</span>
+                  <span><i className="cl-dot is-down" />{t('Unreachable')}</span>
                 </div>
               </div>
               <ClusterMap
@@ -703,7 +713,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
             <div className="trace-frame">
               <div className="trace-frame-header">
                 <div className="trace-frame-title">
-                  <span>Waterfall</span>
+                  <span>{t('Waterfall')}</span>
                   <span className="trace-count-badge">{rows.length} / {traceSpans.length}</span>
                 </div>
 
@@ -713,14 +723,14 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                       {zoomStartPct}%–{zoomStartPct + zoomWidthPct}%
                     </span>
                   )}
-                  <button type="button" className="btn btn-sm btn-ghost" title="Zoom in" aria-label="Zoom in" onClick={zoomIn}>
+                  <button type="button" className="btn btn-sm btn-ghost" title={t('Zoom in')} aria-label={t('Zoom in')} onClick={zoomIn}>
                     +
                   </button>
-                  <button type="button" className="btn btn-sm btn-ghost" title="Zoom out" aria-label="Zoom out" disabled={!isZoomed} onClick={zoomOut}>
+                  <button type="button" className="btn btn-sm btn-ghost" title={t('Zoom out')} aria-label={t('Zoom out')} disabled={!isZoomed} onClick={zoomOut}>
                     −
                   </button>
-                  <button type="button" className="btn btn-sm btn-ghost" title="Zoom to critical path" onClick={fitCriticalPath}>
-                    Fit critical
+                  <button type="button" className="btn btn-sm btn-ghost" title={t('Zoom to critical path')} onClick={fitCriticalPath}>
+                    {t('Fit critical')}
                   </button>
                   {isZoomed && (
                     <button
@@ -731,7 +741,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                         setZoomWidthPct(100);
                       }}
                     >
-                      Reset
+                      {t('Reset')}
                     </button>
                   )}
                 </div>
@@ -758,7 +768,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                           }
                         }}
                       >
-                        {k === 'all' ? 'All' : k === 'llm' ? 'LLM' : k === 'tool' ? 'Tools' : k.charAt(0).toUpperCase() + k.slice(1)}
+                        {k === 'all' ? t('All') : k === 'llm' ? 'LLM' : k === 'tool' ? t('Tools') : k === 'sandbox' ? t('Sandbox') : t('Errors')}
                       </button>
                     );
                   })}
@@ -767,7 +777,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                     className={`trace-chip ${criticalOnly ? 'is-active' : ''}`}
                     onClick={() => setCriticalOnly((v) => !v)}
                   >
-                    Critical Path
+                    {t('Critical Path')}
                   </button>
                   {selectedLabel && (
                     <button
@@ -784,20 +794,20 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                   <input
                     type="search"
                     className="trace-search-input"
-                    aria-label="Filter spans"
-                    placeholder="Search spans..."
+                    aria-label={t('Filter spans')}
+                    placeholder={t('Search spans...')}
                     value={searchText}
                     onChange={(e) => setSearchText(e.target.value)}
                   />
                   <button type="button" className="btn btn-sm btn-ghost" onClick={toggleCollapseAll}>
-                    {hasCollapsed ? 'Expand' : 'Collapse'}
+                    {hasCollapsed ? t('Expand') : t('Collapse')}
                   </button>
                 </div>
               </div>
 
               <div className="trace-waterfall-table">
                 <div className="trace-wf-header">
-                  <div>Operation</div>
+                  <div>{t('Operation##span')}</div>
                   <div className="trace-wf-ruler">
                     <span>+{formatMs(winStartMs - traceStartMs)}</span>
                     <span>+{formatMs(winStartMs - traceStartMs + winDurationMs * 0.25)}</span>
@@ -805,11 +815,11 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                     <span>+{formatMs(winStartMs - traceStartMs + winDurationMs * 0.75)}</span>
                     <span>+{formatMs(winStartMs - traceStartMs + winDurationMs)}</span>
                   </div>
-                  <div style={{ textAlign: 'right' }}>Duration</div>
+                  <div style={{ textAlign: 'right' }}>{t('Duration')}</div>
                 </div>
 
                 {rows.length === 0 ? (
-                  <div className="empty-state">No spans</div>
+                  <div className="empty-state">{t('No spans')}</div>
                 ) : (
                   rows.map(({ span, depth, hasChildren }) => {
                     const spanStart = Number.isFinite(span.start_ms) ? span.start_ms : traceStartMs;
@@ -837,7 +847,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                             <button
                               type="button"
                               className="trace-tree-toggle"
-                              aria-label={collapsed.has(span.span_id) ? 'Expand children' : 'Collapse children'}
+                              aria-label={collapsed.has(span.span_id) ? t('Expand children') : t('Collapse children')}
                               onClick={(e) => toggleCollapse(span.span_id, e)}
                             >
                               {collapsed.has(span.span_id) ? '▶' : '▼'}
@@ -888,7 +898,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
           <aside
             className="trace-drawer"
             role="dialog"
-            aria-label="Span Inspector"
+            aria-label={t('Span Inspector')}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
@@ -904,17 +914,17 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                 </h3>
               </div>
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedSpan(null)}>
-                Close
+                {t('Close')}
               </button>
             </div>
 
             <div className="trace-chip-row" style={{ marginTop: 12 }}>
               <span className={`pill ${selectedSpan.status === 'error' ? 'pill-terminated' : 'pill-success'}`}>
-                {selectedSpan.status}
+                {SPAN_STATUS_LABEL[selectedSpan.status] || selectedSpan.status}
               </span>
               <span className="trace-count-badge">{formatMs(selectedSpan.duration_ms)}</span>
               {selectedSpan.is_critical_path && (
-                <span className="trace-chip is-active" style={{ cursor: 'default' }}>Critical Path</span>
+                <span className="trace-chip is-active" style={{ cursor: 'default' }}>{t('Critical Path')}</span>
               )}
               {showOpenSession && navigate && (
                 <button
@@ -925,7 +935,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                     navigate(`/sessions/${encodeURIComponent(sessionId)}`);
                   }}
                 >
-                  Open Session ↗
+                  {t('Open Session ↗')}
                 </button>
               )}
             </div>
@@ -938,7 +948,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
 
             <div className="trace-drawer-section">
               <div className="trace-kv-grid">
-                <div className="trace-kv-key">Span</div>
+                <div className="trace-kv-key">{t('Span')}</div>
                 <div className="trace-kv-val" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span>{selectedSpan.span_id}</span>
                   <button
@@ -947,10 +957,10 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                     style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
                     onClick={() => copyText('span', selectedSpan.span_id)}
                   >
-                    {copiedKey === 'span' ? 'Copied' : 'Copy'}
+                    {copiedKey === 'span' ? t('Copied') : t('Copy')}
                   </button>
                 </div>
-                <div className="trace-kv-key">Parent</div>
+                <div className="trace-kv-key">{t('Parent##span')}</div>
                 <div className="trace-kv-val">
                   {selectedSpan.parent_span_id ? (
                     spanMap.has(selectedSpan.parent_span_id) ? (
@@ -968,26 +978,26 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                     '—'
                   )}
                 </div>
-                <div className="trace-kv-key">Trace</div>
+                <div className="trace-kv-key">{t('Trace')}</div>
                 <div className="trace-kv-val">{selectedSpan.trace_id || activeTraceId || '—'}</div>
-                <div className="trace-kv-key">Thread</div>
+                <div className="trace-kv-key">{t('Thread')}</div>
                 <div className="trace-kv-val">{selectedSpan.thread_id || 'main'}</div>
-                <div className="trace-kv-key">Timing</div>
+                <div className="trace-kv-key">{t('Timing')}</div>
                 <div className="trace-kv-val">
                   +{formatMs((Number.isFinite(selectedSpan.start_ms) ? selectedSpan.start_ms : traceStartMs) - traceStartMs)} → +
                   {formatMs((Number.isFinite(selectedSpan.end_ms) ? selectedSpan.end_ms : traceStartMs) - traceStartMs)}
                 </div>
                 {selectedSpan.model && (
                   <>
-                    <div className="trace-kv-key">Model</div>
+                    <div className="trace-kv-key">{t('Model')}</div>
                     <div className="trace-kv-val">{selectedSpan.model}</div>
                   </>
                 )}
                 {(selectedSpan.input_tokens || selectedSpan.output_tokens) ? (
                   <>
-                    <div className="trace-kv-key">Tokens</div>
+                    <div className="trace-kv-key">{t('Tokens')}</div>
                     <div className="trace-kv-val">
-                      {formatNum(selectedSpan.input_tokens || 0)} in / {formatNum(selectedSpan.output_tokens || 0)} out
+                      {t('{input} in / {output} out', { input: formatNum(selectedSpan.input_tokens || 0), output: formatNum(selectedSpan.output_tokens || 0) })}
                     </div>
                   </>
                 ) : null}
@@ -996,14 +1006,14 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
 
             {selectedSpan.input_preview && (
               <div className="trace-drawer-section">
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>Input</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>{t('Input')}</div>
                 <pre className="trace-pre">{selectedSpan.input_preview}</pre>
               </div>
             )}
 
             {selectedSpan.output_preview && selectedSpan.status !== 'error' && (
               <div className="trace-drawer-section">
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>Output</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>{t('Output')}</div>
                 <pre className="trace-pre">{selectedSpan.output_preview}</pre>
               </div>
             )}
@@ -1011,7 +1021,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
             {selectedSpan.attributes && Object.keys(selectedSpan.attributes).length > 0 && (
               <div className="trace-drawer-section">
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 8 }}>
-                  Attributes
+                  {t('Attributes')}
                 </div>
                 <div className="trace-kv-grid">
                   {Object.entries(selectedSpan.attributes)

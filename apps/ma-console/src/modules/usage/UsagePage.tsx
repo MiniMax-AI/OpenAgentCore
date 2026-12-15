@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '../../core/i18n';
 import { APIRequestError, type RuntimeSegment } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 
@@ -39,7 +40,7 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
       setSegments((prev) => (append ? [...prev, ...(res.data || [])] : (res.data || [])));
     } catch (err) {
       if (reqId !== reqIdRef.current || reqEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load usage segments');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load usage segments'));
     } finally {
       if (reqId === reqIdRef.current && reqEpoch === epochRef.current) {
         setLoading(false);
@@ -58,9 +59,9 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Usage</h1>
+          <h1 className="page-title">{t('Usage')}</h1>
           <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }} data-testid="usage-total-active">
-            Total Active Runtime: {(totalActiveMs / 1000).toFixed(2)}s ({totalActiveMs} ms)
+            {t('Total Active Runtime: {seconds}s ({ms} ms)', { seconds: (totalActiveMs / 1000).toFixed(2), ms: totalActiveMs })}
           </div>
         </div>
         <div className="page-actions">
@@ -68,12 +69,12 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
             data-testid="usage-session-filter"
             className="input mono"
             style={{ width: 220 }}
-            placeholder="Filter by session ID"
+            placeholder={t('Filter by session ID')}
             value={sessionFilter}
             onChange={(e) => setSessionFilter(e.target.value)}
           />
           <button type="button" className="btn" onClick={() => void load()} disabled={loading}>
-            Refresh
+            {t('Refresh')}
           </button>
         </div>
       </div>
@@ -84,22 +85,22 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
         <table data-testid="usage-segments-table">
           <thead>
             <tr>
-              <th>Segment ID</th>
-              <th>Session</th>
-              <th>Tier</th>
-              <th>Started</th>
-              <th>Ended / State</th>
-              <th>Active (s)</th>
-              <th>Close Reason</th>
-              <th>Tokens (in/out)</th>
+              <th>{t('Segment ID')}</th>
+              <th>{t('Session')}</th>
+              <th>{t('Tier')}</th>
+              <th>{t('Started')}</th>
+              <th>{t('Ended / State')}</th>
+              <th>{t('Active (s)')}</th>
+              <th>{t('Close Reason')}</th>
+              <th>{t('Tokens (in/out)')}</th>
             </tr>
           </thead>
           <tbody>
             {loading && segments.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">Loading segments...</td></tr>
+              <tr><td colSpan={8} className="empty-state">{t('Loading segments...')}</td></tr>
             ) : segments.length === 0 ? (
               <tr><td colSpan={8} className="empty-state">
-                {sessionFilter.trim() ? 'No usage for this session ID.' : 'No usage yet. Runtime appears here after a session has run.'}
+                {sessionFilter.trim() ? t('No usage for this session ID.') : t('No usage yet. Runtime appears here after a session has run.')}
               </td></tr>
             ) : (
               segments.map((seg) => (
@@ -116,9 +117,9 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
                   </td>
                   <td><span className="pill pill-idle">{seg.spec_tier}</span></td>
                   <td className="mono">{new Date(seg.started_at).toLocaleString()}</td>
-                  <td className="mono">{seg.ended_at ? new Date(seg.ended_at).toLocaleString() : 'running'}</td>
+                  <td className="mono">{seg.ended_at ? new Date(seg.ended_at).toLocaleString() : t('running')}</td>
                   <td className="mono">{(seg.active_ms / 1000).toFixed(2)}</td>
-                  <td className="mono">{seg.close_reason || 'open'}</td>
+                  <td className="mono">{seg.close_reason || t('open')}</td>
                   <td className="mono">{seg.input_tokens} / {seg.output_tokens}</td>
                 </tr>
               ))
@@ -129,7 +130,7 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
       {nextPage && (
         <div style={{ marginTop: 12 }}>
           <button type="button" className="btn" onClick={() => void load(nextPage, true)} disabled={loading}>
-            Load More
+            {t('Load More')}
           </button>
         </div>
       )}

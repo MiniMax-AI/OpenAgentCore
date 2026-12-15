@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { APIRequestError, type BannerAlert } from './types';
 
 export interface HTTPClientHooks {
@@ -48,7 +49,7 @@ export class ConsoleHTTPClient {
         ? (safeParsed.error as Record<string, unknown>)
         : safeParsed;
     const errType = String(errObj.type ?? 'api_error');
-    const errMsg = String(errObj.message ?? `Request failed (${res.status})`);
+    const errMsg = String(errObj.message ?? t('Request failed ({status})', { status: res.status }));
     if (res.status === 401) {
       this.hooks.onUnauthorized();
     } else if (res.status === 403 || res.status === 402 || res.status === 429) {
@@ -66,7 +67,7 @@ export class ConsoleHTTPClient {
     try {
       return JSON.parse(text) as T;
     } catch {
-      throw new APIRequestError(res.status, 'invalid_response', 'Expected JSON response from API server.');
+      throw new APIRequestError(res.status, 'invalid_response', t('Expected JSON response from API server.'));
     }
   }
 

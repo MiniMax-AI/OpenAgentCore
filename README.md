@@ -23,6 +23,8 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/
 
 This starts the server and MySQL and prints the Console address. Open it, create the account, and follow the three steps: connect a model, create an agent, send the first message. Leave out `-s -- --sandbox docker` to install without a sandbox; agents can then talk and call MCP tools but not run commands. [Install](docs/install.md) covers the flags, upgrades and removal.
 
+The Console is in English and Chinese. It follows the language of the browser, and the sidebar has a switch.
+
 The same agent is available over the API. Create a key under **Account & Keys**, then:
 
 ```bash

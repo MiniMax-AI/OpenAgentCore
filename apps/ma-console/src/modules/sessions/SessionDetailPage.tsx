@@ -1,9 +1,30 @@
 import { Markdown } from './Markdown';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t, tn } from '../../core/i18n';
 import { SSEError, subscribeSessionStream } from '../../core/sse';
 import { APIRequestError, type BudgetLimit, type OutcomeEvaluation, type Session, type SessionEvent, type SessionThread } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { DistributedTraceView } from '../traces/DistributedTraceView';
+
+const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), rescheduling: t('rescheduling'), terminated: t('terminated') };
+const ACCESS_LABEL: Record<string, string> = { read_write: t('read_write'), read_only: t('read_only') };
+const OUTCOME_RESULT_LABEL: Record<string, string> = {
+  pending: t('pending'),
+  running: t('running'),
+  satisfied: t('satisfied'),
+  needs_revision: t('needs_revision'),
+  max_iterations_reached: t('max_iterations_reached'),
+  failed: t('failed'),
+  interrupted: t('interrupted'),
+};
+const STOP_REASON_LABEL: Record<string, string> = {
+  requires_action: t('requires action'),
+  retries_exhausted: t('retries exhausted'),
+  budget_reached: t('budget reached'),
+  refusal: t('refusal'),
+  interrupted: t('interrupted'),
+  terminated: t('terminated'),
+};
 
 interface PreviewState {
   id: string;
@@ -249,7 +270,7 @@ export const SessionDetailPage: React.FC<{
         connect();
       } catch (err) {
         if (!disposed) {
-          setError(err instanceof APIRequestError ? err.message : 'Failed to load session');
+          setError(err instanceof APIRequestError ? err.message : t('Failed to load session'));
         }
       }
     })();
@@ -324,7 +345,7 @@ export const SessionDetailPage: React.FC<{
       setPrompt('');
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to send message');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to send message'));
     } finally {
       if (reqKey === activeKeyRef.current) setSending(false);
     }
@@ -337,7 +358,7 @@ export const SessionDetailPage: React.FC<{
       await api.sendSessionEvents(sessionId, [{ type: 'user.interrupt' }]);
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to interrupt');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to interrupt'));
     }
   };
 
@@ -350,7 +371,7 @@ export const SessionDetailPage: React.FC<{
       ]);
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to submit confirmation');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to submit confirmation'));
     }
   };
 
@@ -374,7 +395,7 @@ export const SessionDetailPage: React.FC<{
       });
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to submit tool result');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to submit tool result'));
     }
   };
 
@@ -386,7 +407,7 @@ export const SessionDetailPage: React.FC<{
       setSession(updated);
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to archive session');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to archive session'));
     }
   };
 
@@ -398,7 +419,7 @@ export const SessionDetailPage: React.FC<{
       navigate('/sessions');
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete session');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete session'));
     }
   };
 
@@ -417,7 +438,7 @@ export const SessionDetailPage: React.FC<{
       setOutcomes(oRes.data || sRes.outcome_evaluations || []);
     } catch (err) {
       if (reqId !== metaReqRef.current || reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load session metadata');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load session metadata'));
     }
   }, [api, sessionId, workspaceEpoch]);
 
@@ -438,7 +459,7 @@ export const SessionDetailPage: React.FC<{
       setThreadEvents(res.data || []);
     } catch (err) {
       if (reqId !== threadReqRef.current || reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load thread events');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load thread events'));
     } finally {
       if (reqId === threadReqRef.current && reqKey === activeKeyRef.current) setInspectingThread(false);
     }
@@ -455,7 +476,7 @@ export const SessionDetailPage: React.FC<{
       await refreshMeta();
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to archive thread');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to archive thread'));
     } finally {
       if (reqKey === activeKeyRef.current) setActionBusy(false);
     }
@@ -466,7 +487,7 @@ export const SessionDetailPage: React.FC<{
     if (!outDesc.trim() || !outRubric.trim() || actionBusy) return;
     const mi = Number(outMaxIter.trim());
     if (!Number.isInteger(mi) || mi < 1 || mi > 20) {
-      setError('max_iterations must be an integer between 1 and 20.');
+      setError(t('max_iterations must be an integer between 1 and 20.'));
       return;
     }
     const reqKey = `${workspaceEpoch}:${sessionId}`;
@@ -485,7 +506,7 @@ export const SessionDetailPage: React.FC<{
       await refreshMeta();
     } catch (err) {
       if (reqKey !== activeKeyRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to define outcome');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to define outcome'));
     } finally {
       if (reqKey === activeKeyRef.current) setActionBusy(false);
     }
@@ -498,21 +519,21 @@ export const SessionDetailPage: React.FC<{
       let budgetPayload: BudgetLimit | null = null;
       if (!remove) {
         if (!session?.budget) {
-          setError('This session was created without a budget, and one cannot be added later.');
+          setError(t('This session was created without a budget, and one cannot be added later.'));
           return;
         }
         const tokStr = budgetTokInput.trim();
         const secStr = budgetSecInput.trim();
         const usdStr = budgetUsdInput.trim();
         if (!tokStr && !secStr && !usdStr) {
-          setError('Specify at least one raised budget field (max_tokens, max_active_seconds, or max USD).');
+          setError(t('Specify at least one raised budget field (max_tokens, max_active_seconds, or max USD).'));
           return;
         }
         const limitObj: BudgetLimit = { type: 'limit' };
         if (tokStr) {
           const bTok = Number(tokStr);
           if (!Number.isInteger(bTok) || bTok <= 0) {
-            setError('max_tokens must be a positive integer.');
+            setError(t('max_tokens must be a positive integer.'));
             return;
           }
           limitObj.max_tokens = bTok;
@@ -520,7 +541,7 @@ export const SessionDetailPage: React.FC<{
         if (secStr) {
           const bSec = Number(secStr);
           if (!Number.isFinite(bSec) || bSec <= 0) {
-            setError('max_active_seconds must be a positive number.');
+            setError(t('max_active_seconds must be a positive number.'));
             return;
           }
           limitObj.max_active_seconds = bSec;
@@ -528,7 +549,7 @@ export const SessionDetailPage: React.FC<{
         if (usdStr) {
           const bUsd = Number(usdStr);
           if (!Number.isFinite(bUsd) || bUsd <= 0) {
-            setError('max USD must be a positive amount.');
+            setError(t('max USD must be a positive amount.'));
             return;
           }
           limitObj.max_list_cost = { amount: usdStr, currency: 'USD' };
@@ -545,7 +566,7 @@ export const SessionDetailPage: React.FC<{
       setBudgetUsdInput('');
     } catch (err) {
       if (`${workspaceEpoch}:${sessionId}` === activeKeyRef.current) {
-        setError(err instanceof APIRequestError ? err.message : 'Failed to update budget');
+        setError(err instanceof APIRequestError ? err.message : t('Failed to update budget'));
       }
     } finally {
       if (`${workspaceEpoch}:${sessionId}` === activeKeyRef.current) setActionBusy(false);
@@ -560,44 +581,44 @@ export const SessionDetailPage: React.FC<{
         <div>
           <div className="row-gap">
             <button type="button" className="btn btn-sm" onClick={() => navigate('/sessions')}>
-              Back
+              {t('Back')}
             </button>
             <h1 className="page-title">{session?.title || sessionId}</h1>
             {session && (
               <span data-testid="session-status-badge" className={`pill pill-${session.status}`}>
-                {session.status}
+                {STATUS_LABEL[session.status] ?? session.status}
               </span>
             )}
             {streamLost && (
-              <span className="pill pill-idle" data-testid="sse-status">Reconnecting…</span>
+              <span className="pill pill-idle" data-testid="sse-status">{t('Reconnecting…')}</span>
             )}
           </div>
           <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
             {sessionId}
             {session?.agent ? ` · ${session.agent.name} v${session.agent.version}` : ''}
             {session?.environment_id ? ` · ${session.environment_id}` : ''}
-            {session?.parent_session_id ? ` · parent=${session.parent_session_id}` : ''}
+            {session?.parent_session_id ? ` · ${t('parent={id}', { id: session.parent_session_id })}` : ''}
           </div>
           {((session?.resources && session.resources.length > 0) || (session?.vault_ids && session.vault_ids.length > 0)) && (
             <div className="row-gap" data-testid="session-attachments" style={{ marginTop: 6, flexWrap: 'wrap' }}>
               {(session?.resources || []).map((r) =>
                 r.type === 'memory_store' ? (
                   <span key={r.id} className="pill pill-idle mono" title={r.memory_store_id}>
-                    memory ({r.access}): {r.mount_path}
+                    {t('memory ({access}): {path}', { access: ACCESS_LABEL[r.access] ?? r.access, path: r.mount_path })}
                   </span>
                 ) : r.type === 'github_repository' ? (
                   <span key={r.id} className="pill pill-idle mono" title={r.url}>
-                    git: {r.mount_path}
+                    {t('git: {path}', { path: r.mount_path })}
                   </span>
                 ) : (
                   <span key={r.id} className="pill pill-idle mono" title={r.file_id}>
-                    file: {r.mount_path}
+                    {t('file: {path}', { path: r.mount_path })}
                   </span>
                 ),
               )}
               {(session?.vault_ids || []).map((vid) => (
                 <span key={vid} className="pill pill-success mono">
-                  vault: {vid}
+                  {t('vault: {id}', { id: vid })}
                 </span>
               ))}
             </div>
@@ -611,7 +632,7 @@ export const SessionDetailPage: React.FC<{
             disabled={!session || session.status !== 'running'}
             onClick={() => void interrupt()}
           >
-            Interrupt
+            {t('Interrupt')}
           </button>
           {!session?.archived_at && (
             <button
@@ -620,7 +641,7 @@ export const SessionDetailPage: React.FC<{
               className="btn btn-sm"
               onClick={() => void archiveSession()}
             >
-              Archive
+              {t('Archive')}
             </button>
           )}
           <button
@@ -629,7 +650,7 @@ export const SessionDetailPage: React.FC<{
             className="btn btn-sm btn-danger"
             onClick={() => void deleteSession()}
           >
-            Delete
+            {t('Delete')}
           </button>
         </div>
       </div>
@@ -638,19 +659,19 @@ export const SessionDetailPage: React.FC<{
 
       <div className="row-gap" style={{ marginBottom: 10 }}>
         <button type="button" data-testid="tab-btn-timeline" className={`btn btn-sm ${activeTab === 'timeline' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('timeline')}>
-          Timeline
+          {t('Timeline')}
         </button>
         <button type="button" data-testid="tab-btn-threads" className={`btn btn-sm ${activeTab === 'threads' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('threads')}>
-          Threads ({threads.length})
+          {t('Threads ({n})', { n: threads.length })}
         </button>
         <button type="button" data-testid="tab-btn-outcomes" className={`btn btn-sm ${activeTab === 'outcomes' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('outcomes')}>
-          Outcomes ({outcomes.length})
+          {t('Outcomes ({n})', { n: outcomes.length })}
         </button>
         <button type="button" data-testid="tab-btn-budget" className={`btn btn-sm ${activeTab === 'budget' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('budget')}>
-          Budget & Stats
+          {t('Budget & Stats')}
         </button>
         <button type="button" data-testid="tab-btn-trace" className={`btn btn-sm ${activeTab === 'trace' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('trace')}>
-          Trace & Map
+          {t('Trace & Map')}
         </button>
       </div>
 
@@ -669,24 +690,24 @@ export const SessionDetailPage: React.FC<{
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Thread ID</th><th>Parent</th><th>Status</th><th>Active (s)</th><th>Tokens (in/out)</th><th>Actions</th></tr>
+                <tr><th>{t('Thread ID')}</th><th>{t('Parent')}</th><th>{t('Status')}</th><th>{t('Active (s)')}</th><th>{t('Tokens (in/out)')}</th><th>{t('Actions')}</th></tr>
               </thead>
               <tbody>
                 {threads.length === 0 && (
-                  <tr><td colSpan={6} className="empty-state">No threads yet.</td></tr>
+                  <tr><td colSpan={6} className="empty-state">{t('No threads yet.')}</td></tr>
                 )}
                 {threads.map((th) => (
                   <tr key={th.id} data-testid={`thread-row-${th.id}`}>
                     <td className="mono">{th.id}</td>
                     <td className="mono">{th.parent_thread_id || '—'}</td>
-                    <td><span className={`pill pill-${th.status === 'terminated' ? 'terminated' : th.status === 'running' ? 'running' : 'idle'}`}>{th.status}</span></td>
+                    <td><span className={`pill pill-${th.status === 'terminated' ? 'terminated' : th.status === 'running' ? 'running' : 'idle'}`}>{STATUS_LABEL[th.status] ?? th.status}</span></td>
                     <td className="mono">{(th.stats?.active_seconds ?? 0).toFixed(2)}</td>
                     <td className="mono">{th.usage ? `${th.usage.input_tokens ?? 0} / ${th.usage.output_tokens ?? 0}` : '0 / 0'}</td>
                     <td>
                       <div className="row-gap">
-                        <button type="button" className="btn btn-sm" data-testid={`btn-inspect-thread-${th.id}`} disabled={inspectingThread && selectedThreadId === th.id} onClick={() => void inspectThread(th.id)}>Events</button>
+                        <button type="button" className="btn btn-sm" data-testid={`btn-inspect-thread-${th.id}`} disabled={inspectingThread && selectedThreadId === th.id} onClick={() => void inspectThread(th.id)}>{t('Events')}</button>
                         {th.id !== 'main' && th.status === 'idle' && (
-                          <button type="button" className="btn btn-sm" data-testid={`btn-archive-thread-${th.id}`} onClick={() => void archiveThread(th.id)}>Archive</button>
+                          <button type="button" className="btn btn-sm" data-testid={`btn-archive-thread-${th.id}`} onClick={() => void archiveThread(th.id)}>{t('Archive')}</button>
                         )}
                       </div>
                     </td>
@@ -698,8 +719,8 @@ export const SessionDetailPage: React.FC<{
           {selectedThreadId && (
             <div style={{ marginTop: 12 }} data-testid="thread-events-viewer">
               <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                <strong className="mono">Thread Events: {selectedThreadId}</strong>
-                <button type="button" className="btn btn-sm" onClick={() => setSelectedThreadId(null)}>Close</button>
+                <strong className="mono">{t('Thread Events: {id}', { id: selectedThreadId })}</strong>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedThreadId(null)}>{t('Close')}</button>
               </div>
               <pre className="pre-box">{JSON.stringify(threadEvents, null, 2)}</pre>
             </div>
@@ -711,26 +732,26 @@ export const SessionDetailPage: React.FC<{
         <div className="timeline" data-testid="tab-outcomes">
           <form onSubmit={defineOutcome} style={{ marginBottom: 16 }}>
             <div className="field">
-              <label>Outcome Description</label>
-              <input data-testid="outcome-description" className="input" placeholder="Deliver verified report..." value={outDesc} onChange={(e) => setOutDesc(e.target.value)} />
+              <label>{t('Outcome Description')}</label>
+              <input data-testid="outcome-description" className="input" placeholder={t('Deliver verified report...')} value={outDesc} onChange={(e) => setOutDesc(e.target.value)} />
             </div>
             <div className="field">
-              <label>Text Rubric</label>
-              <textarea data-testid="outcome-rubric" className="textarea" placeholder="Grading criteria..." value={outRubric} onChange={(e) => setOutRubric(e.target.value)} />
+              <label>{t('Text Rubric')}</label>
+              <textarea data-testid="outcome-rubric" className="textarea" placeholder={t('Grading criteria...')} value={outRubric} onChange={(e) => setOutRubric(e.target.value)} />
             </div>
             <div className="row-gap">
               <input data-testid="outcome-max-iter" className="input" style={{ width: 90 }} type="number" min="1" max="20" value={outMaxIter} onChange={(e) => setOutMaxIter(e.target.value)} />
-              <button type="submit" data-testid="btn-define-outcome" className="btn btn-primary" disabled={isTerminated || actionBusy || !outDesc.trim() || !outRubric.trim()}>Define Outcome</button>
+              <button type="submit" data-testid="btn-define-outcome" className="btn btn-primary" disabled={isTerminated || actionBusy || !outDesc.trim() || !outRubric.trim()}>{t('Define Outcome')}</button>
             </div>
           </form>
           {outcomes.length === 0 ? (
-            <div className="empty-state">No outcomes defined yet.</div>
+            <div className="empty-state">{t('No outcomes defined yet.')}</div>
           ) : (
             outcomes.map((oc) => (
               <div key={oc.outcome_id} className="msg-tool" data-testid={`outcome-card-${oc.outcome_id}`}>
                 <div className="row-gap" style={{ justifyContent: 'space-between' }}>
-                  <span><strong>{oc.outcome_id}</strong> · <span className={`pill ${oc.result === 'satisfied' ? 'pill-success' : oc.result === 'failed' || oc.result === 'max_iterations_reached' ? 'pill-terminated' : 'pill-idle'}`}>{oc.result}</span></span>
-                  <span className="mono">iter {oc.iteration} / {oc.max_iterations ?? 3}</span>
+                  <span><strong>{oc.outcome_id}</strong> · <span className={`pill ${oc.result === 'satisfied' ? 'pill-success' : oc.result === 'failed' || oc.result === 'max_iterations_reached' ? 'pill-terminated' : 'pill-idle'}`}>{OUTCOME_RESULT_LABEL[oc.result] ?? oc.result}</span></span>
+                  <span className="mono">{t('iter {n} / {max}', { n: oc.iteration, max: oc.max_iterations ?? 3 })}</span>
                 </div>
                 <div style={{ marginTop: 6 }}>{oc.description}</div>
                 {oc.explanation && <pre className="pre-box" style={{ marginTop: 6 }}>{oc.explanation}</pre>}
@@ -743,21 +764,21 @@ export const SessionDetailPage: React.FC<{
       {activeTab === 'budget' && (
         <div className="timeline" data-testid="tab-budget">
           <div className="msg-tool">
-            <div><strong>Active Seconds:</strong> {(session?.stats?.active_seconds ?? 0).toFixed(2)}s · <strong>Duration:</strong> {(session?.stats?.duration_seconds ?? 0).toFixed(1)}s</div>
+            <div><strong>{t('Active Seconds:')}</strong> {(session?.stats?.active_seconds ?? 0).toFixed(2)}s · <strong>{t('Duration:')}</strong> {(session?.stats?.duration_seconds ?? 0).toFixed(1)}s</div>
             <div className="mono" style={{ marginTop: 6 }}>
-              <strong>Usage:</strong> {JSON.stringify(session?.usage || {})}
+              <strong>{t('Usage:')}</strong> {JSON.stringify(session?.usage || {})}
             </div>
             <div className="mono" style={{ marginTop: 6 }} data-testid="session-budget-json">
-              <strong>Current Budget:</strong> {session?.budget ? JSON.stringify(session.budget) : 'none (a budget can only be set when the session is created)'}
+              <strong>{t('Current Budget:')}</strong> {session?.budget ? JSON.stringify(session.budget) : t('none (a budget can only be set when the session is created)')}
             </div>
           </div>
           <div style={{ marginTop: 12 }}>
             <div className="row-gap" style={{ gap: 8 }}>
-              <input data-testid="update-budget-tokens" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="1" placeholder="new max_tokens" value={budgetTokInput} onChange={(e) => setBudgetTokInput(e.target.value)} />
-              <input data-testid="update-budget-seconds" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder="new max_active_seconds" value={budgetSecInput} onChange={(e) => setBudgetSecInput(e.target.value)} />
-              <input data-testid="update-budget-usd" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder="new max USD" value={budgetUsdInput} onChange={(e) => setBudgetUsdInput(e.target.value)} />
-              <button type="button" data-testid="btn-update-budget" className="btn btn-primary" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(false)}>Raise Budget</button>
-              <button type="button" data-testid="btn-remove-budget" className="btn btn-danger" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(true)}>Remove Budget</button>
+              <input data-testid="update-budget-tokens" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="1" placeholder={t('new max_tokens')} value={budgetTokInput} onChange={(e) => setBudgetTokInput(e.target.value)} />
+              <input data-testid="update-budget-seconds" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder={t('new max_active_seconds')} value={budgetSecInput} onChange={(e) => setBudgetSecInput(e.target.value)} />
+              <input data-testid="update-budget-usd" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder={t('new max USD')} value={budgetUsdInput} onChange={(e) => setBudgetUsdInput(e.target.value)} />
+              <button type="button" data-testid="btn-update-budget" className="btn btn-primary" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(false)}>{t('Raise Budget')}</button>
+              <button type="button" data-testid="btn-remove-budget" className="btn btn-danger" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(true)}>{t('Remove Budget')}</button>
             </div>
           </div>
         </div>
@@ -766,14 +787,14 @@ export const SessionDetailPage: React.FC<{
       {activeTab === 'timeline' && (
       <div ref={timelineRef} className="timeline" data-testid="session-timeline">
         {events.length === 0 && Object.keys(previews).length === 0 ? (
-          <div className="empty-state">No events yet</div>
+          <div className="empty-state">{t('No events yet')}</div>
         ) : (
           events.map((ev, idx) => {
             const key = ev.id || `${ev.type}-${idx}`;
             if (ev.type === 'user.message') {
               return (
                 <div key={key} className="msg msg-user" data-testid="event-user-message">
-                  <div className="msg-who">You</div>
+                  <div className="msg-who">{t('You')}</div>
                   <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(ev.content)}</div>
                 </div>
               );
@@ -781,7 +802,7 @@ export const SessionDetailPage: React.FC<{
             if (ev.type === 'agent.message') {
               return (
                 <div key={key} className="msg msg-agent" data-testid="event-agent-message">
-                  <div className="msg-who">{session?.agent?.name || 'Agent'}</div>
+                  <div className="msg-who">{session?.agent?.name || t('Agent')}</div>
                   <Markdown text={renderTextBlocks(ev.content)} />
                 </div>
               );
@@ -789,8 +810,8 @@ export const SessionDetailPage: React.FC<{
             if (ev.type === 'agent.thinking') {
               return (
                 <details key={key} className="msg-tool">
-                  <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Thinking</summary>
-                  <pre className="pre-box">{ev.thinking || '(redacted)'}</pre>
+                  <summary style={{ cursor: 'pointer', fontWeight: 600 }}>{t('Thinking')}</summary>
+                  <pre className="pre-box">{ev.thinking || t('(redacted)')}</pre>
                 </details>
               );
             }
@@ -804,11 +825,11 @@ export const SessionDetailPage: React.FC<{
                 <div key={key} className="msg-tool" data-testid={`event-tool-use-${ev.name || 'tool'}`}>
                   <div className="row-gap" style={{ justifyContent: 'space-between' }}>
                     <span className="mono"><strong>{ev.name}</strong>{call.target ? ` ${call.target}` : ''}</span>
-                    {result?.is_error && <span className="pill pill-terminated">error</span>}
+                    {result?.is_error && <span className="pill pill-terminated">{t('error')}</span>}
                   </div>
                   {call.body !== undefined && <pre className="pre-box">{call.body}</pre>}
                   {result && (
-                    <pre className="pre-box pre-output" data-testid="event-tool-result">{renderTextBlocks(result.content) || '(no output)'}</pre>
+                    <pre className="pre-box pre-output" data-testid="event-tool-result">{renderTextBlocks(result.content) || t('(no output)')}</pre>
                   )}
                   {needsConfirm && (
                     <div className="row-gap" style={{ marginTop: 10 }}>
@@ -818,7 +839,7 @@ export const SessionDetailPage: React.FC<{
                         className="btn btn-sm btn-primary"
                         onClick={() => void confirmTool(ev.id, 'allow')}
                       >
-                        Allow
+                        {t('Allow')}
                       </button>
                       <button
                         type="button"
@@ -826,7 +847,7 @@ export const SessionDetailPage: React.FC<{
                         className="btn btn-sm btn-danger"
                         onClick={() => void confirmTool(ev.id, 'deny')}
                       >
-                        Deny
+                        {t('Deny')}
                       </button>
                     </div>
                   )}
@@ -838,7 +859,7 @@ export const SessionDetailPage: React.FC<{
               return (
                 <div key={key} className="msg-tool" data-testid={`event-custom-tool-${ev.name || 'custom'}`}>
                   <div className="row-gap" style={{ justifyContent: 'space-between' }}>
-                    <strong>Custom Tool Request: <span className="mono">{ev.name}</span></strong>
+                    <strong>{tn('Custom Tool Request: {name}', { name: <span className="mono">{ev.name}</span> })}</strong>
                     <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.id}</span>
                   </div>
                   <pre className="pre-box">{JSON.stringify(ev.input || {}, null, 2)}</pre>
@@ -846,7 +867,7 @@ export const SessionDetailPage: React.FC<{
                     <div className="row-gap" style={{ marginTop: 10 }}>
                       <input
                         className="input"
-                        placeholder="Enter custom tool JSON/text response..."
+                        placeholder={t('Enter custom tool JSON/text response...')}
                         value={customReplies[ev.id] || ''}
                         onChange={(e) => setCustomReplies((prev) => ({ ...prev, [ev.id]: e.target.value }))}
                       />
@@ -855,7 +876,7 @@ export const SessionDetailPage: React.FC<{
                         className="btn btn-sm btn-primary"
                         onClick={() => void submitCustomToolResult(ev.id)}
                       >
-                        Submit Result
+                        {t('Submit Result')}
                       </button>
                     </div>
                   )}
@@ -868,9 +889,9 @@ export const SessionDetailPage: React.FC<{
                 <div key={key} className="msg-tool" data-testid="event-tool-result">
                   <div className="row-gap" style={{ justifyContent: 'space-between' }}>
                     <span>
-                      <strong>Tool Result</strong>{' '}
+                      <strong>{t('Tool Result')}</strong>{' '}
                       <span className={`pill ${ev.is_error ? 'pill-terminated' : 'pill-success'}`}>
-                        {ev.is_error ? 'error' : 'ok'}
+                        {ev.is_error ? t('error') : t('ok')}
                       </span>
                     </span>
                     <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.tool_use_id}</span>
@@ -883,7 +904,7 @@ export const SessionDetailPage: React.FC<{
               return (
                 <div key={key} className="alert alert-error" style={{ marginBottom: 0 }}>
                   <span>
-                    <strong>Session Error ({ev.error?.type || 'error'}):</strong> {ev.error?.message || 'Unknown error'}
+                    <strong>{t('Session Error ({type}):', { type: ev.error?.type || 'error' })}</strong> {ev.error?.message || t('Unknown error')}
                   </span>
                 </div>
               );
@@ -894,12 +915,14 @@ export const SessionDetailPage: React.FC<{
               if (ev.type === 'session.status_running' || (ev.type === 'session.status_idle' && (!reason || reason === 'end_turn'))) return null;
               return (
                 <div key={key} className="msg-note">
-                  {ev.type === 'session.status_terminated' ? 'Session terminated' : `Stopped: ${String(reason).replace(/_/g, ' ')}`}
+                  {ev.type === 'session.status_terminated' ? t('Session terminated') : t('Stopped: {reason}', { reason: STOP_REASON_LABEL[String(reason)] ?? String(reason).replace(/_/g, ' ') })}
                 </div>
               );
             }
             if (ev.type === 'system.message') {
-              return <div key={key} className="msg-note">{typeof ev.text === 'string' ? ev.text : renderTextBlocks(ev.content)}</div>;
+              // A notice the server wrote as one plain text is shown in the reader's language when it is a known one.
+              const notice = typeof ev.text === 'string' ? ev.text : Array.isArray(ev.content) && ev.content.length === 1 && typeof ev.content[0]?.text === 'string' ? ev.content[0].text : null;
+              return <div key={key} className="msg-note">{notice !== null ? t(notice) : renderTextBlocks(ev.content)}</div>;
             }
             return (
               <details key={key} className="msg-tool msg-raw">
@@ -912,7 +935,7 @@ export const SessionDetailPage: React.FC<{
 
         {Object.values(previews).map((p) => (
           <div key={p.id} className="msg msg-agent" style={{ opacity: 0.85 }}>
-            <div className="msg-who">{p.type === 'agent.thinking' ? 'Thinking…' : session?.agent?.name || 'Agent'}</div>
+            <div className="msg-who">{p.type === 'agent.thinking' ? t('Thinking…') : session?.agent?.name || t('Agent')}</div>
             {p.type === 'agent.thinking' ? <div style={{ whiteSpace: 'pre-wrap' }}>{p.text || '…'}</div> : <Markdown text={p.text || '…'} />}
           </div>
         ))}
@@ -922,11 +945,11 @@ export const SessionDetailPage: React.FC<{
       {activeTab === 'timeline' && (
       <form className="composer" onSubmit={sendMessage}>
         <textarea
-          aria-label="Message input"
+          aria-label={t('Message input')}
           data-testid="session-composer"
           className="textarea"
           disabled={isTerminated || sending}
-          placeholder={isTerminated ? 'Session is archived or terminated.' : 'Send a prompt to the agent (Enter to send, Shift+Enter for newline)...'}
+          placeholder={isTerminated ? t('Session is archived or terminated.') : t('Send a prompt to the agent (Enter to send, Shift+Enter for newline)...')}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
@@ -942,7 +965,7 @@ export const SessionDetailPage: React.FC<{
           className="btn btn-primary"
           disabled={isTerminated || sending || !prompt.trim()}
         >
-          {sending ? 'Sending...' : 'Send'}
+          {sending ? t('Sending...') : t('Send')}
         </button>
       </form>
       )}

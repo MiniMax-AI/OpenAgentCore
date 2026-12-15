@@ -1,7 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../../core/i18n';
 import type { Session } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { DistributedTraceView } from './DistributedTraceView';
+
+const STATUS_LABEL: Record<string, string> = {
+  all: t('all'),
+  running: t('running'),
+  idle: t('idle'),
+  rescheduling: t('rescheduling'),
+  terminated: t('terminated'),
+};
 
 function parseSessionParam(route: string): string {
   const qIdx = route.indexOf('?');
@@ -70,7 +79,7 @@ export const TracesPage: React.FC<{
       }
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to load sessions');
+      setError(err instanceof Error ? err.message : t('Failed to load sessions'));
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
@@ -113,7 +122,7 @@ export const TracesPage: React.FC<{
   return (
     <div data-testid="traces-hub-page">
       <div className="page-header">
-        <h1 className="page-title">Traces &amp; Map</h1>
+        <h1 className="page-title">{t('Traces & Map')}</h1>
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
@@ -125,7 +134,7 @@ export const TracesPage: React.FC<{
               type="search"
               className="input"
               style={{ borderRadius: 999, height: 30, fontSize: 12.5 }}
-              placeholder="Search sessions..."
+              placeholder={t('Search sessions...')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -138,16 +147,16 @@ export const TracesPage: React.FC<{
                   style={{ padding: '0 7px', fontSize: 11.5, height: 24 }}
                   onClick={() => setStatusFilter(st)}
                 >
-                  {st}
+                  {STATUS_LABEL[st]}
                 </button>
               ))}
             </div>
           </div>
 
           {loading && sessions.length === 0 ? (
-            <div className="empty-state" style={{ padding: 14 }}>Loading...</div>
+            <div className="empty-state" style={{ padding: 14 }}>{t('Loading...')}</div>
           ) : filtered.length === 0 ? (
-            <div className="empty-state" style={{ padding: 14 }}>{sessions.length === 0 ? 'No sessions yet' : 'No sessions match'}</div>
+            <div className="empty-state" style={{ padding: 14 }}>{sessions.length === 0 ? t('No sessions yet') : t('No sessions match')}</div>
           ) : (
             filtered.map((s) => (
               <div
@@ -164,7 +173,7 @@ export const TracesPage: React.FC<{
                       {s.title || s.id}
                     </span>
                     <span className={`pill pill-${s.status === 'terminated' ? 'terminated' : s.status === 'running' ? 'running' : 'idle'}`} style={{ flexShrink: 0 }}>
-                      {s.status}
+                      {STATUS_LABEL[s.status] || s.status}
                     </span>
                   </div>
                   <div className="mono" style={{ color: 'var(--ink-3)', fontSize: 11 }}>{compactSessionId(s.id)}</div>
@@ -172,8 +181,8 @@ export const TracesPage: React.FC<{
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost trace-session-open"
-                  title="Open session"
-                  aria-label={`Open session ${s.title || s.id}`}
+                  title={t('Open session')}
+                  aria-label={t('Open session {name}', { name: s.title || s.id })}
                   style={{ height: 24, padding: '0 6px', fontSize: 12, flexShrink: 0 }}
                   onClick={() => navigate(`/sessions/${encodeURIComponent(s.id)}`)}
                 >
