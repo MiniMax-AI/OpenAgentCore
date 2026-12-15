@@ -10,8 +10,8 @@ account starts in is the admin workspace: every account that is a member of it i
 administrator, and so is every API key created in it.
 
 An administrator sees the whole installation: the cluster, edge dispatchers, models and
-workspaces. Only an administrator can connect a model, create a workspace, add a member, or
-create and revoke API keys.
+workspaces. Only an administrator can connect a model, create, rename or delete a
+workspace, add or remove a member or change their role, or create and revoke API keys.
 
 Models are connected once, under **Model Configs**, and every workspace uses them by name.
 

@@ -87,10 +87,12 @@ type APIErrorDetail struct {
 	ConflictingPath     string       `json:"conflicting_path,omitempty"`
 }
 
-// APIErrorEnvelope wraps an APIErrorDetail in the wire error envelope.
+// APIErrorEnvelope wraps an APIErrorDetail in the wire error envelope. RequestID repeats
+// the request-id response header, so an error pasted without its headers can still be traced.
 type APIErrorEnvelope struct {
-	Type  string         `json:"type"`
-	Error APIErrorDetail `json:"error"`
+	Type      string         `json:"type"`
+	RequestID string         `json:"request_id,omitempty"`
+	Error     APIErrorDetail `json:"error"`
 }
 
 // NewAPIError builds a standard APIErrorEnvelope with HTTP status mapping.

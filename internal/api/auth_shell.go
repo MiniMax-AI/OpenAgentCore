@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,9 +14,11 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 )
 
 type principalContextKey struct{}
@@ -30,6 +33,7 @@ func PrincipalFromContext(ctx context.Context) (*contracts.AuthPrincipal, bool) 
 }
 
 func writeAPIError(w http.ResponseWriter, status int, env contracts.APIErrorEnvelope) {
+	env.RequestID = w.Header().Get("request-id")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(env)
@@ -46,6 +50,24 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// withResponseIDs names every response. request-id identifies the request and is repeated
+// as request_id in an error body. trace-id is the trace the request ran in: the caller's
+// when it sent a traceparent, a new one otherwise. The tracing middleware replaces it with
+// the id of the span it starts, which is the same unless tracing started the trace.
+func withResponseIDs(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var id [28]byte
+		_, _ = rand.Read(id[:])
+		w.Header().Set("request-id", "req_"+hex.EncodeToString(id[:12]))
+		traceID := hex.EncodeToString(id[12:])
+		if sc, ok := telemetry.ParseTraceparent(r.Header.Get("traceparent")); ok {
+			traceID = sc.TraceIDHex()
+		}
+		w.Header().Set("trace-id", traceID)
+		next.ServeHTTP(w, r)
+	})
+}
+
 // requireAdmin answers for every administrator-only route. It lets an administrator
 // through and tells anyone else whom to ask; what completes "Only an administrator can".
 func requireAdmin(w http.ResponseWriter, p *contracts.AuthPrincipal, what string) bool {
@@ -57,8 +79,12 @@ func requireAdmin(w http.ResponseWriter, p *contracts.AuthPrincipal, what string
 	return false
 }
 
+// idempotencyWait is how long a duplicate waits for the first request with its
+// Idempotency-Key to finish before it is told to retry.
+const idempotencyWait = 10 * time.Second
+
 // AuthMiddleware sanitizes forged identity headers, resolves credentials via AuthProvider,
-// and optionally enforces 24h Idempotency-Key deduplication on mutating POST requests.
+// and optionally enforces 24h Idempotency-Key deduplication on writes.
 func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStore, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Strip forged identity headers on ingress.
@@ -136,7 +162,8 @@ func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStor
 		r = r.WithContext(WithPrincipal(r.Context(), principal))
 
 		idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-		if idem == nil || idemKey == "" || r.Method != http.MethodPost {
+		isWrite := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+		if idem == nil || idemKey == "" || !isWrite {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -160,7 +187,7 @@ func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStor
 		sum := sha256.Sum256(bodyBytes)
 		reqSHA := hex.EncodeToString(sum[:])
 
-		beginRes, err := idem.Begin(r.Context(), principal.GroupID, r.Method, r.URL.Path, idemKey, reqSHA)
+		beginRes, err := idem.BeginWait(r.Context(), principal.GroupID, r.Method, r.URL.Path, idemKey, reqSHA, idempotencyWait)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -171,7 +198,7 @@ func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStor
 				ct = "application/json; charset=utf-8"
 			}
 			w.Header().Set("Content-Type", ct)
-			w.Header().Set("X-Idempotency-Replayed", "true")
+			w.Header().Set("idempotent-replayed", "true")
 			w.WriteHeader(beginRes.StatusCode)
 			_, _ = w.Write(beginRes.Body)
 			return
@@ -188,7 +215,9 @@ func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStor
 		next.ServeHTTP(rec, r)
 		panicked = false
 
-		if rec.status >= http.StatusInternalServerError {
+		// An answer that says "not now" is not the request's answer: a server error, no
+		// balance, or over the rate limit. The same key may try again.
+		if rec.status >= http.StatusInternalServerError || rec.status == http.StatusPaymentRequired || rec.status == http.StatusTooManyRequests {
 			_ = idem.AbortClaimed(context.Background(), principal.GroupID, r.Method, r.URL.Path, idemKey, beginRes.ClaimToken)
 			return
 		}

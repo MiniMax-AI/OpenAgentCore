@@ -63,7 +63,7 @@ format, so existing SDKs work against it. `/v1` adds this project's own fields a
 resources. The differences are listed in [`contracts.md`](./contracts.md#two-prefixes).
 
 Resources: `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
-`memory_stores`, `webhook_endpoints`, `usage` and `edge_dispatchers`; on `/v1` only,
+`memory_stores`, `webhook_endpoints`, `models`, `usage` and `edge_dispatchers`; on `/v1` only,
 `model_configs`, `cluster`, `automations` and `channels`. The Console signs people in and
 manages workspaces and API keys through `/v1/console/*`. `cluster`, `edge_dispatchers` and
 writes to `model_configs` are for administrators; see [Who can do what](./access.md).

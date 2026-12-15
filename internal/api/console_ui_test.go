@@ -185,7 +185,7 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	}
 	u2Cookies := su2Resp.Cookies()
 
-	rMe, meBody, meRaw := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/me", "", "", u1Cookies, nil)
+	rMe, meBody, meRaw := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/auth/me", "", "", u1Cookies, nil)
 	if rMe.StatusCode != 200 || meBody["role"] != "owner" {
 		t.Fatalf("/me failed: %d %s", rMe.StatusCode, meRaw)
 	}
@@ -196,25 +196,25 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	}
 	teamBetaID := grpBody["group_id"].(string)
 
-	// Switch to Team Beta via X-Group-Id, invite collab@example.com as member. Members and keys
+	// Invite collab@example.com into Team Beta as member. Members and keys
 	// are the administrator's to manage; collab, a member of Team Beta only, is refused.
-	rAddMem, memBody, memRaw := doReq(t, noRedirect, "POST", srv.URL+"/v1/console/groups/members", "", teamBetaID, u1Cookies, map[string]any{
+	rAddMem, memBody, memRaw := doReq(t, noRedirect, "POST", srv.URL+"/v1/console/groups/"+teamBetaID+"/members", "", "", u1Cookies, map[string]any{
 		"email": "collab@example.com", "role": "member",
 	})
 	if rAddMem.StatusCode != 200 || memBody["role"] != "member" {
-		t.Fatalf("POST /groups/members failed: %d %s", rAddMem.StatusCode, memRaw)
+		t.Fatalf("POST /groups/{id}/members failed: %d %s", rAddMem.StatusCode, memRaw)
 	}
 
-	rMemberInvite, _, _ := doReq(t, noRedirect, "POST", srv.URL+"/v1/console/groups/members", "", teamBetaID, u2Cookies, map[string]any{
+	rMemberInvite, _, _ := doReq(t, noRedirect, "POST", srv.URL+"/v1/console/groups/"+teamBetaID+"/members", "", "", u2Cookies, map[string]any{
 		"email": "anyone@example.com", "role": "member",
 	})
 	if rMemberInvite.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 when a user invites, got %d", rMemberInvite.StatusCode)
 	}
 
-	rListMem, listMemBody, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/groups/members", "", teamBetaID, u1Cookies, nil)
+	rListMem, listMemBody, _ := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/groups/"+teamBetaID+"/members", "", "", u1Cookies, nil)
 	if rListMem.StatusCode != 200 || len(listMemBody["data"].([]any)) != 2 {
-		t.Fatalf("GET /groups/members unexpected: %d %v", rListMem.StatusCode, listMemBody)
+		t.Fatalf("GET /groups/{id}/members unexpected: %d %v", rListMem.StatusCode, listMemBody)
 	}
 
 	// API Key create, list, revoke.

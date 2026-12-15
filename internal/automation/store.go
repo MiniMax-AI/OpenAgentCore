@@ -743,12 +743,50 @@ func (s *Store) PauseDeployment(ctx context.Context, groupID, depID, reason stri
 	return s.transitionDeployment(ctx, groupID, depID, "paused", reason)
 }
 
-func (s *Store) UnpauseDeployment(ctx context.Context, groupID, depID string) (*DeploymentRecord, error) {
+func (s *Store) ResumeDeployment(ctx context.Context, groupID, depID string) (*DeploymentRecord, error) {
 	return s.transitionDeployment(ctx, groupID, depID, "active", "")
 }
 
 func (s *Store) ArchiveDeployment(ctx context.Context, groupID, depID string) (*DeploymentRecord, error) {
 	return s.transitionDeployment(ctx, groupID, depID, "archived", "")
+}
+
+// DeleteDeployment removes an automation and its run history. A run already dispatched
+// keeps the session it started; one still waiting never starts.
+func (s *Store) DeleteDeployment(ctx context.Context, groupID, depID string) error {
+	groupID = normGroup(groupID)
+	nowMs, err := s.nowMs(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM deployments WHERE deployment_id = ? AND group_id = ?`, depID, groupID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return &store.ResourceNotFoundError{Kind: "automation", ID: depID}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM deployment_runs WHERE deployment_id = ? AND group_id = ?`, depID, groupID); err != nil {
+		return err
+	}
+	var outIDs []int64
+	if s.outbox != nil {
+		if outIDs, err = s.outbox.EnqueueWorkspaceEventInTx(ctx, tx, groupID, "deployment.deleted", "deployment", depID, nil, nowMs); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.outbox != nil && len(outIDs) > 0 {
+		s.outbox.Notify(outIDs...)
+	}
+	return nil
 }
 
 func (s *Store) transitionDeployment(ctx context.Context, groupID, depID, targetStatus, reason string) (*DeploymentRecord, error) {

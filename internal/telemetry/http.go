@@ -40,15 +40,25 @@ func NormalizeRoute(path string) string {
 			base = "/v1/console"
 			rest = segs[2:]
 		}
-		if len(rest) == 1 {
+		switch {
+		case len(rest) == 1:
 			switch rest[0] {
-			case "bootstrap", "signup", "login", "logout", "me", "groups", "api_keys":
+			case "bootstrap", "signup", "sandbox", "workspaces", "groups", "api_keys":
 				return base + "/" + rest[0]
 			}
-		} else if len(rest) == 2 && rest[0] == "api_keys" {
+		case len(rest) == 2 && rest[0] == "auth":
+			switch rest[1] {
+			case "login", "logout", "me":
+				return base + "/auth/" + rest[1]
+			}
+		case len(rest) == 2 && rest[0] == "api_keys":
 			return base + "/api_keys/:id"
-		} else if len(rest) == 2 && rest[0] == "groups" && rest[1] == "members" {
-			return base + "/groups/members"
+		case len(rest) == 2 && rest[0] == "groups":
+			return base + "/groups/:id"
+		case len(rest) == 3 && rest[0] == "groups" && rest[2] == "members":
+			return base + "/groups/:id/members"
+		case len(rest) == 4 && rest[0] == "groups" && rest[2] == "members":
+			return base + "/groups/:id/members/:id"
 		}
 		return "_unmatched"
 	}
@@ -293,8 +303,12 @@ func normalizeAPISubroute(rest []string) string {
 			return "/automations/:id"
 		case 3:
 			switch rest[2] {
-			case "pause", "unpause", "archive", "runs":
+			case "pause", "resume", "archive", "run", "runs":
 				return "/automations/:id/" + rest[2]
+			}
+		case 4:
+			if rest[2] == "runs" {
+				return "/automations/:id/runs/:id"
 			}
 		}
 	case "channels":
@@ -305,6 +319,13 @@ func normalizeAPISubroute(rest []string) string {
 			if n == 3 {
 				return "/channels/" + rest[1] + "/:id"
 			}
+		}
+	case "models":
+		if n == 1 {
+			return "/models"
+		}
+		if n == 2 {
+			return "/models/:id"
 		}
 	case "model_configs":
 		if n == 1 {
@@ -357,6 +378,7 @@ func (t *Telemetry) HTTPMiddleware(next http.Handler) http.Handler {
 		ctx, span := t.Tracer.StartSpan(ctx, "http."+r.Method+" "+route, "http.method", r.Method, "http.route", route)
 		if tpOut := TraceparentFromContext(ctx); tpOut != "" {
 			w.Header().Set("traceparent", tpOut)
+			w.Header().Set("trace-id", span.SpanContext().TraceIDHex())
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()

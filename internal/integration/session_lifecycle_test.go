@@ -637,7 +637,7 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 		t.Fatalf("expected 409 on duplicate group_id CreateUser, got %d (%+v)", stCode, env)
 	}
 
-	// 3. Idempotency-Key replay (200) & conflict (409 conflict_error) + presenter parity + model_configs masked secret.
+	// 3. Idempotency-Key replay (200) & reuse for a different request (400) + presenter parity + model_configs masked secret.
 	hdrs := map[string]string{"Idempotency-Key": "create-sess-1"}
 	reqBody := map[string]any{"agent": agentID, "environment_id": envID, "title": "plain-turn", "model_alias": "fake-model"}
 	code, _, s1, raw1 := httpJSON(t, "POST", st.srv.URL+"/cma/v1/sessions", keyA, hdrs, reqBody)
@@ -653,12 +653,12 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 	}
 
 	code2, h2, s2, _ := httpJSON(t, "POST", st.srv.URL+"/cma/v1/sessions", keyA, hdrs, reqBody)
-	if code2 != 200 || h2.Get("X-Idempotency-Replayed") != "true" || s2["id"] != sessID {
+	if code2 != 200 || h2.Get("idempotent-replayed") != "true" || s2["id"] != sessID {
 		t.Fatalf("idempotency replay failed: code=%d hdr=%v s2=%v", code2, h2, s2)
 	}
 	code3, _, err3, raw3 := httpJSON(t, "POST", st.srv.URL+"/cma/v1/sessions", keyA, hdrs, map[string]any{"agent": agentID, "environment_id": envID, "title": "different"})
-	if code3 != 409 || err3["error"].(map[string]any)["type"] != string(contracts.ErrorTypeConflict) {
-		t.Fatalf("expected 409 conflict_error on Idempotency-Key mismatch, got %d (%s)", code3, raw3)
+	if code3 != 400 || err3["error"].(map[string]any)["type"] != string(contracts.ErrorTypeInvalidRequest) {
+		t.Fatalf("expected 400 invalid_request_error on Idempotency-Key mismatch, got %d (%s)", code3, raw3)
 	}
 
 	// Presenter parity: /cma/v1 strips harness, model_alias, and usage; /v1 exposes them.

@@ -14,6 +14,11 @@ export class ConsoleHTTPClient {
     this.hooks = hooks;
   }
 
+  // The workspace the Console is in, for routes that name it in the path.
+  groupId(): string {
+    return this.hooks.getGroupId();
+  }
+
   private buildHeaders(extra?: Record<string, string>): Record<string, string> {
     const headers: Record<string, string> = {};
     const groupId = this.hooks.getGroupId();

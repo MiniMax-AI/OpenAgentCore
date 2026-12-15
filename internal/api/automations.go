@@ -455,7 +455,7 @@ func (cp *ControlPlane) handleAutomations(w http.ResponseWriter, r *http.Request
 				writeStoreError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": list})
+			writeJSON(w, http.StatusOK, map[string]any{"data": list, "next_page": nil})
 		case http.MethodPost:
 			raw, err := readBodyLimited(r)
 			if err != nil {
@@ -533,6 +533,12 @@ func (cp *ControlPlane) handleAutomations(w http.ResponseWriter, r *http.Request
 				return
 			}
 			writeJSON(w, http.StatusOK, rec)
+		case http.MethodDelete:
+			if err := cp.Automations.DeleteDeployment(r.Context(), p.GroupID, depID); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": depID, "type": "automation_deleted"})
 		default:
 			writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "method not allowed"))
 		}
@@ -559,12 +565,12 @@ func (cp *ControlPlane) handleAutomations(w http.ResponseWriter, r *http.Request
 				return
 			}
 			writeJSON(w, http.StatusOK, rec)
-		case "unpause":
+		case "resume":
 			if r.Method != http.MethodPost {
 				writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "POST required"))
 				return
 			}
-			rec, err := cp.Automations.UnpauseDeployment(r.Context(), p.GroupID, depID)
+			rec, err := cp.Automations.ResumeDeployment(r.Context(), p.GroupID, depID)
 			if err != nil {
 				writeStoreError(w, err)
 				return
@@ -581,29 +587,49 @@ func (cp *ControlPlane) handleAutomations(w http.ResponseWriter, r *http.Request
 				return
 			}
 			writeJSON(w, http.StatusOK, rec)
-		case "runs":
-			switch r.Method {
-			case http.MethodGet:
-				lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-				runs, err := cp.Automations.ListRuns(r.Context(), p.GroupID, depID, lim)
-				if err != nil {
-					writeStoreError(w, err)
-					return
-				}
-				writeJSON(w, http.StatusOK, map[string]any{"data": runs})
-			case http.MethodPost:
-				run, err := cp.Automations.TriggerManualRun(r.Context(), p.GroupID, depID)
-				if err != nil {
-					writeStoreError(w, err)
-					return
-				}
-				writeJSON(w, http.StatusAccepted, run)
-			default:
-				writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "method not allowed"))
+		case "run":
+			if r.Method != http.MethodPost {
+				writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "POST required"))
+				return
 			}
+			run, err := cp.Automations.TriggerManualRun(r.Context(), p.GroupID, depID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, run)
+		case "runs":
+			if r.Method != http.MethodGet {
+				writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "GET required"))
+				return
+			}
+			lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			runs, err := cp.Automations.ListRuns(r.Context(), p.GroupID, depID, lim)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"data": runs, "next_page": nil})
 		default:
 			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown automation action"))
 		}
+		return
+	}
+
+	if len(rest) == 3 && rest[1] == "runs" {
+		if r.Method != http.MethodGet {
+			writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "GET required"))
+			return
+		}
+		run, err := cp.Automations.GetRun(r.Context(), p.GroupID, rest[2])
+		if err == nil && run.DeploymentID != depID {
+			err = &store.ResourceNotFoundError{Kind: "deployment_run", ID: rest[2]}
+		}
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, run)
 		return
 	}
 

@@ -198,7 +198,7 @@ func (cp *ControlPlane) handleUsage(w http.ResponseWriter, r *http.Request, dial
 		writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "GET required"))
 		return
 	}
-	if err := checkQueryParams(r, dialect, "session_id", "from", "to", "limit", "page"); err != nil {
+	if err := checkQueryParams(r, dialect, "session_id", "start", "end", "limit", "page"); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -208,12 +208,12 @@ func (cp *ControlPlane) handleUsage(w http.ResponseWriter, r *http.Request, dial
 	}
 	p, _ := PrincipalFromContext(r.Context())
 	q := r.URL.Query()
-	fromMs, err := parseTimeOrMsQuery(q.Get("from"))
+	fromMs, err := parseTimeOrMsQuery(q.Get("start"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	toMs, err := parseTimeOrMsQuery(q.Get("to"))
+	toMs, err := parseTimeOrMsQuery(q.Get("end"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
