@@ -66,6 +66,8 @@ The installer runs the first three in one container. On more machines they run a
 | --- | --- |
 | Install, upgrade, attach a sandbox, scale out | [Install](docs/install.md) |
 | Give other people access | [Who can do what](docs/access.md) |
+| Use it from scripts and other agents | [The `oac` client commands](docs/cli.md) |
+| Talk to an agent from Feishu or Lark | [Feishu](docs/feishu.md) |
 | Run the parts on separate machines | [Deployment modes](docs/deployment-modes.md) |
 | Understand the design | [Architecture](docs/architecture.md) |
 | Look up the API, the storage schema and the harness protocol | [Contracts](docs/contracts.md) |

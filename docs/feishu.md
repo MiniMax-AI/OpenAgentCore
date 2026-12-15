@@ -51,6 +51,10 @@ The bot answers with one card that it keeps up to date while the agent works, an
 as the reply with the steps folded under it. Each conversation is a session; it is in the
 Console under Sessions like any other.
 
-Text messages only for now: no files or images in either direction, and an agent whose
-tools ask for permission cannot be answered from the chat, so give such an agent tools that
-are always allowed.
+Limits for now:
+
+- Text only: no files or images in either direction.
+- An agent whose tools ask for permission cannot be answered from the chat; give such an
+  agent tools that are always allowed.
+- Private chats have been used with a real Feishu tenant. Group topics have so far been
+  tested against a simulated Feishu only.
