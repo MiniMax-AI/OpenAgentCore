@@ -45,6 +45,8 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 
 Run the last command again to see the session progress, or open it in the Console.
 
+The `oac` command does the same in one line and waits for the reply, which suits scripts and other agents: `oac login http://localhost:8080`, then `oac run 'Write a haiku to /workspace/haiku.txt, then read it back.'`. See [docs/cli.md](docs/cli.md).
+
 ## How it works
 
 | Part | What it does |

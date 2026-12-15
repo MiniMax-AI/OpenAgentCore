@@ -1,6 +1,7 @@
 // Command oac installs and manages one OpenAgentCore core on a Docker host: the
 // oac-server container and, unless an external MySQL is given, a MySQL container.
 // Sandboxes, more runners, load balancers and monitoring are attached afterwards.
+// It also uses a server, this one or another, over the API: see client.go.
 package main
 
 import (
