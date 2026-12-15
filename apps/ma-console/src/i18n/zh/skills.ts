@@ -2,7 +2,6 @@
 const skills: Record<string, string> = {
   // skill list
   'Upload Skill': '上传技能',
-  'Slug / ID': '标识名 / ID',
   'Latest Version': '最新版本',
   Source: '来源',
   'No skills yet.': '还没有技能。',

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Vault, type VaultCredential, VaultOAuthConnectResult } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
 import { useSandbox } from '../../core/sandbox';
 import { t, tn } from '../../core/i18n';
 
@@ -373,107 +374,69 @@ export const VaultsPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => (
+    <CreateButton testId={testId} label={t('New Vault')} onClick={() => { setVaultFormErr(''); setVaultModalOpen(true); }} />
+  );
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Vaults')}</h1>
-        <div className="page-actions">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-            />
-            {t('Include archived')}
-          </label>
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button
-              type="button"
-              data-testid="btn-new-vault"
-              className="btn btn-primary"
-              onClick={() => { setVaultFormErr(''); setVaultModalOpen(true); }}
-            >
-              {t('New Vault')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Vaults')} />
+      <Toolbar left={<Switch testId="vault-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-vault')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap" style={{ marginBottom: 20 }}>
+      <ListBody loading={loading} count={vaults.length} empty={t('No vaults yet.')} action={canEdit && newButton('btn-new-vault-empty')}>
         <table data-testid="vaults-table">
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('ID')}</th>
               <th>{t('Status')}</th>
               <th>{t('Updated')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={5} className="empty-state">{t('Loading...')}</td></tr>
-            ) : vaults.length === 0 ? (
-              <tr><td colSpan={5} className="empty-state">{t('No vaults yet.')}</td></tr>
-            ) : (
-              vaults.map((v) => (
-                <tr key={v.id} data-testid={`vault-row-${v.id}`}>
-                  <td>
-                    {canEdit ? v.display_name : (
+            {vaults.map((v) => (
+              <tr key={v.id} data-testid={`vault-row-${v.id}`}>
+                <td>
+                  <div className="cell-main">
+                    {canEdit ? (
+                      <span className="cell-title">{v.display_name}</span>
+                    ) : (
                       <button type="button" className="text-link" data-testid={`vault-open-${v.id}`} onClick={() => openViewVault(v)}>{v.display_name}</button>
                     )}
-                  </td>
-                  <td className="mono">{v.id}</td>
-                  <td>
-                    <span className={`pill ${v.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                      {v.archived_at ? t('archived') : t('active##in-use')}
-                    </span>
-                  </td>
-                  <td>{new Date(v.updated_at).toLocaleString()}</td>
-                  <td>
-                    <div className="row-gap">
-                      <button
-                        type="button"
-                        data-testid={`btn-select-vault-${v.id}`}
-                        className="btn btn-sm"
-                        onClick={() => void loadCreds(v)}
-                      >
-                        {t('Credentials')}
-                      </button>
-                      {!v.archived_at && (
-                        <button
-                          type="button"
-                          data-testid={`btn-archive-vault-${v.id}`}
-                          className="btn btn-sm"
-                          onClick={() => void archiveVault(v.id)}
-                        >
-                          {t('Archive')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid={`btn-delete-vault-${v.id}`}
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void deleteVault(v.id)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+                    <IdChip id={v.id} />
+                  </div>
+                </td>
+                <td>
+                  <span className={`pill ${v.archived_at ? 'pill-warn' : 'pill-success'}`}>
+                    {v.archived_at ? t('archived') : t('active##in-use')}
+                  </span>
+                </td>
+                <td>{new Date(v.updated_at).toLocaleString()}</td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`vault-actions-${v.id}`}
+                    actions={[
+                      { label: t('Credentials'), icon: 'key', testId: `btn-select-vault-${v.id}`, onClick: () => void loadCreds(v) },
+                      !v.archived_at && { label: t('Archive'), icon: 'archive', testId: `btn-archive-vault-${v.id}`, onClick: () => void archiveVault(v.id) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-vault-${v.id}`, onClick: () => void deleteVault(v.id) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {selectedVault && (
-        <div className="card">
-          <div className="page-header" style={{ marginBottom: 12 }}>
-            <h2 style={{ margin: 0, fontSize: 16 }}>
+        <>
+          <div className="section-head">
+            <h2 className="section-title">
               {tn('Credentials in {name} ({id})', { name: selectedVault.display_name, id: <span className="mono">{selectedVault.id}</span> })}
             </h2>
             {canEdit && !selectedVault.archived_at && (
@@ -481,7 +444,7 @@ export const VaultsPage: React.FC = () => {
                 <button
                   type="button"
                   data-testid="btn-connect-oauth"
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() => {
                     setOauthErr('');
                     setOauthResult(null);
@@ -490,104 +453,77 @@ export const VaultsPage: React.FC = () => {
                 >
                   {t('Connect OAuth')}
                 </button>
-                <button
-                  type="button"
-                  data-testid="btn-new-cred"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => { setCredFormErr(''); setCredModalOpen(true); }}
-                >
-                  {t('Add Credential')}
-                </button>
+                <CreateButton testId="btn-new-cred" label={t('Add Credential')} onClick={() => { setCredFormErr(''); setCredModalOpen(true); }} />
               </div>
             )}
           </div>
-          <div className="table-wrap">
+          <ListBody loading={credsLoading} count={creds.length} empty={t('No credentials yet.')}>
             <table data-testid="creds-table">
               <thead>
                 <tr>
                   <th>{t('Name')}</th>
-                  <th>{t('ID')}</th>
                   <th>{t('Type')}</th>
                   <th>{t('Scope')}</th>
                   <th>{t('Status')}</th>
-                  <th />
+                  <th className="cell-actions" />
                 </tr>
               </thead>
               <tbody>
-                {credsLoading ? (
-                  <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
-                ) : creds.length === 0 ? (
-                  <tr><td colSpan={6} className="empty-state">{t('No credentials yet.')}</td></tr>
-                ) : (
-                  creds.map((c) => (
-                    <tr key={c.id} data-testid={`cred-row-${c.id}`}>
-                      <td>
-                        {canEdit ? (c.display_name || c.auth.secret_name || '—') : (
+                {creds.map((c) => (
+                  <tr key={c.id} data-testid={`cred-row-${c.id}`}>
+                    <td>
+                      <div className="cell-main">
+                        {canEdit ? (
+                          <span className="cell-title">{c.display_name || c.auth.secret_name || '—'}</span>
+                        ) : (
                           <button type="button" className="text-link" data-testid={`cred-open-${c.id}`} onClick={() => openViewCred(c)}>{c.display_name || c.auth.secret_name || c.id}</button>
                         )}
-                      </td>
-                      <td className="mono">{c.id}</td>
-                      <td><span className="pill">{CRED_TYPE_LABEL[c.auth.type] ?? c.auth.type}</span></td>
-                      <td className="mono">
-                        {c.auth.type === 'environment_variable'
-                          ? `${c.auth.secret_name} (${NET_LABEL[c.auth.networking?.type || 'limited'] ?? c.auth.networking?.type})`
-                          : c.auth.mcp_server_url || '—'}
-                      </td>
-                      <td>
-                        {c.archived_at ? (
-                          <span className="pill pill-warn">{t('archived')}</span>
-                        ) : c.auth.needs_reauth ? (
-                          <span className="pill pill-terminated" data-testid={`cred-needs-reauth-${c.id}`}>{t('needs reauth')}</span>
-                        ) : (
-                          <span className="pill pill-success">{t('active##valid')}</span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="row-gap">
-                          {canEdit && !c.archived_at && c.auth.type === 'mcp_oauth' && (
-                            <button
-                              type="button"
-                              data-testid={`btn-refresh-cred-${c.id}`}
-                              className="btn btn-sm"
-                              disabled={refreshingCredId === c.id}
-                              onClick={() => {
-                                if (c.auth.needs_reauth) {
-                                  openReconnectOAuthModal(c);
-                                } else {
-                                  void refreshCred(c.id);
-                                }
-                              }}
-                            >
-                              {refreshingCredId === c.id ? t('Refreshing...') : c.auth.needs_reauth ? t('Reconnect') : t('Refresh')}
-                            </button>
-                          )}
-                          {!c.archived_at && (
-                            <button
-                              type="button"
-                              data-testid={`btn-archive-cred-${c.id}`}
-                              className="btn btn-sm"
-                              onClick={() => void archiveCred(c.id)}
-                            >
-                              {t('Archive')}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            data-testid={`btn-delete-cred-${c.id}`}
-                            className="btn btn-sm btn-danger"
-                            onClick={() => void deleteCred(c.id)}
-                          >
-                            {t('Delete')}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
+                        <IdChip id={c.id} />
+                      </div>
+                    </td>
+                    <td>{CRED_TYPE_LABEL[c.auth.type] ?? c.auth.type}</td>
+                    <td className="mono">
+                      {c.auth.type === 'environment_variable'
+                        ? `${c.auth.secret_name} (${NET_LABEL[c.auth.networking?.type || 'limited'] ?? c.auth.networking?.type})`
+                        : c.auth.mcp_server_url || '—'}
+                    </td>
+                    <td>
+                      {c.archived_at ? (
+                        <span className="pill pill-warn">{t('archived')}</span>
+                      ) : c.auth.needs_reauth ? (
+                        <span className="pill pill-terminated" data-testid={`cred-needs-reauth-${c.id}`}>{t('needs reauth')}</span>
+                      ) : (
+                        <span className="pill pill-success">{t('active##valid')}</span>
+                      )}
+                    </td>
+                    <td className="cell-actions">
+                      <RowActions
+                        testId={`cred-actions-${c.id}`}
+                        actions={[
+                          canEdit && !c.archived_at && c.auth.type === 'mcp_oauth' && {
+                            label: refreshingCredId === c.id ? t('Refreshing...') : c.auth.needs_reauth ? t('Reconnect') : t('Refresh'),
+                            icon: 'refresh',
+                            testId: `btn-refresh-cred-${c.id}`,
+                            disabled: refreshingCredId === c.id,
+                            onClick: () => {
+                              if (c.auth.needs_reauth) {
+                                openReconnectOAuthModal(c);
+                              } else {
+                                void refreshCred(c.id);
+                              }
+                            },
+                          },
+                          !c.archived_at && { label: t('Archive'), icon: 'archive', testId: `btn-archive-cred-${c.id}`, onClick: () => void archiveCred(c.id) },
+                          { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-cred-${c.id}`, onClick: () => void deleteCred(c.id) },
+                        ]}
+                      />
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
-          </div>
-        </div>
+          </ListBody>
+        </>
       )}
 
       {vaultModalOpen && (canEdit || viewingVault) && (

@@ -19,6 +19,7 @@ const common: Record<string, string> = {
   'Deleting...': '删除中…',
   Copy: '复制',
   Copied: '已复制',
+  Actions: '操作',
   ID: 'ID',
   Created: '创建时间',
   Updated: '更新时间',

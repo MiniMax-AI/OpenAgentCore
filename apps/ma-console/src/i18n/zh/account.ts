@@ -6,10 +6,6 @@ const account: Record<string, string> = {
   'Failed to revoke API key': '吊销 API 密钥失败',
   // account
   Account: '账号',
-  'Email:': '邮箱：',
-  'User ID:': '用户 ID：',
-  'Space:': '空间：',
-  'Role:': '角色：',
   // roles and statuses the server sends
   owner: '所有者',
   admin: '空间管理员',
@@ -29,7 +25,6 @@ const account: Record<string, string> = {
   'API key name': 'API 密钥名称',
   'API key, shown once:': 'API 密钥，只显示这一次：',
   'Copy Key': '复制密钥',
-  'Key ID': '密钥 ID',
   Prefix: '前缀',
   'No API keys yet.': '还没有 API 密钥。',
   Revoke: '吊销',

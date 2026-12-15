@@ -3,6 +3,7 @@ import { APIRequestError, type Environment, type EnvironmentBuild, type Environm
 import { t } from '../../core/i18n';
 import { useSandbox } from '../../core/sandbox';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
 
 const BUILD_STATUS_LABEL: Record<string, string> = {
   waiting: t('waiting'),
@@ -209,145 +210,102 @@ export const EnvironmentsPage: React.FC = () => {
     }
   };
 
+  const openBuilds = async (env: Environment) => {
+    const startEpoch = epochRef.current;
+    setBuilds([]);
+    setModalError('');
+    setBuildsModalEnv(env);
+    setSelectedLogs(null);
+    setBuildBusy(true);
+    try {
+      const res = await api.listEnvironmentBuilds(env.id);
+      if (epochRef.current === startEpoch) {
+        setBuilds(res.data || []);
+      }
+    } catch (err) {
+      if (epochRef.current === startEpoch) {
+        setModalError(err instanceof APIRequestError ? err.message : t('Failed to load builds'));
+      }
+    } finally {
+      if (epochRef.current === startEpoch) {
+        setBuildBusy(false);
+      }
+    }
+  };
+
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Environment')} onClick={openCreate} />;
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Environments')}</h1>
-        <div className="page-actions">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              data-testid="env-include-archived"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-            />
-            {t('Include archived')}
-          </label>
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button type="button" data-testid="btn-new-env" className="btn btn-primary" onClick={openCreate}>
-              {t('New Environment')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Environments')} />
+      <Toolbar left={<Switch testId="env-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-env')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={envs.length} empty={t('No environments yet.')} action={canEdit && newButton('btn-new-env-empty')}>
         <table data-testid="environments-table">
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('ID')}</th>
               <th>{t('Runtime')}</th>
               <th>{t('Networking')}</th>
               <th>{t('Status')}</th>
-              <th />
+              <th>{t('Updated')}</th>
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
-            ) : envs.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No environments yet.')}</td></tr>
-            ) : (
-              envs.map((env) => {
-                const nw = env.networking || { type: 'limited' };
-                const netDesc =
-                  nw.type === 'unrestricted'
-                    ? t('unrestricted')
-                    : t('limited ({hosts})', { hosts: (nw.allowed_hosts || []).join(', ') || t('no hosts') });
-                return (
-                  <tr key={env.id} data-testid={`env-row-${env.name}`}>
-                    <td>
+            {envs.map((env) => {
+              const nw = env.networking || { type: 'limited' };
+              const netDesc =
+                nw.type === 'unrestricted'
+                  ? t('unrestricted')
+                  : t('limited ({hosts})', { hosts: (nw.allowed_hosts || []).join(', ') || t('no hosts') });
+              const selfHosted = (env.config?.type || env.kind) === 'self_hosted';
+              return (
+                <tr key={env.id} data-testid={`env-row-${env.name}`}>
+                  <td>
+                    <div className="cell-main">
                       {canEdit ? (
-                        <div style={{ fontWeight: 600 }}>{env.name}</div>
+                        <span className="cell-title">{env.name}</span>
                       ) : (
                         <button type="button" className="text-link" data-testid={`env-open-${env.name}`} onClick={() => openEdit(env)}>{env.name}</button>
                       )}
-                      {env.description && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{env.description}</div>}
-                    </td>
-                    <td className="mono">{env.id}</td>
-                    <td>
-                      <span className={`pill ${(env.config?.type || env.kind) === 'self_hosted' ? 'pill-warn' : 'pill-success'}`}>
-                        {(env.config?.type || env.kind) === 'self_hosted' ? t('self_hosted') : t('cloud')}
-                      </span>
-                      {(env.config?.type || env.kind) === 'self_hosted' && env.config?.edge_pool && (
-                        <div className="mono" style={{ fontSize: 11, marginTop: 4 }}>{env.config.edge_pool}</div>
-                      )}
-                    </td>
-                    <td className="mono">{netDesc}</td>
-                    <td>
-                      <span className={`pill ${env.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                        {env.archived_at ? t('archived') : t('active##in-use')}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="row-gap">
-                        <button
-                          type="button"
-                          data-testid={`btn-env-builds-${env.name}`}
-                          className="btn btn-sm"
-                          onClick={async () => {
-                            const startEpoch = epochRef.current;
-                            setBuilds([]);
-                            setModalError('');
-                            setBuildsModalEnv(env);
-                            setSelectedLogs(null);
-                            setBuildBusy(true);
-                            try {
-                              const res = await api.listEnvironmentBuilds(env.id);
-                              if (epochRef.current === startEpoch) {
-                                setBuilds(res.data || []);
-                              }
-                            } catch (err) {
-                              if (epochRef.current === startEpoch) {
-                                setModalError(err instanceof APIRequestError ? err.message : t('Failed to load builds'));
-                              }
-                            } finally {
-                              if (epochRef.current === startEpoch) {
-                                setBuildBusy(false);
-                              }
-                            }
-                          }}
-                        >
-                          {t('Builds')}
-                        </button>
-                        {!env.archived_at && (
-                          <>
-                            {canEdit && (
-                              <button type="button" data-testid={`btn-edit-env-${env.name}`} className="btn btn-sm" onClick={() => openEdit(env)}>
-                                {t('Edit')}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              data-testid={`btn-archive-env-${env.name}`}
-                              className="btn btn-sm"
-                              onClick={() => void archive(env.id)}
-                            >
-                              {t('Archive')}
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          data-testid={`btn-delete-env-${env.name}`}
-                          className="btn btn-sm btn-danger"
-                          onClick={() => void remove(env.id)}
-                        >
-                          {t('Delete')}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
+                      <IdChip id={env.id} />
+                      {env.description && <span className="cell-sub">{env.description}</span>}
+                    </div>
+                  </td>
+                  <td>
+                    {selfHosted ? t('self_hosted') : t('cloud')}
+                    {selfHosted && env.config?.edge_pool && <div className="mono cell-sub">{env.config.edge_pool}</div>}
+                  </td>
+                  <td>{netDesc}</td>
+                  <td>
+                    <span className={`pill ${env.archived_at ? 'pill-warn' : 'pill-success'}`}>
+                      {env.archived_at ? t('archived') : t('active##in-use')}
+                    </span>
+                  </td>
+                  <td>{new Date(env.updated_at).toLocaleString()}</td>
+                  <td className="cell-actions">
+                    <RowActions
+                      testId={`env-actions-${env.name}`}
+                      actions={[
+                        { label: t('Builds'), icon: 'layers', testId: `btn-env-builds-${env.name}`, onClick: () => void openBuilds(env) },
+                        canEdit && !env.archived_at && { label: t('Edit'), icon: 'pencil', testId: `btn-edit-env-${env.name}`, onClick: () => openEdit(env) },
+                        !env.archived_at && { label: t('Archive'), icon: 'archive', testId: `btn-archive-env-${env.name}`, onClick: () => void archive(env.id) },
+                        { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-env-${env.name}`, onClick: () => void remove(env.id) },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {modalOpen && (canEdit || editing) && (
         <div className="modal-backdrop">

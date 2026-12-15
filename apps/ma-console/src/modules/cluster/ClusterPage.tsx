@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t, tn } from '../../core/i18n';
 import type { Agent, ClusterView, Environment, Session, SessionTrace } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { PageHead, Toolbar } from '../ui/controls';
 import { ClusterMap } from './ClusterMap';
 import {
   GROUP_TITLES,
@@ -213,10 +214,10 @@ export const ClusterPage: React.FC<{
 
   return (
     <div data-testid="cluster-page">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('Cluster')}</h1>
-          <p className="page-subtitle">
+      <PageHead
+        title={t('Cluster')}
+        under={
+          <span>
             {!cluster
               ? t('Loading...')
               : down
@@ -224,20 +225,24 @@ export const ClusterPage: React.FC<{
                 : registered.length === 0
                   ? t('{n} processes', { n: registered.length })
                   : registered.length === 1 ? t('{n} process, all reachable', { n: registered.length }) : t('{n} processes, all reachable', { n: registered.length })}
-          </p>
-        </div>
-        <label className="cl-session-pick">
-          {t('Highlight a session')}
-          <select className="select" value={sessionId} onChange={(e) => pickSession(e.target.value)} data-testid="cluster-session-select">
-            <option value="">{t('None')}</option>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.status === 'running' ? t('{name} (running)', { name: s.title || s.id }) : s.title || s.id}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+          </span>
+        }
+      />
+      <Toolbar
+        left={
+          <label className="cl-session-pick">
+            {t('Highlight a session')}
+            <select className="select" value={sessionId} onChange={(e) => pickSession(e.target.value)} data-testid="cluster-session-select">
+              <option value="">{t('None')}</option>
+              {sessions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.status === 'running' ? t('{name} (running)', { name: s.title || s.id }) : s.title || s.id}
+                </option>
+              ))}
+            </select>
+          </label>
+        }
+      />
 
       {error && <div className="alert alert-error">{error}</div>}
 

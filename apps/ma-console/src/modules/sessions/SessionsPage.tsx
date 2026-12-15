@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type Agent, type BudgetLimit, type Environment, type FileMetadata, type MemoryStore, type ModelName, type Session, type Vault } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
 
 const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), terminated: t('terminated') };
 
@@ -233,32 +234,19 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
     }
   };
 
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Session')} onClick={openCreate} />;
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Sessions')}</h1>
-        <div className="page-actions">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              data-testid="session-include-archived"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-            />
-            {t('Include archived')}
-          </label>
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button type="button" data-testid="btn-new-session" className="btn btn-primary" onClick={openCreate}>
-              {t('New Session')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Sessions')} />
+      <Toolbar left={<Switch testId="session-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-session')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={sessions.length} empty={t('No sessions yet.')} action={canEdit && newButton('btn-new-session-empty')}>
         <table data-testid="sessions-table">
           <thead>
             <tr>
@@ -267,77 +255,43 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               <th>{t('Agent')}</th>
               <th>{t('Environment')}</th>
               <th>{t('Updated')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
-            ) : sessions.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">
-                {t('No sessions yet.')}{canEdit && <> <button type="button" className="text-link" onClick={() => navigate('/quick-start')}>{t('Quick Start')}</button></>}
-              </td></tr>
-            ) : (
-              sessions.map((s) => (
-                <tr key={s.id} data-testid={`session-row-${s.id}`}>
-                  <td>
-                    <button
-                      type="button"
-                      className="text-link"
-                      onClick={() => navigate(`/sessions/${s.id}`)}
-                    >
+            {sessions.map((s) => (
+              <tr key={s.id} data-testid={`session-row-${s.id}`}>
+                <td>
+                  <div className="cell-main">
+                    <button type="button" className="text-link" onClick={() => navigate(`/sessions/${s.id}`)}>
                       {s.title || s.id}
                     </button>
-                    {s.title && <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 3 }}>{s.id}</div>}
-                    {s.parent_session_id && (
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-                        {t('child of {id}', { id: s.parent_session_id })}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <span className={`pill pill-${s.status}`}>{STATUS_LABEL[s.status] ?? s.status}</span>
-                    {s.archived_at && <span className="pill pill-warn" style={{ marginLeft: 6 }}>{t('archived')}</span>}
-                  </td>
-                  <td className="mono">{s.agent ? `${s.agent.name || s.agent.id} (v${s.agent.version})` : '—'}</td>
-                  <td className="mono">{s.environment_id}</td>
-                  <td>{new Date(s.updated_at).toLocaleString()}</td>
-                  <td>
-                    <div className="row-gap">
-                      <button
-                        type="button"
-                        data-testid={`btn-open-session-${s.id}`}
-                        className="btn btn-sm"
-                        onClick={() => navigate(`/sessions/${s.id}`)}
-                      >
-                        {t('Open')}
-                      </button>
-                      {!s.archived_at && (
-                        <button
-                          type="button"
-                          data-testid={`btn-archive-session-${s.id}`}
-                          className="btn btn-sm"
-                          onClick={() => void archive(s.id)}
-                        >
-                          {t('Archive')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid={`btn-delete-session-${s.id}`}
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void remove(s.id)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+                    {s.title && <IdChip id={s.id} />}
+                    {s.parent_session_id && <span className="cell-sub mono">{t('child of {id}', { id: s.parent_session_id })}</span>}
+                  </div>
+                </td>
+                <td>
+                  <span className={`pill pill-${s.status}`}>{STATUS_LABEL[s.status] ?? s.status}</span>
+                  {s.archived_at && <span className="pill pill-warn" style={{ marginLeft: 8 }}>{t('archived')}</span>}
+                </td>
+                <td>{s.agent ? <>{s.agent.name || s.agent.id} <span className="badge is-mono">v{s.agent.version}</span></> : '—'}</td>
+                <td className="mono">{s.environment_id}</td>
+                <td>{new Date(s.updated_at).toLocaleString()}</td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`session-actions-${s.id}`}
+                    actions={[
+                      { label: t('Open'), icon: 'open', testId: `btn-open-session-${s.id}`, onClick: () => navigate(`/sessions/${s.id}`) },
+                      !s.archived_at && { label: t('Archive'), icon: 'archive', testId: `btn-archive-session-${s.id}`, onClick: () => void archive(s.id) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-session-${s.id}`, onClick: () => void remove(s.id) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {canEdit && modalOpen && (
         <div className="modal-backdrop">

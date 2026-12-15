@@ -6,6 +6,7 @@ import {
   type MemoryVersion,
 } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Tabs, Toolbar } from '../ui/controls';
 import { t } from '../../core/i18n';
 
 const OPERATION_LABEL: Record<string, string> = {
@@ -357,218 +358,122 @@ export const MemoryStoresPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Memory Store')} onClick={openCreateStore} />;
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Memory Stores')}</h1>
-        <div className="page-actions">
-          <label className="check-row" style={{ marginRight: 8 }}>
-            <input
-              type="checkbox"
-              data-testid="memory-include-archived"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-            />
-            <span>{t('Include archived')}</span>
-          </label>
-          {canEdit && (
-            <button
-              type="button"
-              data-testid="btn-create-memory-store"
-              className="btn btn-primary"
-              onClick={openCreateStore}
-            >
-              {t('New Memory Store')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Memory Stores')} />
+      <Toolbar left={<Switch testId="memory-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+        <RefreshButton onClick={() => void loadStores()} />
+        {canEdit && newButton('btn-create-memory-store')}
+      </Toolbar>
 
       {error && <div className="alert alert-error" data-testid="memory-error">{error}</div>}
 
-      <div className="card">
-        {loading ? (
-          <div className="empty-state">{t('Loading...')}</div>
-        ) : stores.length === 0 ? (
-          <div className="empty-state">{t('No memory stores yet.')}</div>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>{t('Name')}</th>
-                  <th>{t('Description')}</th>
-                  <th>{t('Status')}</th>
-                  <th>{t('Updated')}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {stores.map((st) => {
-                  const isSel = selectedStore?.id === st.id;
-                  return (
-                    <tr key={st.id} style={isSel ? { background: 'var(--hover)' } : undefined}>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          data-testid={`select-memory-store-${st.id}`}
-                          onClick={() => selectStore(st)}
-                          style={{ fontWeight: 600 }}
-                        >
-                          {st.name}
-                        </button>
-                        <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>{st.id}</div>
-                      </td>
-                      <td>{st.description || <span style={{ color: 'var(--ink-muted)' }}>—</span>}</td>
-                      <td>
-                        <span className={`pill ${st.archived_at ? 'pill-warn' : 'pill-idle'}`}>
-                          {st.archived_at ? t('archived') : t('active##in-use')}
-                        </span>
-                      </td>
-                      <td className="mono" style={{ fontSize: 12 }}>{new Date(st.updated_at).toLocaleString()}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
-                          {canEdit && !st.archived_at && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              data-testid={`edit-memory-store-${st.id}`}
-                              onClick={() => openEditStore(st)}
-                            >
-                              {t('Edit')}
-                            </button>
-                          )}
-                          {!st.archived_at && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              data-testid={`archive-memory-store-${st.id}`}
-                              onClick={() => void handleArchiveStore(st)}
-                            >
-                              {t('Archive')}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            data-testid={`delete-memory-store-${st.id}`}
-                            onClick={() => void handleDeleteStore(st)}
-                          >
-                            {t('Delete')}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <ListBody loading={loading} count={stores.length} empty={t('No memory stores yet.')} action={canEdit && newButton('btn-create-memory-store-empty')}>
+        <table data-testid="memory-stores-table">
+          <thead>
+            <tr>
+              <th>{t('Name')}</th>
+              <th>{t('Description')}</th>
+              <th>{t('Status')}</th>
+              <th>{t('Updated')}</th>
+              <th className="cell-actions" />
+            </tr>
+          </thead>
+          <tbody>
+            {stores.map((st) => (
+              <tr key={st.id} className={selectedStore?.id === st.id ? 'is-selected' : undefined}>
+                <td>
+                  <div className="cell-main">
+                    <button type="button" className="text-link" data-testid={`select-memory-store-${st.id}`} onClick={() => selectStore(st)}>
+                      {st.name}
+                    </button>
+                    <IdChip id={st.id} />
+                  </div>
+                </td>
+                <td>{st.description || '—'}</td>
+                <td>
+                  <span className={`pill ${st.archived_at ? 'pill-warn' : 'pill-success'}`}>
+                    {st.archived_at ? t('archived') : t('active##in-use')}
+                  </span>
+                </td>
+                <td>{new Date(st.updated_at).toLocaleString()}</td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`memory-store-actions-${st.id}`}
+                    actions={[
+                      canEdit && !st.archived_at && { label: t('Edit'), icon: 'pencil', testId: `edit-memory-store-${st.id}`, onClick: () => openEditStore(st) },
+                      !st.archived_at && { label: t('Archive'), icon: 'archive', testId: `archive-memory-store-${st.id}`, onClick: () => void handleArchiveStore(st) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `delete-memory-store-${st.id}`, onClick: () => void handleDeleteStore(st) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ListBody>
 
       {selectedStore && (
-        <div className="card" data-testid="memory-store-detail" style={{ marginTop: 16 }}>
-          <div className="page-header" style={{ marginBottom: 12 }}>
-            <div>
-              <h2 className="card-title" style={{ margin: 0 }}>
+        <div data-testid="memory-store-detail">
+          <div className="section-head">
+            <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+              <h2 className="section-title">
                 {canEdit ? selectedStore.name : (
                   <button type="button" className="text-link" data-testid="memory-store-open" onClick={() => openEditStore(selectedStore)}>{selectedStore.name}</button>
                 )}
               </h2>
-              <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                {selectedStore.id} {selectedStore.archived_at ? t('· archived (read-only except delete)') : ''}
-              </div>
+              {selectedStore.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
+              <Tabs
+                value={detailTab}
+                onChange={setDetailTab}
+                tabs={[
+                  { id: 'memories', label: t('Memories ({n})', { n: memories.length }), testId: 'tab-memories' },
+                  { id: 'versions', label: t('Versions ({n})', { n: versions.length }), testId: 'tab-memory-versions' },
+                ]}
+              />
             </div>
-            <div className="row-gap">
-              <button
-                type="button"
-                data-testid="tab-memories"
-                className={`btn btn-sm ${detailTab === 'memories' ? 'btn-primary' : ''}`}
-                onClick={() => setDetailTab('memories')}
-              >
-                {t('Memories ({n})', { n: memories.length })}
-              </button>
-              <button
-                type="button"
-                data-testid="tab-memory-versions"
-                className={`btn btn-sm ${detailTab === 'versions' ? 'btn-primary' : ''}`}
-                onClick={() => setDetailTab('versions')}
-              >
-                {t('Versions ({n})', { n: versions.length })}
-              </button>
-              {canEdit && !selectedStore.archived_at && (
-                <button
-                  type="button"
-                  data-testid="btn-create-memory"
-                  className="btn btn-sm btn-primary"
-                  onClick={openCreateMem}
-                >
-                  {t('New Memory')}
-                </button>
-              )}
-            </div>
+            {canEdit && !selectedStore.archived_at && (
+              <CreateButton testId="btn-create-memory" label={t('New Memory')} onClick={openCreateMem} />
+            )}
           </div>
 
-          {detailLoading ? (
-            <div className="empty-state">{t('Loading...')}</div>
-          ) : detailTab === 'memories' ? (
-            memories.length === 0 ? (
-              <div className="empty-state">{t('No memories yet.')}</div>
-            ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{t('Path')}</th>
-                      <th>{t('Content')}</th>
-                      <th>SHA-256</th>
-                      <th />
+          {detailTab === 'memories' ? (
+            <ListBody loading={detailLoading} count={detailLoading ? 0 : memories.length} empty={t('No memories yet.')}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>{t('Path')}</th>
+                    <th>{t('Content')}</th>
+                    <th>SHA-256</th>
+                    <th className="cell-actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {memories.map((m) => (
+                    <tr key={m.id}>
+                      <td className="mono">{m.path}</td>
+                      <td>
+                        <pre className="cell-pre">{m.content ?? ''}</pre>
+                      </td>
+                      <td className="mono">{m.content_sha256.slice(0, 12)}</td>
+                      <td className="cell-actions">
+                        <RowActions
+                          testId={`memory-actions-${m.id}`}
+                          actions={[
+                            canEdit && !selectedStore.archived_at && { label: t('Edit'), icon: 'pencil', testId: `edit-memory-${m.id}`, onClick: () => openEditMem(m) },
+                            { label: t('Delete'), icon: 'trash', danger: true, testId: `delete-memory-${m.id}`, onClick: () => void handleDeleteMemory(m) },
+                          ]}
+                        />
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {memories.map((m) => (
-                      <tr key={m.id}>
-                        <td className="mono">{m.path}</td>
-                        <td>
-                          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', maxHeight: 80, overflowY: 'auto', fontSize: 12 }}>
-                            {m.content ?? ''}
-                          </pre>
-                        </td>
-                        <td className="mono" style={{ fontSize: 11 }}>{m.content_sha256.slice(0, 12)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div className="row-gap" style={{ justifyContent: 'flex-end' }}>
-                            {canEdit && !selectedStore.archived_at && (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                data-testid={`edit-memory-${m.id}`}
-                                onClick={() => openEditMem(m)}
-                              >
-                                {t('Edit')}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              data-testid={`delete-memory-${m.id}`}
-                              onClick={() => void handleDeleteMemory(m)}
-                            >
-                              {t('Delete')}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          ) : versions.length === 0 ? (
-            <div className="empty-state">{t('No versions yet.')}</div>
+                  ))}
+                </tbody>
+              </table>
+            </ListBody>
           ) : (
-            <div className="table-wrap">
+            <ListBody loading={detailLoading} count={detailLoading ? 0 : versions.length} empty={t('No versions yet.')}>
               <table>
                 <thead>
                   <tr>
@@ -577,16 +482,16 @@ export const MemoryStoresPage: React.FC = () => {
                     <th>{t('Path')}</th>
                     <th>{t('Actor')}</th>
                     <th>{t('Status')}</th>
-                    <th />
+                    <th className="cell-actions" />
                   </tr>
                 </thead>
                 <tbody>
                   {versions.map((v) => (
                     <tr key={v.id}>
-                      <td className="mono" style={{ fontSize: 12 }}>{v.id}</td>
-                      <td><span className="pill pill-idle">{OPERATION_LABEL[v.operation] ?? v.operation}</span></td>
+                      <td><IdChip id={v.id} /></td>
+                      <td>{OPERATION_LABEL[v.operation] ?? v.operation}</td>
                       <td className="mono">{v.path ?? <span style={{ color: 'var(--ink-muted)' }}>{t('[redacted]')}</span>}</td>
-                      <td className="mono" style={{ fontSize: 12 }}>{formatActor(v.created_by)}</td>
+                      <td className="mono">{formatActor(v.created_by)}</td>
                       <td>
                         {v.redacted_at ? (
                           <span className="pill pill-warn">{t('redacted')}</span>
@@ -594,23 +499,18 @@ export const MemoryStoresPage: React.FC = () => {
                           <span className="pill pill-idle">{t('active')}</span>
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
-                        {canEdit && !v.redacted_at && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            data-testid={`redact-version-${v.id}`}
-                            onClick={() => void handleRedactVersion(v)}
-                          >
-                            {t('Redact')}
-                          </button>
-                        )}
+                      <td className="cell-actions">
+                        <RowActions
+                          actions={[
+                            canEdit && !v.redacted_at && { label: t('Redact'), icon: 'ban', danger: true, testId: `redact-version-${v.id}`, onClick: () => void handleRedactVersion(v) },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ListBody>
           )}
         </div>
       )}

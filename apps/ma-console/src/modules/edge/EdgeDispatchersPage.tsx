@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t, tn } from '../../core/i18n';
 import { APIRequestError, type EdgeDispatcher } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
 
 const RESERVED_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -194,37 +195,32 @@ export const EdgeDispatchersPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => (
+    <CreateButton
+      testId={testId}
+      label={t('Register Edge Dispatcher')}
+      onClick={() => {
+        setName('');
+        setLabelsText('');
+        setFormError('');
+        setModalOpen(true);
+      }}
+    />
+  );
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Edge Dispatchers')}</h1>
-        <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          <button
-            type="button"
-            data-testid="btn-new-edge-dispatcher"
-            className="btn btn-primary"
-            onClick={() => {
-              setName('');
-              setLabelsText('');
-              setFormError('');
-              setModalOpen(true);
-            }}
-          >
-            {t('Register Edge Dispatcher')}
-          </button>
-        </div>
-      </div>
+      <PageHead title={t('Edge Dispatchers')} />
+      <Toolbar>
+        <RefreshButton onClick={() => void load()} />
+        {newButton('btn-new-edge-dispatcher')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
       {revealedToken && (
-        <div
-          className="alert alert-success"
-          data-testid="edge-token-banner"
-          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+        <div className="alert alert-success reveal" data-testid="edge-token-banner">
+          <div className="reveal-head">
             <div>
               {tn('Edge token for {name} ({id}), shown once:', { name: <strong>{revealedToken.name}</strong>, id: revealedToken.id })}
             </div>
@@ -250,103 +246,91 @@ export const EdgeDispatchersPage: React.FC = () => {
               </button>
             </div>
           </div>
-          <code className="mono" data-testid="edge-revealed-token" style={{ wordBreak: 'break-all', userSelect: 'all' }}>
+          <code className="mono reveal-value" data-testid="edge-revealed-token">
             {revealedToken.token}
           </code>
           {copyError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
-          <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+          <div className="cell-sub">
             {t('Launch command:')}
           </div>
-          <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
+          <code className="mono" style={{ wordBreak: 'break-all' }}>
             {`OAC_EDGE_TOKEN="${revealedToken.token}" oac-dispatcher -rpc-url http://<CONTROL_PLANE_HOST>:8081 -worker-public-url http://<CONTROL_PLANE_HOST>:8082/rpc -poll-scope-env-type self_hosted -sandbox-provider microsandbox`}
           </code>
         </div>
       )}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={items.length} empty={t('No edge dispatchers yet.')} action={newButton('btn-new-edge-dispatcher-empty')}>
         <table data-testid="edge-dispatchers-table">
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('ID')}</th>
               <th>{t('Status')}</th>
               <th>{t('Labels')}</th>
               <th>{t('Last Seen')}</th>
               <th>{t('Created')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={7} className="empty-state">{t('Loading...')}</td></tr>
-            ) : items.length === 0 ? (
-              <tr><td colSpan={7} className="empty-state">{t('No edge dispatchers yet.')}</td></tr>
-            ) : (
-              items.map((d) => {
-                const labelEntries = Object.entries(d.labels || {});
-                return (
-                  <tr key={d.id} data-testid={`edge-row-${d.id}`}>
-                    <td style={{ fontWeight: 600 }}>{d.name}</td>
-                    <td className="mono">{d.id}</td>
-                    <td>
-                      <span className={`pill ${d.status === 'active' ? 'pill-success' : 'pill-warn'}`}>
-                        {STATUS_LABEL[d.status] ?? d.status}
-                      </span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
-                      {labelEntries.length === 0
-                        ? '-'
-                        : labelEntries.map(([k, v]) => `${k}=${v}`).join(', ')}
-                    </td>
-                    <td style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      {d.last_seen_at || t('never')}
-                    </td>
-                    <td style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      {d.created_at}
-                    </td>
-                    <td>
-                      {d.status === 'active' ? (
-                        confirmRevokeId === d.id ? (
-                          <div className="row-gap">
-                            <button
-                              type="button"
-                              data-testid={`btn-confirm-revoke-edge-${d.id}`}
-                              className="btn btn-sm btn-danger"
-                              disabled={busyId === d.id}
-                              onClick={() => void revoke(d.id)}
-                            >
-                              {t('Confirm Revoke')}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={busyId === d.id}
-                              onClick={() => setConfirmRevokeId(null)}
-                            >
-                              {t('Cancel')}
-                            </button>
-                          </div>
-                        ) : (
+            {items.map((d) => {
+              const labelEntries = Object.entries(d.labels || {});
+              return (
+                <tr key={d.id} data-testid={`edge-row-${d.id}`}>
+                  <td>
+                    <div className="cell-main">
+                      <span className="cell-title">{d.name}</span>
+                      <IdChip id={d.id} />
+                    </div>
+                  </td>
+                  <td>
+                    <span className={`pill ${d.status === 'active' ? 'pill-success' : 'pill-warn'}`}>
+                      {STATUS_LABEL[d.status] ?? d.status}
+                    </span>
+                  </td>
+                  <td className="mono">
+                    {labelEntries.length === 0
+                      ? '-'
+                      : labelEntries.map(([k, v]) => `${k}=${v}`).join(', ')}
+                  </td>
+                  <td>{d.last_seen_at ? new Date(d.last_seen_at).toLocaleString() : t('never')}</td>
+                  <td>{new Date(d.created_at).toLocaleString()}</td>
+                  <td className="cell-actions">
+                    {d.status === 'active' && (
+                      confirmRevokeId === d.id ? (
+                        <div className="row-gap">
                           <button
                             type="button"
-                            data-testid={`btn-revoke-edge-${d.id}`}
+                            data-testid={`btn-confirm-revoke-edge-${d.id}`}
                             className="btn btn-sm btn-danger"
-                            onClick={() => setConfirmRevokeId(d.id)}
+                            disabled={busyId === d.id}
+                            onClick={() => void revoke(d.id)}
                           >
-                            {t('Revoke')}
+                            {t('Confirm Revoke')}
                           </button>
-                        )
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busyId === d.id}
+                            onClick={() => setConfirmRevokeId(null)}
+                          >
+                            {t('Cancel')}
+                          </button>
+                        </div>
                       ) : (
-                        <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{t('Revoked')}</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
+                        <RowActions
+                          actions={[
+                            { label: t('Revoke'), icon: 'ban', danger: true, testId: `btn-revoke-edge-${d.id}`, onClick: () => setConfirmRevokeId(d.id) },
+                          ]}
+                        />
+                      )
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {modalOpen && (
         <div className="modal-backdrop">

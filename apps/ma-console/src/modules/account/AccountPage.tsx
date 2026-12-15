@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type APIKeyCreated, type APIKeyView, type GroupMember } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { copyText, IdChip, ListBody, PageHead, Pair, Pairs, Panel, RowActions } from '../ui/controls';
+import { Icon } from '../ui/icons';
 
 const ROLE_LABEL: Record<string, string> = { owner: t('owner'), admin: t('admin'), member: t('member') };
 const STATUS_LABEL: Record<string, string> = { active: t('active'), revoked: t('revoked') };
@@ -79,47 +81,33 @@ export const AccountPage: React.FC = () => {
 
   const copyPlainKey = async () => {
     if (!createdKey) return;
-    try {
-      await navigator.clipboard.writeText(createdKey.api_key);
-      setCopied(true);
-    } catch {
-      // Clipboard may be unavailable in insecure headless context; plaintext stays visible in DOM.
-    }
+    // Without a clipboard the key stays on the page to be selected by hand.
+    if (await copyText(createdKey.api_key)) setCopied(true);
   };
 
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Account & Keys')}</h1>
-      </div>
+      <PageHead title={t('Account & Keys')} />
 
       {error && <div className="alert alert-error" data-testid="account-error">{error}</div>}
 
-      <div className="card">
-        <h2 className="card-title">{t('Account')}</h2>
-        <div className="grid-2">
-          <div>
-            <div><strong>{t('Email:')}</strong> {user?.email}</div>
-            <div><strong>{t('User ID:')}</strong> <span className="mono">{user?.user_id}</span></div>
-          </div>
-          <div>
-            <div><strong>{t('Space:')}</strong> <span className="mono" data-testid="active-group-id">{currentGroupId}</span></div>
-            <div><strong>{t('Role:')}</strong> {ROLE_LABEL[currentRole] || currentRole}</div>
-          </div>
-        </div>
-      </div>
+      <Panel title={t('Account')}>
+        <Pairs>
+          <Pair label={t('Email')}>{user?.email}</Pair>
+          <Pair label={t('User ID')}>{user && <IdChip id={user.user_id} />}</Pair>
+          <Pair label={t('Space')}><IdChip id={currentGroupId} testId="active-group-id" /></Pair>
+          <Pair label={t('Role')}>{ROLE_LABEL[currentRole] || currentRole}</Pair>
+        </Pairs>
+      </Panel>
 
-      <div className="card">
-        <h2 className="card-title">{t('Members ({name})', { name: activeWsName })}</h2>
-        {inAdminWorkspace && (
-          <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this space administer the installation.')}</p>
-        )}
-        <form onSubmit={addMember} className="row-gap" style={{ marginBottom: 14 }}>
+      <div className="section-head">
+        <h2 className="section-title">{t('Members ({name})', { name: activeWsName })}</h2>
+        <form onSubmit={addMember} className="row-gap">
           <input
             aria-label={t('Member email')}
             data-testid="member-email-input"
             className="input"
-            style={{ maxWidth: 240 }}
+            style={{ width: 220 }}
             type="email"
             placeholder={t('Email')}
             value={memberEmail}
@@ -129,120 +117,120 @@ export const AccountPage: React.FC = () => {
             aria-label={t('Member role')}
             data-testid="member-role-select"
             className="select"
-            style={{ maxWidth: 130 }}
+            style={{ width: 130 }}
             value={memberRole}
             onChange={(e) => setMemberRole(e.target.value as 'member' | 'admin')}
           >
             <option value="member">{t('member')}</option>
             <option value="admin">{t('admin')}</option>
           </select>
-          <button type="submit" data-testid="btn-add-member" className="btn btn-primary">{t('Add')}</button>
+          <button type="submit" data-testid="btn-add-member" className="btn btn-primary"><Icon name="plus" />{t('Add')}</button>
         </form>
-        <div className="table-wrap">
-          <table data-testid="members-table">
-            <thead>
-              <tr>
-                <th>{t('Email')}</th>
-                <th>{t('User ID')}</th>
-                <th>{t('Role')}</th>
-                <th>{t('Status')}</th>
+      </div>
+      {inAdminWorkspace && (
+        <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this space administer the installation.')}</p>
+      )}
+      <div className="table-wrap">
+        <table data-testid="members-table">
+          <thead>
+            <tr>
+              <th>{t('Email')}</th>
+              <th>{t('Role')}</th>
+              <th>{t('Status')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {members.map((m) => (
+              <tr key={m.user_id}>
+                <td>
+                  <div className="cell-main">
+                    <span className="cell-title">{m.email}</span>
+                    <IdChip id={m.user_id} />
+                  </div>
+                </td>
+                <td>{ROLE_LABEL[m.role] || m.role}</td>
+                <td>{STATUS_LABEL[m.status] || m.status}</td>
               </tr>
-            </thead>
-            <tbody>
-              {members.map((m) => (
-                <tr key={m.user_id}>
-                  <td>{m.email}</td>
-                  <td className="mono">{m.user_id}</td>
-                  <td>{ROLE_LABEL[m.role] || m.role}</td>
-                  <td>{STATUS_LABEL[m.status] || m.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </table>
       </div>
 
-      <div className="card">
-        <h2 className="card-title">{t('API Keys ({name})', { name: activeWsName })}</h2>
-        {inAdminWorkspace && (
-          <p className="field-note" style={{ margin: '0 0 12px' }} data-testid="apikeys-note">
-            {t('Keys of this space are administrator keys. To give someone else access, create a space for them under Spaces.')}
-          </p>
-        )}
-        <form onSubmit={createKey} className="row-gap" style={{ marginBottom: 14 }}>
+      <div className="section-head">
+        <h2 className="section-title">{t('API Keys ({name})', { name: activeWsName })}</h2>
+        <form onSubmit={createKey} className="row-gap">
           <input
             aria-label={t('API key name')}
             data-testid="apikey-name-input"
             className="input"
-            style={{ maxWidth: 260 }}
+            style={{ width: 220 }}
             placeholder={t('Name')}
             value={keyName}
             onChange={(e) => setKeyName(e.target.value)}
           />
-          <button type="submit" data-testid="btn-create-apikey" className="btn btn-primary">{t('Create')}</button>
+          <button type="submit" data-testid="btn-create-apikey" className="btn btn-primary"><Icon name="plus" />{t('Create')}</button>
         </form>
-
-        {createdKey && (
-          <div className="alert alert-success" style={{ flexDirection: 'column', alignItems: 'stretch' }} data-testid="created-api-key-banner">
-            <div className="row-gap" style={{ justifyContent: 'space-between' }}>
-              <strong>{t('API key, shown once:')}</strong>
-              <button type="button" className="btn btn-sm" onClick={() => void copyPlainKey()}>
-                {copied ? t('Copied') : t('Copy Key')}
-              </button>
-            </div>
-            <div className="mono" data-testid="created-api-key-value" style={{ fontWeight: 700, wordBreak: 'break-all' }}>
-              {createdKey.api_key}
-            </div>
-          </div>
-        )}
-
-        <div className="table-wrap">
-          <table data-testid="apikeys-table">
-            <thead>
-              <tr>
-                <th>{t('Name')}</th>
-                <th>{t('Key ID')}</th>
-                <th>{t('Prefix')}</th>
-                <th>{t('Status')}</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {keys.length === 0 ? (
-                <tr><td colSpan={5} className="empty-state">{t('No API keys yet.')}</td></tr>
-              ) : (
-                keys.map((k) => {
-                  const revoked = k.revoked_at > 0;
-                  return (
-                    <tr key={k.key_id} data-testid={`apikey-row-${k.key_id}`}>
-                      <td>{k.name || '—'}</td>
-                      <td className="mono">{k.key_id}</td>
-                      <td className="mono">{k.key_prefix}...</td>
-                      <td>
-                        <span className={`pill ${revoked ? 'pill-terminated' : 'pill-success'}`}>
-                          {revoked ? t('revoked') : t('active##valid')}
-                        </span>
-                      </td>
-                      <td>
-                        {!revoked && (
-                          <button
-                            type="button"
-                            data-testid={`btn-revoke-apikey-${k.key_id}`}
-                            className="btn btn-sm btn-danger"
-                            onClick={() => void revokeKey(k.key_id)}
-                          >
-                            {t('Revoke')}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
       </div>
+      {inAdminWorkspace && (
+        <p className="field-note" style={{ margin: '0 0 12px' }} data-testid="apikeys-note">
+          {t('Keys of this space are administrator keys. To give someone else access, create a space for them under Spaces.')}
+        </p>
+      )}
+
+      {createdKey && (
+        <div className="alert alert-success reveal" data-testid="created-api-key-banner">
+          <div className="reveal-head">
+            <strong>{t('API key, shown once:')}</strong>
+            <button type="button" className="btn btn-sm" onClick={() => void copyPlainKey()}>
+              {copied ? t('Copied') : t('Copy Key')}
+            </button>
+          </div>
+          <div className="mono reveal-value" data-testid="created-api-key-value">
+            {createdKey.api_key}
+          </div>
+        </div>
+      )}
+
+      <ListBody loading={false} count={keys.length} empty={t('No API keys yet.')}>
+        <table data-testid="apikeys-table">
+          <thead>
+            <tr>
+              <th>{t('Name')}</th>
+              <th>{t('Prefix')}</th>
+              <th>{t('Status')}</th>
+              <th className="cell-actions" />
+            </tr>
+          </thead>
+          <tbody>
+            {keys.map((k) => {
+              const revoked = k.revoked_at > 0;
+              return (
+                <tr key={k.key_id} data-testid={`apikey-row-${k.key_id}`}>
+                  <td>
+                    <div className="cell-main">
+                      <span className="cell-title">{k.name || '—'}</span>
+                      <IdChip id={k.key_id} />
+                    </div>
+                  </td>
+                  <td className="mono">{k.key_prefix}...</td>
+                  <td>
+                    <span className={`pill ${revoked ? 'pill-terminated' : 'pill-success'}`}>
+                      {revoked ? t('revoked') : t('active##valid')}
+                    </span>
+                  </td>
+                  <td className="cell-actions">
+                    <RowActions
+                      actions={[
+                        !revoked && { label: t('Revoke'), icon: 'ban', danger: true, testId: `btn-revoke-apikey-${k.key_id}`, onClick: () => void revokeKey(k.key_id) },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </ListBody>
     </div>
   );
 };

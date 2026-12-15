@@ -8,7 +8,6 @@ const edge: Record<string, string> = {
   revoked: '已吊销',
   Revoke: '吊销',
   'Confirm Revoke': '确认吊销',
-  Revoked: '已吊销',
   'Failed to load edge dispatchers': '加载边缘调度器失败',
   'Failed to revoke edge dispatcher': '吊销边缘调度器失败',
   // token shown once

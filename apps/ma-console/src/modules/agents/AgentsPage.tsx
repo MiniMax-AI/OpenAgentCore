@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type ModelName, type SkillHead } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
 
 export const AgentsPage: React.FC = () => {
   const { api, config, canEdit, workspaceEpoch } = useAuth();
@@ -293,112 +294,83 @@ export const AgentsPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Agent')} onClick={openCreate} />;
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Agents')}</h1>
-        <div className="page-actions">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              data-testid="agent-include-archived"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-            />
-            {t('Include archived')}
-          </label>
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button type="button" data-testid="btn-new-agent" className="btn btn-primary" onClick={openCreate}>
-              {t('New Agent')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Agents')} />
+      <Toolbar left={<Switch testId="agent-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-agent')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={agents.length} empty={t('No agents yet.')} action={canEdit && newButton('btn-new-agent')}>
         <table data-testid="agents-table">
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('ID')}</th>
               <th>{t('Version')}</th>
               <th>{t('Model')}</th>
               <th>{t('Harness')}</th>
               <th>{t('Tools')}</th>
               <th>{t('Status')}</th>
-              <th />
+              <th>{t('Updated')}</th>
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={8} className="empty-state">{t('Loading...')}</td></tr>
-            ) : agents.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">{t('No agents yet.')}</td></tr>
-            ) : (
-              agents.map((a) => {
-                const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';
-                const hLabel = a.harness?.id ? `${a.harness.id}@${a.harness.version || 'latest'}` : t('default');
-                return (
-                  <tr key={a.id} data-testid={`agent-row-${a.name}`}>
-                    <td>
+            {agents.map((a) => {
+              const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';
+              const hLabel = a.harness?.id ? `${a.harness.id}@${a.harness.version || 'latest'}` : t('default');
+              return (
+                <tr key={a.id} data-testid={`agent-row-${a.name}`}>
+                  <td>
+                    <div className="cell-main">
                       {canEdit ? (
-                        <div style={{ fontWeight: 600 }}>{a.name}</div>
+                        <span className="cell-title">{a.name}</span>
                       ) : (
                         <button type="button" className="text-link" data-testid={`agent-open-${a.name}`} onClick={() => openEdit(a)}>{a.name}</button>
                       )}
-                      {a.description && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{a.description}</div>}
-                    </td>
-                    <td className="mono">{a.id}</td>
-                    <td className="mono" data-testid={`agent-version-${a.name}`}>v{a.version}</td>
-                    <td className="mono">{mLabel}</td>
-                    <td className="mono">{hLabel}</td>
-                    <td>
-                      {(a.tools || []).length}
-                      {(a.mcp_servers || []).length > 0 && (
-                        <span className="pill pill-idle" style={{ marginLeft: 6 }}>
-                          {(a.mcp_servers || []).length} MCP
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      <span className={`pill ${a.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                        {a.archived_at ? t('archived') : t('active##in-use')}
+                      <IdChip id={a.id} />
+                      {a.description && <span className="cell-sub">{a.description}</span>}
+                    </div>
+                  </td>
+                  <td data-testid={`agent-version-${a.name}`}><span className="badge is-mono">v{a.version}</span></td>
+                  <td className="mono">{mLabel}</td>
+                  <td className="mono">{hLabel}</td>
+                  <td>
+                    {(a.tools || []).length}
+                    {(a.mcp_servers || []).length > 0 && (
+                      <span className="badge" style={{ marginLeft: 6 }}>
+                        {(a.mcp_servers || []).length} MCP
                       </span>
-                    </td>
-                    <td>
-                      {!a.archived_at && (
-                        <div className="row-gap">
-                          {canEdit && (
-                            <button
-                              type="button"
-                              data-testid={`btn-edit-agent-${a.name}`}
-                              className="btn btn-sm"
-                              onClick={() => openEdit(a)}
-                            >
-                              {t('Edit')}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            data-testid={`btn-archive-agent-${a.name}`}
-                            className="btn btn-sm"
-                            onClick={() => void archive(a.id)}
-                          >
-                            {t('Archive')}
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
+                    )}
+                  </td>
+                  <td>
+                    <span className={`pill ${a.archived_at ? 'pill-warn' : 'pill-success'}`}>
+                      {a.archived_at ? t('archived') : t('active##in-use')}
+                    </span>
+                  </td>
+                  <td>{new Date(a.updated_at).toLocaleString()}</td>
+                  <td className="cell-actions">
+                    {!a.archived_at && (
+                      <RowActions
+                        testId={`agent-actions-${a.name}`}
+                        actions={[
+                          canEdit && { label: t('Edit'), icon: 'pencil', testId: `btn-edit-agent-${a.name}`, onClick: () => openEdit(a) },
+                          { label: t('Archive'), icon: 'archive', testId: `btn-archive-agent-${a.name}`, onClick: () => void archive(a.id) },
+                        ]}
+                      />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {modalOpen && (canEdit || editing) && (
         <div className="modal-backdrop">

@@ -9,6 +9,7 @@ import {
   type WebhookEndpoint,
 } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
 
 // Server values shown as labels; a value not listed here is shown as it is.
 const STATUS_LABEL: Record<string, string> = {
@@ -401,43 +402,21 @@ export const AutomationsPage: React.FC<{
     return 'pill-terminated';
   };
 
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Automation')} onClick={openCreate} />;
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Automations')}</h1>
-        <div className="page-actions">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              data-testid="auto-include-archived"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-            />
-            {t('Include archived')}
-          </label>
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button
-              type="button"
-              data-testid="btn-new-automation"
-              className="btn btn-primary"
-              onClick={openCreate}
-            >
-              {t('New Automation')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Automations')} />
+      <Toolbar left={<Switch testId="auto-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-automation')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
       {revealedWebhookSecret && (
-        <div
-          className="alert alert-success"
-          data-testid="auto-webhook-secret-banner"
-          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+        <div className="alert alert-success reveal" data-testid="auto-webhook-secret-banner">
+          <div className="reveal-head">
             <div>
               {tn('Webhook signing secret for {url} ({id}), shown once:', { url: <strong>{revealedWebhookSecret.url}</strong>, id: revealedWebhookSecret.id })}
             </div>
@@ -445,17 +424,13 @@ export const AutomationsPage: React.FC<{
               {t('Dismiss')}
             </button>
           </div>
-          <code className="mono" style={{ wordBreak: 'break-all', userSelect: 'all' }}>{revealedWebhookSecret.secret}</code>
+          <code className="mono reveal-value">{revealedWebhookSecret.secret}</code>
         </div>
       )}
 
       {revealedSecret && (
-        <div
-          className="alert alert-success"
-          data-testid="auto-trigger-secret-banner"
-          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+        <div className="alert alert-success reveal" data-testid="auto-trigger-secret-banner">
+          <div className="reveal-head">
             <div>
               {tn('Trigger secret for {name} ({id}), shown once:', { name: <strong>{revealedSecret.name}</strong>, id: revealedSecret.id })}
             </div>
@@ -475,9 +450,9 @@ export const AutomationsPage: React.FC<{
               </button>
             </div>
           </div>
-          <code className="mono" style={{ wordBreak: 'break-all', userSelect: 'all' }}>{revealedSecret.secret}</code>
+          <code className="mono reveal-value">{revealedSecret.secret}</code>
           {copyError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
-          <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+          <div className="cell-sub">
             {tn('Trigger endpoint: {endpoint} (headers {timestamp}, {eventId}, and {signature} over {payload})', {
               endpoint: <code className="mono">POST /v1/hooks/triggers/{revealedSecret.id}</code>,
               timestamp: <code className="mono">X-OAC-Timestamp</code>,
@@ -489,7 +464,7 @@ export const AutomationsPage: React.FC<{
         </div>
       )}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={items.length} empty={t('No automations yet.')} action={canEdit && newButton('btn-new-automation-empty')}>
         <table data-testid="automations-table">
           <thead>
             <tr>
@@ -498,139 +473,72 @@ export const AutomationsPage: React.FC<{
               <th>{t('Next Run')}</th>
               <th>{t('Status')}</th>
               <th>{t('Last Run')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
-            ) : items.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No automations yet.')}</td></tr>
-            ) : (
-              items.map((dep) => (
-                <tr key={dep.id} data-testid={`auto-row-${dep.id}`}>
-                  <td>
+            {items.map((dep) => (
+              <tr key={dep.id} data-testid={`auto-row-${dep.id}`}>
+                <td>
+                  <div className="cell-main">
                     {canEdit ? (
-                      <div style={{ fontWeight: 600 }}>{dep.name}</div>
+                      <span className="cell-title">{dep.name}</span>
                     ) : (
                       <button type="button" className="text-link" data-testid={`auto-open-${dep.id}`} onClick={() => openEdit(dep)}>{dep.name}</button>
                     )}
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{dep.id}</div>
-                    {dep.description && <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{dep.description}</div>}
-                  </td>
-                  <td className="mono" style={{ fontSize: 12 }}>
-                    {dep.schedule_cron ? `${dep.schedule_cron} (${dep.schedule_timezone})` : t('manual / trigger only')}
-                    <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                      {dep.trigger_enabled
-                        ? t('overlap: {policy} • webhook trigger', { policy: OVERLAP_LABEL[dep.overlap_policy] ?? dep.overlap_policy })
-                        : t('overlap: {policy}', { policy: OVERLAP_LABEL[dep.overlap_policy] ?? dep.overlap_policy })}
+                    <IdChip id={dep.id} />
+                    {dep.description && <span className="cell-sub">{dep.description}</span>}
+                  </div>
+                </td>
+                <td>
+                  <div className="mono">{dep.schedule_cron ? `${dep.schedule_cron} (${dep.schedule_timezone})` : t('manual / trigger only')}</div>
+                  <div className="cell-sub">
+                    {dep.trigger_enabled
+                      ? t('overlap: {policy} • webhook trigger', { policy: OVERLAP_LABEL[dep.overlap_policy] ?? dep.overlap_policy })
+                      : t('overlap: {policy}', { policy: OVERLAP_LABEL[dep.overlap_policy] ?? dep.overlap_policy })}
+                  </div>
+                </td>
+                <td>{dep.next_fire_at ? new Date(dep.next_fire_at).toLocaleString() : '-'}</td>
+                <td>
+                  <span className={`pill ${statusPillClass(dep.status)}`}>{STATUS_LABEL[dep.status] ?? dep.status}</span>
+                  {dep.paused_reason && (
+                    <div className="cell-sub" title={dep.paused_reason}>
+                      {dep.paused_reason.slice(0, 64)}
                     </div>
-                  </td>
-                  <td style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    {dep.next_fire_at || '-'}
-                  </td>
-                  <td>
-                    <span className={`pill ${statusPillClass(dep.status)}`}>{STATUS_LABEL[dep.status] ?? dep.status}</span>
-                    {dep.paused_reason && (
-                      <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 4 }} title={dep.paused_reason}>
-                        {dep.paused_reason.slice(0, 64)}
-                      </div>
-                    )}
-                  </td>
-                  <td style={{ fontSize: 12 }}>
+                  )}
+                </td>
+                <td>
+                  <div className="cell-main">
                     {dep.last_run_status ? (
                       <span className={`pill ${statusPillClass(dep.last_run_status)}`}>{STATUS_LABEL[dep.last_run_status] ?? dep.last_run_status}</span>
                     ) : (
-                      <span style={{ color: 'var(--ink-muted)' }}>-</span>
+                      '-'
                     )}
                     {dep.last_session_id && (
-                      <div style={{ marginTop: 4 }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => navigate('/sessions/' + encodeURIComponent(dep.last_session_id!))}
-                        >
-                          {dep.last_session_id}
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <div className="row-gap" style={{ flexWrap: 'wrap' }}>
-                      {dep.status !== 'archived' && (
-                        <>
-                          {canEdit && (
-                            <button
-                              type="button"
-                              data-testid={`btn-run-auto-${dep.id}`}
-                              className="btn btn-sm btn-primary"
-                              disabled={Boolean(busyIds[dep.id])}
-                              onClick={() => void runAction(dep.id, () => api.triggerAutomationRun(dep.id))}
-                            >
-                              {t('Run Now')}
-                            </button>
-                          )}
-                          {dep.status === 'active' ? (
-                            <button
-                              type="button"
-                              data-testid={`btn-pause-auto-${dep.id}`}
-                              className="btn btn-sm"
-                              disabled={Boolean(busyIds[dep.id])}
-                              onClick={() => void runAction(dep.id, () => api.pauseAutomation(dep.id, 'Paused from Console'))}
-                            >
-                              {t('Pause')}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              data-testid={`btn-unpause-auto-${dep.id}`}
-                              className="btn btn-sm"
-                              disabled={Boolean(busyIds[dep.id])}
-                              onClick={() => void runAction(dep.id, () => api.unpauseAutomation(dep.id))}
-                            >
-                              {t('Resume')}
-                            </button>
-                          )}
-                          {canEdit && (
-                            <button
-                              type="button"
-                              data-testid={`btn-edit-auto-${dep.id}`}
-                              className="btn btn-sm"
-                              disabled={Boolean(busyIds[dep.id])}
-                              onClick={() => openEdit(dep)}
-                            >
-                              {t('Edit')}
-                            </button>
-                          )}
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        data-testid={`btn-runs-auto-${dep.id}`}
-                        className="btn btn-sm"
-                        onClick={() => void openRunsModal(dep)}
-                      >
-                        {t('Runs')}
+                      <button type="button" className="text-link mono" onClick={() => navigate('/sessions/' + encodeURIComponent(dep.last_session_id!))}>
+                        {dep.last_session_id}
                       </button>
-                      {dep.status !== 'archived' && (
-                        <button
-                          type="button"
-                          data-testid={`btn-archive-auto-${dep.id}`}
-                          className="btn btn-sm btn-danger"
-                          disabled={Boolean(busyIds[dep.id])}
-                          onClick={() => void runAction(dep.id, () => api.archiveAutomation(dep.id))}
-                        >
-                          {t('Archive')}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+                    )}
+                  </div>
+                </td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`auto-actions-${dep.id}`}
+                    actions={[
+                      canEdit && dep.status !== 'archived' && { label: t('Run Now'), icon: 'play', testId: `btn-run-auto-${dep.id}`, disabled: Boolean(busyIds[dep.id]), onClick: () => void runAction(dep.id, () => api.triggerAutomationRun(dep.id)) },
+                      dep.status === 'active' && { label: t('Pause'), icon: 'pause', testId: `btn-pause-auto-${dep.id}`, disabled: Boolean(busyIds[dep.id]), onClick: () => void runAction(dep.id, () => api.pauseAutomation(dep.id, 'Paused from Console')) },
+                      dep.status !== 'active' && dep.status !== 'archived' && { label: t('Resume'), icon: 'play', testId: `btn-unpause-auto-${dep.id}`, disabled: Boolean(busyIds[dep.id]), onClick: () => void runAction(dep.id, () => api.unpauseAutomation(dep.id)) },
+                      canEdit && dep.status !== 'archived' && { label: t('Edit'), icon: 'pencil', testId: `btn-edit-auto-${dep.id}`, disabled: Boolean(busyIds[dep.id]), onClick: () => openEdit(dep) },
+                      { label: t('Runs'), icon: 'list', testId: `btn-runs-auto-${dep.id}`, onClick: () => void openRunsModal(dep) },
+                      dep.status !== 'archived' && { label: t('Archive'), icon: 'archive', danger: true, testId: `btn-archive-auto-${dep.id}`, disabled: Boolean(busyIds[dep.id]), onClick: () => void runAction(dep.id, () => api.archiveAutomation(dep.id)) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {modalOpen && (canEdit || editing) && (
         <div className="modal-backdrop">

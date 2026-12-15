@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type SkillHead, type SkillVersion } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
 import { t } from '../../core/i18n';
 
 const SOURCE_LABEL: Record<string, string> = { custom: t('custom') };
@@ -168,76 +169,58 @@ export const SkillsPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => (
+    <CreateButton testId={testId} icon="upload" label={t('Upload Skill')} onClick={() => { setFormError(''); setPickedFiles([]); setCreateOpen(true); }} />
+  );
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Skills')}</h1>
-        <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button type="button" data-testid="btn-new-skill" className="btn btn-primary" onClick={() => { setFormError(''); setPickedFiles([]); setCreateOpen(true); }}>
-              {t('Upload Skill')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Skills')} />
+      <Toolbar>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-skill')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={skills.length} empty={t('No skills yet.')} action={canEdit && newButton('btn-new-skill-empty')}>
         <table data-testid="skills-table">
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('Slug / ID')}</th>
               <th>{t('Latest Version')}</th>
               <th>{t('Source')}</th>
               <th>{t('Updated')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
-            ) : skills.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No skills yet.')}</td></tr>
-            ) : (
-              skills.map((sk) => (
-                <tr key={sk.id} data-testid={`skill-row-${sk.id}`}>
-                  <td>{sk.display_name}</td>
-                  <td>
-                    <div>{sk.name || '—'}</div>
-                    <div className="mono">{sk.id}</div>
-                  </td>
-                  <td className="mono">v{sk.latest_version_id}</td>
-                  <td><span className="pill">{SOURCE_LABEL[sk.source?.type || 'custom'] ?? sk.source?.type}</span></td>
-                  <td>{new Date(sk.updated_at).toLocaleString()}</td>
-                  <td>
-                    <div className="row-gap">
-                      <button
-                        type="button"
-                        data-testid={`btn-skill-versions-${sk.id}`}
-                        className="btn btn-sm"
-                        onClick={() => void openVersions(sk)}
-                      >
-                        {t('Versions')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`btn-delete-skill-${sk.id}`}
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void removeSkill(sk.id)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+            {skills.map((sk) => (
+              <tr key={sk.id} data-testid={`skill-row-${sk.id}`}>
+                <td>
+                  <div className="cell-main">
+                    <span className="cell-title">{sk.display_name}</span>
+                    <IdChip id={sk.id} />
+                    {sk.name && sk.name !== sk.display_name && <span className="cell-sub mono">{sk.name}</span>}
+                  </div>
+                </td>
+                <td><span className="badge is-mono">v{sk.latest_version_id}</span></td>
+                <td>{SOURCE_LABEL[sk.source?.type || 'custom'] ?? sk.source?.type}</td>
+                <td>{new Date(sk.updated_at).toLocaleString()}</td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`skill-actions-${sk.id}`}
+                    actions={[
+                      { label: t('Versions'), icon: 'layers', testId: `btn-skill-versions-${sk.id}`, onClick: () => void openVersions(sk) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-skill-${sk.id}`, onClick: () => void removeSkill(sk.id) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {canEdit && createOpen && (
         <div className="modal-backdrop">
