@@ -34,11 +34,15 @@ func main() {
 	workerPort := flag.Int("worker-port", envInt("OAC_WORKER_PORT", 8082), "Control Plane Worker RPC TCP port")
 	stateFile := flag.String("state-file", envOr("OAC_DISPATCHER_STATE_FILE", "./oac-dispatcher-sandboxes.json"), "atomic local JSON file for desired sandbox state")
 	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional HTTP listen address exposing /healthz, /readyz, /metrics")
-	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox | docker")
+	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox | docker | e2b")
 	msbRuntime := flag.String("msb-runtime", os.Getenv("OAC_MSB_RUNTIME"), "optional directory with bin/msb and lib/libkrunfw.so* to link into -msb-home")
 	msbHome := flag.String("msb-home", envFirst("OAC_MSB_HOME", "MSB_HOME"), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
+	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from; it needs Node.js 22, sh and tar. The API key is read from E2B_API_KEY")
+	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
+	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
+	e2bAllowOut := flag.String("e2b-allow-out", os.Getenv("OAC_E2B_ALLOW_OUT"), "e2b provider: comma-separated hosts or CIDRs a limited sandbox may always reach; name the address of -worker-public-url here")
 	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
 	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
@@ -105,8 +109,20 @@ func main() {
 		}
 		prov = dp
 		imageRef = *dockerImage
+	case "e2b":
+		ep, err := sandbox.NewE2BProvider(sandbox.E2BConfig{
+			APIKey:   os.Getenv("E2B_API_KEY"),
+			Template: strings.TrimSpace(*e2bTemplate),
+			Domain:   strings.TrimSpace(*e2bDomain),
+			Scope:    strings.TrimSpace(*e2bScope),
+			AllowOut: splitList(*e2bAllowOut),
+		})
+		if err != nil {
+			log.Fatalf("init e2b sandbox provider: %v", err)
+		}
+		prov = ep
 	default:
-		log.Fatalf("unsupported -sandbox-provider %q (want fake|microsandbox|docker)", *sandboxProvider)
+		log.Fatalf("unsupported -sandbox-provider %q (want fake|microsandbox|docker|e2b)", *sandboxProvider)
 	}
 
 	table, err := dispatcher.NewFileSandboxTable(*stateFile, nil)
@@ -242,6 +258,17 @@ func discoverWorkerArtifacts(harnessDir, explicitBundle string) map[string]strin
 	}
 	if len(out) == 0 {
 		log.Printf("WARNING: worker.bundle.mjs not found locally; set -harness-dir or -worker-bundle-path if pre-staging microsandbox image fails")
+	}
+	return out
+}
+
+// splitList reads a comma-separated flag value.
+func splitList(s string) []string {
+	var out []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
 	}
 	return out
 }

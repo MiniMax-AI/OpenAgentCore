@@ -129,6 +129,12 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 
 func (p *E2BProvider) Name() string { return "e2b" }
 
+// Home is the E2B deployment and scope: every dispatcher that uses them can resume the
+// same sandboxes, so a session is not tied to one dispatcher.
+func (p *E2BProvider) Home(context.Context) (string, error) {
+	return "e2b:" + p.cfg.Domain + ":" + p.cfg.Scope, nil
+}
+
 // PauseResume is true because a resumed sandbox still has its processes and memory.
 func (p *E2BProvider) Capabilities() Capabilities {
 	return Capabilities{PersistentVolume: true, PauseResume: true}
