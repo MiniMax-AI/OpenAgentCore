@@ -1,17 +1,17 @@
 // Filled in with the page's texts.
 const agents: Record<string, string> = {
   // list
-  'New Agent': '新建 Agent',
+  'New Agent': '新建智能体',
   Harness: 'Harness',
   Tools: '工具',
-  'No agents yet.': '还没有 Agent。',
+  'No agents yet.': '还没有智能体。',
   default: '默认',
   archived: '已归档',
-  'Failed to load agents': '加载 Agent 失败',
-  'Failed to save agent': '保存 Agent 失败',
-  'Failed to archive agent': '归档 Agent 失败',
+  'Failed to load agents': '加载智能体失败',
+  'Failed to save agent': '保存智能体失败',
+  'Failed to archive agent': '归档智能体失败',
   // form
-  'Edit Agent': '编辑 Agent',
+  'Edit Agent': '编辑智能体',
   'Edit {name} (v{version})': '编辑 {name}（v{version}）',
   'System Prompt': '系统提示词',
   'Built-in tools': '内置工具',

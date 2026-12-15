@@ -25,9 +25,9 @@ import { WorkspacesPage } from './modules/workspaces/WorkspacesPage';
 const BASE_PATH = '/ma';
 
 // Pages about the installation. A user who follows a link to one is told why it is not theirs.
-const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/workspaces', '/account'];
+const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/spaces', '/account'];
 // A user's pages: what their workspace holds, and what its sessions did.
-const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory', '/environments', '/webhooks', '/sessions', '/traces', '/usage'];
+const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory-stores', '/environments', '/webhooks', '/sessions', '/traces', '/usage'];
 
 function normalizeSubpath(pathname: string): string {
   const sub = pathname.startsWith(BASE_PATH) ? pathname.slice(BASE_PATH.length) : pathname;
@@ -69,7 +69,7 @@ const AppRouter: React.FC<{
     }
     let on = true;
     api.listSessions(false, undefined, 1).then(
-      (res) => on && (res.data || []).length === 0 && navigate('/start', true),
+      (res) => on && (res.data || []).length === 0 && navigate('/quick-start', true),
       () => undefined,
     );
     return () => {
@@ -104,7 +104,7 @@ const AppRouter: React.FC<{
       sid = rawSid;
     }
     content = <SessionDetailPage sessionId={sid} navigate={navigate} />;
-  } else if (routePath === '/start') {
+  } else if (routePath === '/quick-start') {
     content = <GetStartedPage navigate={navigate} />;
   } else if (routePath === '/traces') {
     content = <TracesPage route={route} navigate={navigate} />;
@@ -120,7 +120,7 @@ const AppRouter: React.FC<{
     content = <FilesPage />;
   } else if (routePath === '/vaults') {
     content = <VaultsPage />;
-  } else if (routePath === '/memory') {
+  } else if (routePath === '/memory-stores') {
     content = <MemoryStoresPage />;
   } else if (routePath === '/environments') {
     content = <EnvironmentsPage />;
@@ -132,7 +132,7 @@ const AppRouter: React.FC<{
     content = <ModelsPage />;
   } else if (routePath === '/usage') {
     content = <UsagePage navigate={navigate} />;
-  } else if (routePath === '/workspaces') {
+  } else if (routePath === '/spaces') {
     content = <WorkspacesPage />;
   } else if (routePath === '/account' && user) {
     content = <AccountPage />;

@@ -65,7 +65,7 @@ resources. The differences are listed in [`contracts.md`](./contracts.md#two-pre
 Resources: `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
 `memory_stores`, `webhook_endpoints`, `models`, `usage` and `edge_dispatchers`; on `/v1` only,
 `model_configs`, `cluster`, `automations` and `channels`. The Console signs people in and
-manages workspaces and API keys through `/v1/console/*`. `cluster`, `edge_dispatchers` and
+manages spaces and API keys through `/v1/console/*`. `cluster`, `edge_dispatchers` and
 writes to `model_configs` are for administrators; see [Who can do what](./access.md).
 
 Dispatchers in other processes use the internal RPC listener. Workers use the worker RPC

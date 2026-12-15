@@ -1,38 +1,37 @@
 // Glossary, so every part of the Console says the same thing:
-//   Agent 保持 Agent · Session 会话 · Environment 环境 · Sandbox 沙箱 · Vault 凭据库 ·
-//   Credential 凭据 · Skill 技能 · Memory store 记忆库 · Automation 自动化 · Trace 追踪 ·
-//   Usage 用量 · Model config 模型配置 · Webhook 保持 Webhook · Workspace 工作区 ·
+//   Agent 智能体 · Session 会话 · Environment 环境 · Sandbox 沙箱 · Vault 凭据库 ·
+//   Credential 凭据 · Skill 技能 · Memory store 记忆库 · Memory 记忆 · Automation 触发器 ·
+//   Trace 轨迹 · Usage 用量 · Model config 模型配置 · Webhook endpoint Webhook 端点 · Space 空间 ·
 //   API key API 密钥 · Cluster 集群 · Control plane 控制面 · Runner 保持 Runner ·
 //   Dispatcher 调度器 · Edge dispatcher 边缘调度器 · Tool 工具 · Event 事件 · Thread 线程
 const shell: Record<string, string> = {
   // navigation
-  Monitor: '监控',
   Sessions: '会话',
-  'Traces & Map': '追踪与拓扑',
+  'Traces & Map': '轨迹与拓扑',
   Cluster: '集群',
   Usage: '用量',
-  Resources: '资源',
-  Agents: 'Agent',
-  Automations: '自动化',
+  Resources: '智能体与资源',
+  'Space Management': '空间管理',
+  Agents: '智能体',
+  Automations: '触发器',
   Skills: '技能',
   Files: '文件',
   Vaults: '凭据库',
-  Memory: '记忆',
+  'Memory Stores': '记忆库',
   Environments: '环境',
-  Infrastructure: '基础设施',
   'Edge Dispatchers': '边缘调度器',
-  Webhooks: 'Webhook',
+  'Webhook Endpoints': 'Webhook 端点',
   'Model Configs': '模型配置',
   System: '系统',
-  Workspaces: '工作区',
+  Spaces: '空间',
   'Account & Keys': '账号与密钥',
   // shell
   'Close navigation': '收起导航',
   'Open navigation': '打开导航',
-  Workspace: '工作区',
-  'Workspace selector': '切换工作区',
+  Space: '空间',
+  'Space selector': '切换空间',
   'Viewing as administrator.': '正以管理员身份查看。',
-  'Back to mine': '回到我的工作区',
+  'Back to mine': '回到我的空间',
   'Main navigation': '主导航',
   Appearance: '外观',
   Light: '浅色',

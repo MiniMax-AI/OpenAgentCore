@@ -63,7 +63,7 @@ export const WebhooksPage: React.FC = () => {
       setDeliveries(delRes.data || []);
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setError(err instanceof APIRequestError ? err.message : t('Failed to load webhooks'));
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load webhook endpoints'));
     } finally {
       if (epochRef.current === startEpoch) {
         setLoading(false);
@@ -150,7 +150,7 @@ export const WebhooksPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">{t('Webhooks')}</h1>
+        <h1 className="page-title">{t('Webhook Endpoints')}</h1>
         <div className="page-actions">
           <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
           {canEdit && (
@@ -166,7 +166,7 @@ export const WebhooksPage: React.FC = () => {
                 setModalOpen(true);
               }}
             >
-              {t('New Webhook')}
+              {t('New Webhook Endpoint')}
             </button>
           )}
         </div>
@@ -211,7 +211,7 @@ export const WebhooksPage: React.FC = () => {
             {loading ? (
               <tr><td colSpan={4} className="empty-state">{t('Loading...')}</td></tr>
             ) : endpoints.length === 0 ? (
-              <tr><td colSpan={4} className="empty-state">{t('No webhooks yet.')}</td></tr>
+              <tr><td colSpan={4} className="empty-state">{t('No webhook endpoints yet.')}</td></tr>
             ) : (
               endpoints.map((ep) => (
                 <tr key={ep.id} data-testid={`webhook-row-${ep.id}`}>
@@ -295,9 +295,9 @@ export const WebhooksPage: React.FC = () => {
 
       {canEdit && modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Webhook')}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Webhook Endpoint')}>
             <div className="modal-header">
-              <h2 className="modal-title">{t('New Webhook')}</h2>
+              <h2 className="modal-title">{t('New Webhook Endpoint')}</h2>
               <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}

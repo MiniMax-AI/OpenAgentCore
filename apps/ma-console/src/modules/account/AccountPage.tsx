@@ -29,7 +29,7 @@ export const AccountPage: React.FC = () => {
       setMembers(mRes.data || []);
       setKeys(kRes.data || []);
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : t('Failed to load workspace details'));
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load space details'));
     }
   }, [api, workspaceEpoch]);
 
@@ -103,7 +103,7 @@ export const AccountPage: React.FC = () => {
             <div><strong>{t('User ID:')}</strong> <span className="mono">{user?.user_id}</span></div>
           </div>
           <div>
-            <div><strong>{t('Workspace:')}</strong> <span className="mono" data-testid="active-group-id">{currentGroupId}</span></div>
+            <div><strong>{t('Space:')}</strong> <span className="mono" data-testid="active-group-id">{currentGroupId}</span></div>
             <div><strong>{t('Role:')}</strong> {ROLE_LABEL[currentRole] || currentRole}</div>
           </div>
         </div>
@@ -112,7 +112,7 @@ export const AccountPage: React.FC = () => {
       <div className="card">
         <h2 className="card-title">{t('Members ({name})', { name: activeWsName })}</h2>
         {inAdminWorkspace && (
-          <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this workspace administer the installation.')}</p>
+          <p className="field-note" style={{ margin: '0 0 12px' }}>{t('Members of this space administer the installation.')}</p>
         )}
         <form onSubmit={addMember} className="row-gap" style={{ marginBottom: 14 }}>
           <input
@@ -166,7 +166,7 @@ export const AccountPage: React.FC = () => {
         <h2 className="card-title">{t('API Keys ({name})', { name: activeWsName })}</h2>
         {inAdminWorkspace && (
           <p className="field-note" style={{ margin: '0 0 12px' }} data-testid="apikeys-note">
-            {t('Keys of this workspace are administrator keys. To give someone else access, create a workspace for them under Workspaces.')}
+            {t('Keys of this space are administrator keys. To give someone else access, create a space for them under Spaces.')}
           </p>
         )}
         <form onSubmit={createKey} className="row-gap" style={{ marginBottom: 14 }}>

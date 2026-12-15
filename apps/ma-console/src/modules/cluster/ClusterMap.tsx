@@ -98,7 +98,7 @@ function buildRows(model: ClusterModel, variant: MapVariant): Record<GroupId, Ro
     };
   }
   return {
-    app: [plain('SDK / API'), plain('Console'), plain(t('Webhooks'))],
+    app: [plain('SDK / API'), plain('Console'), plain(t('Webhook Endpoints'))],
     cp: [
       ...instanceRows(g.cp, 3),
       { t: 'sub', label: t('Inside') },

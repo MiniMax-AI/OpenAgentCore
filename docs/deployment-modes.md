@@ -154,7 +154,7 @@ in `internal/telemetry/metrics.go`.
 
 **Cluster map.** `GET /v1/cluster`, shown in Console > Cluster, lists every control plane,
 runner and dispatcher with the number of leases it holds, plus the sandboxes of the
-caller's workspace that have not stopped. It is for [administrators](access.md); other
+caller's space that have not stopped. It is for [administrators](access.md); other
 callers get `403`.
 
 - Each process refreshes its row about every 5 seconds. It is reported `down` after 20
