@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../../core/i18n';
 import type { Session } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { PageHead } from '../ui/controls';
 import { DistributedTraceView } from './DistributedTraceView';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -121,9 +122,7 @@ export const TracesPage: React.FC<{
 
   return (
     <div data-testid="traces-hub-page">
-      <div className="page-header">
-        <h1 className="page-title">{t('Traces & Map')}</h1>
-      </div>
+      <PageHead title={t('Traces & Map')} />
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -133,7 +132,6 @@ export const TracesPage: React.FC<{
             <input
               type="search"
               className="input"
-              style={{ borderRadius: 999, height: 30, fontSize: 12.5 }}
               placeholder={t('Search sessions...')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}

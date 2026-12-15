@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type WorkspaceSummary } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { IdChip, PageHead, Toolbar } from '../ui/controls';
+import { Icon } from '../ui/icons';
 
 // 3725000 ms reads 1:02:05.
 function duration(ms: number): string {
@@ -65,42 +67,42 @@ export const WorkspacesPage: React.FC = () => {
 
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Spaces')}</h1>
-      </div>
+      <PageHead title={t('Spaces')} />
+      <Toolbar>
+        {user ? (
+          <form onSubmit={create} className="row-gap">
+            <input
+              aria-label={t('New space name')}
+              data-testid="workspace-name-input"
+              className="input"
+              style={{ width: 240 }}
+              placeholder={t('Name')}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <button type="submit" data-testid="btn-create-workspace" className="btn btn-primary" disabled={busy || !name.trim()}>
+              <Icon name="plus" />
+              {t('New space')}
+            </button>
+          </form>
+        ) : (
+          <p className="field-note" style={{ margin: 0 }}>
+            {t('Creating or switching spaces needs an administrator account, not an API key.')}
+          </p>
+        )}
+      </Toolbar>
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-      {user ? (
-        <form onSubmit={create} className="row-gap" style={{ marginBottom: 14 }}>
-          <input
-            aria-label={t('New space name')}
-            data-testid="workspace-name-input"
-            className="input"
-            style={{ maxWidth: 280 }}
-            placeholder={t('Name')}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <button type="submit" data-testid="btn-create-workspace" className="btn btn-primary" disabled={busy || !name.trim()}>
-            {t('New space')}
-          </button>
-        </form>
-      ) : (
-        <p className="field-note" style={{ marginBottom: 14 }}>
-          {t('Creating or switching spaces needs an administrator account, not an API key.')}
-        </p>
-      )}
-
       {created && (
-        <div className="alert alert-success" style={{ flexDirection: 'column', alignItems: 'stretch' }} data-testid="created-workspace-banner">
-          <div className="row-gap" style={{ justifyContent: 'space-between' }}>
+        <div className="alert alert-success reveal" data-testid="created-workspace-banner">
+          <div className="reveal-head">
             <strong>{t('API key of {name}, shown once:', { name: created.name })}</strong>
             <button type="button" className="btn btn-sm" data-testid="btn-copy-workspace-key" onClick={() => void copyKey()}>
               {copied ? t('Copied') : t('Copy Key')}
             </button>
           </div>
-          <div className="mono" data-testid="created-workspace-key" style={{ fontWeight: 700, wordBreak: 'break-all', userSelect: 'all' }}>
+          <div className="mono reveal-value" data-testid="created-workspace-key">
             {created.key}
           </div>
           <div>
@@ -121,7 +123,7 @@ export const WorkspacesPage: React.FC = () => {
               <th>{t('Last activity')}</th>
               <th>{t('Tokens (in/out)')}</th>
               <th>{t('Active time')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
@@ -131,19 +133,21 @@ export const WorkspacesPage: React.FC = () => {
               rows.map((w) => (
                 <tr key={w.group_id} data-testid={`workspace-row-${w.group_id}`}>
                   <td>
-                    {w.group_name || '—'}
-                    {w.group_id === adminGroupId && (
-                      <span className="pill pill-idle" style={{ marginLeft: 8 }}>{t('administrators')}</span>
-                    )}
-                    <div className="mono" style={{ color: 'var(--ink-3)' }}>{w.group_id}</div>
+                    <div className="cell-main">
+                      <span className="cell-title">
+                        {w.group_name || '—'}
+                        {w.group_id === adminGroupId && <span className="badge" style={{ marginLeft: 8 }}>{t('administrators')}</span>}
+                      </span>
+                      <IdChip id={w.group_id} />
+                    </div>
                   </td>
-                  <td className="mono">{new Date(w.created_at).toLocaleDateString()}</td>
+                  <td>{new Date(w.created_at).toLocaleDateString()}</td>
                   <td className="mono">{w.agents}</td>
                   <td className="mono">{w.sessions}</td>
-                  <td className="mono" style={{ whiteSpace: 'normal' }}>{w.last_active_at ? new Date(w.last_active_at).toLocaleString() : '—'}</td>
+                  <td style={{ whiteSpace: 'normal' }}>{w.last_active_at ? new Date(w.last_active_at).toLocaleString() : '—'}</td>
                   <td className="mono">{w.input_tokens.toLocaleString()} / {w.output_tokens.toLocaleString()}</td>
                   <td className="mono">{duration(w.active_ms)}</td>
-                  <td>
+                  <td className="cell-actions">
                     {w.group_id === currentGroupId ? (
                       <span className="pill pill-success">{t('current')}</span>
                     ) : user && (

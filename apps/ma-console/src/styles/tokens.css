@@ -1,39 +1,40 @@
-/* OpenAgentCore Design Tokens — soft tactile family system (Light & Dark) */
+/* OpenAgentCore Design Tokens (Light & Dark) */
 :root {
   color-scheme: light;
 
-  /* Soft near-white & warm neutral surfaces */
-  --page: oklch(0.988 0.002 250);
-  --canvas: oklch(0.968 0.003 250);
+  /* The ground the sidebar sits on, and the surfaces laid on it */
+  --page: oklch(0.972 0.008 285);
+  --canvas: oklch(0.972 0.008 285);
   --surface: oklch(1 0 0);
-  --inset: oklch(0.976 0.002 250);
-  --hover: oklch(0.958 0.004 250);
-  --hover-2: oklch(0.938 0.006 250);
-  --field: oklch(0.956 0.003 255);
+  --inset: oklch(0.972 0.007 285);
+  --hover: oklch(0.945 0.011 285);
+  --hover-2: oklch(0.925 0.013 285);
+  --row-hover: oklch(0.986 0.004 285);
+  --field: oklch(0.962 0.008 285);
 
   /* Ink ramp */
-  --ink: oklch(0.24 0.01 258);
-  --ink-2: oklch(0.49 0.012 262);
-  --ink-3: oklch(0.58 0.01 262);
+  --ink: oklch(0.2 0.012 280);
+  --ink-2: oklch(0.38 0.028 285);
+  --ink-3: oklch(0.58 0.035 285);
 
-  /* Whisper-soft borders */
-  --line: oklch(0.918 0.004 260);
-  --line-strong: oklch(0.865 0.006 258);
-  --line-soft: oklch(0.954 0.003 260);
-  --frame-line: color-mix(in oklch, var(--ink) 7%, transparent);
+  /* Hairlines */
+  --line: oklch(0.905 0.014 285);
+  --line-strong: oklch(0.875 0.018 285);
+  --line-soft: oklch(0.935 0.01 285);
+  --frame-line: var(--line);
 
   /* Accent: OpenAgentCore Indigo */
-  --accent: oklch(0.54 0.16 274);
-  --accent-ink: oklch(0.47 0.16 274);
-  --accent-tint: oklch(0.956 0.024 274);
+  --accent: #5252ff;
+  --accent-ink: #4545e6;
+  --accent-tint: oklch(0.962 0.024 280);
   --accent-fg: #ffffff;
 
   /* Semantic colors */
   --green: oklch(0.58 0.13 158);
   --green-tint: oklch(0.958 0.024 158);
-  --orange: oklch(0.66 0.14 62);
-  --orange-tint: oklch(0.966 0.03 68);
-  --red: oklch(0.58 0.175 24);
+  --orange: oklch(0.62 0.14 62);
+  --orange-tint: oklch(0.966 0.04 80);
+  --red: oklch(0.58 0.2 25);
   --red-tint: oklch(0.962 0.024 22);
 
   /* Categorical data series */
@@ -57,18 +58,18 @@
   --tooltip-muted: oklch(0.75 0.008 260);
   --tooltip-border: oklch(0.35 0.008 260);
 
-  /* Soft layered elevation */
-  --shadow-hairline: 0 0 0 1px var(--frame-line);
-  --shadow-btn: 0 0 0 1px var(--frame-line), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-card: 0 0 0 1px var(--frame-line), 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px rgba(15, 23, 42, 0.025);
-  --shadow-raised: 0 0 0 1px var(--frame-line), 0 4px 16px rgba(15, 23, 42, 0.06);
-  --shadow-overlay: 0 0 0 1px var(--frame-line), 0 18px 44px rgba(15, 23, 42, 0.14);
+  /* Edges are hairlines; only what floats casts a shadow */
+  --shadow-hairline: 0 0 0 1px var(--line);
+  --shadow-btn: 0 0 0 1px var(--line-strong);
+  --shadow-card: 0 0 0 1px var(--line);
+  --shadow-raised: 0 0 0 1px var(--line), 0 4px 16px rgba(20, 20, 60, 0.06);
+  --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px rgba(20, 20, 60, 0.12);
 
-  /* Tactile rounded geometry */
-  --radius-chip: 6px;
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --radius-window: 14px;
+  /* Geometry */
+  --radius-chip: 4px;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-window: 12px;
   --radius-pill: 999px;
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
 
@@ -85,27 +86,28 @@
 html[data-theme="dark"] {
   color-scheme: dark;
 
-  --page: #0f1115;
-  --canvas: #161920;
-  --surface: #171a21;
-  --inset: #13161b;
-  --hover: #1f232c;
-  --hover-2: #262b36;
-  --field: #20242e;
+  --page: #0d0e12;
+  --canvas: #0d0e12;
+  --surface: #16181d;
+  --inset: #1b1d24;
+  --hover: #22252e;
+  --hover-2: #2a2e39;
+  --row-hover: #1a1c22;
+  --field: #20232c;
 
   --ink: oklch(0.955 0.004 250);
-  --ink-2: oklch(0.75 0.01 258);
-  --ink-3: oklch(0.64 0.012 260);
+  --ink-2: oklch(0.8 0.012 270);
+  --ink-3: oklch(0.64 0.02 275);
 
-  --line: #272b34;
-  --line-strong: #353b47;
-  --line-soft: #20242c;
-  --frame-line: oklch(1 0 0 / 8%);
+  --line: #2a2d37;
+  --line-strong: #383c49;
+  --line-soft: #22252d;
+  --frame-line: var(--line);
 
-  --accent: oklch(0.73 0.125 274);
-  --accent-ink: oklch(0.81 0.105 274);
-  --accent-tint: oklch(0.73 0.125 274 / 15%);
-  --accent-fg: oklch(0.2 0.03 274);
+  --accent: #6060ff;
+  --accent-ink: oklch(0.78 0.12 277);
+  --accent-tint: oklch(0.62 0.2 277 / 16%);
+  --accent-fg: #ffffff;
 
   --green: oklch(0.72 0.125 158);
   --green-tint: oklch(0.72 0.125 158 / 14%);
@@ -126,11 +128,8 @@ html[data-theme="dark"] {
   --tooltip-bg: #12151b;
   --tooltip-border: #2a2f3a;
 
-  --shadow-hairline: 0 0 0 1px var(--frame-line);
-  --shadow-btn: 0 0 0 1px var(--frame-line), 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-card: 0 0 0 1px var(--frame-line), 0 2px 6px rgba(0, 0, 0, 0.18), 0 6px 16px rgba(0, 0, 0, 0.14);
-  --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.11), 0 4px 16px rgba(0, 0, 0, 0.28);
-  --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.12), 0 18px 44px rgba(0, 0, 0, 0.48);
+  --shadow-raised: 0 0 0 1px var(--line), 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-overlay: 0 0 0 1px var(--line-strong), 0 12px 32px rgba(0, 0, 0, 0.48);
 }
 
 * {

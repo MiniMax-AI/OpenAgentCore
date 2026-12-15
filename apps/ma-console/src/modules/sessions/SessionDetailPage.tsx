@@ -4,6 +4,7 @@ import { t, tn } from '../../core/i18n';
 import { SSEError, subscribeSessionStream } from '../../core/sse';
 import { APIRequestError, type BudgetLimit, type OutcomeEvaluation, type Session, type SessionEvent, type SessionThread } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { IdChip, PageHead, Tabs } from '../ui/controls';
 import { DistributedTraceView } from '../traces/DistributedTraceView';
 
 const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), rescheduling: t('rescheduling'), terminated: t('terminated') };
@@ -577,13 +578,12 @@ export const SessionDetailPage: React.FC<{
 
   return (
     <div className={activeTab === 'timeline' ? 'session-layout' : ''} data-testid="session-page">
-      <div className="page-header" style={{ marginBottom: 12 }}>
-        <div>
-          <div className="row-gap">
-            <button type="button" className="btn btn-sm" onClick={() => navigate('/sessions')}>
-              {t('Back')}
-            </button>
-            <h1 className="page-title">{session?.title || sessionId}</h1>
+      <PageHead
+        title={session?.title || sessionId}
+        onBack={() => navigate('/sessions')}
+        under={
+          <>
+            <IdChip id={sessionId} />
             {session && (
               <span data-testid="session-status-badge" className={`pill pill-${session.status}`}>
                 {STATUS_LABEL[session.status] ?? session.status}
@@ -592,43 +592,16 @@ export const SessionDetailPage: React.FC<{
             {streamLost && (
               <span className="pill pill-idle" data-testid="sse-status">{t('Reconnecting…')}</span>
             )}
-          </div>
-          <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }}>
-            {sessionId}
-            {session?.agent ? ` · ${session.agent.name} v${session.agent.version}` : ''}
-            {session?.environment_id ? ` · ${session.environment_id}` : ''}
-            {session?.parent_session_id ? ` · ${t('parent={id}', { id: session.parent_session_id })}` : ''}
-          </div>
-          {((session?.resources && session.resources.length > 0) || (session?.vault_ids && session.vault_ids.length > 0)) && (
-            <div className="row-gap" data-testid="session-attachments" style={{ marginTop: 6, flexWrap: 'wrap' }}>
-              {(session?.resources || []).map((r) =>
-                r.type === 'memory_store' ? (
-                  <span key={r.id} className="pill pill-idle mono" title={r.memory_store_id}>
-                    {t('memory ({access}): {path}', { access: ACCESS_LABEL[r.access] ?? r.access, path: r.mount_path })}
-                  </span>
-                ) : r.type === 'github_repository' ? (
-                  <span key={r.id} className="pill pill-idle mono" title={r.url}>
-                    {t('git: {path}', { path: r.mount_path })}
-                  </span>
-                ) : (
-                  <span key={r.id} className="pill pill-idle mono" title={r.file_id}>
-                    {t('file: {path}', { path: r.mount_path })}
-                  </span>
-                ),
-              )}
-              {(session?.vault_ids || []).map((vid) => (
-                <span key={vid} className="pill pill-success mono">
-                  {t('vault: {id}', { id: vid })}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="page-actions">
+            {session?.agent && <span>{session.agent.name} <span className="badge is-mono">v{session.agent.version}</span></span>}
+            {session?.environment_id && <span className="mono">{session.environment_id}</span>}
+            {session?.parent_session_id && <span className="mono">{t('parent={id}', { id: session.parent_session_id })}</span>}
+          </>
+        }
+      >
           <button
             type="button"
             data-testid="btn-interrupt-session"
-            className="btn btn-sm"
+            className="btn"
             disabled={!session || session.status !== 'running'}
             onClick={() => void interrupt()}
           >
@@ -638,7 +611,7 @@ export const SessionDetailPage: React.FC<{
             <button
               type="button"
               data-testid="btn-archive-current-session"
-              className="btn btn-sm"
+              className="btn"
               onClick={() => void archiveSession()}
             >
               {t('Archive')}
@@ -647,32 +620,52 @@ export const SessionDetailPage: React.FC<{
           <button
             type="button"
             data-testid="btn-delete-current-session"
-            className="btn btn-sm btn-danger"
+            className="btn btn-danger"
             onClick={() => void deleteSession()}
           >
             {t('Delete')}
           </button>
+      </PageHead>
+
+      {((session?.resources && session.resources.length > 0) || (session?.vault_ids && session.vault_ids.length > 0)) && (
+        <div className="row-gap" data-testid="session-attachments" style={{ margin: '-8px 0 12px', flexWrap: 'wrap' }}>
+          {(session?.resources || []).map((r) =>
+            r.type === 'memory_store' ? (
+              <span key={r.id} className="badge is-mono" title={r.memory_store_id}>
+                {t('memory ({access}): {path}', { access: ACCESS_LABEL[r.access] ?? r.access, path: r.mount_path })}
+              </span>
+            ) : r.type === 'github_repository' ? (
+              <span key={r.id} className="badge is-mono" title={r.url}>
+                {t('git: {path}', { path: r.mount_path })}
+              </span>
+            ) : (
+              <span key={r.id} className="badge is-mono" title={r.file_id}>
+                {t('file: {path}', { path: r.mount_path })}
+              </span>
+            ),
+          )}
+          {(session?.vault_ids || []).map((vid) => (
+            <span key={vid} className="badge is-mono">
+              {t('vault: {id}', { id: vid })}
+            </span>
+          ))}
         </div>
-      </div>
+      )}
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="row-gap" style={{ marginBottom: 10 }}>
-        <button type="button" data-testid="tab-btn-timeline" className={`btn btn-sm ${activeTab === 'timeline' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('timeline')}>
-          {t('Timeline')}
-        </button>
-        <button type="button" data-testid="tab-btn-threads" className={`btn btn-sm ${activeTab === 'threads' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('threads')}>
-          {t('Threads ({n})', { n: threads.length })}
-        </button>
-        <button type="button" data-testid="tab-btn-outcomes" className={`btn btn-sm ${activeTab === 'outcomes' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('outcomes')}>
-          {t('Outcomes ({n})', { n: outcomes.length })}
-        </button>
-        <button type="button" data-testid="tab-btn-budget" className={`btn btn-sm ${activeTab === 'budget' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('budget')}>
-          {t('Budget & Stats')}
-        </button>
-        <button type="button" data-testid="tab-btn-trace" className={`btn btn-sm ${activeTab === 'trace' ? 'btn-primary' : ''}`} onClick={() => setActiveTab('trace')}>
-          {t('Trace & Map')}
-        </button>
+      <div style={{ marginBottom: 12 }}>
+        <Tabs
+          value={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            { id: 'timeline', label: t('Timeline'), testId: 'tab-btn-timeline' },
+            { id: 'threads', label: t('Threads ({n})', { n: threads.length }), testId: 'tab-btn-threads' },
+            { id: 'outcomes', label: t('Outcomes ({n})', { n: outcomes.length }), testId: 'tab-btn-outcomes' },
+            { id: 'budget', label: t('Budget & Stats'), testId: 'tab-btn-budget' },
+            { id: 'trace', label: t('Trace & Map'), testId: 'tab-btn-trace' },
+          ]}
+        />
       </div>
 
       {activeTab === 'trace' && (

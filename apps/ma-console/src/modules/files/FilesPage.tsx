@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type FileMetadata } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
 import { t } from '../../core/i18n';
 
 export const FilesPage: React.FC = () => {
@@ -98,78 +99,57 @@ export const FilesPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => (
+    <CreateButton testId={testId} icon="upload" label={t('Upload File')} onClick={() => { setFormError(''); setPickedFile(null); setTtlSeconds(''); setUploadOpen(true); }} />
+  );
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Files')}</h1>
-        <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button
-              type="button"
-              data-testid="btn-new-file"
-              className="btn btn-primary"
-              onClick={() => { setFormError(''); setPickedFile(null); setTtlSeconds(''); setUploadOpen(true); }}
-            >
-              {t('Upload File')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Files')} />
+      <Toolbar>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-file')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={files.length} empty={t('No files yet.')} action={canEdit && newButton('btn-new-file-empty')}>
         <table data-testid="files-table">
           <thead>
             <tr>
               <th>{t('Filename')}</th>
-              <th>{t('ID')}</th>
               <th>{t('Type')}</th>
               <th>{t('Size')}</th>
               <th>{t('Created')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="empty-state">{t('Loading...')}</td></tr>
-            ) : files.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">{t('No files yet.')}</td></tr>
-            ) : (
-              files.map((f) => (
-                <tr key={f.id} data-testid={`file-row-${f.id}`}>
-                  <td>{f.filename}</td>
-                  <td className="mono">{f.id}</td>
-                  <td className="mono">{f.mime_type}</td>
-                  <td className="mono">{f.size_bytes} B</td>
-                  <td>{new Date(f.created_at).toLocaleString()}</td>
-                  <td>
-                    <div className="row-gap">
-                      <button
-                        type="button"
-                        data-testid={`btn-download-file-${f.id}`}
-                        className="btn btn-sm"
-                        onClick={() => void download(f)}
-                      >
-                        {t('Download')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`btn-delete-file-${f.id}`}
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void remove(f.id)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+            {files.map((f) => (
+              <tr key={f.id} data-testid={`file-row-${f.id}`}>
+                <td>
+                  <div className="cell-main">
+                    <span className="cell-title">{f.filename}</span>
+                    <IdChip id={f.id} />
+                  </div>
+                </td>
+                <td className="mono">{f.mime_type}</td>
+                <td className="mono">{f.size_bytes} B</td>
+                <td>{new Date(f.created_at).toLocaleString()}</td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`file-actions-${f.id}`}
+                    actions={[
+                      { label: t('Download'), icon: 'download', testId: `btn-download-file-${f.id}`, onClick: () => void download(f) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-file-${f.id}`, onClick: () => void remove(f.id) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {canEdit && uploadOpen && (
         <div className="modal-backdrop">

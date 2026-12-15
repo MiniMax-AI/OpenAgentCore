@@ -37,7 +37,6 @@ const automations: Record<string, string> = {
   'Clipboard unavailable. Select the secret and copy it.': '剪贴板用不了，请选中密钥手动复制。',
   'Trigger endpoint: {endpoint} (headers {timestamp}, {eventId}, and {signature} over {payload})': '触发地址：{endpoint}（请求头 {timestamp}、{eventId}，以及对 {payload} 签名得到的 {signature}）',
   // create and edit
-  'Edit Automation': '编辑触发器',
   'Edit {name}': '编辑 {name}',
   'Scheduled runs stall on manual approvals: set the Agent\'s tool permission to {alwaysAllow} or {auto}.': '定时运行会卡在人工审批上：请把智能体的工具权限设为 {alwaysAllow} 或 {auto}。',
   '{id} (archived / unlisted)': '{id}（已归档或不在列表中）',
@@ -49,8 +48,6 @@ const automations: Record<string, string> = {
   'Next 3 runs: {times}': '接下来 3 次运行：{times}',
   'Invalid cron or timezone': 'Cron 表达式或时区无效',
   Overlap: '并发',
-  'forbid (skip if previous session still running)': '禁止（上一个会话还在运行就跳过）',
-  'allow (concurrent sessions permitted)': '允许（可以同时运行多个会话）',
   'Webhook callback (optional)': 'Webhook 回调（可选）',
   '+ New Webhook Endpoint': '+ 新建 Webhook 端点',
   'Callback URL': '回调 URL',
@@ -60,13 +57,17 @@ const automations: Record<string, string> = {
   'Enter a callback URL or select None.': '请填写回调 URL，或选“无”。',
   'Failed to save automation': '保存触发器失败',
   // run history
-  'Run History for {name}': '{name} 的运行记录',
   Trigger: '触发方式',
   Planned: '计划时间',
   'Reason / Error': '原因 / 错误',
   'No runs yet.': '还没有运行记录。',
-  'Failed to load run history': '加载运行记录失败',
   'active##enabled': '已启用',
+  'Session Title': '会话标题',
+  'Inbound trigger': '入站触发',
+  'Webhook callback': 'Webhook 回调',
+  'Skip if the previous session is still running.': '上一个会话还在运行时跳过这一次。',
+  'Concurrent sessions permitted.': '允许多个会话同时运行。',
+  Webhooks: 'Webhook',
 };
 
 export default automations;

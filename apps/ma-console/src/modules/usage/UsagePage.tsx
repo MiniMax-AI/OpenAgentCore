@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type RuntimeSegment } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { IdChip, ListBody, PageHead, RefreshButton, Toolbar } from '../ui/controls';
 
 export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
   const { api, workspaceEpoch } = useAuth();
@@ -57,31 +58,29 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{t('Usage')}</h1>
-          <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 4 }} data-testid="usage-total-active">
-            {t('Total active runtime: {seconds}s', { seconds: (totalActiveMs / 1000).toFixed(2) })}
-          </div>
-        </div>
-        <div className="page-actions">
+      <PageHead title={t('Usage')} under={
+        <span className="mono" data-testid="usage-total-active">
+          {t('Total active runtime: {seconds}s', { seconds: (totalActiveMs / 1000).toFixed(2) })}
+        </span>
+      } />
+      <Toolbar
+        left={
           <input
             data-testid="usage-session-filter"
             className="input mono"
-            style={{ width: 220 }}
+            style={{ width: 260 }}
             placeholder={t('Filter by session ID')}
             value={sessionFilter}
             onChange={(e) => setSessionFilter(e.target.value)}
           />
-          <button type="button" className="btn" onClick={() => void load()} disabled={loading}>
-            {t('Refresh')}
-          </button>
-        </div>
-      </div>
+        }
+      >
+        <RefreshButton onClick={() => void load()} disabled={loading} />
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={segments.length} empty={sessionFilter.trim() ? t('No usage for this session ID.') : t('No usage yet.')}>
         <table data-testid="usage-segments-table">
           <thead>
             <tr>
@@ -96,37 +95,25 @@ export const UsagePage: React.FC<{ navigate: (subpath: string) => void }> = ({ n
             </tr>
           </thead>
           <tbody>
-            {loading && segments.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">{t('Loading...')}</td></tr>
-            ) : segments.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">
-                {sessionFilter.trim() ? t('No usage for this session ID.') : t('No usage yet.')}
-              </td></tr>
-            ) : (
-              segments.map((seg) => (
-                <tr key={seg.id} data-testid={`segment-row-${seg.id}`}>
-                  <td className="mono">{seg.id}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn btn-sm mono"
-                      onClick={() => navigate(`/sessions/${seg.session_id}`)}
-                    >
-                      {seg.session_id}
-                    </button>
-                  </td>
-                  <td><span className="pill pill-idle">{seg.spec_tier}</span></td>
-                  <td className="mono">{new Date(seg.started_at).toLocaleString()}</td>
-                  <td className="mono">{seg.ended_at ? new Date(seg.ended_at).toLocaleString() : t('running')}</td>
-                  <td className="mono">{(seg.active_ms / 1000).toFixed(2)}</td>
-                  <td className="mono">{seg.close_reason || t('open')}</td>
-                  <td className="mono">{seg.input_tokens} / {seg.output_tokens}</td>
-                </tr>
-              ))
-            )}
+            {segments.map((seg) => (
+              <tr key={seg.id} data-testid={`segment-row-${seg.id}`}>
+                <td><IdChip id={seg.id} /></td>
+                <td>
+                  <button type="button" className="text-link mono" onClick={() => navigate(`/sessions/${seg.session_id}`)}>
+                    {seg.session_id}
+                  </button>
+                </td>
+                <td><span className="badge">{seg.spec_tier}</span></td>
+                <td>{new Date(seg.started_at).toLocaleString()}</td>
+                <td>{seg.ended_at ? new Date(seg.ended_at).toLocaleString() : t('running')}</td>
+                <td className="mono">{(seg.active_ms / 1000).toFixed(2)}</td>
+                <td className="mono">{seg.close_reason || t('open')}</td>
+                <td className="mono">{seg.input_tokens} / {seg.output_tokens}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
       {nextPage && (
         <div style={{ marginTop: 12 }}>
           <button type="button" className="btn" onClick={() => void load(nextPage, true)} disabled={loading}>

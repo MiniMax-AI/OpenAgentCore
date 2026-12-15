@@ -125,6 +125,7 @@ const sessions: Record<string, string> = {
   'Sending...': '发送中…',
   Send: '发送',
   'Failed to send message': '发送消息失败',
+  'Limits & access': '限额与访问',
 };
 
 export default sessions;

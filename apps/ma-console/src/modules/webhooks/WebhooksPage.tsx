@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t, tn } from '../../core/i18n';
 import { APIRequestError, type WebhookDelivery, type WebhookEndpoint } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { copyText, CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
 
 const COMMON_EVENT_TYPES = [
   'session.status_run_started',
@@ -147,126 +148,101 @@ export const WebhooksPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => (
+    <CreateButton
+      testId={testId}
+      label={t('New Webhook Endpoint')}
+      onClick={() => {
+        setUrl('');
+        setDescription('');
+        setEventTypesText('');
+        setFormError('');
+        setModalOpen(true);
+      }}
+    />
+  );
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Webhook Endpoints')}</h1>
-        <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
-          {canEdit && (
-            <button
-              type="button"
-              data-testid="btn-new-webhook"
-              className="btn btn-primary"
-              onClick={() => {
-                setUrl('');
-                setDescription('');
-                setEventTypesText('');
-                setFormError('');
-                setModalOpen(true);
-              }}
-            >
-              {t('New Webhook Endpoint')}
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHead title={t('Webhook Endpoints')} />
+      <Toolbar>
+        <RefreshButton onClick={() => void load()} />
+        {canEdit && newButton('btn-new-webhook')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
       {revealedSecret && (
-        <div className="card" data-testid="webhook-secret-reveal">
-          <div style={{ fontWeight: 600, marginBottom: 6 }}>
-            {tn('Signing secret for {id}, shown once:', { id: <span className="mono">{revealedSecret.id}</span> })}
+        <div className="alert alert-success reveal" data-testid="webhook-secret-reveal">
+          <div className="reveal-head">
+            <strong>{tn('Signing secret for {id}, shown once:', { id: <span className="mono">{revealedSecret.id}</span> })}</strong>
+            <div className="row-gap">
+              <button type="button" className="btn btn-sm" onClick={() => void copyText(revealedSecret.secret)}>
+                {t('Copy')}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setRevealedSecret(null)}>
+                {t('Dismiss')}
+              </button>
+            </div>
           </div>
-          <div className="row-gap">
-            <code data-testid="webhook-secret-value" className="mono" style={{ padding: '4px 8px', background: 'var(--inset)', borderRadius: 4, wordBreak: 'break-all' }}>
-              {revealedSecret.secret}
-            </code>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void navigator.clipboard?.writeText(revealedSecret.secret)}
-            >
-              {t('Copy')}
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setRevealedSecret(null)}>
-              {t('Dismiss')}
-            </button>
-          </div>
+          <code data-testid="webhook-secret-value" className="mono reveal-value">{revealedSecret.secret}</code>
         </div>
       )}
 
-      <div className="table-wrap" style={{ marginBottom: 20 }}>
+      <ListBody loading={loading} count={endpoints.length} empty={t('No webhook endpoints yet.')} action={canEdit && newButton('btn-new-webhook-empty')}>
         <table data-testid="webhooks-table">
           <thead>
             <tr>
               <th>{t('Endpoint')}</th>
               <th>{t('Event Types')}</th>
               <th>{t('Status')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={4} className="empty-state">{t('Loading...')}</td></tr>
-            ) : endpoints.length === 0 ? (
-              <tr><td colSpan={4} className="empty-state">{t('No webhook endpoints yet.')}</td></tr>
-            ) : (
-              endpoints.map((ep) => (
-                <tr key={ep.id} data-testid={`webhook-row-${ep.id}`}>
-                  <td>
-                    <div className="mono" style={{ fontWeight: 600 }}>{ep.url}</div>
-                    <div className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      {ep.id}{ep.description ? ` — ${ep.description}` : ''}
+            {endpoints.map((ep) => (
+              <tr key={ep.id} data-testid={`webhook-row-${ep.id}`}>
+                <td>
+                  <div className="cell-main">
+                    <span className="cell-title mono">{ep.url}</span>
+                    <IdChip id={ep.id} />
+                    {ep.description && <span className="cell-sub">{ep.description}</span>}
+                  </div>
+                </td>
+                <td className="mono">
+                  {ep.event_types && ep.event_types.length > 0 ? ep.event_types.join(', ') : t('all supported events')}
+                </td>
+                <td>
+                  <span className={`pill ${ep.status === 'enabled' ? 'pill-success' : 'pill-warn'}`}>
+                    {ENDPOINT_STATUS_LABEL[ep.status] ?? ep.status}
+                  </span>
+                  {ep.disabled_reason && (
+                    <div className="cell-sub mono" style={{ color: 'var(--danger)' }}>
+                      {t('reason: {reason}', { reason: ep.disabled_reason })}
                     </div>
-                  </td>
-                  <td className="mono" style={{ fontSize: 12 }}>
-                    {ep.event_types && ep.event_types.length > 0 ? ep.event_types.join(', ') : t('all supported events')}
-                  </td>
-                  <td>
-                    <span className={`pill ${ep.status === 'enabled' ? 'pill-success' : 'pill-warn'}`}>
-                      {ENDPOINT_STATUS_LABEL[ep.status] ?? ep.status}
-                    </span>
-                    {ep.disabled_reason && (
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--danger, #b91c1c)', marginTop: 4 }}>
-                        {t('reason: {reason}', { reason: ep.disabled_reason })}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <div className="row-gap">
-                      <button
-                        type="button"
-                        data-testid={`btn-toggle-webhook-${ep.id}`}
-                        className="btn btn-sm"
-                        disabled={busyId === ep.id}
-                        onClick={() => void toggleStatus(ep)}
-                      >
-                        {ep.status === 'enabled' ? t('Disable') : t('Re-enable')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`btn-delete-webhook-${ep.id}`}
-                        className="btn btn-sm btn-danger"
-                        disabled={busyId === ep.id}
-                        onClick={() => void remove(ep.id)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+                  )}
+                </td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`webhook-actions-${ep.id}`}
+                    actions={[
+                      { label: ep.status === 'enabled' ? t('Disable') : t('Re-enable'), icon: 'power', testId: `btn-toggle-webhook-${ep.id}`, disabled: busyId === ep.id, onClick: () => void toggleStatus(ep) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-webhook-${ep.id}`, disabled: busyId === ep.id, onClick: () => void remove(ep.id) },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {deliveries.length > 0 && (
-        <div className="card">
-          <h2 style={{ fontSize: 15, marginTop: 0 }}>{t('Pending Deliveries')}</h2>
-          <div style={{ overflowX: 'auto' }}>
+        <>
+          <div className="section-head">
+            <h2 className="section-title">{t('Pending Deliveries')}</h2>
+          </div>
+          <div className="table-wrap">
             <table data-testid="webhook-deliveries-table">
               <thead>
                 <tr>
@@ -280,9 +256,9 @@ export const WebhooksPage: React.FC = () => {
               <tbody>
                 {deliveries.map((d) => (
                   <tr key={`${d.id}-${d.endpoint_id}`}>
-                    <td className="mono">{d.id}</td>
+                    <td><IdChip id={d.id} /></td>
                     <td className="mono">{d.event_type}</td>
-                    <td className="mono">{d.endpoint_id}</td>
+                    <td><IdChip id={d.endpoint_id} /></td>
                     <td>{DELIVERY_STATUS_LABEL[d.status] ?? d.status}</td>
                     <td>{d.attempts}</td>
                   </tr>
@@ -290,7 +266,7 @@ export const WebhooksPage: React.FC = () => {
               </tbody>
             </table>
           </div>
-        </div>
+        </>
       )}
 
       {canEdit && modalOpen && (

@@ -6,7 +6,6 @@ const vaults: Record<string, string> = {
   archived: '已归档',
   Credentials: '凭据',
   // credentials of a vault
-  'Credentials in {name} ({id})': '{name}（{id}）中的凭据',
   'Connect OAuth': '连接 OAuth',
   'Add Credential': '添加凭据',
   Scope: '适用范围',
@@ -54,6 +53,12 @@ const vaults: Record<string, string> = {
   'Failed to refresh OAuth token': '刷新 OAuth 令牌失败',
   'Failed to start OAuth flow': '发起 OAuth 授权失败',
   'Starting...##oauth': '正在发起…',
+  'Client ID': 'Client ID',
+  Scopes: '权限范围',
+  Expires: '过期时间',
+  Secret: '密钥',
+  'MCP server': 'MCP 服务器',
+  Metadata: '元数据',
 };
 
 export default vaults;

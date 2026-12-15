@@ -331,6 +331,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   font-size: 13px;
   color: var(--ink-2);
 }

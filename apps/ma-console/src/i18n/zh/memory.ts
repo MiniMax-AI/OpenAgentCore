@@ -4,7 +4,6 @@ const memory: Record<string, string> = {
   'New Memory Store': '新建记忆库',
   'No memory stores yet.': '还没有记忆库。',
   // one store
-  '· archived (read-only except delete)': '· 已归档（只读，仅可删除）',
   'Memories ({n})': '记忆（{n}）',
   'Versions ({n})': '版本（{n}）',
   'New Memory': '新建记忆',

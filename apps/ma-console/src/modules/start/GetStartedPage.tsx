@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Agent, type Environment, type ModelConfig } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { PageHead } from '../ui/controls';
 
 // The shortest path from a fresh install to an agent's first reply: connect a model,
 // create an agent, send a message. Each step is skipped once the workspace has what it makes.
@@ -174,13 +175,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
 
   return (
     <div className="st-page" data-testid="start-page">
-      <div className="page-header">
-        <h1 className="page-title">{t('Quick Start')}</h1>
-      </div>
+      <PageHead title={t('Quick Start')} />
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-      <ol className="st-steps">
+      <ol className="st-steps card">
         <Step n={1} state={stateOf('model')} title={t('Connect a model')}
           summary={model ? t('{model} at {address}', { model: model.upstream_model, address: model.base_url.replace(/^https?:\/\//, '') }) : ''}
           action={{ label: t('Model Configs'), go: () => navigate('/models') }}>

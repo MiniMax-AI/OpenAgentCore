@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { lang, setLang, t, type Lang } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
+import { Icon } from '../ui/icons';
 
 export interface NavEntry {
   path: string;
@@ -58,6 +59,8 @@ const NAV_GROUPS: NavGroup[] = [
 
 type ThemePref = 'light' | 'dark' | 'system';
 
+const ROLE_LABEL: Record<string, string> = { owner: t('owner'), admin: t('admin'), member: t('member') };
+
 function applyThemePreference(pref: ThemePref): void {
   try {
     localStorage.setItem('oac_theme', pref);
@@ -90,8 +93,8 @@ export const OacMarkIcon: React.FC<{ size?: number }> = ({ size = 18 }) => (
 
 const NavIcon: React.FC<{ path: string }> = ({ path }) => {
   const props = {
-    width: 17,
-    height: 17,
+    width: 16,
+    height: 16,
     viewBox: '0 0 24 24',
     fill: 'none',
     stroke: 'currentColor',
@@ -230,7 +233,7 @@ export const ConsoleShell: React.FC<{
   navigate: (subpath: string) => void;
   children: React.ReactNode;
 }> = ({ route, navigate, children }) => {
-  const { config, user, isAdmin, adminGroupId, groups, currentGroupId, switchingGroup, banner, clearBanner, switchGroup, logout } = useAuth();
+  const { config, user, isAdmin, adminGroupId, groups, currentGroupId, currentRole, switchingGroup, banner, clearBanner, switchGroup, logout } = useAuth();
   const canSee = (item: NavEntry) => (item.only === 'admin' ? isAdmin : item.only === 'account' ? isAdmin && !!user : true);
   // An administrator who has switched into someone else's workspace is told so on every page.
   const visiting = isAdmin && !!adminGroupId && currentGroupId !== adminGroupId;
@@ -273,7 +276,27 @@ export const ConsoleShell: React.FC<{
     return () => window.removeEventListener('keydown', onKey);
   }, [navOpen]);
 
+  // The space switcher: a button that opens the list of spaces.
+  const [wsOpen, setWsOpen] = useState(false);
+  const wsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!wsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wsRef.current?.contains(e.target as Node)) setWsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [wsOpen]);
+
   const cleanRoute = route.split('?')[0];
+  const roleLabel = ROLE_LABEL[currentRole] || currentRole;
 
   return (
     <div className={`shell ${navOpen ? 'nav-open' : ''}`}>
@@ -299,27 +322,50 @@ export const ConsoleShell: React.FC<{
       <aside className="sidebar" id="console-sidebar">
         <div className="sidebar-brand">
           <span className="brand-mark-frame">
-            <OacMarkIcon size={18} />
+            <OacMarkIcon size={20} />
           </span>
           <span className="brand-name">{config.brand || 'OpenAgentCore'}</span>
         </div>
 
-        <div className="ws-box">
-          <div className="ws-label">{t('Space')}</div>
-          <select
-            aria-label={t('Space selector')}
+        <div className="ws-box" ref={wsRef}>
+          <button
+            type="button"
+            className="ws-btn"
             data-testid="workspace-selector"
-            className="select"
-            value={currentGroupId}
+            aria-label={t('Space selector')}
+            aria-haspopup="listbox"
+            aria-expanded={wsOpen}
             disabled={switchingGroup}
-            onChange={(e) => void switchGroup(e.target.value)}
+            onClick={() => setWsOpen((open) => !open)}
           >
-            {groups.map((g) => (
-              <option key={g.group_id} value={g.group_id}>
-                {g.group_name || g.group_id}
-              </option>
-            ))}
-          </select>
+            <span className="ws-ident">
+              <span className="ws-name">{workspaceName}</span>
+              {roleLabel && <span className="badge">{roleLabel}</span>}
+            </span>
+            <Icon name="updown" />
+          </button>
+          {wsOpen && (
+            <div className="ws-menu" role="listbox" aria-label={t('Space selector')}>
+              {groups.map((g) => (
+                <button
+                  key={g.group_id}
+                  type="button"
+                  role="option"
+                  aria-selected={g.group_id === currentGroupId}
+                  className="ws-option"
+                  data-testid={`workspace-option-${g.group_id}`}
+                  disabled={switchingGroup}
+                  onClick={() => {
+                    setWsOpen(false);
+                    if (g.group_id !== currentGroupId) void switchGroup(g.group_id);
+                  }}
+                >
+                  <span className="ws-name">{g.group_name || g.group_id}</span>
+                  {g.group_id === currentGroupId && <Icon name="check" />}
+                </button>
+              ))}
+            </div>
+          )}
           {visiting && (
             <p className="ws-note" data-testid="ws-visiting">
               {t('Viewing as administrator.')}{' '}
@@ -366,38 +412,60 @@ export const ConsoleShell: React.FC<{
         </nav>
 
         <div className="sidebar-footer">
-          <div className="theme-switch" role="group" aria-label={t('Appearance')}>
-            {(['light', 'dark', 'system'] as ThemePref[]).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                data-testid={`theme-btn-${opt}`}
-                className={themePref === opt ? 'active' : ''}
-                onClick={() => setThemePref(opt)}
-              >
-                {opt === 'light' ? t('Light') : opt === 'dark' ? t('Dark') : t('Auto')}
-              </button>
-            ))}
-          </div>
-          <div className="theme-switch lang-switch" role="group" aria-label={t('Language')}>
-            {(['en', 'zh'] as Lang[]).map((opt) => (
-              <button key={opt} type="button" data-testid={`lang-btn-${opt}`} className={lang === opt ? 'active' : ''} onClick={() => setLang(opt)}>
-                {opt === 'en' ? 'English' : '中文'}
-              </button>
-            ))}
+          <div className="side-prefs">
+            <div className="theme-switch" role="group" aria-label={t('Appearance')}>
+              {(['light', 'dark', 'system'] as ThemePref[]).map((opt) => {
+                const label = opt === 'light' ? t('Light') : opt === 'dark' ? t('Dark') : t('Auto');
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    data-testid={`theme-btn-${opt}`}
+                    className={themePref === opt ? 'active' : ''}
+                    aria-label={label}
+                    aria-pressed={themePref === opt}
+                    title={label}
+                    onClick={() => setThemePref(opt)}
+                  >
+                    <Icon name={opt === 'light' ? 'sun' : opt === 'dark' ? 'moon' : 'monitor'} size={14} />
+                  </button>
+                );
+              })}
+            </div>
+            <div className="theme-switch" role="group" aria-label={t('Language')}>
+              {(['en', 'zh'] as Lang[]).map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  data-testid={`lang-btn-${opt}`}
+                  className={lang === opt ? 'active' : ''}
+                  aria-pressed={lang === opt}
+                  title={opt === 'en' ? 'English' : '中文'}
+                  onClick={() => setLang(opt)}
+                >
+                  {opt === 'en' ? 'EN' : '中'}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="sidebar-account-row">
-            <div className="user-email" title={user?.email}>
-              {user ? user.email : t('Signed in with a key')}
+            <div className="account-ident">
+              <span className="avatar" aria-hidden="true">
+                {user ? user.email.slice(0, 1) : <Icon name="key" size={15} />}
+              </span>
+              <div className="user-email" title={user?.email}>
+                {user ? user.email : t('Signed in with a key')}
+              </div>
             </div>
-            <button type="button" data-testid="btn-logout" className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void logout()}>
-              {t('Sign Out')}
+            <button type="button" data-testid="btn-logout" className="icon-btn" aria-label={t('Sign Out')} title={t('Sign Out')} onClick={() => void logout()}>
+              <Icon name="signout" />
             </button>
           </div>
         </div>
       </aside>
 
       <main className="main-col">
+        <div className="main-scroll">
         <div className="main-content">
           {banner && (
             <div className="alert alert-error" role="alert" data-testid="global-banner">
@@ -410,6 +478,7 @@ export const ConsoleShell: React.FC<{
             </div>
           )}
           {children}
+        </div>
         </div>
       </main>
     </div>

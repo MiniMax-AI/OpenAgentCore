@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { APIRequestError, type ModelConfig, type ModelConfigInput } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
 
 const THINKING_LABEL: Record<string, string> = {
   off: t('off'),
@@ -110,23 +111,19 @@ export const ModelsPage: React.FC = () => {
     }
   };
 
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Model Config')} onClick={openCreate} />;
+
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{t('Model Configs')}</h1>
-        <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>
-            {t('Refresh')}
-          </button>
-          <button type="button" data-testid="btn-new-model" className="btn btn-primary" onClick={openCreate}>
-            {t('New Model Config')}
-          </button>
-        </div>
-      </div>
+      <PageHead title={t('Model Configs')} />
+      <Toolbar>
+        <RefreshButton onClick={() => void load()} />
+        {newButton('btn-new-model')}
+      </Toolbar>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="table-wrap">
+      <ListBody loading={loading} count={models.length} empty={t('No model configs yet.')} action={newButton('btn-new-model-empty')}>
         <table data-testid="models-table">
           <thead>
             <tr>
@@ -137,58 +134,37 @@ export const ModelsPage: React.FC = () => {
               <th>{t('Thinking')}</th>
               <th>{t('API Key')}</th>
               <th>{t('Status')}</th>
-              <th />
+              <th className="cell-actions" />
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={8} className="empty-state">{t('Loading...')}</td>
+            {models.map((m) => (
+              <tr key={m.model_alias} data-testid={`model-row-${m.model_alias}`}>
+                <td><span className="cell-title mono">{m.model_alias}</span></td>
+                <td>{m.provider_type}</td>
+                <td className="mono">{m.upstream_model}</td>
+                <td className="mono">{m.base_url || '—'}</td>
+                <td>{THINKING_LABEL[m.thinking_level] || m.thinking_level}</td>
+                <td className="mono">{m.masked_api_key || (m.has_api_key ? t('configured') : '—')}</td>
+                <td>
+                  <span className={`pill ${m.enabled ? 'pill-success' : 'pill-warn'}`}>
+                    {m.enabled ? t('enabled') : t('disabled')}
+                  </span>
+                </td>
+                <td className="cell-actions">
+                  <RowActions
+                    testId={`model-actions-${m.model_alias}`}
+                    actions={[
+                      { label: t('Edit'), icon: 'pencil', testId: `btn-edit-model-${m.model_alias}`, onClick: () => openEdit(m) },
+                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-model-${m.model_alias}`, onClick: () => void remove(m.model_alias) },
+                    ]}
+                  />
+                </td>
               </tr>
-            ) : models.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="empty-state">{t('No model configs yet.')}</td>
-              </tr>
-            ) : (
-              models.map((m) => (
-                <tr key={m.model_alias} data-testid={`model-row-${m.model_alias}`}>
-                  <td className="mono">{m.model_alias}</td>
-                  <td>{m.provider_type}</td>
-                  <td className="mono">{m.upstream_model}</td>
-                  <td className="mono">{m.base_url || '—'}</td>
-                  <td>{THINKING_LABEL[m.thinking_level] || m.thinking_level}</td>
-                  <td className="mono">{m.masked_api_key || (m.has_api_key ? t('configured') : '—')}</td>
-                  <td>
-                    <span className={`pill ${m.enabled ? 'pill-success' : 'pill-warn'}`}>
-                      {m.enabled ? t('enabled') : t('disabled')}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="row-gap">
-                      <button
-                        type="button"
-                        data-testid={`btn-edit-model-${m.model_alias}`}
-                        className="btn btn-sm"
-                        onClick={() => openEdit(m)}
-                      >
-                        {t('Edit')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`btn-delete-model-${m.model_alias}`}
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void remove(m.model_alias)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
+            ))}
           </tbody>
         </table>
-      </div>
+      </ListBody>
 
       {modalOpen && (
         <div className="modal-backdrop">
