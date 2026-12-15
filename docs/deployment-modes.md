@@ -46,6 +46,7 @@ stored model keys become unreadable.
 |---|---|---|
 | `docker` | One container per session | Needs the Docker socket. Limits are listed in [`install.md`](./install.md#docker-on-the-same-machine) |
 | `microsandbox` | One microVM per session | Linux amd64 with `/dev/kvm`. The amd64 image has it; a build from source needs the `microsandbox` tag, see [`mode-a-install.md`](./mode-a-install.md) |
+| `e2b` | One sandbox per session in an E2B account | `E2B_API_KEY`. The sandboxes need no route to the control plane; the dispatcher carries the worker's calls |
 | `fake` | A local process, no isolation | For tests |
 | `none` | No dispatcher in this process | `oac-server` only, and its default |
 

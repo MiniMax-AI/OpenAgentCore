@@ -46,6 +46,12 @@ services:
     security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]
     volumes:
       - msb:/var/lib/oac-msb
+{{- else if .E2B}}
+    # Sandboxes run in the E2B account of E2B_API_KEY, started from the template that
+    # OAC_SANDBOX_IMAGE names, or E2B's base template. They need no route to this server.
+    # One that has run nothing for 5 minutes is paused; its files and processes stay, and
+    # the session's next command resumes it.
+    command: ["oac-server", "-role=all", "-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope={{.E2BScope}}", "-sandbox-idle=5m", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
 {{- else}}
     command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
 {{- end}}
@@ -60,6 +66,9 @@ services:
       OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET}"
       OAC_WORK_SECRET: "${OAC_WORK_SECRET}"
       OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
+{{- if .E2B}}
+      E2B_API_KEY: "${E2B_API_KEY}"
+{{- end}}
       # One server per install: a new one takes over the old one's sandboxes at once.
       OAC_DISPATCHER_OWNER_ID: "{{.Project}}"
     ports:

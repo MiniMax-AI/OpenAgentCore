@@ -9,7 +9,7 @@ An open-source implementation of Managed Agents. Define an agent once, then run 
 ![A session in the Console](docs/assets/console-session.png)
 
 - **Sessions that keep going.** Every event of a session is stored in MySQL. A session survives a restart of the server, can be interrupted or given a new message while it works, and can be read back or streamed at any time.
-- **A sandbox per session.** Commands and file edits run in a container, or in a microVM, with a `/workspace` that outlives it. An idle sandbox is stopped and its files are kept.
+- **A sandbox per session.** Commands and file edits run in a container, a microVM or an E2B sandbox, with a `/workspace` that outlives it. An idle sandbox is stopped and its files are kept.
 - **Your models.** Any endpoint that speaks Anthropic Messages or OpenAI Chat Completions, including a local one such as Ollama.
 - **One container to start, more processes to grow.** The control plane, the runners and the sandbox dispatchers are roles of the same binary and share only the database.
 

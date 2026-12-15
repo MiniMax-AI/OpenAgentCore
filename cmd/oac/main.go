@@ -5,7 +5,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"errors"
@@ -21,7 +23,9 @@ import (
 	"strings"
 	"syscall"
 	"text/template"
+	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -129,7 +133,7 @@ func install(args []string) error {
 	dsn := fs.String("mysql-dsn", "", "use this MySQL 8.0 instead of starting one, e.g. user:pass@tcp(db:3306)/oac")
 	image := fs.String("image", "", "core image to run instead of the released one")
 	tag := fs.String("version", "", "release tag to install (default: the tag of this oac)")
-	sandbox := fs.String("sandbox", "", "also set up a sandbox: docker or microsandbox (default: none, add one later)")
+	sandbox := fs.String("sandbox", "", "also set up a sandbox: docker, microsandbox or e2b (default: none, add one later)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -148,7 +152,7 @@ func install(args []string) error {
 		return fmt.Errorf("--web-port must be a port number, got %q", *port)
 	}
 	if !validSandbox(*sandbox) {
-		return fmt.Errorf("--sandbox must be docker, microsandbox or none, got %q", *sandbox)
+		return fmt.Errorf("--sandbox must be docker, microsandbox, e2b or none, got %q", *sandbox)
 	}
 	// Compose publishes ports on an IP address only; bracketed IPv6 is not handled here.
 	if ip := net.ParseIP(*host); ip == nil || ip.To4() == nil {
@@ -204,6 +208,12 @@ func install(args []string) error {
 		if *sandbox != "" && *sandbox != "none" {
 			env.set("OAC_SANDBOX", *sandbox)
 		}
+		if *sandbox == "e2b" {
+			if os.Getenv("E2B_API_KEY") == "" {
+				return errors.New("--sandbox e2b needs the API key of your E2B account: run this command with E2B_API_KEY set")
+			}
+			env.set("E2B_API_KEY", os.Getenv("E2B_API_KEY"))
+		}
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return err
 		}
@@ -252,6 +262,8 @@ func sandboxLine(env *envSet) string {
 		return "Agents run commands in Docker containers on this machine."
 	case "microsandbox":
 		return "Agents run commands in microVMs on this machine."
+	case "e2b":
+		return "Agents run commands in sandboxes in your E2B account."
 	}
 	return "No sandbox is attached, so agents cannot run commands or edit files yet.\nTo use Docker on this machine, set OAC_SANDBOX=docker in the settings file and run `oac apply`."
 }
@@ -283,6 +295,9 @@ func apply(home string) error {
 			return fmt.Errorf("OAC_SANDBOX=microsandbox needs %s, which is not there. Turn on virtualization (KVM) for this host, or use OAC_SANDBOX=docker", kvmDevice)
 		}
 	}
+	if env.get("OAC_SANDBOX") == "e2b" && env.get("E2B_API_KEY") == "" {
+		return errors.New("OAC_SANDBOX=e2b needs E2B_API_KEY in the settings file: the API key of your E2B account")
+	}
 	if err := compose(home, "up", "-d", "--wait", "--remove-orphans"); err != nil {
 		return fmt.Errorf("the core did not start; the output above and `%s logs` say why", filepath.Join(home, "oac"))
 	}
@@ -296,7 +311,7 @@ func apply(home string) error {
 		if env.get("OAC_SANDBOX") != "" {
 			fmt.Printf("Sessions that ran in %s sandboxes continue in the new kind with an empty /workspace.\n", strings.Join(old, " and "))
 		}
-		fmt.Printf("Their old files are kept on this host in case you switch back. `%s prune` deletes them.\n", filepath.Join(home, "oac"))
+		fmt.Printf("Their old files are kept in case you switch back. `%s prune` deletes them.\n", filepath.Join(home, "oac"))
 	}
 	return nil
 }
@@ -315,7 +330,37 @@ func oldWorkspaces(env *envSet) []string {
 	if env.get("OAC_SANDBOX") != "microsandbox" && has("name=^"+project+"_msb$") {
 		kinds = append(kinds, "MicroSandbox")
 	}
+	if env.get("OAC_SANDBOX") != "e2b" {
+		if n, _ := e2bSandboxes(env, false); n > 0 {
+			kinds = append(kinds, "E2B")
+		}
+	}
 	return kinds
+}
+
+// e2bScope names this install's sandboxes in the E2B account, which other installs may
+// share. It follows from a secret of the install, so it needs no setting of its own.
+func e2bScope(env *envSet) string {
+	sum := sha256.Sum256([]byte("e2b-scope:" + env.get("OAC_TOKEN_SECRET")))
+	return project + "-" + hex.EncodeToString(sum[:6])
+}
+
+// e2bSandboxes counts this install's sandboxes in the E2B account, and with remove kills
+// them, paused ones and their files included. Without a key there is nothing to ask.
+func e2bSandboxes(env *envSet, remove bool) (int, error) {
+	if env.get("E2B_API_KEY") == "" {
+		return 0, nil
+	}
+	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{APIKey: env.get("E2B_API_KEY"), Scope: e2bScope(env)})
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if remove {
+		return p.Purge(ctx)
+	}
+	return p.Count(ctx)
 }
 
 // prune deletes those files.
@@ -337,6 +382,11 @@ func prune(home string) error {
 	if env.get("OAC_SANDBOX") != "microsandbox" {
 		if err := removeMicroVMFiles(); err != nil {
 			return fmt.Errorf("%v. Run `%s apply` first if .env was just changed", err, filepath.Join(home, "oac"))
+		}
+	}
+	if env.get("OAC_SANDBOX") != "e2b" {
+		if _, err := e2bSandboxes(env, true); err != nil {
+			return fmt.Errorf("remove the E2B sandboxes: %w", err)
 		}
 	}
 	fmt.Printf("Deleted the workspaces of the earlier %s sandboxes.\n", strings.Join(old, " and "))
@@ -383,6 +433,10 @@ func removeSandboxes(workspaces bool) error {
 }
 
 func uninstall(home string, purge bool) error {
+	env, err := loadInstall(home)
+	if err != nil {
+		return err
+	}
 	// The server goes first so it cannot start sandboxes while they are removed.
 	if err := compose(home, "stop"); err != nil {
 		return err
@@ -403,6 +457,11 @@ func uninstall(home string, purge bool) error {
 	}
 	if err := removeMicroVMFiles(); err != nil {
 		return err
+	}
+	// The settings file is the only record of which E2B sandboxes are this install's, so
+	// it stays until they are gone.
+	if _, err := e2bSandboxes(env, true); err != nil {
+		return fmt.Errorf("the containers are removed, but not the sandboxes in the E2B account: %w. Run this command again to finish", err)
 	}
 	if !removeFiles(home) {
 		fmt.Printf("Removed the install. %s holds other files and is kept.\n", home)
@@ -426,13 +485,15 @@ func renderCompose(env *envSet) (string, error) {
 	}
 	var out bytes.Buffer
 	if !validSandbox(env.get("OAC_SANDBOX")) {
-		return "", fmt.Errorf("OAC_SANDBOX must be docker, microsandbox or empty, got %q", env.get("OAC_SANDBOX"))
+		return "", fmt.Errorf("OAC_SANDBOX must be docker, microsandbox, e2b or empty, got %q", env.get("OAC_SANDBOX"))
 	}
 	err = tmpl.Execute(&out, map[string]any{
 		"Project":       project,
 		"DockerSandbox": env.get("OAC_SANDBOX") == "docker",
 		"DockerGID":     groupOf(dockerSocket),
 		"MicroSandbox":  env.get("OAC_SANDBOX") == "microsandbox",
+		"E2B":           env.get("OAC_SANDBOX") == "e2b",
+		"E2BScope":      e2bScope(env),
 		"KVMGID":        groupOf(kvmDevice),
 		"ManagedMySQL":  env.get("OAC_MYSQL_DSN") == "",
 		"RPCPort":       env.get("OAC_RPC_PORT") != "",
@@ -455,7 +516,7 @@ func groupOf(path string) uint32 {
 }
 
 func validSandbox(s string) bool {
-	return s == "" || s == "none" || s == "docker" || s == "microsandbox"
+	return s == "" || s == "none" || s == "docker" || s == "microsandbox" || s == "e2b"
 }
 
 // checkNoOtherInstall refuses a new install that would take over the containers or the
@@ -709,15 +770,20 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"#OAC_RPC_PORT=8081",
 		"#OAC_WORKER_PORT=8082",
 		"",
-		"# Sandbox on this machine. An install runs one kind. Empty: none.",
+		"# Where sessions run commands. An install runs one kind of sandbox. Empty: none.",
 		"#   docker        each session's commands run in a container here; the server is",
 		"#                 given access to the Docker socket.",
 		"#   microsandbox  each session runs in a microVM, which can also restrict network",
 		"#                 access. Needs an amd64 host with /dev/kvm.",
+		"#   e2b           each session runs in a sandbox in your E2B account, which can also",
+		"#                 restrict network access. Nothing runs on this host; needs E2B_API_KEY.",
 		"OAC_SANDBOX=",
 		"# Image the sandboxes start from. It must contain Node.js 22, and microsandbox pulls",
 		"# it from its registry. Empty: the core image, with Python 3, Node.js, git and curl.",
+		"# With e2b this is the name of an E2B template; empty: E2B's base template.",
 		"OAC_SANDBOX_IMAGE=",
+		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
+		"E2B_API_KEY=",
 		"",
 		"# Sign-up closes once the first account exists. true keeps it open to anyone who",
 		"# can reach the Console.",

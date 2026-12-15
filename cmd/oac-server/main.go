@@ -49,7 +49,7 @@ func main() {
 	fakeHarnessBin := flag.String("fake-harness-bin", os.Getenv("OAC_FAKE_HARNESS_BIN"), "optional fake-harness binary for development testing")
 	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional path to harnesses/minimax-code directory")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary")
-	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox | docker")
+	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox | docker | e2b")
 	msbRuntime := flag.String("msb-runtime", os.Getenv("OAC_MSB_RUNTIME"), "optional directory with bin/msb and lib/libkrunfw.so* to link into -msb-home")
 	msbHome := flag.String("msb-home", envOr("OAC_MSB_HOME", os.Getenv("MSB_HOME")), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
@@ -73,8 +73,17 @@ func main() {
 	dispatcherWebhookURL := flag.String("dispatcher-webhook-url", os.Getenv("OAC_DISPATCHER_WEBHOOK_URL"), "optional HTTP POST webhook URL notified on sandbox demand")
 	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id filter for dispatcher polling")
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
+	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
+	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
+	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
 	flag.Parse()
+	e2bCfg := sandbox.E2BConfig{
+		APIKey:   os.Getenv("E2B_API_KEY"),
+		Template: strings.TrimSpace(*e2bTemplate),
+		Domain:   strings.TrimSpace(*e2bDomain),
+		Scope:    strings.TrimSpace(*e2bScope),
+	}
 	dockerCfg := sandbox.DockerConfig{
 		Socket:       *dockerSocket,
 		DefaultImage: *dockerImage,
@@ -117,6 +126,7 @@ func main() {
 			MSBImage:         *msbImage,
 			MSBProxy:         *msbProxy,
 			Docker:           dockerCfg,
+			E2B:              e2bCfg,
 			SandboxIdle:      *sandboxIdle,
 			NodeBin:          *nodeBin,
 			HarnessDir:       *harnessDir,
@@ -605,8 +615,24 @@ func main() {
 			}
 			prov = dp
 			imageRef = dockerCfg.DefaultImage
+		case "e2b":
+			// The worker's calls come back through this process, so the sandboxes need no
+			// address for it: the worker RPC is reached from here.
+			e2bCfg.ControlPlaneURL = strings.TrimSpace(*workerPublicURL)
+			if e2bCfg.ControlPlaneURL == "" {
+				local := *workerAddr
+				if strings.HasPrefix(local, ":") {
+					local = "127.0.0.1" + local
+				}
+				e2bCfg.ControlPlaneURL = "http://" + local + "/rpc"
+			}
+			ep, eErr := sandbox.NewE2BProvider(e2bCfg)
+			if eErr != nil {
+				log.Fatalf("init e2b sandbox provider: %v", eErr)
+			}
+			prov = ep
 		default:
-			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox|docker)", *sandboxProvider)
+			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox|docker|e2b)", *sandboxProvider)
 		}
 
 		wHost, portStr, splitErr := net.SplitHostPort(*workerAddr)
@@ -636,7 +662,7 @@ func main() {
 		disp := dispatcher.New(dispatcher.Config{
 			Owner:           strings.TrimSpace(*dispatcherOwnerID),
 			WorkerIdleMs:    sandboxIdle.Milliseconds(),
-			WorkerRPCURL:    pubURL,
+			WorkerRPCURL:    workerURLInSandbox(provMode, pubURL),
 			WorkerPort:      wPort,
 			ImageRef:        imageRef,
 			SkipWorkerPatch:     provMode == "microsandbox",
@@ -770,6 +796,15 @@ func clusterAdminGroups(raw string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no
+// route to the control plane; its worker talks to the relay the provider runs beside it.
+func workerURLInSandbox(provider, url string) string {
+	if provider == "e2b" {
+		return sandbox.E2BWorkerURL
+	}
+	return url
 }
 
 func envOr(k, def string) string {
@@ -953,6 +988,7 @@ type dispatcherRoleConfig struct {
 	MSBImage         string
 	MSBProxy         string
 	Docker           sandbox.DockerConfig
+	E2B              sandbox.E2BConfig
 	SandboxIdle      time.Duration
 	NodeBin          string
 	HarnessDir       string
@@ -1002,6 +1038,16 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		}
 		prov = dp
 		imageRef = cfg.Docker.DefaultImage
+	case "e2b":
+		cfg.E2B.ControlPlaneURL = strings.TrimSpace(cfg.WorkerPublicURL)
+		if cfg.E2B.ControlPlaneURL == "" {
+			log.Fatal("-worker-public-url is required with -sandbox-provider=e2b: the control plane's worker RPC URL as this dispatcher reaches it")
+		}
+		ep, err := sandbox.NewE2BProvider(cfg.E2B)
+		if err != nil {
+			log.Fatalf("init e2b sandbox provider: %v", err)
+		}
+		prov = ep
 	default:
 		log.Fatalf("unsupported -sandbox-provider %q for dispatcher role", cfg.SandboxProvider)
 	}
@@ -1038,7 +1084,7 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 	}
 	disp := dispatcher.NewWithStateStore(dispatcher.Config{
 		WorkerIdleMs:        cfg.SandboxIdle.Milliseconds(),
-		WorkerRPCURL:        pubURL,
+		WorkerRPCURL:        workerURLInSandbox(provMode, pubURL),
 		WorkerPort:          wPort,
 		ImageRef:            imageRef,
 		SkipWorkerPatch:     provMode == "microsandbox",

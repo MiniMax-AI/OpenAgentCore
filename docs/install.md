@@ -69,11 +69,12 @@ needs to run a command or edit a file waits until a sandbox is attached.
 An install runs one kind of sandbox, set by `OAC_SANDBOX` in `.env` or `--sandbox` at
 install time:
 
-| | `docker` | `microsandbox` |
-|---|---|---|
-| A session runs in | a container | a microVM with its own kernel |
-| Host | any Linux with Docker | Linux on amd64 with `/dev/kvm` |
-| Limited networking (`allowed_hosts`) | no | yes |
+| | `docker` | `microsandbox` | `e2b` |
+|---|---|---|---|
+| A session runs in | a container on this host | a microVM on this host, with its own kernel | a sandbox in your [E2B](https://e2b.dev) account |
+| Needs | any Linux with Docker | Linux on amd64 with `/dev/kvm` | an E2B API key |
+| Limited networking (`allowed_hosts`) | no | yes | yes |
+| When idle | stopped; files kept | stopped; files kept | paused; files and processes kept |
 
 ### Docker on the same machine
 
@@ -106,6 +107,28 @@ session waits for the download.
   and 443 and nothing else. A host is matched by the address its name resolved to and by
   the server name in the TLS handshake; the connection is not decrypted.
 - arm64 hosts cannot run it: the runtime exists for amd64 only.
+
+### E2B
+
+Set `OAC_SANDBOX=e2b` and `E2B_API_KEY=<your key>` in `.env` and run `oac apply`, or install
+with the key in the environment:
+
+```bash
+curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | E2B_API_KEY=<your key> bash -s -- --sandbox e2b
+```
+
+Each session then runs in a sandbox in your E2B account. Nothing else is needed: the
+sandboxes do not connect to this server, so it can stay on a private network.
+
+- Sandboxes start from E2B's `base` template. `OAC_SANDBOX_IMAGE` names another template
+  of your account; it needs Node.js, `sh` and `tar`.
+- A sandbox that has run nothing for 5 minutes is paused. The session's next command
+  resumes it with its files, installed packages and running processes.
+- Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
+  install's sandboxes; other sandboxes in the account are never touched.
+- An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
+  and 443 and nothing else.
+- E2B ends a sandbox that has run without a pause for longer than your plan allows.
 
 ### Somewhere else
 
@@ -151,8 +174,8 @@ dispatcher ran the session. It is not copied anywhere else.
 - To retire a sandbox host, stop its dispatcher; its sessions move on as above.
 - Changing `OAC_SANDBOX` to another kind of sandbox is the same move, without the wait:
   after `oac apply` every session continues in the new kind with an empty `/workspace`.
-  The files of the old kind stay on the host, so switching back before a session has run
-  again gives it its files back. `oac prune` deletes them.
+  The files of the old kind are kept, so switching back before a session has run again
+  gives it its files back. `oac prune` deletes them.
 - A session that moved and later returns to a host it once ran on starts empty there too:
   what it left behind is out of date and is removed.
 
