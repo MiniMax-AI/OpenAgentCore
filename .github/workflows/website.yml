@@ -25,7 +25,7 @@ jobs:
       - name: Assemble the site
         run: |
           mkdir _site
-          cp website/* _site/
+          cp -r website/* _site/
           cp docs/assets/console-session.png _site/
           bash -n _site/install.sh
       - uses: actions/upload-pages-artifact@v5
