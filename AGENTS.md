@@ -10,7 +10,7 @@ below are given in full in [`docs/contracts.md`](./docs/contracts.md).
 |---|---|
 | `cmd/oac-server` | The server. `-role` selects control plane, runner, dispatcher or all of them |
 | `cmd/oac-dispatcher` | The dispatcher alone |
-| `cmd/oac` | The installer: `oac install`, `apply`, `status`, `logs`, `uninstall` |
+| `cmd/oac` | The installer (`oac install`, `apply`, `status`, `logs`, `uninstall`) and the client: one command per API operation, from the table in `ops.go` |
 | `cmd/fake-harness` | A minimal harness in Go, used in tests |
 | `cmd/oac-feishu` | The Feishu (Lark) plugin, a process of its own beside the server |
 | `internal/contracts` | Shared types, request validators, interfaces, and `schema.sql` |

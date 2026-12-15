@@ -1,11 +1,13 @@
 package integration_test
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/automation"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
@@ -364,5 +366,42 @@ func TestUsageSegmentsWindowParameters(t *testing.T) {
 	}
 	if code, _, _, _ := httpJSON(t, "GET", st.srv.URL+"/v1/usage/segments?start=yesterday", key, nil, nil); code != 400 {
 		t.Errorf("a start that is not a time: want 400, got %d", code)
+	}
+}
+
+// Every route in the list reaches a handler that knows it: none is answered as an unknown
+// route or a method that is not allowed. Routes outside the list are not served.
+func TestListedRoutesAreServed(t *testing.T) {
+	st := newTestStack(t, nil)
+	key, _, _ := seedGroupAndEnvAgent(t, st, "grp_routes", "routes@example.com", "fake-model", "")
+	unknown := regexp.MustCompile(`"message":"(route not found|[Uu]nknown [^"]*(endpoint|route|action|resource|subresource)[^"]*)"`)
+	param := regexp.MustCompile(`\{[a-z_]+\}`)
+	for _, rt := range api.Routes() {
+		method := rt.Method
+		if method == "*" {
+			continue // a plugin's own routes
+		}
+		path := "/v1" + param.ReplaceAllString(rt.Path, "none")
+		if rt.Path == "/cluster" && st.cp.Cluster == nil {
+			continue // this stack has no cluster store, which answers as no route
+		}
+		for _, m := range append([]string{method}, rt.Also...) {
+			code, _, _, raw := httpJSON(t, m, st.srv.URL+path, key, nil, nil)
+			if code == http.StatusMethodNotAllowed || (code == http.StatusNotFound && unknown.MatchString(raw)) {
+				t.Errorf("%s %s is listed and not served: %d %s", m, rt.Path, code, raw)
+			}
+		}
+	}
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/v1/agents/none/nothing"},
+		{"GET", "/v1/sessions/none/archive/more"},
+		{"GET", "/v1/console/groups"},
+	} {
+		if code, _, _, raw := httpJSON(t, c.method, st.srv.URL+c.path, key, nil, nil); code != http.StatusNotFound {
+			t.Errorf("%s %s is not listed and got %d %s", c.method, c.path, code, raw)
+		}
+	}
+	if code, _, _, raw := httpJSON(t, "DELETE", st.srv.URL+"/v1/agents", key, nil, nil); code != http.StatusMethodNotAllowed {
+		t.Errorf("DELETE /v1/agents: %d %s", code, raw)
 	}
 }

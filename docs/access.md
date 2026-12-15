@@ -35,7 +35,7 @@ A user's identity is the API key of their space. The same key
 
 - signs in to the Console, under **API Key** on the sign-in page,
 - calls the API, in the `x-api-key` header,
-- logs `oac` in: `echo "$KEY" | oac login --key-stdin http://localhost:8080`.
+- logs `oac` in: `echo "$KEY" | oac login --api-url http://localhost:8080 --with-api-key`.
 
 A user creates and changes things, and sends messages, through the API, `oac` or a plugin.
 The Console shows them what their space holds: its agents, environments, skills, files,
