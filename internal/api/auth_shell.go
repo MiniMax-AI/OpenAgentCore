@@ -114,18 +114,24 @@ func AuthMiddleware(provider contracts.AuthProvider, idem *store.IdempotencyStor
 			Headers:  sanitizedHeaders,
 		})
 
-		if provider == nil {
-			writeAPIError(w, http.StatusUnauthorized, contracts.NewAPIError(contracts.ErrorTypeAuthentication, "Unauthorized"))
-			return
-		}
-		principal, valErr := provider.Verify(authCtx, credential, explicitGroupID)
-		if valErr != nil {
-			writeAPIError(w, valErr.Status, valErr.Payload)
-			return
-		}
+		// A plugin was already let in as the workspace it names (plugins.go); everyone else
+		// shows a credential.
+		principal, _ := PrincipalFromContext(r.Context())
 		if principal == nil {
-			writeAPIError(w, http.StatusUnauthorized, contracts.NewAPIError(contracts.ErrorTypeAuthentication, "Unauthorized"))
-			return
+			if provider == nil {
+				writeAPIError(w, http.StatusUnauthorized, contracts.NewAPIError(contracts.ErrorTypeAuthentication, "Unauthorized"))
+				return
+			}
+			verified, valErr := provider.Verify(authCtx, credential, explicitGroupID)
+			if valErr != nil {
+				writeAPIError(w, valErr.Status, valErr.Payload)
+				return
+			}
+			if verified == nil {
+				writeAPIError(w, http.StatusUnauthorized, contracts.NewAPIError(contracts.ErrorTypeAuthentication, "Unauthorized"))
+				return
+			}
+			principal = verified
 		}
 		r = r.WithContext(WithPrincipal(r.Context(), principal))
 

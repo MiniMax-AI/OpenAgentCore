@@ -1067,7 +1067,7 @@ func (s *Store) ListRuns(ctx context.Context, groupID, depID string, limit int) 
 // Channel Connections & Bindings
 
 type CreateChannelConnectionInput struct {
-	Provider string         `json:"provider"` // webhook | feishu
+	Provider string         `json:"provider"` // webhook
 	Name     string         `json:"name"`
 	Config   map[string]any `json:"config,omitempty"`
 	Secret   string         `json:"secret,omitempty"`
@@ -1076,8 +1076,8 @@ type CreateChannelConnectionInput struct {
 func (s *Store) CreateChannelConnection(ctx context.Context, principal contracts.AuthPrincipal, in CreateChannelConnectionInput) (*ChannelConnectionRecord, error) {
 	groupID := normGroup(principal.GroupID)
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
-	if provider != "webhook" && provider != "feishu" {
-		return nil, &store.InvalidInputError{Message: "provider must be webhook or feishu"}
+	if provider != "webhook" {
+		return nil, &store.InvalidInputError{Message: "provider must be webhook"}
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > 255 {
@@ -1357,9 +1357,6 @@ func (s *Store) DeleteChannelBinding(ctx context.Context, groupID, bindID string
 }
 
 func (s *Store) adapterForProvider(provider string) ChannelAdapter {
-	if provider == "feishu" {
-		return NewFeishuChannelAdapter(s.cfg.AllowPrivateIPs)
-	}
 	return NewWebhookChannelAdapter(s.cfg.AllowPrivateIPs)
 }
 

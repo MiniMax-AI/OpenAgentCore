@@ -49,6 +49,10 @@ type ControlPlane struct {
 	Cluster          *store.ClusterRegistry
 	Telemetry        *telemetry.Telemetry
 	InternalKey      []byte
+	// Plugins are the processes /v1/plugins/<name>/ is forwarded to; PluginToken is the secret
+	// they and this server share. See plugins.go.
+	Plugins     map[string]*url.URL
+	PluginToken string
 	EnvBuilds        *store.EnvironmentBuildStore
 	Policy           *policy.Engine
 	Models           *store.ModelConfigStore
@@ -116,7 +120,7 @@ func (cp *ControlPlane) Handler() http.Handler {
 	})
 
 	apiRouter := http.HandlerFunc(cp.routeDialectAPI)
-	protected := AuthMiddleware(cp.effectiveAuthProvider(), cp.Idempotency, apiRouter)
+	protected := cp.pluginAuth(AuthMiddleware(cp.effectiveAuthProvider(), cp.Idempotency, apiRouter))
 	mux.Handle("/cma/v1/", protected)
 	mux.Handle("/v1/", protected)
 
@@ -582,6 +586,12 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 		cp.handleAutomations(w, r, dialect, segs[1:])
 	case "channels":
 		cp.handleChannels(w, r, dialect, segs[1:])
+	case "plugins":
+		if dialect == contracts.DialectCMA {
+			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "plugins is only available on /v1"))
+			return
+		}
+		cp.handlePlugins(w, r, segs[1:])
 	case "model_configs":
 		if dialect == contracts.DialectCMA {
 			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "model_configs is only available on /v1"))
