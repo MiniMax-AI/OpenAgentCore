@@ -38,7 +38,8 @@ func feishuPlugin(t *testing.T, then map[string]any) (got *map[string]any) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	t.Setenv("OAC_URL", srv.URL)
+	t.Setenv("OAC_CONFIG_DIR", t.TempDir())
+	t.Setenv("OAC_API_URL", srv.URL)
 	t.Setenv("OAC_API_KEY", "good")
 	old := feishuWait
 	feishuWait = time.Millisecond

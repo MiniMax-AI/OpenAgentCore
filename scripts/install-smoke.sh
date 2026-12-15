@@ -127,7 +127,7 @@ echo "The Feishu plugin runs beside the server once it is turned on, and is reac
 api /v1/plugins | jq -e '.data == [{"name":"feishu"}]' >/dev/null
 api /v1/plugins/feishu/bots | jq -e '.data == []' >/dev/null
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/v1/plugins/feishu/bots")" == 401 ]]
-OAC_URL=$base OAC_API_KEY=$key "$home/oac" feishu ls
+OAC_API_URL=$base OAC_API_KEY=$key "$home/oac" feishu ls
 "$home/oac" plugin ls | grep -q '^feishu *on '
 "$home/oac" plugin disable feishu
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/v1/plugins/feishu/bots" -H "x-api-key: $key")" == 404 ]]

@@ -196,6 +196,11 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		path = strings.TrimPrefix(path, "/console")
 	}
 
+	if _, allowed := routed(r.Method, "/console"+strings.TrimSuffix(path, "/")); !allowed {
+		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown console route"))
+		return
+	}
+
 	if path == "/bootstrap" && r.Method == http.MethodGet {
 		authMode := ""
 		if ap := cp.effectiveAuthProvider(); ap != nil {
@@ -635,8 +640,12 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 	}
 
 	segs := strings.Split(strings.TrimPrefix(sub, "/"), "/")
-	if len(segs) == 0 || segs[0] == "" {
+	// Only what routes lists is served, so the list cannot fall behind the handlers.
+	if known, allowed := routed(r.Method, sub); !known {
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "route not found"))
+		return
+	} else if !allowed {
+		writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, fmt.Sprintf("method %s not allowed on %s", r.Method, r.URL.Path)))
 		return
 	}
 

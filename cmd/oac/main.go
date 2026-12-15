@@ -44,7 +44,7 @@ const (
 	kvmDevice    = "/dev/kvm"
 	envFile      = ".env"
 	composeFile  = "compose.yaml"
-	usageText    = `Usage: oac <command>
+	usageHead    = `Usage: oac <command>
 
 Install and manage a server on this Docker host:
 
@@ -58,40 +58,60 @@ Install and manage a server on this Docker host:
 
 Use a server, on this machine or another:
 
-  login <url>                Store the server address and an API key
-  run <task>                 Start a session with the task and print the agent's reply
-  send <session> <message>   Add a message to a session and print the agent's reply
-  events <session>           Print a session's events, one per line (-f keeps following)
-  ls [<kind>]                List sessions (the default), agents, environments or models
-  api <METHOD> <path>        Call any endpoint and print the response body
-                             (-d <json>, -d @file or -d @- sends a body)
-  feishu add                 Connect an agent to Feishu: scan the code it shows, and the
-                             bot it creates answers in private chats and where it is
-                             mentioned. Needs the feishu plugin. Also: feishu ls,
-                             feishu set <bot>, feishu rm <bot>
+  login                         Sign in to a server and keep the credential in a profile
+  logout                        Forget the credential
+  profile [list|use|delete]     The stored profiles: a server and a credential each
+  space [list | use <space>]    Show or switch the space an account acts in
+  sessions run [message]        Start or continue a session and print what happens
+  <resource> <command>          One command for each operation of the API. Resources:
+`
+	usageTail = `  api [METHOD] <path>           Send any request
+  open [page]                   Open a Console page in the browser
+  completion <bash|zsh>         Print a shell completion script
+  feishu add                    Connect an agent to Feishu: scan the code it shows, and the
+                                bot it creates answers in private chats and where it is
+                                mentioned. Needs the feishu plugin. Also: feishu ls,
+                                feishu set <bot>, feishu rm <bot>
 
-  login asks for email and password and creates an API key. "oac login --key-stdin <url>"
-  reads a key from stdin instead. With OAC_URL and OAC_API_KEY set, no login is needed.
+  "oac <resource> --help" lists a resource's commands, and "oac <command> --help" shows the
+  arguments, the flags and an example of one. A list prints as a table and anything else
+  as JSON; --json prints JSON always. The exit status is 0, or 1 with the reason and the
+  next step on stderr.
 
-  run takes --agent and --env, a name or an id each; they are needed only when the
-  workspace has more than one. A task or message of "-" is read from stdin.
-  run and send wait for the agent to finish. stdout carries only its reply; the session id
-  ("session sess_...") and one line per tool call go to stderr. --json prints one object
-  {"session_id","status","stop_reason","reply"} instead, --no-wait returns at once, and
-  --timeout sets how long to wait (default 30m).
-  The exit status is 0 when the turn ended normally. It is 1, with the reason and the next
-  step on stderr, when the session failed, was archived or deleted, did not finish in time,
-  or waits for something such as permission for a tool call.
-  events, ls and api print JSON with --json; api exits 1 on an HTTP status of 400 or more.
-
-Run "oac <command> -h" for the flags of a command.`
+`
 )
+
+// usageText is the help of the command itself.
+func usageText() string {
+	var b strings.Builder
+	b.WriteString(usageHead)
+	const indent = "                                "
+	line := indent
+	for i, r := range resources() {
+		if i > 0 {
+			line += ","
+			if len(line)+len(r) > 88 {
+				b.WriteString(line + "\n")
+				line = indent[1:]
+			}
+			line += " "
+		}
+		line += r
+	}
+	b.WriteString(line + "\n")
+	return b.String() + usageTail + connHelp
+}
 
 //go:embed compose.yaml.tmpl
 var composeTemplate string
 
 func main() {
-	if err := run(os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+	err := run(os.Args[1:])
+	var exit exitError
+	if errors.As(err, &exit) {
+		os.Exit(int(exit))
+	}
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "oac:", err)
 		os.Exit(1)
 	}
@@ -110,7 +130,7 @@ func parse(fs *flag.FlagSet, args []string) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New(usageText)
+		return errors.New(usageText())
 	}
 	switch args[0] {
 	case "install":
@@ -151,16 +171,17 @@ func run(args []string) error {
 		}
 	case "plugin":
 		return plugin(args[1:])
-	case "login", "run", "send", "events", "ls", "api", "feishu":
-		return clientCommand(args[0], args[1:])
 	case "version", "--version":
 		fmt.Println(version)
 		return nil
 	case "help", "-h", "--help":
-		fmt.Println(usageText)
+		if len(args) > 1 { // "oac help agents list" is "oac agents list --help"
+			return clientCommand(args[1], append(args[2:], "--help"))
+		}
+		fmt.Fprintln(stdout, usageText())
 		return nil
 	}
-	return fmt.Errorf("unknown command %q\n%s", args[0], usageText)
+	return clientCommand(args[0], args[1:])
 }
 
 func install(args []string) error {

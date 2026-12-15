@@ -21,6 +21,14 @@ to one needs a change everywhere it is assumed. The types and request validators
 session's sandbox, for example that it was restarted or that the session moved to another
 sandbox host and its files did not come along. The agent is told the same text.
 
+### Routes
+
+`routes` in [`internal/api/routes.go`](../internal/api/routes.go) lists every operation
+served under the two prefixes, Console routes included. A request that matches none of them
+gets `404`, or `405` when the path is listed with other methods, before any handler runs: a
+new handler needs its route in the list. A test in `cmd/oac` then asks for a command for
+it, or for a line in `notExposed` that says why it has none.
+
 ### Authentication
 
 A caller sends an API key in `x-api-key` or `Authorization: Bearer`, or the Console's
