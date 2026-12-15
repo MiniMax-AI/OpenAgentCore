@@ -360,7 +360,7 @@ export const MemoryStoresPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">{t('Memory')}</h1>
+        <h1 className="page-title">{t('Memory Stores')}</h1>
         <div className="page-actions">
           <label className="check-row" style={{ marginRight: 8 }}>
             <input

@@ -37,7 +37,7 @@ git diff | oac send sess_6625f6cacf12f246545d -
 
 `run` starts a session with the task and `send` adds a message to an existing one; `-` reads
 the text from stdin. Both wait for the agent to finish. `run` takes `--agent` and `--env`, a
-name or an id each, needed only when the workspace has more than one, and `--title`.
+name or an id each, needed only when the space has more than one, and `--title`.
 
 stdout carries only the agent's messages of this turn. The session id (`session sess_...`)
 and one line per tool call (`bash: cat /workspace/haiku.txt`) go to stderr.

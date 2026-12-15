@@ -1,6 +1,6 @@
-// The Get Started page: connect a model, create an agent, send the first message.
+// The Quick Start page: connect a model, create an agent, send the first message.
 const start: Record<string, string> = {
-  'Get started': '快速上手',
+  'Quick Start': '快速上手',
   // step 1
   'Connect a model': '连接模型',
   '{model} at {address}': '{model}（{address}）',

@@ -25,7 +25,7 @@ import { WorkspacesPage } from './modules/workspaces/WorkspacesPage';
 const BASE_PATH = '/ma';
 
 // Pages about the installation. A user who follows a link to one is told why it is not theirs.
-const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/workspaces', '/account'];
+const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/spaces', '/account'];
 // A user's pages: what their workspace holds, and what its sessions did.
 const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory-stores', '/environments', '/webhooks', '/sessions', '/traces', '/billing'];
 
@@ -132,7 +132,7 @@ const AppRouter: React.FC<{
     content = <ModelsPage />;
   } else if (routePath === '/billing') {
     content = <UsagePage navigate={navigate} />;
-  } else if (routePath === '/workspaces') {
+  } else if (routePath === '/spaces') {
     content = <WorkspacesPage />;
   } else if (routePath === '/account' && user) {
     content = <AccountPage />;

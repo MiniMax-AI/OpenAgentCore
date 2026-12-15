@@ -26,7 +26,7 @@ export const WorkspacesPage: React.FC = () => {
     try {
       setRows((await api.listWorkspaces()).data || []);
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : t('Failed to load workspaces'));
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load spaces'));
     }
   }, [api]);
 
@@ -47,7 +47,7 @@ export const WorkspacesPage: React.FC = () => {
       // The sidebar's list of workspaces gets the new one too.
       await Promise.all([load(), refreshMe()]);
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : t('Failed to create workspace'));
+      setError(err instanceof APIRequestError ? err.message : t('Failed to create space'));
     } finally {
       setBusy(false);
     }
@@ -66,7 +66,7 @@ export const WorkspacesPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">{t('Workspaces')}</h1>
+        <h1 className="page-title">{t('Spaces')}</h1>
       </div>
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
@@ -74,7 +74,7 @@ export const WorkspacesPage: React.FC = () => {
       {user ? (
         <form onSubmit={create} className="row-gap" style={{ marginBottom: 14 }}>
           <input
-            aria-label={t('New workspace name')}
+            aria-label={t('New space name')}
             data-testid="workspace-name-input"
             className="input"
             style={{ maxWidth: 280 }}
@@ -83,12 +83,12 @@ export const WorkspacesPage: React.FC = () => {
             onChange={(e) => setName(e.target.value)}
           />
           <button type="submit" data-testid="btn-create-workspace" className="btn btn-primary" disabled={busy || !name.trim()}>
-            {t('New workspace')}
+            {t('New space')}
           </button>
         </form>
       ) : (
         <p className="field-note" style={{ marginBottom: 14 }}>
-          {t('Creating or switching workspaces needs an administrator account, not an API key.')}
+          {t('Creating or switching spaces needs an administrator account, not an API key.')}
         </p>
       )}
 
@@ -114,7 +114,7 @@ export const WorkspacesPage: React.FC = () => {
         <table data-testid="workspaces-table" style={{ whiteSpace: 'nowrap' }}>
           <thead>
             <tr>
-              <th>{t('Workspace')}</th>
+              <th>{t('Space')}</th>
               <th>{t('Created')}</th>
               <th>{t('Agents')}</th>
               <th>{t('Sessions')}</th>

@@ -16,7 +16,7 @@ On the machine the server is installed on:
 
 ## Connect an agent
 
-Anyone with an API key of the workspace can do this, from any machine ([the client
+Anyone with an API key of the space can do this, from any machine ([the client
 commands](cli.md)):
 
 ```bash
@@ -24,7 +24,7 @@ oac feishu add --agent Assistant
 ```
 
 It shows a QR code and a link. Scan it with Feishu and confirm: that creates the bot, and
-`oac feishu add` returns once the bot is connected. Leave out `--agent` when the workspace
+`oac feishu add` returns once the bot is connected. Leave out `--agent` when the space
 has one agent; `--env` chooses the environment its sessions run in.
 
 To use an app you already have instead, pass its ID and give its secret on stdin:

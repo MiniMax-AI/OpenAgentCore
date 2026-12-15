@@ -23,15 +23,15 @@ const NAV_GROUPS: NavGroup[] = [
     id: 'resources',
     label: t('Resources'),
     items: [
-      { path: '/quick-start', label: t('Get started'), testId: 'nav-quick-start', only: 'admin' },
+      { path: '/quick-start', label: t('Quick Start'), testId: 'nav-quick-start', only: 'admin' },
       { path: '/agents', label: t('Agents'), testId: 'nav-agents' },
       { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
       { path: '/skills', label: t('Skills'), testId: 'nav-skills' },
       { path: '/files', label: t('Files'), testId: 'nav-files' },
       { path: '/vaults', label: t('Vaults'), testId: 'nav-vaults' },
-      { path: '/memory-stores', label: t('Memory'), testId: 'nav-memory' },
+      { path: '/memory-stores', label: t('Memory Stores'), testId: 'nav-memory' },
       { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
-      { path: '/webhooks', label: t('Webhooks'), testId: 'nav-webhooks' },
+      { path: '/webhooks', label: t('Webhook Endpoints'), testId: 'nav-webhooks' },
       { path: '/automations', label: t('Automations'), testId: 'nav-automations' },
       { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
     ],
@@ -49,7 +49,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: t('System'),
     items: [
       { path: '/models', label: t('Model Configs'), testId: 'nav-models', only: 'admin' },
-      { path: '/workspaces', label: t('Workspaces'), testId: 'nav-workspaces', only: 'admin' },
+      { path: '/spaces', label: t('Spaces'), testId: 'nav-workspaces', only: 'admin' },
       { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster', only: 'admin' },
       { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge', only: 'admin' },
     ],
@@ -201,7 +201,7 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
           <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
         </svg>
       );
-    case '/workspaces':
+    case '/spaces':
       return (
         <svg {...props}>
           <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
@@ -305,9 +305,9 @@ export const ConsoleShell: React.FC<{
         </div>
 
         <div className="ws-box">
-          <div className="ws-label">{t('Workspace')}</div>
+          <div className="ws-label">{t('Space')}</div>
           <select
-            aria-label={t('Workspace selector')}
+            aria-label={t('Space selector')}
             data-testid="workspace-selector"
             className="select"
             value={currentGroupId}

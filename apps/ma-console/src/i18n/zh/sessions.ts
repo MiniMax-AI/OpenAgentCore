@@ -22,7 +22,7 @@ const sessions: Record<string, string> = {
   // session list
   'New Session': '新建会话',
   'No sessions yet.': '还没有会话。',
-  'Get started': '快速上手',
+  'Quick Start': '快速上手',
   'child of {id}': '父会话：{id}',
   Open: '打开',
   'Failed to load sessions': '加载会话失败',

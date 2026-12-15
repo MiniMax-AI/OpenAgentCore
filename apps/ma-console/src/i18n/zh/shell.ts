@@ -1,7 +1,7 @@
 // Glossary, so every part of the Console says the same thing:
 //   Agent 智能体 · Session 会话 · Environment 环境 · Sandbox 沙箱 · Vault 凭据库 ·
 //   Credential 凭据 · Skill 技能 · Memory store 记忆库 · Memory 记忆 · Automation 触发器 ·
-//   Trace 轨迹 · Usage 用量 · Model config 模型配置 · Webhook 端点 · Workspace 空间 ·
+//   Trace 轨迹 · Usage 用量 · Model config 模型配置 · Webhook endpoint Webhook 端点 · Space 空间 ·
 //   API key API 密钥 · Cluster 集群 · Control plane 控制面 · Runner 保持 Runner ·
 //   Dispatcher 调度器 · Edge dispatcher 边缘调度器 · Tool 工具 · Event 事件 · Thread 线程
 const shell: Record<string, string> = {
@@ -17,19 +17,19 @@ const shell: Record<string, string> = {
   Skills: '技能',
   Files: '文件',
   Vaults: '凭据库',
-  Memory: '记忆库',
+  'Memory Stores': '记忆库',
   Environments: '环境',
   'Edge Dispatchers': '边缘调度器',
-  Webhooks: 'Webhook 端点',
+  'Webhook Endpoints': 'Webhook 端点',
   'Model Configs': '模型配置',
   System: '系统',
-  Workspaces: '空间',
+  Spaces: '空间',
   'Account & Keys': '账号与密钥',
   // shell
   'Close navigation': '收起导航',
   'Open navigation': '打开导航',
-  Workspace: '空间',
-  'Workspace selector': '切换空间',
+  Space: '空间',
+  'Space selector': '切换空间',
   'Viewing as administrator.': '正以管理员身份查看。',
   'Back to mine': '回到我的空间',
   'Main navigation': '主导航',

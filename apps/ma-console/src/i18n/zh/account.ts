@@ -1,6 +1,6 @@
-// The Account & Keys page: the signed-in account, and the members and API keys of the workspace it is in.
+// The Account & Keys page: the signed-in account, and the members and API keys of the space it is in.
 const account: Record<string, string> = {
-  'Failed to load workspace details': '加载空间信息失败',
+  'Failed to load space details': '加载空间信息失败',
   'Failed to add member': '添加成员失败',
   'Failed to create API key': '创建 API 密钥失败',
   'Failed to revoke API key': '吊销 API 密钥失败',
@@ -8,7 +8,7 @@ const account: Record<string, string> = {
   Account: '账号',
   'Email:': '邮箱：',
   'User ID:': '用户 ID：',
-  'Workspace:': '空间：',
+  'Space:': '空间：',
   'Role:': '角色：',
   // roles and statuses the server sends
   owner: '所有者',
@@ -18,14 +18,14 @@ const account: Record<string, string> = {
   revoked: '已吊销',
   // members
   'Members ({name})': '成员（{name}）',
-  'Members of this workspace administer the installation.': '这个空间的成员都是管理员。',
+  'Members of this space administer the installation.': '这个空间的成员都是管理员。',
   Role: '角色',
   'Member email': '成员邮箱',
   'Member role': '成员角色',
   'User ID': '用户 ID',
   // API keys
   'API Keys ({name})': 'API 密钥（{name}）',
-  'Keys of this workspace are administrator keys. To give someone else access, create a workspace for them under Workspaces.': '这个空间的密钥是管理员密钥。要给别人开通使用，请到“空间”页为对方新建一个空间。',
+  'Keys of this space are administrator keys. To give someone else access, create a space for them under Spaces.': '这个空间的密钥是管理员密钥。要给别人开通使用，请到“空间”页为对方新建一个空间。',
   'API key name': 'API 密钥名称',
   'API key, shown once:': 'API 密钥，只显示这一次：',
   'Copy Key': '复制密钥',
