@@ -1,0 +1,400 @@
+package feishu
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+)
+
+// Handler serves the plugin's API. The server forwards /v1/plugins/feishu/<rest> here as
+// /<rest> once it has authenticated the caller, and says who that was in the headers.
+func (s *Service) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("POST /bots", s.authed(s.createBot))
+	mux.HandleFunc("GET /bots", s.authed(func(r *http.Request, group string) (any, error) {
+		list, err := s.listBots(r.Context(), "group_id = ?", group)
+		out := make([]botView, len(list))
+		for i := range list {
+			out[i] = s.present(&list[i])
+		}
+		return map[string]any{"data": out}, err
+	}))
+	mux.HandleFunc("GET /bots/{id}", s.authed(func(r *http.Request, group string) (any, error) {
+		b, err := s.ownBot(r, group)
+		if err != nil {
+			return nil, err
+		}
+		return s.present(b), nil
+	}))
+	mux.HandleFunc("PATCH /bots/{id}", s.authed(s.updateBot))
+	mux.HandleFunc("DELETE /bots/{id}", s.authed(func(r *http.Request, group string) (any, error) {
+		b, err := s.ownBot(r, group)
+		if err != nil {
+			return nil, err
+		}
+		s.stopBot(b.ID)
+		if err := s.deleteBot(r.Context(), b.ID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": b.ID, "deleted": true, "message": "The bot is disconnected and forgotten here. Its app still exists in Feishu; delete it in the Feishu developer console if it is no longer needed."}, nil
+	}))
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, &apiError{Status: http.StatusNotFound, Message: "The Feishu plugin has no such endpoint. It serves /bots and /bots/{id}."})
+	})
+	return mux
+}
+
+// authed lets in only the server: the caller must hold the plugin token and name a workspace.
+// Everything a handler does is scoped to that workspace.
+func (s *Service) authed(handle func(r *http.Request, group string) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		group := strings.TrimSpace(r.Header.Get("X-OAC-Group-Id"))
+		if group == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-OAC-Plugin-Token")), []byte(s.token)) != 1 {
+			writeError(w, &apiError{Status: http.StatusUnauthorized, Message: "Unauthorized. Call the Feishu plugin through the OAC server at /v1/plugins/feishu/."})
+			return
+		}
+		out, err := handle(r, group)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeError answers in the server's error envelope. An error that is not a refusal of
+// ours is something that did not answer: the database, the server or Feishu.
+func writeError(w http.ResponseWriter, err error) {
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		ae = &apiError{Status: http.StatusBadGateway, Message: err.Error()}
+	}
+	kind := contracts.ErrorTypeAPI
+	switch ae.Status {
+	case http.StatusBadRequest:
+		kind = contracts.ErrorTypeInvalidRequest
+	case http.StatusUnauthorized:
+		kind = contracts.ErrorTypeAuthentication
+	case http.StatusNotFound:
+		kind = contracts.ErrorTypeNotFound
+	case http.StatusConflict:
+		kind = contracts.ErrorTypeConflict
+	}
+	writeJSON(w, ae.Status, contracts.NewAPIError(kind, ae.Message))
+}
+
+func invalid(format string, args ...any) error {
+	return &apiError{Status: http.StatusBadRequest, Message: fmt.Sprintf(format, args...)}
+}
+
+// botView is a bot as the API shows it. The app secret is never part of it.
+type botView struct {
+	ID              string      `json:"id"`
+	Status          string      `json:"status"`
+	Error           string      `json:"error,omitempty"`
+	Name            string      `json:"name,omitempty"`
+	AppID           string      `json:"app_id,omitempty"`
+	Brand           string      `json:"brand"`
+	Agent           string      `json:"agent"`
+	EnvironmentID   string      `json:"environment_id"`
+	Direct          bool        `json:"direct"`
+	Groups          bool        `json:"groups"`
+	Connection      *connection `json:"connection,omitempty"`
+	VerificationURL string      `json:"verification_url,omitempty"`
+	ExpiresAt       string      `json:"expires_at,omitempty"`
+	Interval        int         `json:"interval,omitempty"`
+	CreatedAt       string      `json:"created_at"`
+}
+
+type connection struct {
+	State string `json:"state"` // connected | connecting | error
+	Error string `json:"error,omitempty"`
+}
+
+func iso(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z") }
+
+func (s *Service) present(b *bot) botView {
+	v := botView{ID: b.ID, Status: b.Status, Error: b.Error, Name: b.Name, AppID: b.AppID, Brand: b.Brand, Agent: b.AgentID,
+		EnvironmentID: b.EnvironmentID, Direct: b.Direct, Groups: b.Groups, CreatedAt: iso(b.CreatedAt)}
+	if b.Status == botPending {
+		v.VerificationURL, v.ExpiresAt, v.Interval = b.VerificationURL, iso(b.ExpiresAt), b.Interval
+	}
+	if rt := s.runtime(b.ID); rt != nil {
+		rt.mu.Lock()
+		v.Connection = &connection{State: rt.state, Error: rt.lastErr}
+		rt.mu.Unlock()
+	} else if b.Status == botActive {
+		// startBot could not open the secret.
+		v.Connection = &connection{State: "error", Error: "The app secret cannot be read: it was stored under a different OAC_MASTER_KEY. Delete the bot and add it again."}
+	}
+	return v
+}
+
+// ownBot is the bot the path names, if it belongs to the caller's workspace.
+func (s *Service) ownBot(r *http.Request, group string) (*bot, error) {
+	b, err := s.getBot(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if b == nil || b.GroupID != group {
+		return nil, &apiError{Status: http.StatusNotFound, Message: fmt.Sprintf("No Feishu bot %q in this workspace.", r.PathValue("id"))}
+	}
+	return b, nil
+}
+
+type botRequest struct {
+	Agent         *string `json:"agent"`
+	EnvironmentID *string `json:"environment_id"`
+	Direct        *bool   `json:"direct"`
+	Groups        *bool   `json:"groups"`
+	Enabled       *bool   `json:"enabled"`
+	AppID         string  `json:"app_id"`
+	AppSecret     string  `json:"app_secret"`
+	Brand         string  `json:"brand"`
+}
+
+func readRequest(r *http.Request) (botRequest, error) {
+	var req botRequest
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return req, invalid("The request body could not be read.")
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return req, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, invalid("The request body is not valid: %v. Fields: agent, environment_id, direct, groups, enabled, app_id, app_secret, brand.", err)
+	}
+	return req, nil
+}
+
+// createBot starts scan-to-create, or adds an existing app when its credentials are given.
+// Either way the new bot is enabled for private and group chat and connects at once.
+func (s *Service) createBot(r *http.Request, group string) (any, error) {
+	ctx := r.Context()
+	req, err := readRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	if req.Enabled != nil {
+		return nil, invalid("A new bot is enabled. To switch it off, PATCH it with enabled=false afterwards.")
+	}
+	b := &bot{ID: newBotID(), GroupID: group, Status: botPending, Brand: "feishu", Direct: true, Groups: true}
+	if req.Direct != nil {
+		b.Direct = *req.Direct
+	}
+	if req.Groups != nil {
+		b.Groups = *req.Groups
+	}
+	// Both are checked in the caller's workspace before anyone is asked to scan.
+	if b.AgentID, err = s.resolveAgent(ctx, group, req.Agent); err != nil {
+		return nil, err
+	}
+	if b.EnvironmentID, err = s.resolveEnvironment(ctx, group, req.EnvironmentID); err != nil {
+		return nil, err
+	}
+
+	if req.AppID == "" && req.AppSecret == "" {
+		if req.Brand != "" {
+			return nil, invalid("brand is only for adding an existing app. Scanning finds out by itself whether the tenant is on Feishu or Lark.")
+		}
+		if err := s.beginRegistration(ctx, b); err != nil {
+			return nil, err
+		}
+		if err := s.insertBot(ctx, b); err != nil {
+			return nil, err
+		}
+		return s.present(b), nil
+	}
+
+	b.AppID, b.Status = strings.TrimSpace(req.AppID), botActive
+	secret := strings.TrimSpace(req.AppSecret)
+	switch {
+	case b.AppID == "" || secret == "":
+		return nil, invalid("Give both app_id and app_secret to add an existing app, or neither to create one by scanning a QR code.")
+	case !appIDPattern.MatchString(b.AppID):
+		return nil, invalid("app_id %q does not look like a Feishu App ID (cli_ followed by 16 characters).", b.AppID)
+	case req.Brand == "lark":
+		b.Brand = "lark"
+	case req.Brand != "" && req.Brand != "feishu":
+		return nil, invalid("brand must be feishu or lark.")
+	}
+	ops, _ := s.connect(b.AppID, secret, b.Brand)
+	if b.Name, b.OpenID, err = ops.BotInfo(ctx); err != nil {
+		return nil, invalid("Feishu did not accept these credentials. Check the App ID and App Secret, that the app has the bot capability, and that brand (feishu or lark) matches where the app lives.")
+	}
+	if b.secret, err = s.seal(b.ID, secret); err != nil {
+		return nil, err
+	}
+	if err := s.insertBot(ctx, b); isDuplicate(err) {
+		return nil, &apiError{Status: http.StatusConflict, Message: fmt.Sprintf("The app %s is already added as a bot on this installation.", b.AppID)}
+	} else if err != nil {
+		return nil, err
+	}
+	s.startBot(b)
+	return s.present(b), nil
+}
+
+func (s *Service) updateBot(r *http.Request, group string) (any, error) {
+	ctx := r.Context()
+	b, err := s.ownBot(r, group)
+	if err != nil {
+		return nil, err
+	}
+	req, err := readRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	if req.AppID != "" || req.AppSecret != "" || req.Brand != "" {
+		return nil, invalid("A bot's app cannot be changed. Delete the bot and add the other app.")
+	}
+	if req.Agent != nil {
+		if b.AgentID, err = s.resolveAgent(ctx, group, req.Agent); err != nil {
+			return nil, err
+		}
+	}
+	if req.EnvironmentID != nil {
+		if b.EnvironmentID, err = s.resolveEnvironment(ctx, group, req.EnvironmentID); err != nil {
+			return nil, err
+		}
+	}
+	if req.Direct != nil {
+		b.Direct = *req.Direct
+	}
+	if req.Groups != nil {
+		b.Groups = *req.Groups
+	}
+	// The session of a conversation keeps the Agent it was created with: a new Agent or
+	// environment is used from the next new conversation on.
+	if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_bots SET agent_id = ?, environment_id = ?, direct_chat = ?, group_chat = ? WHERE id = ?",
+		b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.ID); err != nil {
+		return nil, err
+	}
+	if req.Enabled != nil {
+		want, was := botDisabled, botActive
+		if *req.Enabled {
+			want, was = botActive, botDisabled
+		}
+		// The status changes only from the one this switch starts from: a registration
+		// that finishes at this moment is not undone by it.
+		res, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_bots SET status = ? WHERE id = ? AND status = ?", want, b.ID, was)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			b.Status = want
+			if want == botActive {
+				s.startBot(b)
+				s.sweep()
+			} else {
+				s.stopBot(b.ID)
+			}
+		} else if b.Status != want {
+			return nil, &apiError{Status: http.StatusConflict, Message: "This bot has no app yet, so it cannot be switched on or off. Finish scanning, or delete it and start again."}
+		}
+	}
+	return s.present(b), nil
+}
+
+// resolveAgent turns the caller's choice (an ID, a name, or nothing) into an Agent ID of the
+// workspace. With nothing given the workspace's only Agent is used; an empty workspace gets
+// an Agent named Assistant when the model config "default" exists.
+func (s *Service) resolveAgent(ctx context.Context, group string, ref *string) (string, error) {
+	agents, err := s.oac.list(ctx, group, "agents")
+	if err != nil {
+		return "", err
+	}
+	if ref != nil {
+		return pickNamed("agent", agents, strings.TrimSpace(*ref))
+	}
+	switch len(agents) {
+	case 1:
+		return agents[0].ID, nil
+	case 0:
+		ok, err := s.oac.hasModel(ctx, group, "default")
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", invalid(`This workspace has no agent, and no model config with the alias "default" to create one from. Create an agent first, then name it with "agent".`)
+		}
+		a, err := s.oac.createAgent(ctx, group, "Assistant", "default")
+		return a.ID, err
+	}
+	return "", invalid(`This workspace has several agents; say which one with "agent": %s.`, names(agents))
+}
+
+// resolveEnvironment does the same for the environment: the only one, else the one named default.
+func (s *Service) resolveEnvironment(ctx context.Context, group string, ref *string) (string, error) {
+	envs, err := s.oac.list(ctx, group, "environments")
+	if err != nil {
+		return "", err
+	}
+	if ref != nil {
+		return pickNamed("environment", envs, strings.TrimSpace(*ref))
+	}
+	if len(envs) == 1 {
+		return envs[0].ID, nil
+	}
+	for _, e := range envs {
+		if e.Name == "default" {
+			return e.ID, nil
+		}
+	}
+	if len(envs) == 0 {
+		return "", invalid(`This workspace has no environment. Create one first, then name it with "environment_id".`)
+	}
+	return "", invalid(`This workspace has several environments and none is named default; say which one with "environment_id": %s.`, names(envs))
+}
+
+// pickNamed finds ref among list as an ID first, then as a name.
+func pickNamed(kind string, list []named, ref string) (string, error) {
+	var byName []string
+	for _, n := range list {
+		if n.ID == ref {
+			return n.ID, nil
+		}
+		if n.Name == ref {
+			byName = append(byName, n.ID)
+		}
+	}
+	switch len(byName) {
+	case 1:
+		return byName[0], nil
+	case 0:
+		return "", invalid("No %s %q in this workspace. It has: %s.", kind, ref, names(list))
+	}
+	return "", invalid("Several %ss are named %q; use the ID of the one you mean: %s.", kind, ref, strings.Join(byName, ", "))
+}
+
+func names(list []named) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	out := make([]string, len(list))
+	for i, n := range list {
+		out[i] = n.Name
+	}
+	sort.Strings(out)
+	return strings.Join(out, ", ")
+}

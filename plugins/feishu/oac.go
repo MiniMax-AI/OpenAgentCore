@@ -1,0 +1,323 @@
+package feishu
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// oacClient calls the server's public /v1 API as the workspace named in each call.
+type oacClient struct {
+	base, token string
+	http        *http.Client
+}
+
+// errPluginToken is not about the request it answers: nothing works until the token is put
+// right, and then everything does, so it is treated like the server being away.
+var errPluginToken = errors.New("the OAC server does not accept this plugin's token: OAC_PLUGIN_TOKEN must be the same for the server and the plugin")
+
+// apiError is a refusal by the server. Anything else (no answer, 5xx, 429) is worth trying again.
+type apiError struct {
+	Status  int
+	Message string
+}
+
+func (e *apiError) Error() string { return e.Message }
+
+// newOACClient reaches the server directly. A proxy set in the environment is for reaching
+// Feishu; the server is beside the plugin.
+func newOACClient(base, token string) *oacClient {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &oacClient{base: strings.TrimRight(base, "/"), token: token, http: &http.Client{Transport: transport}}
+}
+
+func refused(err error) *apiError {
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status < 500 && ae.Status != http.StatusTooManyRequests {
+		return ae
+	}
+	return nil
+}
+
+func (c *oacClient) request(ctx context.Context, group, method, path string, body any) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-OAC-Plugin-Token", c.token)
+	req.Header.Set("X-OAC-Group-Id", group)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the OAC server at %s is not answering: %w", c.base, err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		resp.Body.Close()
+		return nil, errPluginToken
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		var env struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if json.Unmarshal(raw, &env) != nil || env.Error.Message == "" {
+			env.Error.Message = fmt.Sprintf("the OAC server answered %d", resp.StatusCode)
+		}
+		return nil, &apiError{Status: resp.StatusCode, Message: env.Error.Message}
+	}
+	return resp, nil
+}
+
+func (c *oacClient) call(ctx context.Context, group, method, path string, body, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := c.request(ctx, group, method, path, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// named is an agent or an environment.
+type named struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (c *oacClient) list(ctx context.Context, group, kind string) ([]named, error) {
+	var page struct {
+		Data []named `json:"data"`
+	}
+	err := c.call(ctx, group, http.MethodGet, "/v1/"+kind+"?limit=1000", nil, &page)
+	return page.Data, err
+}
+
+func (c *oacClient) hasModel(ctx context.Context, group, alias string) (bool, error) {
+	var page struct {
+		Data []struct {
+			Alias string `json:"model_alias"`
+		} `json:"data"`
+	}
+	if err := c.call(ctx, group, http.MethodGet, "/v1/model_configs", nil, &page); err != nil {
+		return false, err
+	}
+	for _, m := range page.Data {
+		if m.Alias == alias {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (c *oacClient) createAgent(ctx context.Context, group, name, model string) (named, error) {
+	var out named
+	err := c.call(ctx, group, http.MethodPost, "/v1/agents", map[string]any{
+		"name":   name,
+		"model":  map[string]string{"id": model},
+		"system": "You are a helpful assistant.",
+		"tools":  []map[string]string{{"type": "agent_toolset_20260401"}},
+	}, &out)
+	return out, err
+}
+
+func (c *oacClient) createSession(ctx context.Context, group, agentID, environmentID, title, chatType string) (string, error) {
+	var out struct {
+		ID string `json:"id"`
+	}
+	err := c.call(ctx, group, http.MethodPost, "/v1/sessions", map[string]any{
+		"agent":          agentID,
+		"environment_id": environmentID,
+		"title":          title,
+		"metadata":       map[string]string{"source": "feishu", "feishu_chat_type": chatType},
+	}, &out)
+	return out.ID, err
+}
+
+// sessionEvent is a session event, reduced to the fields a card is drawn from.
+type sessionEvent struct {
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	Name      string          `json:"name"`
+	MCPServer string          `json:"mcp_server_name"`
+	Input     json.RawMessage `json:"input"`
+	Content   []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+	ToolUseID    string `json:"tool_use_id"`
+	MCPToolUseID string `json:"mcp_tool_use_id"`
+	IsError      bool   `json:"is_error"`
+	StopReason   *struct {
+		Type     string   `json:"type"`
+		EventIDs []string `json:"event_ids"`
+	} `json:"stop_reason"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (e *sessionEvent) text() string {
+	var parts []string
+	for _, c := range e.Content {
+		if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+			parts = append(parts, strings.TrimSpace(c.Text))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+type eventPage struct {
+	Data []sessionEvent `json:"data"`
+}
+
+// seqOf reads the log position out of an event ID of the form sevt_<seq>, which is what user
+// messages and status events have.
+func seqOf(eventID string) int64 {
+	var seq int64
+	if _, err := fmt.Sscanf(eventID, "sevt_%d", &seq); err != nil {
+		return 0
+	}
+	return seq
+}
+
+// postMessage sends one user message and returns its position in the session's log, the
+// point its turn is followed from. A session that is running takes a message into the turn
+// it is in instead of starting a new one, so callers post only to an idle session.
+func (c *oacClient) postMessage(ctx context.Context, group, sessionID, text string) (int64, error) {
+	var out eventPage
+	if err := c.call(ctx, group, http.MethodPost, "/v1/sessions/"+sessionID+"/events", map[string]any{
+		"events": []map[string]any{{"type": "user.message", "content": []map[string]string{{"type": "text", "text": text}}}},
+	}, &out); err != nil {
+		return 0, err
+	}
+	if len(out.Data) == 0 || seqOf(out.Data[0].ID) == 0 {
+		return 0, &apiError{Status: http.StatusBadRequest, Message: "the OAC server accepted the message without saying where it is in the session"}
+	}
+	return seqOf(out.Data[0].ID), nil
+}
+
+// findPosted looks among the session's latest user messages for one that carries marker and
+// returns its position, or 0. A plugin call gets no Idempotency-Key handling from the server,
+// so this is how a post whose answer was lost is recognised instead of being sent twice.
+func (c *oacClient) findPosted(ctx context.Context, group, sessionID, marker string) (int64, error) {
+	var out eventPage
+	if err := c.call(ctx, group, http.MethodGet, "/v1/sessions/"+sessionID+"/events?types=user.message&order=desc&limit=20", nil, &out); err != nil {
+		return 0, err
+	}
+	for _, ev := range out.Data {
+		if strings.Contains(ev.text(), marker) {
+			return seqOf(ev.ID), nil
+		}
+	}
+	return 0, nil
+}
+
+func (c *oacClient) interrupt(ctx context.Context, group, sessionID string) error {
+	return c.call(ctx, group, http.MethodPost, "/v1/sessions/"+sessionID+"/events", map[string]any{
+		"events": []map[string]string{{"type": "user.interrupt"}},
+	}, nil)
+}
+
+// A stream that stays silent this long, pings included, counts as lost. The server pings
+// every 15 seconds.
+const streamIdle = 45 * time.Second
+
+// streamStart is delivered, in place of an event, each time stream begins again from the start.
+const streamStart = "stream.start"
+
+// stream delivers the session's events after position afterSeq, in order, until ctx ends.
+//
+// The server cannot take a stream up again in the middle of a running turn: it knows an
+// event ID only once the turn has ended, and most events do not say where they are in the
+// log. So after a lost connection the events are read again from afterSeq, each time
+// preceded by streamStart, and the receiver starts over. What it has at any moment is thus
+// the events from afterSeq on, each once.
+//
+// stream returns early only when the server refuses, for example because the session is gone.
+func (c *oacClient) stream(ctx context.Context, group, sessionID string, afterSeq int64, deliver func(sessionEvent)) error {
+	for ctx.Err() == nil {
+		err := c.streamOnce(ctx, group, sessionID, afterSeq, deliver)
+		if ae := refused(err); ae != nil {
+			return ae
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	return ctx.Err()
+}
+
+func (c *oacClient) streamOnce(ctx context.Context, group, sessionID string, afterSeq int64, deliver func(sessionEvent)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/sessions/%s/events/stream?after_seq=%d", c.base, url.PathEscape(sessionID), afterSeq), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-OAC-Plugin-Token", c.token)
+	req.Header.Set("X-OAC-Group-Id", group)
+	watchdog := time.AfterFunc(streamIdle, cancel)
+	defer watchdog.Stop()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return errPluginToken
+	}
+	if resp.StatusCode != http.StatusOK {
+		return &apiError{Status: resp.StatusCode, Message: fmt.Sprintf("the OAC server refused to stream the session's events (%d)", resp.StatusCode)}
+	}
+	deliver(sessionEvent{Type: streamStart})
+	rd := bufio.NewReader(resp.Body)
+	var id, data string
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		watchdog.Reset(streamIdle)
+		line = strings.TrimRight(line, "\r\n")
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			id = line[4:]
+		case strings.HasPrefix(line, "data: "):
+			data = line[6:]
+		case line == "":
+			// Only frames with an ID are session events; pings and previews have none.
+			var ev sessionEvent
+			if id != "" && json.Unmarshal([]byte(data), &ev) == nil {
+				deliver(ev)
+			}
+			id, data = "", ""
+		}
+	}
+}

@@ -1,0 +1,281 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
+)
+
+// TestAgainstARealServer runs the plugin against a real oac-server: the server is built from
+// this tree and started with -plugin, a scripted model and the fake sandbox; only Feishu is
+// faked. It needs MySQL (see internal/testmysql), node, and a built harness:
+//
+//	OAC_FEISHU_E2E=1 OAC_MINIMAX_CODE_DIR=<harnesses/minimax-code with dist/> go test ./plugins/feishu -run RealServer -v
+//
+// It listens on five ports from OAC_FEISHU_E2E_PORT (default 18500).
+func TestAgainstARealServer(t *testing.T) {
+	if os.Getenv("OAC_FEISHU_E2E") == "" {
+		t.Skip("set OAC_FEISHU_E2E=1 to run against a real oac-server")
+	}
+	root, _ := filepath.Abs("../..")
+	harness := os.Getenv("OAC_MINIMAX_CODE_DIR")
+	if _, err := os.Stat(filepath.Join(harness, "dist")); err != nil {
+		t.Fatalf("OAC_MINIMAX_CODE_DIR must name a built harnesses/minimax-code: %v", err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := 18500
+	if v := os.Getenv("OAC_FEISHU_E2E_PORT"); v != "" {
+		port, _ = strconv.Atoi(v)
+	}
+	addr := func(i int) string { return fmt.Sprintf("127.0.0.1:%d", port+i) }
+	dsn := testmysql.New(t, "oac_feishu_e2e_")
+
+	run := func(name string, env []string, bin string, args ...string) {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir, cmd.Env = root, append(os.Environ(), env...)
+		logFile, _ := os.Create(filepath.Join(t.TempDir(), name+".log"))
+		cmd.Stdout, cmd.Stderr = logFile, logFile
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start %s: %v", name, err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			if t.Failed() {
+				out, _ := os.ReadFile(logFile.Name())
+				t.Logf("%s log:\n%s", name, out[max(0, len(out)-4000):])
+			}
+		})
+	}
+	serverBin := filepath.Join(t.TempDir(), "oac-server")
+	build := exec.Command("go", "build", "-o", serverBin, "./cmd/oac-server")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build oac-server: %v\n%s", err, out)
+	}
+	run("model", []string{"HOST=127.0.0.1", "PORT=" + strconv.Itoa(port+3)}, node, "scripts/scripted-llm.mjs")
+	run("server", []string{"OAC_PLUGIN_TOKEN=" + testToken, "OAC_MASTER_KEY=e2e-master", "OAC_TOKEN_SECRET=e2e-token", "OAC_WORK_SECRET=e2e-work", "OAC_INTERNAL_RPC_KEY=e2e-rpc"},
+		serverBin, "-role=all", "-sandbox-provider=fake", "-addr="+addr(0), "-rpc-addr="+addr(1), "-worker-addr="+addr(2), "-worker-public-url=http://"+addr(2)+"/rpc",
+		"-dsn", dsn, "-harness-dir", harness, "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
+	base := "http://" + addr(0)
+	waitFor(t, "the server to start", func() bool {
+		resp, err := http.Get(base + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err == nil
+	})
+
+	// An account, a model, an environment and an agent, as a newcomer would make them.
+	_, signup := callAPI(t, base, "POST", "/v1/console/signup", map[string]string{"Content-Type": "application/json"}, `{"email":"e2e@example.com","password":"password123"}`)
+	cookie := map[string]string{"Content-Type": "application/json", "Cookie": "oac_session=" + fmt.Sprint(signup["token"])}
+	_, key := callAPI(t, base, "POST", "/v1/console/api_keys", cookie, `{"name":"e2e"}`)
+	auth := map[string]string{"Content-Type": "application/json", "X-Api-Key": fmt.Sprint(key["api_key"])}
+	api := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		return callAPI(t, base, method, path, auth, body)
+	}
+	must := func(method, path, body string) map[string]any {
+		t.Helper()
+		code, out := api(method, path, body)
+		if code != 200 {
+			t.Fatalf("%s %s: %d %v", method, path, code, out)
+		}
+		return out
+	}
+	must("POST", "/v1/model_configs", `{"model_alias":"default","provider_type":"anthropic-messages","upstream_model":"scripted","base_url":"http://`+addr(3)+`","api_key":"none"}`)
+	environment := must("POST", "/v1/environments", `{"name":"default","config":{"type":"cloud","networking":{"type":"unrestricted"}}}`)["id"]
+
+	// The plugin, with Feishu faked behind its two interfaces and its registration endpoint.
+	feishu, reg := newFakeFeishu(), newFakeRegistration(t)
+	feishu.apps[testApp] = "app-secret-value"
+	var svc *Service
+	var listener *http.Server
+	startPlugin := func() {
+		db, err := store.OpenMySQL(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err = New(Config{DB: db, ServerURL: base, PluginToken: testToken, MasterKey: []byte(strings.Repeat("k", 32)), Connect: feishu.connect})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.cardEvery, svc.pollEvery = 300*time.Millisecond, 100*time.Millisecond
+		svc.reg = registrar{feishu: reg.feishu.URL, lark: reg.lark.URL}
+		if err := svc.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", addr(4))
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener = &http.Server{Handler: svc.Handler()}
+		go listener.Serve(ln)
+	}
+	stopPlugin := func() {
+		_ = listener.Close()
+		svc.Close()
+		_ = svc.db.Close()
+	}
+	startPlugin()
+	t.Cleanup(func() { stopPlugin() })
+
+	// The bot API through the server, with a real API key and without.
+	if code, out := callAPI(t, base, "GET", "/v1/plugins/feishu/bots", nil, ""); code != 401 {
+		t.Fatalf("the bot API without a key: %d %v", code, out)
+	}
+	if code, out := callAPI(t, "http://"+addr(4), "GET", "/bots", auth, ""); code != 401 {
+		t.Fatalf("the plugin called directly with an API key: %d %v", code, out)
+	}
+	// Scan-to-create in a workspace without an agent: the plugin makes one named Assistant.
+	pending := must("POST", "/v1/plugins/feishu/bots", `{}`)
+	bot := fmt.Sprint(pending["id"])
+	t.Logf("POST /v1/plugins/feishu/bots -> status=%v interval=%v verification_url=%.60s...", pending["status"], pending["interval"], pending["verification_url"])
+	agents := must("GET", "/v1/agents", "")["data"].([]any)
+	if len(agents) != 1 || agents[0].(map[string]any)["name"] != "Assistant" || pending["agent"] != agents[0].(map[string]any)["id"] || pending["environment_id"] != environment {
+		t.Fatalf("the bot's agent and environment: %v, agents %v", pending, agents)
+	}
+	reg.answer(func(string) (int, string) {
+		return 200, `{"client_id":"` + testApp + `","client_secret":"app-secret-value"}`
+	})
+	if _, err := svc.db.Exec("UPDATE plugin_feishu_bots SET next_poll_at = 0"); err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	waitFor(t, "the scanned bot to connect", func() bool {
+		state = must("GET", "/v1/plugins/feishu/bots/"+bot, "")
+		conn, _ := state["connection"].(map[string]any)
+		return state["status"] == "active" && conn["state"] == "connected"
+	})
+	raw, _ := json.Marshal(state)
+	t.Logf("GET /v1/plugins/feishu/bots/%s -> %s", bot, raw)
+	if list := must("GET", "/v1/plugins/feishu/bots", "")["data"].([]any); len(list) != 1 || strings.Contains(string(raw), "app-secret-value") {
+		t.Fatalf("bot list: %v", list)
+	}
+
+	sessions := func() []any {
+		t.Helper()
+		return must("GET", "/v1/sessions", "")["data"].([]any)
+	}
+	say := func(id, text string) { feishu.deliver(t, testApp, privateText(id, "ou_a", text)) }
+	answered := func(card int, want string) {
+		t.Helper()
+		for deadline := time.Now().Add(60 * time.Second); !strings.Contains(feishu.card(card), want); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("card %d never said %q: %s", card, want, feishu.card(card))
+			}
+		}
+		t.Logf("card %d: %s", card, feishu.card(card))
+	}
+
+	// A private message makes a session and ends as one card with the scripted reply.
+	say("om_1", "Run `echo feishu-$((6*7))` and tell me what it printed.")
+	answered(1, "The command printed: feishu-42")
+	if card := feishu.card(1); !strings.Contains(card, "已完成") || !strings.Contains(card, "处理过程（1 步）") || !strings.Contains(card, "echo feishu-") {
+		t.Errorf("final card: %s", card)
+	}
+	list := sessions()
+	if len(list) != 1 {
+		t.Fatalf("%d sessions after one message", len(list))
+	}
+	first := list[0].(map[string]any)
+	t.Logf("session %v: title=%q metadata=%v status=%v", first["id"], first["title"], first["metadata"], first["status"])
+	if meta, _ := first["metadata"].(map[string]any); meta["source"] != "feishu" {
+		t.Errorf("session metadata: %v", first["metadata"])
+	}
+
+	// A second message goes on in the same session.
+	say("om_2", "Run `echo again-$((5+5))`")
+	answered(2, "The command printed: again-10")
+	if n := len(sessions()); n != 1 {
+		t.Fatalf("%d sessions after the second message", n)
+	}
+	events := must("GET", "/v1/sessions/"+fmt.Sprint(first["id"])+"/events?types=user.message&limit=10", "")["data"].([]any)
+	if len(events) != 2 {
+		t.Errorf("%d user messages in the session", len(events))
+	}
+
+	// /clear, and the next message starts a new session.
+	say("om_3", "/clear")
+	answered(3, "已清空上下文")
+	say("om_4", "Run `echo fresh-$((1+1))`")
+	answered(4, "The command printed: fresh-2")
+	if n := len(sessions()); n != 2 {
+		t.Fatalf("%d sessions after /clear and a message", n)
+	}
+
+	// The plugin is restarted in the middle of a turn; the same card still gets the result.
+	say("om_5", "Run `sleep 4 && echo late-$((20+3))`")
+	answered(5, "处理中 · 1 步")
+	stopPlugin()
+	t.Log("plugin stopped in the middle of the turn")
+	startPlugin()
+	answered(5, "The command printed: late-23")
+	if cards := len(feishu.sent()); cards != 5 {
+		t.Errorf("%d cards for five messages", cards)
+	}
+	if card := feishu.card(5); strings.Count(card, "sleep 4") != 1 || !strings.Contains(card, "处理过程（1 步）") {
+		t.Errorf("card after the restart: %s", card)
+	}
+
+	// A message sent while a turn runs waits, and then gets a turn and a reply of its own.
+	say("om_6", "Run `sleep 3 && echo slow-$((3+3))`")
+	answered(6, "处理中 · 1 步")
+	say("om_7", "Run `echo waited-$((4+4))`")
+	answered(7, "排队中")
+	answered(6, "The command printed: slow-6")
+	answered(7, "The command printed: waited-8")
+
+	// /stop interrupts the running turn.
+	say("om_8", "[g4:slow-bash]")
+	answered(8, "处理中 · 1 步")
+	say("om_9", "/stop")
+	answered(9, "已停止。")
+	answered(8, "已按要求停止")
+
+	// The session is archived on the server: the conversation goes on in a new one.
+	current := fmt.Sprint(sessions()[0].(map[string]any)["id"])
+	must("POST", "/v1/sessions/"+current+"/archive", "")
+	say("om_10", "Run `echo moved-$((7+7))`")
+	answered(10, "The command printed: moved-14")
+	if n := len(must("GET", "/v1/sessions?include_archived=true", "")["data"].([]any)); n != 3 {
+		t.Errorf("%d sessions after the archived one was replaced", n)
+	}
+
+	// The bot is given an Agent that asks before each tool; it applies from the next new
+	// conversation, and its turn ends in a card that says what to change.
+	asker := must("POST", "/v1/agents", `{"name":"Asker","model":{"id":"default"},"system":"x","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"always_ask"}}}]}`)
+	if got := must("PATCH", "/v1/plugins/feishu/bots/"+bot, `{"agent":"Asker"}`); got["agent"] != asker["id"] {
+		t.Fatalf("patch: %v", got)
+	}
+	say("om_11", "Run `echo same-$((8+8))`")
+	answered(11, "The command printed: same-16")
+	say("om_12", "/clear")
+	answered(12, "已清空上下文")
+	say("om_13", "Run `echo asked-$((9+9))`")
+	answered(13, "始终允许")
+	if card := feishu.card(13); !strings.Contains(card, "需要处理") || !strings.Contains(card, "echo asked-") {
+		t.Errorf("waiting card: %s", card)
+	}
+
+	deleted := must("DELETE", "/v1/plugins/feishu/bots/"+bot, "")
+	t.Logf("DELETE /v1/plugins/feishu/bots/%s -> %v", bot, deleted["message"])
+	if code, _ := api("GET", "/v1/plugins/feishu/bots/"+bot, ""); code != 404 {
+		t.Errorf("the deleted bot is still there: %d", code)
+	}
+}

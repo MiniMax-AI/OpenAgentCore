@@ -1,0 +1,567 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// groupText is a text message in a group; mentions name who it is addressed to.
+func groupText(messageID, rootID, sender, text string, mentions ...Mention) Message {
+	content, _ := json.Marshal(map[string]string{"text": text})
+	return Message{TenantKey: "tenant_1", SenderTenant: "tenant_1", SenderType: "user", SenderID: sender, MessageID: messageID, RootID: rootID,
+		ChatID: "oc_group", ChatType: "group", Kind: "text", Content: string(content), Mentions: mentions}
+}
+
+var (
+	atBot   = Mention{Key: "@_user_1", OpenID: "ou_bot_" + testApp, Name: "Bot"}
+	atJelly = Mention{Key: "@_user_2", OpenID: "ou_jelly", Name: "Jelly"}
+)
+
+// stored reports whether the plugin kept a message, that is, took it as meant for the bot.
+func (w *world) stored(messageID string) bool {
+	w.t.Helper()
+	var n int
+	if err := w.svc.db.QueryRow("SELECT COUNT(*) FROM plugin_feishu_messages WHERE message_id = ?", messageID).Scan(&n); err != nil {
+		w.t.Fatal(err)
+	}
+	return n > 0
+}
+
+// finish plays a short turn in the nth session and waits for its card to say done.
+func (w *world) finish(session, card int, reply string) {
+	w.t.Helper()
+	w.server.emit(session, evRunning, evSay(reply), evIdle("end_turn"))
+	waitFor(w.t, "the reply "+reply, func() bool { return strings.Contains(w.feishu.card(card), reply) })
+}
+
+func TestAPrivateChatIsOneConversationPerPerson(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "What is in the repo?\nPlease list it.")
+	waitFor(t, "the first message to be posted", func() bool { return len(w.server.posts(1)) == 1 })
+
+	// The session says where it came from, and the Agent is told too.
+	sess := w.server.sessionN(1)
+	if sess.agent != "agent_1" || sess.environment != "env_1" || sess.title != "What is in the repo?" || sess.metadata["source"] != "feishu" || sess.metadata["feishu_chat_type"] != "p2p" {
+		t.Errorf("session: %+v", sess)
+	}
+	want := "[Feishu message: chat_type=p2p sender_open_id=ou_a message_id=om_1. Your final reply is posted back to this conversation automatically.]\nWhat is in the repo?\nPlease list it."
+	if got := w.server.posts(1)[0]; got != want {
+		t.Errorf("posted:\n%s\nwant:\n%s", got, want)
+	}
+	// One card, as a reply to the message, not in a thread; then the same card with the result.
+	if sent := w.feishu.sent(); len(sent) != 1 || sent[0].To != "om_1" || sent[0].InThread {
+		t.Fatalf("cards: %+v", sent)
+	}
+	if card := w.feishu.card(1); !strings.Contains(card, "处理中") {
+		t.Errorf("first card: %s", card)
+	}
+	w.finish(1, 1, "It has a README.")
+	if card := w.feishu.card(1); !strings.Contains(card, "已完成") || strings.Contains(card, "处理中") {
+		t.Errorf("final card: %s", card)
+	}
+
+	// The same person goes on in the same session; someone else gets their own.
+	w.say("om_2", "ou_a", "And the tests?")
+	waitFor(t, "the second message in the same session", func() bool { return len(w.server.posts(1)) == 2 })
+	w.finish(1, 2, "They pass.")
+	w.say("om_3", "ou_b", "Hello")
+	waitFor(t, "another person's own session", func() bool { return len(w.server.posts(2)) == 1 })
+	if n := w.server.sessionCount(); n != 2 {
+		t.Errorf("%d sessions for two people", n)
+	}
+	if sent := w.feishu.sent(); len(sent) != 3 {
+		t.Errorf("%d cards for three messages", len(sent))
+	}
+}
+
+func TestAGroupTopicIsSharedByThoseWhoMentionedTheBot(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	deliver := func(m Message) { w.feishu.deliver(t, testApp, m) }
+
+	// Nobody is talking to the bot until it is mentioned.
+	deliver(groupText("om_chatter", "", "ou_a", "lunch?"))
+	deliver(groupText("om_first", "", "ou_a", "@_user_1 look into the checkout flow", atBot))
+	waitFor(t, "the mention to open a topic", func() bool { return len(w.server.posts(1)) == 1 })
+	if w.stored("om_chatter") {
+		t.Error("a group message that does not mention the bot was taken")
+	}
+	// The bot's own mention is not part of what the Agent reads.
+	if got := w.server.posts(1)[0]; !strings.HasSuffix(got, "]\nlook into the checkout flow") || !strings.Contains(got, "chat_type=group") {
+		t.Errorf("posted: %q", got)
+	}
+	if sent := w.feishu.sent(); len(sent) != 1 || sent[0].To != "om_first" || !sent[0].InThread {
+		t.Fatalf("the card does not open a topic under the message: %+v", sent)
+	}
+	w.finish(1, 1, "Looked.")
+
+	// Whoever opened the topic goes on in it without a mention.
+	deliver(groupText("om_follow", "om_first", "ou_a", "and the payment step"))
+	waitFor(t, "the follow-up", func() bool { return len(w.server.posts(1)) == 2 })
+	if sent := w.feishu.sent(); sent[1].To != "om_first" || !sent[1].InThread {
+		t.Errorf("the follow-up's card is not in the topic: %+v", sent[1])
+	}
+	w.finish(1, 2, "Also looked.")
+
+	// Others must mention it; once they have, they are part of the conversation too.
+	deliver(groupText("om_b_plain", "om_first", "ou_b", "what about me"))
+	// A reply addressed to other people is not for the bot, whoever writes it.
+	deliver(groupText("om_a_to_jelly", "om_first", "ou_a", "@_user_2 can you check", atJelly))
+	deliver(groupText("om_all", "om_first", "ou_a", "@_all heads up @_user_1", atBot))
+	settle()
+	for _, id := range []string{"om_b_plain", "om_a_to_jelly", "om_all"} {
+		if w.stored(id) {
+			t.Errorf("%s was taken as meant for the bot", id)
+		}
+	}
+	deliver(groupText("om_b_mention", "om_first", "ou_b", "@_user_1 @_user_2 take a look together", atBot, atJelly))
+	waitFor(t, "the colleague's mention", func() bool { return len(w.server.posts(1)) == 3 })
+	if got := w.server.posts(1)[2]; !strings.HasSuffix(got, "]\n@Jelly take a look together") || !strings.Contains(got, "sender_open_id=ou_b") {
+		t.Errorf("posted: %q", got)
+	}
+	w.finish(1, 3, "Together.")
+	deliver(groupText("om_b_follow", "om_first", "ou_b", "thanks, one more thing"))
+	waitFor(t, "the colleague's follow-up without a mention", func() bool { return len(w.server.posts(1)) == 4 })
+	w.finish(1, 4, "Sure.")
+
+	// Another mention outside the topic is another conversation.
+	deliver(groupText("om_second", "", "ou_b", "@_user_1 something else", atBot))
+	waitFor(t, "a second topic", func() bool { return len(w.server.posts(2)) == 1 })
+	if n := w.server.sessionCount(); n != 2 {
+		t.Errorf("%d sessions for two topics", n)
+	}
+}
+
+func TestMessagesThatAreNotForTheBot(t *testing.T) {
+	w := newWorld(t)
+	id := w.addBot()
+	deliver := func(m Message) { w.feishu.deliver(t, testApp, m) }
+
+	fromBot := privateText("om_bot", "ou_x", "I am a bot")
+	fromBot.SenderType = "app"
+	deliver(fromBot)
+	outsider := privateText("om_outsider", "ou_y", "hello from another company")
+	outsider.SenderTenant = "tenant_2"
+	deliver(outsider)
+	deliver(privateText("om_empty", "ou_a", "   "))
+
+	if code, _ := w.call("PATCH", "/bots/"+id, testGroup, `{"direct":false}`); code != 200 {
+		t.Fatal("patch")
+	}
+	deliver(privateText("om_direct_off", "ou_a", "hello"))
+	deliver(groupText("om_group_on", "", "ou_a", "@_user_1 hello", atBot))
+	waitFor(t, "the group message while private chat is off", func() bool { return len(w.server.posts(1)) == 1 })
+	w.finish(1, 1, "Hi.")
+
+	if code, _ := w.call("PATCH", "/bots/"+id, testGroup, `{"direct":true,"groups":false}`); code != 200 {
+		t.Fatal("patch")
+	}
+	deliver(groupText("om_group_off", "om_group_on", "ou_a", "@_user_1 still there?", atBot))
+	deliver(privateText("om_direct_on", "ou_a", "hello"))
+	waitFor(t, "the private message while group chat is off", func() bool { return len(w.server.posts(2)) == 1 })
+
+	for _, ignored := range []string{"om_bot", "om_outsider", "om_empty", "om_direct_off", "om_group_off"} {
+		if w.stored(ignored) {
+			t.Errorf("%s was taken as meant for the bot", ignored)
+		}
+	}
+	if sent := w.feishu.sent(); len(sent) != 2 {
+		t.Errorf("%d cards for two accepted messages", len(sent))
+	}
+}
+
+func TestRichTextIsFlattenedAndOtherKindsAreDeclined(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	post := privateText("om_post", "ou_a", "")
+	post.Kind = "post"
+	post.Content = `{"title":"Plan","content":[[{"tag":"text","text":"Read "},{"tag":"a","text":"the doc","href":"https://example.com/d"},{"tag":"at","user_id":"@_user_1"},{"tag":"at","user_id":"@_user_2"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"code_block","language":"go","text":"x := 1"}]]}`
+	post.Mentions = []Mention{atBot, atJelly}
+	w.feishu.deliver(t, testApp, post)
+	waitFor(t, "the rich text", func() bool { return len(w.server.posts(1)) == 1 })
+	if got, want := w.server.posts(1)[0], "]\nPlan\nRead the doc (https://example.com/d)@Jelly\n\n```go\nx := 1\n```"; !strings.HasSuffix(got, want) {
+		t.Errorf("flattened: %q", got)
+	}
+	w.finish(1, 1, "Read.")
+
+	image := privateText("om_image", "ou_a", "")
+	image.Kind, image.Content = "image", `{"image_key":"img_1"}`
+	w.feishu.deliver(t, testApp, image)
+	waitFor(t, "the note that only text is supported", func() bool { return strings.Contains(w.feishu.card(2), "目前只支持文字消息") })
+	settle()
+	if len(w.server.posts(1)) != 1 || w.server.sessionCount() != 1 {
+		t.Error("an image reached the Agent")
+	}
+	if sent := w.feishu.sent(); sent[1].To != "om_image" {
+		t.Errorf("the note answers %s", sent[1].To)
+	}
+}
+
+func TestADeliveryRepeatedIsAnsweredOnce(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	for i := 0; i < 3; i++ {
+		w.say("om_1", "ou_a", "hello")
+	}
+	waitFor(t, "the message to be posted", func() bool { return len(w.server.posts(1)) == 1 })
+	w.finish(1, 1, "Hi.")
+	// Feishu sends it again later, and again after a restart of the plugin.
+	w.say("om_1", "ou_a", "hello")
+	w.start()
+	w.say("om_1", "ou_a", "hello")
+	settle()
+	if posts, cards := len(w.server.posts(1)), len(w.feishu.sent()); posts != 1 || cards != 1 || w.server.sessionCount() != 1 {
+		t.Errorf("one message delivered five times: %d posts, %d cards, %d sessions", posts, cards, w.server.sessionCount())
+	}
+
+	// The insert is what decides: a second writer of the same message changes nothing.
+	var bot string
+	_ = w.svc.db.QueryRow("SELECT bot_id FROM plugin_feishu_messages WHERE message_id = 'om_1'").Scan(&bot)
+	res, err := w.svc.db.Exec("INSERT IGNORE INTO plugin_feishu_messages (bot_id, conversation_id, message_id, sender_id, kind, body, state, created_at) VALUES (?, 1, 'om_1', 'ou_a', 'text', 'hello', 'new', 0)", bot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 0 {
+		t.Error("the same message was stored twice")
+	}
+}
+
+func TestMessagesWaitWhileATurnRuns(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "first")
+	waitFor(t, "the first turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evTool("toolu_1", "bash", `{"command":"sleep 60"}`))
+
+	w.say("om_2", "ou_a", "second")
+	w.say("om_3", "ou_a", "third")
+	waitFor(t, "the waiting messages to get their cards", func() bool { return strings.Contains(w.feishu.card(3), "排队中") })
+	settle()
+	// A running session would take them into the turn it is in, so they are not posted yet.
+	if posts := w.server.posts(1); len(posts) != 1 {
+		t.Fatalf("posted while the turn runs: %q", posts)
+	}
+	if card := w.feishu.card(2); !strings.Contains(card, "排队中") {
+		t.Errorf("card of the waiting message: %s", card)
+	}
+
+	// The plugin restarts; the queue is in the database.
+	w.start()
+	w.server.emit(1, evResult("toolu_1", false), evSay("First done."), evIdle("end_turn"))
+	waitFor(t, "the second message to be posted once the session is idle", func() bool { return len(w.server.posts(1)) == 2 })
+	settle()
+	if posts := w.server.posts(1); len(posts) != 2 || !strings.HasSuffix(posts[1], "\nsecond") {
+		t.Fatalf("after the first turn: %q", posts)
+	}
+	waitFor(t, "the second card to leave the queue", func() bool { return strings.Contains(w.feishu.card(2), "处理中") })
+	w.finish(1, 2, "Second done.")
+	waitFor(t, "the third message, last", func() bool { return len(w.server.posts(1)) == 3 })
+	if posts := w.server.posts(1); !strings.HasSuffix(posts[2], "\nthird") {
+		t.Errorf("order: %q", posts)
+	}
+	w.finish(1, 3, "Third done.")
+	if cards := len(w.feishu.sent()); cards != 3 {
+		t.Errorf("%d cards for three messages", cards)
+	}
+	for i, want := range []string{"First done.", "Second done.", "Third done."} {
+		if card := w.feishu.card(i + 1); !strings.Contains(card, want) || !strings.Contains(card, "已完成") {
+			t.Errorf("card %d: %s", i+1, card)
+		}
+	}
+}
+
+func TestStopInterruptsAndDropsWhatWaits(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_stop_idle", "ou_a", " /stop ")
+	waitFor(t, "the answer to a stop with nothing running", func() bool { return strings.Contains(w.feishu.card(1), "现在没有正在执行的任务") })
+
+	w.say("om_1", "ou_a", "a long task")
+	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evSay("Starting."), evTool("toolu_1", "bash", `{"command":"sleep 600"}`))
+	w.say("om_2", "ou_a", "then this")
+	waitFor(t, "the waiting message's card", func() bool { return strings.Contains(w.feishu.card(3), "排队中") })
+
+	// Feishu's rich-text box may have formatted the command.
+	w.say("om_stop", "ou_a", "**/stop**")
+	waitFor(t, "the turn's card to say it was stopped", func() bool { return strings.Contains(w.feishu.card(2), "已停止") })
+	waitFor(t, "the waiting message to be cancelled", func() bool { return strings.Contains(w.feishu.card(3), "已取消") })
+	waitFor(t, "the answer to the stop", func() bool { return strings.Contains(w.feishu.card(4), "已停止。") })
+	if card := w.feishu.card(2); !strings.Contains(card, "Starting.") || !strings.Contains(card, "已按要求停止") {
+		t.Errorf("stopped card: %s", card)
+	}
+	settle()
+	if posts := w.server.posts(1); len(posts) != 1 {
+		t.Errorf("a dropped message was posted: %q", posts)
+	}
+
+	// The conversation goes on in the same session.
+	w.say("om_3", "ou_a", "now this")
+	waitFor(t, "the next message in the same session", func() bool { return len(w.server.posts(1)) == 2 })
+	if w.server.sessionCount() != 1 {
+		t.Errorf("stop started a new session")
+	}
+}
+
+func TestClearStartsANewSession(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "remember the meetup")
+	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evTool("toolu_1", "bash", `{"command":"sleep 600"}`))
+	w.say("om_2", "ou_a", "and the venue")
+	waitFor(t, "the waiting message's card", func() bool { return strings.Contains(w.feishu.card(2), "排队中") })
+
+	w.say("om_clear", "ou_a", "/clear")
+	waitFor(t, "the answer to the clear", func() bool { return strings.Contains(w.feishu.card(3), "已清空上下文") })
+	waitFor(t, "the running turn to be stopped", func() bool { return strings.Contains(w.feishu.card(1), "已停止") })
+	waitFor(t, "the waiting message to be cancelled", func() bool { return strings.Contains(w.feishu.card(2), "已取消") })
+
+	w.say("om_3", "ou_a", "what do you remember?")
+	waitFor(t, "a new session", func() bool { return len(w.server.posts(2)) == 1 })
+	if posts := w.server.posts(1); len(posts) != 1 {
+		t.Errorf("the cleared session got %q", posts)
+	}
+	w.finish(2, 4, "Nothing yet.")
+	w.say("om_4", "ou_a", "fine")
+	waitFor(t, "the new session to be kept", func() bool { return len(w.server.posts(2)) == 2 })
+
+	// In a group the topic stays; only its session is new.
+	w.finish(2, 5, "Ok.")
+	deliver := func(m Message) { w.feishu.deliver(t, testApp, m) }
+	deliver(groupText("om_g1", "", "ou_a", "@_user_1 topic", atBot))
+	waitFor(t, "the topic", func() bool { return len(w.server.posts(3)) == 1 })
+	w.finish(3, 6, "Topic.")
+	deliver(groupText("om_g2", "om_g1", "ou_a", "/clear"))
+	waitFor(t, "the topic to be cleared", func() bool { return strings.Contains(w.feishu.card(7), "已清空这个话题的上下文") })
+	deliver(groupText("om_g3", "om_g1", "ou_a", "again"))
+	waitFor(t, "the topic's new session", func() bool { return len(w.server.posts(4)) == 1 })
+	if sent := w.feishu.sent(); sent[7].To != "om_g1" || !sent[7].InThread {
+		t.Errorf("after the clear the card left the topic: %+v", sent[7])
+	}
+
+	w.say("om_help", "ou_a", "/help")
+	waitFor(t, "the help", func() bool {
+		card := w.feishu.card(9)
+		return strings.Contains(card, "/clear") && strings.Contains(card, "/stop") && strings.Contains(card, "/help")
+	})
+	settle()
+	if n := w.server.sessionCount(); n != 4 {
+		t.Errorf("%d sessions; commands must not reach the Agent", n)
+	}
+}
+
+func TestARestartInTheMiddleOfATurnGoesOnWithTheSameCard(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "do three things")
+	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evSay("Let me see."), evTool("toolu_1", "bash", `{"command":"echo one"}`), evResult("toolu_1", false),
+		evTool("toolu_2", "bash", `{"command":"echo two"}`))
+	waitFor(t, "the running card to show two steps", func() bool { return strings.Contains(w.feishu.card(1), "处理中 · 2 步") })
+	if card := w.feishu.card(1); !strings.Contains(card, "echo one") || !strings.Contains(card, "echo two") {
+		t.Errorf("running card: %s", card)
+	}
+
+	w.svc.Close()
+	// The turn goes on while the plugin is down.
+	w.server.emit(1, evResult("toolu_2", false), evTool("toolu_3", "bash", `{"command":"echo three"}`), evResult("toolu_3", false))
+	w.start()
+	w.server.emit(1, evSay("All three done."), evIdle("end_turn"))
+	waitFor(t, "the same card to get the result", func() bool { return strings.Contains(w.feishu.card(1), "All three done.") })
+
+	card := w.feishu.card(1)
+	// Every step once: nothing read twice, nothing missed while the plugin was down.
+	if !strings.Contains(card, "处理过程（3 步）") {
+		t.Errorf("final card: %s", card)
+	}
+	for _, step := range []string{"echo one", "echo two", "echo three"} {
+		if strings.Count(card, step) != 1 {
+			t.Errorf("%q is %d times on the card", step, strings.Count(card, step))
+		}
+	}
+	if sent := w.feishu.sent(); len(sent) != 1 {
+		t.Errorf("%d cards for one message", len(sent))
+	}
+	if posts := w.server.posts(1); len(posts) != 1 {
+		t.Errorf("the message was posted %d times", len(posts))
+	}
+}
+
+func TestAPostWhoseAnswerWasLostIsNotRepeated(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "hello")
+	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
+	// As if the plugin had stopped between posting the message and writing down that it had.
+	w.svc.Close()
+	if _, err := w.svc.db.Exec("UPDATE plugin_feishu_messages SET state = 'posting', start_seq = 0 WHERE message_id = 'om_1'"); err != nil {
+		t.Fatal(err)
+	}
+	w.start()
+	w.finish(1, 1, "Hi.")
+	if posts := w.server.posts(1); len(posts) != 1 {
+		t.Errorf("the message was posted %d times", len(posts))
+	}
+
+	// And if it had stopped before posting, the message is posted now.
+	w.svc.Close()
+	if _, err := w.svc.db.Exec("UPDATE plugin_feishu_messages SET state = 'posting', start_seq = 0, message_id = 'om_never_posted' WHERE message_id = 'om_1'"); err != nil {
+		t.Fatal(err)
+	}
+	w.start()
+	waitFor(t, "the message that never arrived to be posted", func() bool { return len(w.server.posts(1)) == 2 })
+}
+
+func TestFeishuOrTheServerNotAnsweringIsRetried(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.feishu.mu.Lock()
+	w.feishu.failSend = errors.New("feishu is down")
+	w.feishu.mu.Unlock()
+	w.say("om_1", "ou_a", "hello")
+	settle()
+	// No card, so no turn: the person would never see its result.
+	if w.server.sessionCount() != 0 || !w.stored("om_1") {
+		t.Fatalf("with Feishu down: %d sessions, stored %v", w.server.sessionCount(), w.stored("om_1"))
+	}
+	down := func(err error) {
+		w.feishu.mu.Lock()
+		w.feishu.failSend = err
+		w.feishu.mu.Unlock()
+	}
+	down(nil)
+	waitFor(t, "the message to go through once Feishu answers", func() bool { return len(w.server.posts(1)) == 1 })
+	// Feishu is away when the turn ends: the result is put on the card when it is back.
+	down(errors.New("feishu is down"))
+	w.server.emit(1, evRunning, evSay("Hi."), evIdle("end_turn"))
+	w.say("om_next", "ou_a", "and then?")
+	settle()
+	if len(w.server.posts(1)) != 1 {
+		t.Error("the next message was posted while the last result is not shown")
+	}
+	down(nil)
+	waitFor(t, "the result once Feishu answers", func() bool { return strings.Contains(w.feishu.card(1), "Hi.") })
+	waitFor(t, "the next message", func() bool { return len(w.server.posts(1)) == 2 })
+	w.finish(1, 2, "Then this.")
+
+	// The server not taking the plugin's token is a matter of configuration, not a verdict
+	// on the message: it is waited out like the server being away.
+	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer denied.Close()
+	if _, err := newOACClient(denied.URL, "old-token").postMessage(context.Background(), testGroup, "sess_1", "x"); err == nil || refused(err) != nil || !strings.Contains(err.Error(), "OAC_PLUGIN_TOKEN") {
+		t.Errorf("a refused plugin token: %v", err)
+	}
+
+	// The session was deleted on the server: the conversation goes on in a new one.
+	w.server.edit(func() { w.server.sessions["sess_1"].gone = true })
+	w.say("om_2", "ou_a", "still there?")
+	waitFor(t, "a new session in place of the deleted one", func() bool { return len(w.server.posts(2)) == 1 })
+	const gone = 3 // the card of om_2, after those of om_1 and om_next
+	// It is deleted in the middle of a turn: the card says so instead of waiting for ever.
+	w.server.emit(2, evRunning)
+	w.server.edit(func() { w.server.sessions["sess_2"].gone = true })
+	waitFor(t, "the card of the turn whose session is gone", func() bool { return strings.Contains(w.feishu.card(gone), "执行失败") })
+	if card := w.feishu.card(gone); !strings.Contains(card, "已经不存在了") {
+		t.Errorf("card: %s", card)
+	}
+}
+
+func TestAMessageThatCannotBeAnsweredDoesNotHoldUpTheRest(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	// The person recalled the message before the bot could reply to it.
+	w.feishu.mu.Lock()
+	w.feishu.recalled["om_recalled"] = true
+	w.feishu.mu.Unlock()
+	w.say("om_recalled", "ou_a", "never mind")
+	w.say("om_2", "ou_a", "this instead")
+	waitFor(t, "the message after the recalled one", func() bool { return len(w.server.posts(1)) == 1 })
+	if posts := w.server.posts(1); !strings.HasSuffix(posts[0], "\nthis instead") {
+		t.Errorf("a recalled message reached the Agent: %q", posts)
+	}
+	if sent := w.feishu.sent(); len(sent) != 1 || sent[0].To != "om_2" {
+		t.Errorf("cards: %+v", sent)
+	}
+}
+
+func TestAResultFeishuRefusesAsACardIsShownAsPlainText(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.feishu.mu.Lock()
+	w.feishu.refuse = func(card string) bool {
+		return strings.Contains(card, `"template":"green"`) && strings.Contains(card, `"markdown"`)
+	}
+	w.feishu.mu.Unlock()
+	w.say("om_1", "ou_a", "hello")
+	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evSay("The **answer**."), evIdle("end_turn"))
+	waitFor(t, "the plain result", func() bool { return strings.Contains(w.feishu.card(1), "已完成") })
+	if card := w.feishu.card(1); !strings.Contains(card, "The **answer**.") || !strings.Contains(card, "plain_text") || strings.Contains(card, `"markdown"`) {
+		t.Errorf("fallback card: %s", card)
+	}
+	// The conversation is not stuck behind it.
+	w.say("om_2", "ou_a", "next")
+	waitFor(t, "the next message", func() bool { return len(w.server.posts(1)) == 2 })
+}
+
+func TestCardsOfATurn(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	turn := func(n int, events ...string) string {
+		t.Helper()
+		w.say(fmt.Sprintf("om_%d", n), "ou_a", fmt.Sprintf("message %d", n))
+		waitFor(t, "the message to be posted", func() bool { return len(w.server.posts(1)) == n })
+		w.server.emit(1, events...)
+		waitFor(t, "the turn to end", func() bool { return !strings.Contains(w.feishu.card(n), `"template":"blue"`) })
+		return w.feishu.card(n)
+	}
+
+	done := turn(1, evRunning, evSay("I will look."), evTool("toolu_1", "bash", `{"command":"ls -la"}`), evResult("toolu_1", false),
+		`{"id":"mcp_1","type":"agent.mcp_tool_use","name":"search","mcp_server_name":"docs","input":{"query":"cards"}}`,
+		evSay("Here is **the answer**."), evIdle("end_turn"))
+	for _, want := range []string{`"template":"green"`, "已完成", "Here is **the answer**.", "处理过程（2 步）", "ls -la", "docs · search", "cards", "collapsible_panel", `"schema":"2.0"`} {
+		if !strings.Contains(done, want) {
+			t.Errorf("done card lacks %q: %s", want, done)
+		}
+	}
+	if strings.Contains(done, "I will look.") {
+		t.Errorf("the done card repeats what was said before the tools: %s", done)
+	}
+
+	failed := turn(2, evRunning, evTool("toolu_2", "bash", `{"command":"make"}`), evResult("toolu_2", true),
+		`{"type":"session.error","error":{"type":"unknown_error","message":"fetch failed"}}`, evIdle("retries_exhausted"))
+	for _, want := range []string{`"template":"red"`, "执行失败", "调用模型没有成功", "fetch failed", "直接再发一条消息即可重试", "失败"} {
+		if !strings.Contains(failed, want) {
+			t.Errorf("failed card lacks %q: %s", want, failed)
+		}
+	}
+
+	confirm := turn(3, evRunning, evTool("toolu_3", "bash", `{"command":"rm -rf build"}`),
+		`{"type":"session.status_idle","stop_reason":{"type":"requires_action","event_ids":["toolu_3"]}}`)
+	for _, want := range []string{`"template":"orange"`, "需要先确认", "始终允许", "rm -rf build"} {
+		if !strings.Contains(confirm, want) {
+			t.Errorf("waiting card lacks %q: %s", want, confirm)
+		}
+	}
+	custom := turn(4, evRunning, `{"id":"toolu_4","type":"agent.custom_tool_use","name":"lookup_metric","input":{"metric":"latency"}}`,
+		`{"type":"session.status_idle","stop_reason":{"type":"requires_action","event_ids":["toolu_4"]}}`)
+	if !strings.Contains(custom, "自定义工具") || !strings.Contains(custom, "lookup_metric") {
+		t.Errorf("custom tool card: %s", custom)
+	}
+	for _, card := range []string{done, failed, confirm, custom} {
+		if strings.Contains(card, "http://") || strings.Contains(card, "https://") {
+			t.Errorf("a card sends people to a web page: %s", card)
+		}
+	}
+	if limit := turn(5, evRunning, evIdle("max_turns")); !strings.Contains(limit, "步数到了上限") {
+		t.Errorf("step limit card: %s", limit)
+	}
+}
