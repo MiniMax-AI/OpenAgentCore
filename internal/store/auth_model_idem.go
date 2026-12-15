@@ -510,94 +510,116 @@ func newIdemClaimToken() (string, error) {
 	return "idem_" + hex.EncodeToString(b[:]), nil
 }
 
+// Begin claims the key for a new request, replays a finished one, or refuses: 400 when the
+// key was used for a different request, 409 while the first request is still running.
 func (s *IdempotencyStore) Begin(ctx context.Context, groupID, method, path, key, reqSHA256 string) (*IdempotencyBeginResult, error) {
+	return s.BeginWait(ctx, groupID, method, path, key, reqSHA256, 0)
+}
+
+// BeginWait is Begin for a caller that can wait: while the first request is still running
+// it waits up to wait for it to finish and then replays its answer. A duplicate sent
+// because the first seemed lost then gets the answer, not an error to retry on.
+func (s *IdempotencyStore) BeginWait(ctx context.Context, groupID, method, path, key, reqSHA256 string, wait time.Duration) (*IdempotencyBeginResult, error) {
 	groupID = normGroup(groupID)
-	for attempt := 0; attempt < 3; attempt++ {
-		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if err != nil {
-			return nil, err
+	deadline := time.Now().Add(wait)
+	for freed := 0; ; {
+		res, held, err := s.beginOnce(ctx, groupID, method, path, key, reqSHA256)
+		if err != nil || held == idemSettled {
+			return res, err
 		}
-		committed := false
-
-		now, err := s.nowMs(ctx)
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
+		if held == idemFreed && freed < 2 {
+			freed++
+			continue
 		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM idempotency_keys
-			 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ?
-			   AND (expires_at <= ? OR (state = 'in_progress' AND created_at <= ?))`,
-			groupID, method, path, key, now, now-60_000,
-		); err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-
-		claimToken, err := newIdemClaimToken()
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		expiresAt := now + idempotencyTTLMs
-		res, err := tx.ExecContext(ctx,
-			`INSERT IGNORE INTO idempotency_keys
-			 (group_id, method, path, idempotency_key, request_sha256, response_content_type, state, created_at, expires_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)`,
-			groupID, method, path, key, reqSHA256, claimToken, now, expiresAt,
-		)
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			if err := tx.Commit(); err != nil {
-				_ = tx.Rollback()
-				return nil, err
-			}
-			committed = true
-			_ = committed
-			return &IdempotencyBeginResult{Acquired: true, ClaimToken: claimToken}, nil
-		}
-
-		var storedSHA, state, ctype string
-		var statusCode int
-		var respBody sql.NullString
-		err = tx.QueryRowContext(ctx,
-			`SELECT request_sha256, state, status_code, response_content_type, response_body
-			 FROM idempotency_keys
-			 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? FOR UPDATE`,
-			groupID, method, path, key,
-		).Scan(&storedSHA, &state, &statusCode, &ctype, &respBody)
-		if errors.Is(err, sql.ErrNoRows) {
-			_ = tx.Rollback()
-			continue // Concurrent Abort raced between INSERT IGNORE and SELECT FOR UPDATE; retry.
-		}
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		committed = true
-		_ = committed
-
-		if storedSHA != reqSHA256 {
-			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "Idempotency-Key reused with a different request payload.")
-		}
-		if state != "completed" {
+		if !time.Now().Before(deadline) {
 			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A request with this Idempotency-Key is currently in progress.")
 		}
-		return &IdempotencyBeginResult{
-			Replayed:    true,
-			StatusCode:  statusCode,
-			ContentType: ctype,
-			Body:        []byte(respBody.String),
-		}, nil
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A request with this Idempotency-Key is currently in progress.")
+}
+
+// What beginOnce found: the key settled (claimed, replayed or refused), held by a request
+// that has not finished, or given up by its holder between the insert and the read.
+const (
+	idemSettled = iota
+	idemRunning
+	idemFreed
+)
+
+func (s *IdempotencyStore) beginOnce(ctx context.Context, groupID, method, path, key, reqSHA256 string) (res *IdempotencyBeginResult, held int, err error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, idemSettled, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now, err := s.nowMs(ctx)
+	if err != nil {
+		return nil, idemSettled, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM idempotency_keys
+		 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ?
+		   AND (expires_at <= ? OR (state = 'in_progress' AND created_at <= ?))`,
+		groupID, method, path, key, now, now-60_000,
+	); err != nil {
+		return nil, idemSettled, err
+	}
+
+	claimToken, err := newIdemClaimToken()
+	if err != nil {
+		return nil, idemSettled, err
+	}
+	ins, err := tx.ExecContext(ctx,
+		`INSERT IGNORE INTO idempotency_keys
+		 (group_id, method, path, idempotency_key, request_sha256, response_content_type, state, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)`,
+		groupID, method, path, key, reqSHA256, claimToken, now, now+idempotencyTTLMs,
+	)
+	if err != nil {
+		return nil, idemSettled, err
+	}
+	if n, _ := ins.RowsAffected(); n > 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, idemSettled, err
+		}
+		return &IdempotencyBeginResult{Acquired: true, ClaimToken: claimToken}, idemSettled, nil
+	}
+
+	var storedSHA, state, ctype string
+	var statusCode int
+	var respBody sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT request_sha256, state, status_code, response_content_type, response_body
+		 FROM idempotency_keys
+		 WHERE group_id = ? AND method = ? AND path = ? AND idempotency_key = ? FOR UPDATE`,
+		groupID, method, path, key,
+	).Scan(&storedSHA, &state, &statusCode, &ctype, &respBody)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, idemFreed, nil
+	}
+	if err != nil {
+		return nil, idemSettled, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, idemSettled, err
+	}
+	if storedSHA != reqSHA256 {
+		return nil, idemSettled, newValidationErr(http.StatusBadRequest, contracts.ErrorTypeInvalidRequest, "Idempotency-Key reused with a different request payload.")
+	}
+	if state != "completed" {
+		return nil, idemRunning, nil
+	}
+	return &IdempotencyBeginResult{
+		Replayed:    true,
+		StatusCode:  statusCode,
+		ContentType: ctype,
+		Body:        []byte(respBody.String),
+	}, idemSettled, nil
 }
 
 func (s *IdempotencyStore) Complete(ctx context.Context, groupID, method, path, key string, statusCode int, contentType string, body []byte) error {
@@ -1126,6 +1148,155 @@ func (p *BuiltinAuthProvider) GetGroup(ctx context.Context, groupID string) (*Bu
 		return nil, err
 	}
 	return &g, nil
+}
+
+// RenameGroup gives a workspace a new name.
+func (p *BuiltinAuthProvider) RenameGroup(ctx context.Context, groupID, name string) (*BuiltinGroupInfo, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 128 {
+		return nil, &InvalidInputError{Message: "group name must be 1..128 characters"}
+	}
+	if _, err := p.GetGroup(ctx, groupID); err != nil {
+		return nil, err
+	}
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The name is kept on every membership row.
+	if _, err := p.db.ExecContext(ctx,
+		`UPDATE local_groups SET group_name = ?, updated_at = ? WHERE group_id = ?`, name, now, groupID); err != nil {
+		return nil, err
+	}
+	return p.GetGroup(ctx, groupID)
+}
+
+// DeleteGroup removes a workspace: its memberships go, and its API keys and edge
+// dispatcher tokens stop working. It is refused for the admin workspace, and while the
+// workspace still has something that runs or can be started: an agent that is not
+// archived, a session, or an automation that is not archived. What is left (archived
+// agents, environments, files, vaults, memory, usage) stays in the database, unreachable.
+func (p *BuiltinAuthProvider) DeleteGroup(ctx context.Context, groupID string) error {
+	if _, err := p.GetGroup(ctx, groupID); err != nil {
+		return err
+	}
+	adminGroup, err := p.admin.ID(ctx)
+	if err != nil {
+		return err
+	}
+	if groupID == adminGroup {
+		return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "The admin workspace cannot be deleted.")
+	}
+	var agents, sessions, automations int64
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT (SELECT COUNT(*) FROM agent_heads WHERE group_id = ? AND archived_at IS NULL),
+		        (SELECT COUNT(*) FROM session_metadata WHERE group_id = ? AND deleted_at IS NULL),
+		        (SELECT COUNT(*) FROM deployments WHERE group_id = ? AND archived_at IS NULL)`,
+		groupID, groupID, groupID,
+	).Scan(&agents, &sessions, &automations); err != nil {
+		return err
+	}
+	if agents+sessions+automations > 0 {
+		return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, fmt.Sprintf(
+			"Workspace %s still has %d agents, %d sessions and %d automations. Archive the agents and automations and delete the sessions first.",
+			groupID, agents, sessions, automations))
+	}
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return err
+	}
+	return withTx(ctx, p.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE local_api_keys SET revoked_at = ? WHERE group_id = ? AND revoked_at = 0`, now, groupID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE edge_dispatchers SET status = 'revoked', revoked_at = COALESCE(revoked_at, ?), updated_at = ? WHERE group_id = ?`,
+			now, now, groupID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM local_groups WHERE group_id = ?`, groupID)
+		return err
+	})
+}
+
+// changeGroupMember sets a member's role, or removes the member when role is "". Two
+// memberships are kept whatever is asked: a workspace's last owner, without whom nobody
+// would hold it, and the first account's place in the admin workspace, which is what
+// makes that workspace the admin workspace.
+func (p *BuiltinAuthProvider) changeGroupMember(ctx context.Context, groupID, userID, role string) (*BuiltinGroupMemberView, error) {
+	now, err := p.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out *BuiltinGroupMemberView
+	err = withTx(ctx, p.db, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT g.user_id, u.email, g.role, g.created_at FROM local_groups g
+			 INNER JOIN local_users u ON g.user_id = u.user_id
+			 WHERE g.group_id = ? AND g.status = 'active' FOR UPDATE`, groupID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		owners := 0
+		for rows.Next() {
+			m := BuiltinGroupMemberView{GroupID: groupID, Status: "active"}
+			if err := rows.Scan(&m.UserID, &m.Email, &m.Role, &m.CreatedAt); err != nil {
+				return err
+			}
+			if m.Role == "owner" {
+				owners++
+			}
+			if m.UserID == userID {
+				out = &m
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if out == nil {
+			return newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Workspace %s has no member %s.", groupID, userID))
+		}
+		if out.Role == "owner" && role != "owner" && owners == 1 {
+			return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A workspace keeps at least one owner. Make another member the owner first.")
+		}
+		if role != "" {
+			out.Role = role
+			_, err := tx.ExecContext(ctx,
+				`UPDATE local_groups SET role = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`, role, now, groupID, userID)
+			return err
+		}
+		var firstGroup, firstUser string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT group_id, user_id FROM local_groups ORDER BY created_at ASC, group_id ASC LIMIT 1`).Scan(&firstGroup, &firstUser); err != nil {
+			return err
+		}
+		if firstGroup == groupID && firstUser == userID {
+			return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "The first account cannot be removed from the admin workspace.")
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM local_groups WHERE group_id = ? AND user_id = ?`, groupID, userID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SetGroupMemberRole changes a member's role to owner, admin or member.
+func (p *BuiltinAuthProvider) SetGroupMemberRole(ctx context.Context, groupID, userID, role string) (*BuiltinGroupMemberView, error) {
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role != "owner" && role != "admin" && role != "member" {
+		return nil, &InvalidInputError{Message: "role must be owner, admin or member"}
+	}
+	return p.changeGroupMember(ctx, groupID, userID, role)
+}
+
+// RemoveGroupMember takes a member out of a workspace. The account itself stays.
+func (p *BuiltinAuthProvider) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
+	_, err := p.changeGroupMember(ctx, groupID, userID, "")
+	return err
 }
 
 // WorkspaceSummary is what an administrator sees of a workspace without entering it:

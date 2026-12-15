@@ -12,6 +12,7 @@ to one needs a change everywhere it is assumed. The types and request validators
 | | `/cma/v1` | `/v1` |
 |---|---|---|
 | Updating a resource | `POST` only; other methods get `405` | `POST`, `PATCH` or `PUT` |
+| Updating a webhook endpoint | `PATCH` only | `PATCH`, `POST` or `PUT` |
 | `harness` on an agent | `400` on write, left out on read | `{"id": "...", "version": "..."}`, version optional |
 | Events | Only the event types and fields in `cmaFields` (`internal/store/projection.go`); `agent.thinking` carries no text | As stored |
 | `model_configs`, `cluster`, `automations`, `channels` | `404` | Served |
@@ -49,12 +50,79 @@ or an HTTP service (`auth.use: http`).
 - `plugins` on an agent, and `ptc` or `ptc_enabled` set to true, return `400`. They are not
   implemented.
 
+### Response headers
+
+Every response carries `request-id` (`req_` and 24 hex digits) and `trace-id` (32 hex
+digits). An error body repeats the first as `request_id`. `trace-id` is the trace of the
+caller's `traceparent` when one was sent, otherwise a new one.
+
 ### Idempotency
 
-A `POST` with an `Idempotency-Key` header is remembered for 24 hours under group, method,
-path and key, with a hash of the body. The same key with the same body returns the stored
-response. The same key with another body, or while the first request is still running,
-returns `409 conflict_error`.
+A `POST`, `PUT`, `PATCH` or `DELETE` with an `Idempotency-Key` header is remembered for 24
+hours under group, method, path and key, with a hash of the body.
+
+- The same key with the same body returns the stored response, with the header
+  `idempotent-replayed: true`.
+- The same key with another body returns `400 invalid_request_error`.
+- The same key while the first request is still running waits for it, up to 10 seconds,
+  and returns its response; after that, `409 conflict_error`.
+- A response of `402`, `429` or `5xx` is not stored: the same key runs the request again.
+
+### Agent versions
+
+Every update of an agent makes a new version, and the earlier ones stay.
+`GET /agents/{id}/versions` lists them, newest first, with `limit` and `page`;
+`GET /agents/{id}?version=N` reads one. A version carries its own `version`, and its
+`updated_at` is when it was made.
+
+### Models
+
+`GET /models` and `GET /models/{id}`, on both prefixes, give the models an agent can name:
+the enabled `model_configs`, the same for administrators and users. A model is
+`{"type": "model", "id", "display_name", "created_at", "lifecycle": "active"}`; `id` is the
+`model_alias`. `capabilities`, `max_input_tokens`, `max_tokens`, `line`, `deprecated_at`
+and `retires_at` are present and `null`. The list is in `id` order and answers
+`{"data", "has_more", "first_id", "last_id"}`; it takes `limit` (default 20), `after_id`
+and `before_id`.
+
+### Automations
+
+Besides create, read, update and `archive`: `POST /automations/{id}/pause` and `/resume`,
+`POST /automations/{id}/run` to start a run now (answers the run), `GET
+/automations/{id}/runs` and `/runs/{run_id}` for its history, and `DELETE
+/automations/{id}`, which removes the automation with its runs and answers
+`{"id", "type": "automation_deleted"}`. A session a run already started stays.
+
+### Builds and usage
+
+- `POST /environments/{id}/builds` answers `202`.
+- `GET /usage/segments` takes a time window as `start` and `end`, each an RFC 3339 time or
+  milliseconds.
+
+### Console routes
+
+Under `/v1/console`, with the Console's cookie:
+
+| Route | |
+|---|---|
+| `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | Sign in with an account or an API key, sign out (`204`), who is signed in |
+| `POST /signup` | The first account; later ones when sign-up is open |
+| `GET /workspaces`, `POST /groups` | Every space with its size; a new space |
+| `GET`, `PATCH`, `DELETE /groups/{group_id}` | Read, rename (`{"name"}`), delete |
+| `GET`, `POST /groups/{group_id}/members` | List members; add one by `email` with a `role` |
+| `PATCH`, `DELETE /groups/{group_id}/members/{user_id}` | Change a role (`owner`, `admin`, `member`); remove (`204`) |
+| `GET`, `POST /api_keys`, `DELETE /api_keys/{id}` | The keys of the space in `X-Group-Id` |
+
+The space, member and key routes are for an administrator signed in with an account;
+`GET /workspaces` also takes an administrator's API key. Three things are refused with
+`409`:
+
+- Deleting the admin space, or a space that still has an agent that is not
+  archived, a session, or an automation that is not archived. Deleting a space revokes
+  its API keys and edge dispatcher tokens and removes its memberships; what else it held
+  stays in the database, unreachable.
+- Changing the role of a space's only owner, or removing them.
+- Removing the first account from the admin space.
 
 ## RPC
 

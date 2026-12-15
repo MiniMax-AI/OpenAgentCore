@@ -129,7 +129,7 @@ func (cp *ControlPlane) Handler() http.Handler {
 		wrapped = cp.Telemetry.HTTPMiddleware(mux)
 	}
 	topMux.Handle("/", wrapped)
-	return topMux
+	return withResponseIDs(topMux)
 }
 
 // -----------------------------------------------------------------------------
@@ -298,7 +298,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		setSessionCookie(w, r, tok, 0)
 		writeJSON(w, http.StatusOK, map[string]any{"user": info, "token": tok})
 
-	case path == "/login" && r.Method == http.MethodPost:
+	case path == "/auth/login" && r.Method == http.MethodPost:
 		var req struct {
 			Email    string `json:"email"`
 			Password string `json:"password"`
@@ -331,7 +331,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		setSessionCookie(w, r, tok, 0)
 		writeJSON(w, http.StatusOK, map[string]any{"user": info, "token": tok})
 
-	case path == "/logout" && r.Method == http.MethodPost:
+	case path == "/auth/logout" && r.Method == http.MethodPost:
 		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			// Signing out ends an account's sessions everywhere. A key stays valid; the browser only forgets it.
 			if p.TokenType == "session" {
@@ -341,10 +341,10 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			setSessionCookie(w, r, "", -1)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			w.WriteHeader(http.StatusNoContent)
 		}).ServeHTTP(w, r)
 
-	case path == "/me" && r.Method == http.MethodGet:
+	case path == "/auth/me" && r.Method == http.MethodGet:
 		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
 			out := map[string]any{
 				"current_group_id": p.GroupID,
@@ -450,33 +450,8 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 		}).ServeHTTP(w, r)
 
-	case path == "/groups/members" && r.Method == http.MethodGet:
-		cp.withAdminAccount("manage members", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
-			members, err := cp.BuiltinAuth.ListGroupMembers(r.Context(), p.GroupID)
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": members})
-		}).ServeHTTP(w, r)
-
-	case path == "/groups/members" && r.Method == http.MethodPost:
-		cp.withAdminAccount("manage members", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
-			var req struct {
-				Email string `json:"email"`
-				Role  string `json:"role"`
-			}
-			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-				writeAPIError(w, http.StatusBadRequest, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "invalid JSON"))
-				return
-			}
-			mem, err := cp.BuiltinAuth.AddGroupMember(r.Context(), p.GroupID, req.Email, req.Role)
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, mem)
-		}).ServeHTTP(w, r)
+	case strings.HasPrefix(path, "/groups/"):
+		cp.handleConsoleGroup(w, r, strings.Split(strings.TrimPrefix(path, "/groups/"), "/"))
 
 	case path == "/api_keys" && r.Method == http.MethodGet:
 		cp.withAdminAccount("manage API keys", func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
@@ -519,6 +494,117 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "key_id": keyID})
 		}).ServeHTTP(w, r)
+
+	default:
+		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown console route"))
+	}
+}
+
+// handleConsoleGroup serves one workspace, named in the path: /groups/{group_id},
+// its /members and /members/{user_id}. An administrator account may name any workspace.
+func (cp *ControlPlane) handleConsoleGroup(w http.ResponseWriter, r *http.Request, segs []string) {
+	groupID := segs[0]
+	readJSON := func(w http.ResponseWriter, r *http.Request, into any) bool {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(into); err != nil {
+			writeAPIError(w, http.StatusBadRequest, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "invalid JSON"))
+			return false
+		}
+		return true
+	}
+	// A workspace that does not exist is 404 on every route below.
+	inGroup := func(what string, next func(http.ResponseWriter, *http.Request, *store.BuiltinGroupInfo)) {
+		cp.withAdminAccount(what, func(w http.ResponseWriter, r *http.Request, _ *contracts.AuthPrincipal) {
+			g, err := cp.BuiltinAuth.GetGroup(r.Context(), groupID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			next(w, r, g)
+		}).ServeHTTP(w, r)
+	}
+
+	switch {
+	case len(segs) == 1 && r.Method == http.MethodGet:
+		inGroup("manage workspaces", func(w http.ResponseWriter, r *http.Request, g *store.BuiltinGroupInfo) {
+			writeJSON(w, http.StatusOK, g)
+		})
+
+	case len(segs) == 1 && r.Method == http.MethodPatch:
+		inGroup("rename workspaces", func(w http.ResponseWriter, r *http.Request, _ *store.BuiltinGroupInfo) {
+			var req struct {
+				Name string `json:"name"`
+			}
+			if !readJSON(w, r, &req) {
+				return
+			}
+			g, err := cp.BuiltinAuth.RenameGroup(r.Context(), groupID, req.Name)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, g)
+		})
+
+	case len(segs) == 1 && r.Method == http.MethodDelete:
+		inGroup("delete workspaces", func(w http.ResponseWriter, r *http.Request, _ *store.BuiltinGroupInfo) {
+			if err := cp.BuiltinAuth.DeleteGroup(r.Context(), groupID); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": groupID, "type": "group_deleted"})
+		})
+
+	case len(segs) == 2 && segs[1] == "members" && r.Method == http.MethodGet:
+		inGroup("manage members", func(w http.ResponseWriter, r *http.Request, _ *store.BuiltinGroupInfo) {
+			members, err := cp.BuiltinAuth.ListGroupMembers(r.Context(), groupID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"data": members})
+		})
+
+	case len(segs) == 2 && segs[1] == "members" && r.Method == http.MethodPost:
+		inGroup("manage members", func(w http.ResponseWriter, r *http.Request, _ *store.BuiltinGroupInfo) {
+			var req struct {
+				Email string `json:"email"`
+				Role  string `json:"role"`
+			}
+			if !readJSON(w, r, &req) {
+				return
+			}
+			mem, err := cp.BuiltinAuth.AddGroupMember(r.Context(), groupID, req.Email, req.Role)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, mem)
+		})
+
+	case len(segs) == 3 && segs[1] == "members" && r.Method == http.MethodPatch:
+		inGroup("manage members", func(w http.ResponseWriter, r *http.Request, _ *store.BuiltinGroupInfo) {
+			var req struct {
+				Role string `json:"role"`
+			}
+			if !readJSON(w, r, &req) {
+				return
+			}
+			mem, err := cp.BuiltinAuth.SetGroupMemberRole(r.Context(), groupID, segs[2], req.Role)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, mem)
+		})
+
+	case len(segs) == 3 && segs[1] == "members" && r.Method == http.MethodDelete:
+		inGroup("manage members", func(w http.ResponseWriter, r *http.Request, _ *store.BuiltinGroupInfo) {
+			if err := cp.BuiltinAuth.RemoveGroupMember(r.Context(), groupID, segs[2]); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
 
 	default:
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown console route"))
@@ -592,6 +678,8 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		cp.handlePlugins(w, r, segs[1:])
+	case "models":
+		cp.handleModels(w, r, dialect, segs[1:])
 	case "model_configs":
 		if dialect == contracts.DialectCMA {
 			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "model_configs is only available on /v1"))
@@ -806,7 +894,7 @@ func presentAgent(rec *store.AgentHeadRecord, dialect contracts.Dialect) map[str
 	projectAgentSkillsForWire(parsed)
 	parsed["type"] = "agent"
 	parsed["id"] = rec.AgentID
-	parsed["version"] = rec.LatestVersion
+	parsed["version"] = rec.Version
 	parsed["created_at"] = isoMs(rec.CreatedAt)
 	parsed["updated_at"] = isoMs(rec.UpdatedAt)
 	parsed["archived_at"] = isoPtr(rec.ArchivedAt)
@@ -979,6 +1067,24 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				return
 			}
 			writeJSON(w, http.StatusOK, presentAgent(rec, dialect))
+			return
+		}
+		if rest[1] == "versions" && r.Method == http.MethodGet {
+			if err := checkQueryParams(r, dialect, "limit", "page"); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			list, next, err := cp.Agents.ListAgentVersions(r.Context(), p.GroupID, rest[0], lim, r.URL.Query().Get("page"))
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			out := make([]map[string]any, 0, len(list))
+			for i := range list {
+				out = append(out, presentAgent(&list[i], dialect))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"data": out, "next_page": nextPageValue(next)})
 			return
 		}
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown agent endpoint"))
@@ -2032,6 +2138,110 @@ type modelForUser struct {
 	ModelAlias    string `json:"model_alias"`
 	ProviderType  string `json:"provider_type"`
 	UpstreamModel string `json:"upstream_model"`
+}
+
+// presentModel is a connected model as a client that lists models expects it: the name
+// agents use and when it was connected, nothing of where it points. What the installation
+// does not know about a model, its limits and capabilities, is null.
+func presentModel(v *store.ModelConfigView) map[string]any {
+	return map[string]any{
+		"type":             "model",
+		"id":               v.ModelAlias,
+		"display_name":     v.ModelAlias,
+		"created_at":       isoMs(v.CreatedAt),
+		"capabilities":     nil,
+		"max_input_tokens": nil,
+		"max_tokens":       nil,
+		"lifecycle":        "active",
+		"line":             nil,
+		"deprecated_at":    nil,
+		"retires_at":       nil,
+	}
+}
+
+// handleModels serves /models: the models an agent here can name, for administrators and
+// users alike. A model that is switched off is not listed. /model_configs is where an
+// administrator connects and changes them.
+func (cp *ControlPlane) handleModels(w http.ResponseWriter, r *http.Request, dialect contracts.Dialect, rest []string) {
+	if cp.Models == nil || len(rest) > 1 {
+		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown models endpoint"))
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "GET required"))
+		return
+	}
+	p, _ := PrincipalFromContext(r.Context())
+	if len(rest) == 1 {
+		if err := checkQueryParams(r, dialect); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		v, err := cp.Models.Get(r.Context(), p.GroupID, rest[0])
+		if err != nil {
+			if status, _ := store.ToAPIError(err); status != http.StatusNotFound {
+				writeStoreError(w, err)
+				return
+			}
+		}
+		if err != nil || !v.Enabled {
+			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, fmt.Sprintf("Model %s not found.", rest[0])))
+			return
+		}
+		writeJSON(w, http.StatusOK, presentModel(v))
+		return
+	}
+
+	if err := checkQueryParams(r, dialect, "limit", "after_id", "before_id"); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	all, err := cp.Models.List(r.Context(), p.GroupID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	usable := all[:0]
+	for _, v := range all {
+		if v.Enabled {
+			usable = append(usable, v)
+		}
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit < 1 || limit > 1000 {
+		limit = 20
+	}
+	// The list is in name order. after_id gives the page after a model, before_id the page
+	// before one; has_more says whether the list goes on in that direction.
+	indexOf := func(id string) int {
+		return slices.IndexFunc(usable, func(v store.ModelConfigView) bool { return v.ModelAlias == id })
+	}
+	hasMore := false
+	if before := q.Get("before_id"); before != "" {
+		if i := indexOf(before); i >= 0 {
+			usable = usable[:i]
+		}
+		if hasMore = len(usable) > limit; hasMore {
+			usable = usable[len(usable)-limit:]
+		}
+	} else {
+		if after := q.Get("after_id"); after != "" {
+			usable = usable[indexOf(after)+1:]
+		}
+		if hasMore = len(usable) > limit; hasMore {
+			usable = usable[:limit]
+		}
+	}
+	data := make([]map[string]any, 0, len(usable))
+	for i := range usable {
+		data = append(data, presentModel(&usable[i]))
+	}
+	var firstID, lastID any
+	if len(usable) > 0 {
+		firstID, lastID = usable[0].ModelAlias, usable[len(usable)-1].ModelAlias
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": data, "has_more": hasMore, "first_id": firstID, "last_id": lastID})
 }
 
 func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Request, rest []string) {

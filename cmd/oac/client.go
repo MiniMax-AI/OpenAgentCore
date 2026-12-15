@@ -240,7 +240,7 @@ func login(args []string) error {
 		}
 		email, password := askCredentials()
 		var signedIn struct{ Token string }
-		if err := c.call("POST", "/v1/console/login", map[string]string{"email": email, "password": password}, &signedIn); err != nil {
+		if err := c.call("POST", "/v1/console/auth/login", map[string]string{"email": email, "password": password}, &signedIn); err != nil {
 			return err
 		}
 		host, _ := os.Hostname()

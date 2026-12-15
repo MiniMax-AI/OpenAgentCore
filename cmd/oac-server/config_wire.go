@@ -44,7 +44,7 @@ func applyTelemetryConfig(cfg *config.Config, tc telemetry.Config) telemetry.Con
 }
 
 // buildAuthProvider returns the active AuthProvider plus the BuiltinAuthProvider to expose
-// on ControlPlane (/v1/console/signup, /login). When auth.use is non-builtin ("static-key" or "http"),
+// on ControlPlane (/v1/console/signup, /auth/login). When auth.use is non-builtin ("static-key" or "http"),
 // cpBuiltin is nil so builtin console signup/login routes remain disabled.
 func buildAuthProvider(cfg *config.Config, builtin *store.BuiltinAuthProvider) (contracts.AuthProvider, *store.BuiltinAuthProvider, error) {
 	if cfg == nil {

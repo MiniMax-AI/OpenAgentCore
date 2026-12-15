@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -176,8 +177,10 @@ func (cp *ControlPlane) handleWebhookEndpoints(w http.ResponseWriter, r *http.Re
 			writeJSON(w, http.StatusOK, map[string]any{"type": "webhook_endpoint_deleted", "id": epID})
 			return
 		}
-		if code, env := contracts.ValidateResourceUpdateMethod(dialect, r.Method); env != nil {
-			writeAPIError(w, code, *env)
+		// An endpoint is changed with PATCH on both prefixes. /v1 also takes POST and PUT,
+		// as it does for every resource.
+		if r.Method != http.MethodPatch && (dialect != contracts.DialectMA || (r.Method != http.MethodPost && r.Method != http.MethodPut)) {
+			writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, fmt.Sprintf("method %s not allowed on a webhook endpoint; use PATCH to change it", r.Method)))
 			return
 		}
 		if err := checkQueryParams(r, dialect); err != nil {
@@ -278,7 +281,8 @@ func (cp *ControlPlane) handleEnvironmentBuilds(w http.ResponseWriter, r *http.R
 				writeStoreError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, presentEnvironmentBuild(rec))
+			// 202: the build goes on after this answer.
+			writeJSON(w, http.StatusAccepted, presentEnvironmentBuild(rec))
 			return
 		}
 		writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "method not allowed"))

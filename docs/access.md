@@ -10,8 +10,8 @@ account starts in is the admin space: every account that is a member of it is an
 administrator, and so is every API key created in it.
 
 An administrator sees the whole installation: the cluster, edge dispatchers, models and
-spaces. Only an administrator can connect a model, create a space, add a member, or
-create and revoke API keys.
+spaces. Only an administrator can connect a model, create, rename or delete a
+space, add or remove a member or change their role, or create and revoke API keys.
 
 Models are connected once, under **Model Configs**, and every space uses them by name.
 

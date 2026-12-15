@@ -83,7 +83,7 @@ func newIdentityStack(t *testing.T) *identityStack {
 
 func (st *identityStack) me(t *testing.T, bearer, group string, cookies []*http.Cookie) map[string]any {
 	t.Helper()
-	resp, body, raw := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/me", bearer, group, cookies, nil)
+	resp, body, raw := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/auth/me", bearer, group, cookies, nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("/me: %d %s", resp.StatusCode, raw)
 	}
@@ -123,7 +123,7 @@ func TestAdministratorRule(t *testing.T) {
 	if me := st.me(t, "", "", second); me["is_admin"] != false {
 		t.Errorf("a second account: %v", me)
 	}
-	if resp, _, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/me", "", st.userWS, second, nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/auth/me", "", st.userWS, second, nil); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("a user entering a workspace that is not theirs: want 403, got %d", resp.StatusCode)
 	}
 	// The administrator can enter a workspace they are not a member of, but not one that does not exist.
@@ -132,10 +132,10 @@ func TestAdministratorRule(t *testing.T) {
 	} else if groups := me["groups"].([]any); groups[len(groups)-1].(map[string]any)["group_id"] != secondWS {
 		t.Errorf("the workspace the administrator is in is missing from their list: %v", groups)
 	}
-	if resp, _, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/me", "", "grp_missing", st.admin, nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/auth/me", "", "grp_missing", st.admin, nil); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("a workspace that does not exist: want 403, got %d", resp.StatusCode)
 	}
-	if resp, _, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/groups/members", "", st.adminWS, st.admin, map[string]any{"email": "second@example.com", "role": "member"}); resp.StatusCode != 200 {
+	if resp, _, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/groups/"+st.adminWS+"/members", "", "", st.admin, map[string]any{"email": "second@example.com", "role": "member"}); resp.StatusCode != 200 {
 		t.Fatalf("add a member to the admin workspace: %d %s", resp.StatusCode, raw)
 	}
 	if me := st.me(t, "", secondWS, second); me["is_admin"] != true {
@@ -167,6 +167,9 @@ func TestAdministratorOnlyRoutes(t *testing.T) {
 		t.Fatalf("create a key: %s", raw)
 	}
 
+	userWS := "/v1/console/groups/" + st.userWS
+	adminID := st.me(t, "", "", st.admin)["user"].(map[string]any)["user_id"].(string)
+
 	routes := []struct {
 		method, path string
 		body         any
@@ -183,11 +186,16 @@ func TestAdministratorOnlyRoutes(t *testing.T) {
 		{"DELETE", "/v1/model_configs/m", nil},
 		{"GET", "/v1/console/workspaces", nil},
 		{"POST", "/v1/console/groups", map[string]any{"name": "Another"}},
-		{"GET", "/v1/console/groups/members", nil},
-		{"POST", "/v1/console/groups/members", map[string]any{"email": "admin@example.com", "role": "member"}},
+		{"GET", userWS, nil},
+		{"PATCH", userWS, map[string]any{"name": "Team Teal"}},
+		{"GET", userWS + "/members", nil},
+		{"POST", userWS + "/members", map[string]any{"email": "admin@example.com", "role": "member"}},
+		{"PATCH", userWS + "/members/" + adminID, map[string]any{"role": "owner"}},
+		{"DELETE", userWS + "/members/" + adminID, nil},
 		{"GET", "/v1/console/api_keys", nil},
 		{"POST", "/v1/console/api_keys", map[string]any{"name": "more"}},
 		{"DELETE", "/v1/console/api_keys/" + keyID, nil},
+		{"DELETE", userWS, nil},
 	}
 	// A user first, so that nothing the administrator deletes below is missing yet.
 	for _, rt := range routes {
@@ -198,7 +206,8 @@ func TestAdministratorOnlyRoutes(t *testing.T) {
 	}
 	for _, rt := range routes {
 		resp, _, raw := doReq(t, http.DefaultClient, rt.method, st.url+rt.path, "", "", st.admin, rt.body)
-		// Adding a member who is already one is a conflict; the route itself is open.
+		// Adding a member who is already one is a conflict, and so is removing a workspace's
+		// only owner; the routes themselves are open.
 		if resp.StatusCode != 200 && resp.StatusCode != http.StatusConflict {
 			t.Errorf("the administrator on %s %s: %d %s", rt.method, rt.path, resp.StatusCode, raw)
 		}
@@ -289,11 +298,11 @@ func TestConsoleSignInWithKey(t *testing.T) {
 		return body
 	}
 
-	resp, _, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/login", "", "", nil, map[string]any{"api_key": "oac_not-a-key"})
+	resp, _, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/auth/login", "", "", nil, map[string]any{"api_key": "oac_not-a-key"})
 	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(raw, "Invalid API key") || len(resp.Cookies()) != 0 {
 		t.Fatalf("a wrong key: %d %s", resp.StatusCode, raw)
 	}
-	resp, body, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/login", "", "", nil, map[string]any{"api_key": " " + st.userKey + "\n"})
+	resp, body, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/auth/login", "", "", nil, map[string]any{"api_key": " " + st.userKey + "\n"})
 	cookies := resp.Cookies()
 	if resp.StatusCode != 200 || body["group_id"] != st.userWS || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].MaxAge != 0 {
 		t.Fatalf("sign in with a key: %d %s %+v", resp.StatusCode, raw, cookies)
@@ -332,8 +341,8 @@ func TestConsoleSignInWithKey(t *testing.T) {
 	}
 
 	// Signing out makes the browser forget the key; the key itself stays valid.
-	resp, _, _ = doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/logout", "", "", cookies, nil)
-	if gone := resp.Cookies(); resp.StatusCode != 200 || len(gone) != 1 || gone[0].Value != "" || gone[0].MaxAge >= 0 {
+	resp, _, raw = doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/auth/logout", "", "", cookies, nil)
+	if gone := resp.Cookies(); resp.StatusCode != http.StatusNoContent || raw != "" || len(gone) != 1 || gone[0].Value != "" || gone[0].MaxAge >= 0 {
 		t.Errorf("sign out: %d %+v", resp.StatusCode, resp.Cookies())
 	}
 	if me := st.me(t, st.userKey, "", nil); me["current_group_id"] != st.userWS {

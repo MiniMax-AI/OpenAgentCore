@@ -39,7 +39,7 @@ func TestSignupClosesAfterTheFirstAccount(t *testing.T) {
 	if r, raw := signup("second@example.com"); r.StatusCode != 403 || !strings.Contains(raw, "OAC_ALLOW_SIGNUP") {
 		t.Errorf("second sign-up: %d %s", r.StatusCode, raw)
 	}
-	if r, _, raw := doReq(t, http.DefaultClient, "POST", srv.URL+"/v1/console/login", "", "", nil, map[string]any{"email": "first@example.com", "password": "password123"}); r.StatusCode != 200 {
+	if r, _, raw := doReq(t, http.DefaultClient, "POST", srv.URL+"/v1/console/auth/login", "", "", nil, map[string]any{"email": "first@example.com", "password": "password123"}); r.StatusCode != 200 {
 		t.Errorf("the first account can no longer log in: %d %s", r.StatusCode, raw)
 	}
 }

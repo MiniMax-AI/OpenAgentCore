@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -1317,10 +1318,13 @@ func (r *MySQLAgentRegistry) BindSessionAgent(ctx context.Context, groupID, sess
 }
 
 // AgentHeadRecord stores mutable metadata alongside immutable agent version snapshots.
+// AgentHeadRecord is an agent at one of its versions: Version and Body are that version,
+// and UpdatedAt is when it was made (for the latest version, when the agent last changed).
 type AgentHeadRecord struct {
 	AgentID       string
 	GroupID       string
 	LatestVersion int64
+	Version       int64
 	Name          string
 	ArchivedAt    *int64
 	CreatedAt     int64
@@ -1433,6 +1437,7 @@ func (r *MySQLAgentRegistry) CreateOrUpdateAgent(ctx context.Context, groupID, a
 		AgentID:       agentID,
 		GroupID:       groupID,
 		LatestVersion: version,
+		Version:       version,
 		Name:          summary.Name,
 		CreatedAt:     head.CreatedAt,
 		UpdatedAt:     now,
@@ -1459,19 +1464,81 @@ func (r *MySQLAgentRegistry) GetAgentHead(ctx context.Context, groupID, agentID 
 		v := arch.Int64
 		rec.ArchivedAt = &v
 	}
-	targetVer := rec.LatestVersion
+	rec.Version = rec.LatestVersion
 	if version != nil {
-		targetVer = *version
+		rec.Version = *version
 	}
-	body, err := r.GetAgent(ctx, groupID, contracts.AgentRef{ID: agentID, Version: &targetVer})
+	var body string
+	var madeAt int64
+	err = r.db.QueryRowContext(ctx,
+		`SELECT body, created_at FROM agents WHERE group_id = ? AND agent_id = ? AND version = ?`,
+		groupID, agentID, rec.Version,
+	).Scan(&body, &madeAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, &AgentNotFoundError{Ref: contracts.AgentRef{ID: agentID, Version: version}}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(body) == 0 {
-		return nil, &AgentNotFoundError{Ref: contracts.AgentRef{ID: agentID, Version: version}}
+	if _, err := ValidateAgentSnapshot(contracts.RawJSON(body)); err != nil {
+		return nil, err
 	}
-	rec.Body = body
+	if rec.Version != rec.LatestVersion {
+		rec.UpdatedAt = madeAt
+	}
+	rec.Body = contracts.RawJSON(body)
 	return &rec, nil
+}
+
+// ListAgentVersions returns the versions of an agent, newest first. page is the cursor a
+// previous call returned.
+func (r *MySQLAgentRegistry) ListAgentVersions(ctx context.Context, groupID, agentID string, limit int, page string) ([]AgentHeadRecord, string, error) {
+	head, err := r.GetAgentHead(ctx, groupID, agentID, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	before := head.LatestVersion + 1
+	if p := strings.TrimSpace(page); p != "" {
+		if before, err = strconv.ParseInt(p, 10, 64); err != nil {
+			return nil, "", &InvalidCursorError{Message: "invalid agent version page cursor"}
+		}
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT version, body, created_at FROM agents
+		 WHERE group_id = ? AND agent_id = ? AND version < ?
+		 ORDER BY version DESC LIMIT ?`,
+		head.GroupID, agentID, before, limit+1,
+	)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	var out []AgentHeadRecord
+	for rows.Next() {
+		rec := *head
+		var body string
+		var madeAt int64
+		if err := rows.Scan(&rec.Version, &body, &madeAt); err != nil {
+			return nil, "", err
+		}
+		if rec.Version != head.LatestVersion {
+			rec.UpdatedAt = madeAt
+		}
+		rec.Body = contracts.RawJSON(body)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(out) > limit {
+		out = out[:limit]
+		next = strconv.FormatInt(out[limit-1].Version, 10)
+	}
+	return out, next, nil
 }
 
 func (r *MySQLAgentRegistry) ListAgents(ctx context.Context, groupID string, includeArchived bool, limit int) ([]AgentHeadRecord, error) {
@@ -1504,6 +1571,7 @@ func (r *MySQLAgentRegistry) ListAgents(ctx context.Context, groupID string, inc
 			v := arch.Int64
 			rec.ArchivedAt = &v
 		}
+		rec.Version = rec.LatestVersion
 		rec.Body = contracts.RawJSON(body)
 		out = append(out, rec)
 	}

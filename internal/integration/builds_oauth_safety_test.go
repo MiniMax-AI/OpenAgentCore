@@ -177,7 +177,7 @@ func TestEnvironmentBuildsAndDispatcherStaging(t *testing.T) {
 			{"type": "RUN", "args": []string{"echo layer-ok"}},
 		},
 	})
-	if b2Code != 200 {
+	if b2Code != 202 {
 		t.Fatalf("create b2 build failed: %d %s", b2Code, b2Raw)
 	}
 	b2ID := b2Obj["id"].(string)

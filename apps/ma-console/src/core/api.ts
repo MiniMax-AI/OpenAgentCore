@@ -66,21 +66,21 @@ export class ConsoleAPI {
   }
 
   login(email: string, password: string): Promise<{ user: UserInfo; token: string }> {
-    return this.http.request('POST', `${this.cBase}/login`, { email, password });
+    return this.http.request('POST', `${this.cBase}/auth/login`, { email, password });
   }
 
   loginWithKey(apiKey: string): Promise<{ group_id: string }> {
-    return this.http.request('POST', `${this.cBase}/login`, { api_key: apiKey });
+    return this.http.request('POST', `${this.cBase}/auth/login`, { api_key: apiKey });
   }
 
-  logout(): Promise<{ ok: boolean }> {
-    return this.http.request('POST', `${this.cBase}/logout`);
+  logout(): Promise<unknown> {
+    return this.http.request('POST', `${this.cBase}/auth/logout`);
   }
 
   me(overrideGroupId?: string): Promise<MeResponse> {
     return this.http.request(
       'GET',
-      `${this.cBase}/me`,
+      `${this.cBase}/auth/me`,
       undefined,
       overrideGroupId ? { 'X-Group-Id': overrideGroupId } : undefined
     );
@@ -100,11 +100,11 @@ export class ConsoleAPI {
   }
 
   listMembers(): Promise<{ data: GroupMember[] }> {
-    return this.http.request('GET', `${this.cBase}/groups/members`);
+    return this.http.request('GET', `${this.cBase}/groups/${encodeURIComponent(this.http.groupId())}/members`);
   }
 
   addMember(email: string, role: 'admin' | 'member'): Promise<GroupMember> {
-    return this.http.request('POST', `${this.cBase}/groups/members`, { email, role });
+    return this.http.request('POST', `${this.cBase}/groups/${encodeURIComponent(this.http.groupId())}/members`, { email, role });
   }
 
   listAPIKeys(): Promise<{ data: APIKeyView[] }> {
@@ -617,7 +617,7 @@ export class ConsoleAPI {
   }
 
   unpauseAutomation(id: string): Promise<Automation> {
-    return this.http.request('POST', `${this.aBase}/automations/${encodeURIComponent(id)}/unpause`, {});
+    return this.http.request('POST', `${this.aBase}/automations/${encodeURIComponent(id)}/resume`, {});
   }
 
   archiveAutomation(id: string): Promise<Automation> {
@@ -625,7 +625,7 @@ export class ConsoleAPI {
   }
 
   triggerAutomationRun(id: string): Promise<AutomationRun> {
-    return this.http.request('POST', `${this.aBase}/automations/${encodeURIComponent(id)}/runs`, {});
+    return this.http.request('POST', `${this.aBase}/automations/${encodeURIComponent(id)}/run`, {});
   }
 
   listAutomationRuns(id: string, limit = 50): Promise<{ data: AutomationRun[] }> {

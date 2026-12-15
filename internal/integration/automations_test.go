@@ -208,8 +208,8 @@ func TestAutomationsCRUDLifecycleLimitsAndEvents(t *testing.T) {
 	if pCode != 200 || pObj["status"] != "paused" || pObj["enabled"] != false {
 		t.Fatalf("pause failed %d: %s", pCode, pRaw)
 	}
-	mCode, _, runObj, mRaw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/runs", keyA, nil, nil)
-	if mCode != 202 || runObj["trigger_source"] != "manual" {
+	mCode, _, runObj, mRaw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/run", keyA, nil, nil)
+	if mCode != 200 || runObj["trigger_source"] != "manual" {
 		t.Fatalf("manual run while paused failed %d: %s", mCode, mRaw)
 	}
 
@@ -247,10 +247,10 @@ func TestAutomationsCRUDLifecycleLimitsAndEvents(t *testing.T) {
 		t.Fatalf("expected 404 cross-tenant PATCH, got %d", xPatchCode)
 	}
 
-	// Unpause -> active without catch-up
-	uCode, _, uObj, uRaw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/unpause", keyA, nil, nil)
+	// Resume -> active without catch-up
+	uCode, _, uObj, uRaw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/resume", keyA, nil, nil)
 	if uCode != 200 || uObj["status"] != "active" || uObj["enabled"] != true || uObj["next_fire_at"] == nil {
-		t.Fatalf("unpause failed %d: %s", uCode, uRaw)
+		t.Fatalf("resume failed %d: %s", uCode, uRaw)
 	}
 
 	// Archive -> terminal, rejects further mutations
@@ -258,7 +258,7 @@ func TestAutomationsCRUDLifecycleLimitsAndEvents(t *testing.T) {
 	if aCode != 200 || aObj["status"] != "archived" {
 		t.Fatalf("archive failed %d: %s", aCode, aRaw)
 	}
-	afterArch, _, _, _ := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/runs", keyA, nil, nil)
+	afterArch, _, _, _ := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/run", keyA, nil, nil)
 	if afterArch != 400 {
 		t.Fatalf("expected 400 on archived manual run, got %d", afterArch)
 	}
@@ -386,8 +386,8 @@ func TestAutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
 	if !enteredRunning {
 		t.Fatalf("session %s did not reach running status before deadline", firstSessID)
 	}
-	m2Code, _, m2Obj, m2Raw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/runs", key, nil, nil)
-	if m2Code != 202 {
+	m2Code, _, m2Obj, m2Raw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/run", key, nil, nil)
+	if m2Code != 200 {
 		t.Fatalf("manual run 2: %d %s", m2Code, m2Raw)
 	}
 	if _, err := engine.DispatchDueOnce(ctx); err != nil {
@@ -409,8 +409,8 @@ func TestAutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
 	_, _, _, _ = httpJSON(t, "PATCH", srv.URL+"/v1/automations/"+depID, key, nil, map[string]any{
 		"initial_message": map[string]any{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "post-archive quick run"}}},
 	})
-	m3Code, _, m3Obj, m3Raw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/runs", key, nil, nil)
-	if m3Code != 202 {
+	m3Code, _, m3Obj, m3Raw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+depID+"/run", key, nil, nil)
+	if m3Code != 200 {
 		t.Fatalf("manual run 3 after archive: %d %s", m3Code, m3Raw)
 	}
 	if _, err := engine.DispatchDueOnce(ctx); err != nil {
@@ -474,8 +474,8 @@ func TestAutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
 	})
 	dep402ID := dep402["id"].(string)
 	for i := 1; i <= 3; i++ {
-		r402c, _, _, r402raw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+dep402ID+"/runs", key, nil, nil)
-		if r402c != 202 {
+		r402c, _, _, r402raw := httpJSON(t, "POST", srv.URL+"/v1/automations/"+dep402ID+"/run", key, nil, nil)
+		if r402c != 200 {
 			t.Fatalf("run 402 attempt %d failed %d: %s", i, r402c, r402raw)
 		}
 		if _, dErr := engine.DispatchDueOnce(ctx); dErr != nil {
@@ -502,8 +502,8 @@ func TestAutomationsCronDedupOverlapCrashAndAutoPause(t *testing.T) {
 		t.Fatalf("create 404 dep failed %d: %s", c404dep, r404dep)
 	}
 	dep404ID := dep404["id"].(string)
-	c404run, _, _, r404run := httpJSON(t, "POST", srv.URL+"/v1/automations/"+dep404ID+"/runs", key, nil, nil)
-	if c404run != 202 {
+	c404run, _, _, r404run := httpJSON(t, "POST", srv.URL+"/v1/automations/"+dep404ID+"/run", key, nil, nil)
+	if c404run != 200 {
 		t.Fatalf("trigger 404 run failed %d: %s", c404run, r404run)
 	}
 	if _, dErr := engine.DispatchDueOnce(ctx); dErr != nil {
