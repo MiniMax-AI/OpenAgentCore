@@ -33,7 +33,6 @@ type OutboundReply struct {
 	SessionID      string
 	Text           string
 	ConsoleURL     string
-	BotAccessToken string
 }
 
 // ChannelAdapter normalizes inbound events and sends outbound replies for a channel provider.

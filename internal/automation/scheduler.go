@@ -794,7 +794,6 @@ func (e *Engine) ProcessRepliesOnce(ctx context.Context) (int, error) {
 			SessionID:      item.sessionID,
 			Text:           summary.Text,
 			ConsoleURL:     summary.ConsoleURL,
-			BotAccessToken: bundle.BotAccessToken,
 		})
 		nowMs, _ := e.store.nowMs(ctx)
 		if sendErr != nil {
