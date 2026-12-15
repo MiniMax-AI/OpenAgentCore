@@ -11,7 +11,6 @@ const agents: Record<string, string> = {
   'Failed to save agent': '保存智能体失败',
   'Failed to archive agent': '归档智能体失败',
   // form
-  'Edit Agent': '编辑智能体',
   'Edit {name} (v{version})': '编辑 {name}（v{version}）',
   'System Prompt': '系统提示词',
   'Built-in tools': '内置工具',
@@ -19,7 +18,6 @@ const agents: Record<string, string> = {
   always_allow: '始终允许',
   always_ask: '每次询问',
   'MCP servers': 'MCP 服务器',
-  'Skills (optional)': '技能（可选）',
   'pinned v{version}': '固定 v{version}',
   'latest v{version}': '最新 v{version}',
   'Custom Tools JSON (optional array)': '自定义工具 JSON（数组，可选）',

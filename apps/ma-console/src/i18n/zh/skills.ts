@@ -14,19 +14,17 @@ const skills: Record<string, string> = {
   'Uploading...': '上传中…',
   'Skill slug is required.': '请填写技能标识名。',
   // versions
-  'Skill Versions': '技能版本',
-  'Versions: {name}': '{name} 的版本',
   'Download ZIP': '下载 ZIP',
   'New version (SKILL.md)': '新版本（SKILL.md）',
   'Publish Version': '发布版本',
   // errors
   'Failed to load skills': '加载技能失败',
-  'Failed to load versions': '加载版本失败',
   'Failed to create skill': '上传技能失败',
   'Failed to upload skill version': '发布技能版本失败',
   'Failed to download skill zip': '下载技能 ZIP 失败',
   'Failed to delete skill': '删除技能失败',
   'Failed to delete skill version': '删除技能版本失败',
+  Slug: '目录名',
 };
 
 export default skills;

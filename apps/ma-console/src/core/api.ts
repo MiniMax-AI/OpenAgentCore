@@ -278,6 +278,10 @@ export class ConsoleAPI {
     return this.http.request('DELETE', `${this.aBase}/environments/${encodeURIComponent(id)}`);
   }
 
+  getEnvironment(id: string): Promise<Environment> {
+    return this.http.request('GET', `${this.aBase}/environments/${encodeURIComponent(id)}`);
+  }
+
   // Agents
   listAgents(includeArchived = false, limit = 100): Promise<{ data: Agent[] }> {
     const q = includeArchived ? `?include_archived=true&limit=${limit}` : `?limit=${limit}`;
@@ -286,6 +290,15 @@ export class ConsoleAPI {
 
   createAgent(input: Record<string, unknown>): Promise<Agent> {
     return this.http.request('POST', `${this.aBase}/agents`, input);
+  }
+
+  getAgent(id: string): Promise<Agent> {
+    return this.http.request('GET', `${this.aBase}/agents/${encodeURIComponent(id)}`);
+  }
+
+  // Every version of an agent, the newest first.
+  listAgentVersions(id: string, limit = 100): Promise<{ data: Agent[] }> {
+    return this.http.request('GET', `${this.aBase}/agents/${encodeURIComponent(id)}/versions?limit=${limit}`);
   }
 
   updateAgent(id: string, input: Record<string, unknown>): Promise<Agent> {
@@ -407,6 +420,10 @@ export class ConsoleAPI {
     return this.http.request('DELETE', `${this.aBase}/skills/${encodeURIComponent(id)}`);
   }
 
+  getSkill(id: string): Promise<SkillHead> {
+    return this.http.request('GET', `${this.aBase}/skills/${encodeURIComponent(id)}`);
+  }
+
   listSkillVersions(skillId: string): Promise<{ data: SkillVersion[] }> {
     return this.http.request('GET', `${this.aBase}/skills/${encodeURIComponent(skillId)}/versions`);
   }
@@ -468,6 +485,14 @@ export class ConsoleAPI {
     return this.http.request('DELETE', `${this.aBase}/vaults/${encodeURIComponent(id)}`);
   }
 
+  getVault(id: string): Promise<Vault> {
+    return this.http.request('GET', `${this.aBase}/vaults/${encodeURIComponent(id)}`);
+  }
+
+  getVaultCredential(vaultId: string, credId: string): Promise<VaultCredential> {
+    return this.http.request('GET', `${this.aBase}/vaults/${encodeURIComponent(vaultId)}/credentials/${encodeURIComponent(credId)}`);
+  }
+
   listVaultCredentials(vaultId: string, includeArchived = false): Promise<{ data: VaultCredential[] }> {
     const q = includeArchived ? '?include_archived=true' : '';
     return this.http.request('GET', `${this.aBase}/vaults/${encodeURIComponent(vaultId)}/credentials${q}`);
@@ -511,6 +536,10 @@ export class ConsoleAPI {
 
   createMemoryStore(input: { name: string; description?: string; metadata?: Record<string, string> }): Promise<MemoryStore> {
     return this.http.request('POST', `${this.aBase}/memory_stores`, input);
+  }
+
+  getMemoryStore(id: string): Promise<MemoryStore> {
+    return this.http.request('GET', `${this.aBase}/memory_stores/${encodeURIComponent(id)}`);
   }
 
   updateMemoryStore(
@@ -606,6 +635,10 @@ export class ConsoleAPI {
 
   createAutomation(input: CreateAutomationInput): Promise<Automation> {
     return this.http.request('POST', `${this.aBase}/automations`, input);
+  }
+
+  getAutomation(id: string): Promise<Automation> {
+    return this.http.request('GET', `${this.aBase}/automations/${encodeURIComponent(id)}`);
   }
 
   updateAutomation(id: string, input: UpdateAutomationInput): Promise<Automation> {

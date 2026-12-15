@@ -48,6 +48,7 @@ const common: Record<string, string> = {
   Error: '错误',
   'active##valid': '有效',
   'active##in-use': '使用中',
+  'Basic info': '基本信息',
 };
 
 export default common;

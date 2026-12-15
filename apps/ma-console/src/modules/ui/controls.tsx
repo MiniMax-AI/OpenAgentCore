@@ -65,15 +65,18 @@ export const Toolbar: React.FC<{ left?: React.ReactNode; children?: React.ReactN
 export const Switch: React.FC<{
   checked: boolean;
   onChange: (next: boolean) => void;
-  label: React.ReactNode;
+  // Beside the switch. A switch in a form row is named by the row's label instead: pass its id.
+  label?: React.ReactNode;
+  id?: string;
   testId?: string;
   disabled?: boolean;
-}> = ({ checked, onChange, label, testId, disabled }) => (
+}> = ({ checked, onChange, label, id, testId, disabled }) => (
   <label className="switch-row">
     <input
       type="checkbox"
       role="switch"
       className="switch"
+      id={id}
       data-testid={testId}
       checked={checked}
       disabled={disabled}
