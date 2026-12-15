@@ -274,6 +274,12 @@ func (m *MicroSandboxProvider) buildNetworkConfig(opts contracts.SandboxCreateOp
 		DefaultIngress: microsandbox.PolicyActionDeny,
 		DefaultEgress:  microsandbox.PolicyActionDeny,
 		Rules:          rules,
+		// In strict mode the runtime refuses HTTPS to an allowed host unless it decrypts
+		// the connection to check it, and decrypting is only set up for sandboxes that
+		// carry secrets. Without it, an allowed host is matched by the address its name
+		// resolved to and the server name in the TLS handshake, which is what lets
+		// HTTPS to allowed_hosts work at all.
+		DisableStrict: len(opts.Secrets) == 0,
 	}
 	if len(m.cfg.DNSNameservers) > 0 || m.cfg.DisableRebindProtection {
 		dns := &microsandbox.DNSConfig{
