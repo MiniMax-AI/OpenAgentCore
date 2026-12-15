@@ -2,7 +2,7 @@
 
 # OpenAgentCore
 
-Managed Agents 的开源实现。定义一次 Agent，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。
+Managed Agents 的开源实现。定义一次智能体，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。
 
 [![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
@@ -23,13 +23,13 @@ Managed Agents 的开源实现。定义一次 Agent，就能让它在长会话�
 curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash -s -- --sandbox docker
 ```
 
-这会启动服务和 MySQL，并打印 Console 地址。打开它，创建账号，按三步走：接入模型、创建 Agent、发第一条消息。去掉 `-s -- --sandbox docker` 就是不带沙箱安装，Agent 能对话和调用 MCP 工具，但不能执行命令。参数、升级和卸载见[安装文档](docs/install.md)。
+这会启动服务和 MySQL，并打印 Console 地址。打开它，创建账号，按三步走：接入模型、创建智能体、发第一条消息。去掉 `-s -- --sandbox docker` 就是不带沙箱安装，智能体能对话和调用 MCP 工具，但不能执行命令。参数、升级和卸载见[安装文档](docs/install.md)。
 
 Console 有中文和英文两种界面，默认跟随浏览器语言，侧边栏可以切换。
 
-你创建的这个账号就是管理员。要让别人用，在「工作区」页给对方新建一个工作区，把它的 API key 发过去：对方用这个 key 就能登录 Console、使用命令行和 API，并且只看得到这一个工作区。创建和修改走命令行或 API，Console 里只查看、停止和删除。详见[谁能做什么](docs/access.md)。
+你创建的这个账号就是管理员。要让别人用，在「空间」页给对方新建一个空间，把它的 API key 发过去：对方用这个 key 就能登录 Console、使用命令行和 API，并且只看得到这一个空间。创建和修改走命令行或 API，Console 里只查看、停止和删除。详见[谁能做什么](docs/access.md)。
 
-同一个 Agent 也可以通过 API 调用。在 **Account & Keys** 里创建一个 key，然后：
+同一个智能体也可以通过 API 调用。在 **Account & Keys** 里创建一个 key，然后：
 
 ```bash
 OAC=http://localhost:8080
@@ -49,14 +49,14 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 
 再执行一次最后一条命令可以看到会话的进展，也可以在 Console 里打开它。
 
-`oac` 命令一行就能做到同样的事，并且会等到回复，适合脚本和其他 Agent 调用：先 `~/.oac/core/oac login http://localhost:8080`，再 `~/.oac/core/oac run '写一首俳句到 /workspace/haiku.txt，然后读出来。'`。详见 [docs/cli.md](docs/cli.md)。
+`oac` 命令一行就能做到同样的事，并且会等到回复，适合脚本和其他智能体调用：先 `~/.oac/core/oac login http://localhost:8080`，再 `~/.oac/core/oac run '写一首俳句到 /workspace/haiku.txt，然后读出来。'`。详见 [docs/cli.md](docs/cli.md)。
 
 ## 组成
 
 | 部分 | 做什么 |
 | --- | --- |
 | 控制面 | 提供 API 和 Console，把每个事件写进 MySQL |
-| Runner | 驱动每个运行中会话的 Agent 循环，调用模型 |
+| Runner | 驱动每个运行中会话的智能体循环，调用模型 |
 | 调度器 | 会话需要沙箱时启动一个，用完后清理 |
 | 沙箱 | 执行会话的命令，把结果报回去 |
 
@@ -68,8 +68,8 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 | --- | --- |
 | 安装、升级、接沙箱、扩容 | [安装](docs/install.md) |
 | 让别人也能用 | [谁能做什么](docs/access.md) |
-| 在脚本和其他 Agent 里使用 | [`oac` 客户端命令](docs/cli.md) |
-| 在飞书里和 Agent 对话 | [飞书](docs/feishu.md) |
+| 在脚本和其他智能体里使用 | [`oac` 客户端命令](docs/cli.md) |
+| 在飞书里和智能体对话 | [飞书](docs/feishu.md) |
 | 把各部分分到不同机器上 | [部署模式](docs/deployment-modes.md) |
 | 了解设计 | [架构](docs/architecture.md) |
 | 查 API、存储结构和 Harness 协议 | [契约](docs/contracts.md) |

@@ -175,7 +175,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   return (
     <div className="st-page" data-testid="start-page">
       <div className="page-header">
-        <h1 className="page-title">{t('Get started')}</h1>
+        <h1 className="page-title">{t('Quick Start')}</h1>
       </div>
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}

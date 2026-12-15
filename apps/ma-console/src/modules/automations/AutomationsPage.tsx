@@ -588,7 +588,7 @@ export const AutomationsPage: React.FC<{
                               disabled={Boolean(busyIds[dep.id])}
                               onClick={() => void runAction(dep.id, () => api.unpauseAutomation(dep.id))}
                             >
-                              {t('Unpause')}
+                              {t('Resume')}
                             </button>
                           )}
                           {canEdit && (
@@ -800,7 +800,7 @@ export const AutomationsPage: React.FC<{
                       {webhooks.map((w) => (
                         <option key={w.id} value={w.id}>{w.url} ({WEBHOOK_STATUS_LABEL[w.status] ?? w.status})</option>
                       ))}
-                      <option value="__create__">{t('+ New Webhook')}</option>
+                      <option value="__create__">{t('+ New Webhook Endpoint')}</option>
                     </select>
                   </div>
                 </div>

@@ -166,7 +166,7 @@ export const AuthProvider: React.FC<{
         if (err instanceof APIRequestError) {
           setBanner({ status: err.status, type: err.errorType, message: err.message });
         } else {
-          setBanner({ status: 0, type: 'network_error', message: t('Failed to switch workspace due to a network error.') });
+          setBanner({ status: 0, type: 'network_error', message: t('Failed to switch space due to a network error.') });
         }
       } finally {
         setSwitchingGroup(false);

@@ -26,7 +26,7 @@ agent and sending the first message.
 
 Sign-up closes once that first account exists, so do this right after installing. That
 account is the administrator. Everyone else needs no account: the administrator creates a
-workspace for them and sends its API key, which signs them in to the Console, the CLI and
+space for them and sends its API key, which signs them in to the Console, the CLI and
 the API. See [Who can do what](access.md).
 
 Flags go after `bash -s --`:
