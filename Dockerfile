@@ -29,10 +29,10 @@ RUN if [ "$TARGETARCH" = amd64 ] && [ "$BUILDARCH" = amd64 ]; then cgo=1 tags="m
 # SDK's native library, from the SDK release that go.mod pins.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS msb-runtime
 ARG TARGETARCH
-ADD --checksum=sha256:c04e6256ee24335e2de4635361d5ae53674573818859113474020274d1fd0a29 \
-    https://github.com/SaladDay/microsandbox/releases/download/oac-v0.7.11-2/libmicrosandbox_go_ffi-linux-amd64.so /dl/ffi.so
-ADD --checksum=sha256:9ca514e58d7156954537210d2e673c07b091ed5137775b8952ecfd2e96d85638 \
-    https://github.com/SaladDay/microsandbox/releases/download/oac-v0.7.11-2/microsandbox-linux-x86_64.tar.gz /dl/msb.tar.gz
+ADD --checksum=sha256:58869ddc47834229cfecbffae9fdcb8e3a832a40b8b9719f9c21d3315b652659 \
+    https://github.com/SaladDay/microsandbox/releases/download/oac-v0.8.5-1/libmicrosandbox_go_ffi-linux-amd64.so /dl/ffi.so
+ADD --checksum=sha256:e227f66f4d15d25560e41044ed0a5bc3dd980d14a2cd6cacdf542bef539d8199 \
+    https://github.com/SaladDay/microsandbox/releases/download/oac-v0.8.5-1/microsandbox-linux-x86_64.tar.gz /dl/msb.tar.gz
 RUN mkdir -p /opt/oac/msb && if [ "$TARGETARCH" = amd64 ]; then \
       cd /opt/oac/msb && mkdir bin lib ffi && \
       tar -xzf /dl/msb.tar.gz -C bin msb && tar -xzf /dl/msb.tar.gz -C lib libkrunfw.so.5.6.1 && \
