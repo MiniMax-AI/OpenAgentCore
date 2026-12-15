@@ -45,7 +45,7 @@ p code, td code { font-size: 0.9em; }
 .top nav a:hover { text-decoration: underline; }
 
 .hero-copy { position: relative; z-index: 1; padding: clamp(28px, 4.6vw, 78px) var(--side) 0; max-width: calc(var(--side) + min(45vw, 780px)); }
-h1 { margin: 0; font: 500 clamp(46px, 6.5vw, 108px)/0.98 var(--serif); font-variation-settings: "opsz" 72; letter-spacing: -0.028em; }
+h1 { margin: 0; font: 500 clamp(46px, 6.5vw, 108px)/0.98 var(--serif); font-variation-settings: "opsz" 72, "wght" 500; letter-spacing: -0.028em; }
 h1 span { display: block; white-space: nowrap; }
 .lede { margin-top: clamp(18px, 1.9vw, 30px); font-size: clamp(18px, 1.34vw, 21px); line-height: 1.55; max-width: 33em; }
 
@@ -70,7 +70,8 @@ h2 { margin: 0 0 clamp(28px, 3.2vw, 52px); font: 500 clamp(32px, 3.3vw, 52px)/1.
 .plates { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(40px, 5.6vw, 88px) clamp(28px, 4.6vw, 76px); }
 .plates figure { margin: 0; }
 .plates figure:nth-child(even) { margin-top: clamp(40px, 7vw, 116px); }
-.plates img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 2px; }
+.plates .frame { position: relative; overflow: hidden; border-radius: 2px; }
+.plates img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
 .plates h3 { margin: 22px 0 8px; font: 500 clamp(24px, 2vw, 31px)/1.15 var(--serif); font-variation-settings: "opsz" 36; letter-spacing: -0.012em; }
 .plates p { color: var(--ink-2); max-width: 34em; }
 
@@ -103,6 +104,31 @@ footer span { margin-right: auto; }
 
 .lost { min-height: 100vh; background: var(--sky); display: grid; place-content: center; gap: 18px; padding: 24px var(--side); }
 
+/* The paintings are redrawn by live.js on a canvas over the image. Until a canvas has taken over,
+   or if it never does, the image itself shows. */
+[data-live] canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.gl [data-live] img { opacity: 0; animation: none; }
+.gl [data-live].still img, .gl.late [data-live]:not(.on) img { opacity: 1; transition: opacity 0.8s; }
+
+/* The headline arrives like ink soaking into paper. */
+.js h1 span { animation: ink 1.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.js h1 span + span { animation-delay: 0.22s; }
+@keyframes ink { from { opacity: 0; filter: blur(10px); transform: translateY(0.1em); font-variation-settings: "opsz" 72, "wght" 300; } }
+.js .hero-copy > :not(h1) { animation: arrive 0.9s 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.js .hero-copy > .install { animation-delay: 0.7s; }
+.js .hero-copy > .note { animation-delay: 0.85s; }
+@keyframes arrive { from { opacity: 0; transform: translateY(10px); } }
+
+/* Tied to scrolling, where the browser can do that without script. */
+@supports (animation-timeline: view()) {
+  .js .shot img { transform-origin: 50% 0; animation: tilt linear both; animation-timeline: view(); animation-range: entry 0% cover 42%; }
+  @keyframes tilt { from { opacity: 0.35; transform: perspective(1500px) rotateX(16deg) scale(0.9); } }
+  .js ol.steps li { border-top-color: transparent; background: linear-gradient(var(--ink), var(--ink)) 0 0 / 100% 1px no-repeat; animation: rule linear both; animation-timeline: view(); animation-range: entry 10% entry 90%; }
+  .js ol.steps li:nth-child(2) { animation-range: entry 25% entry 105%; }
+  .js ol.steps li:nth-child(3) { animation-range: entry 40% entry 120%; }
+  @keyframes rule { from { background-size: 0 1px; opacity: 0.2; } }
+}
+
 /* The command no longer fits beside the Copy button: let it wrap and put the button under it. */
 @media (max-width: 1320px) {
   .hero { padding-bottom: 23vw; }
@@ -115,7 +141,7 @@ footer span { margin-right: auto; }
 @media (max-width: 860px) {
   body { font-size: 17px; }
   .hero { padding-bottom: 0; }
-  .hero-art { position: static; margin-top: -4vw; }
+  .hero-art { position: relative; margin-top: -4vw; }
   .hero-art img { aspect-ratio: 7 / 6; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 30%); mask-image: linear-gradient(to bottom, transparent, #000 30%); }
   .top { padding-top: 18px; padding-bottom: 18px; }
   .brand { font-size: 18px; }
