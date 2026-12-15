@@ -1,0 +1,937 @@
+package sandbox
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+)
+
+const (
+	defaultE2BDomain  = "e2b.app"
+	defaultE2BTimeout = 10 * time.Minute
+	e2bEnvdPort       = "49983"
+	e2bAllTraffic     = "0.0.0.0/0"
+	e2bPatchTar       = "/tmp/oac-patches.tar"
+	// e2bExecTag marks the processes this provider starts, so a later Create can
+	// tell them from whatever the template itself runs.
+	e2bExecTag    = "oac-exec"
+	e2bStdinChunk = 1 << 20
+	e2bSigKill    = "SIGNAL_SIGKILL"
+	// e2bPingSeconds is how often the daemon is asked to send an empty event on an
+	// exec stream, so an exec that prints nothing is not taken for a dead connection
+	// by anything on the way.
+	e2bPingSeconds = 50
+)
+
+// e2bStreamIdle is how long an exec stream may stay silent, pings included, before
+// the connection counts as lost. Without it a connection that died unnoticed would
+// leave Wait blocked for good.
+var e2bStreamIdle = 5 * time.Minute
+
+// E2BConfig configures E2BProvider (one E2B sandbox per session volume).
+type E2BConfig struct {
+	APIKey string
+	// Template is the E2B template ID or name every sandbox starts from. It needs sh,
+	// tar and the Node.js the worker runs on. SandboxCreateOptions.ImageRef, MemoryMiB
+	// and CPUs are ignored: on E2B the template decides all three.
+	Template string
+	Domain   string // E2B deployment; empty means e2b.app
+	APIURL   string // empty means https://api.<Domain>
+	// SandboxURL replaces https://49983-<sandbox>.<domain> as the address of the daemon
+	// inside a sandbox, for deployments that route by header and for tests.
+	SandboxURL string
+	// Scope names the deployment these sandboxes belong to. The E2B account may be
+	// shared, and RemoveVolume kills what it finds, so two deployments on one account
+	// must not see each other's.
+	Scope string
+	// Timeout is how long a sandbox runs with no exec in progress before E2B pauses it.
+	// A running exec keeps renewing it. Empty means 10 minutes.
+	Timeout time.Duration
+	// PausedRetention makes E2B delete a sandbox that has stayed paused this long, files
+	// included. Zero keeps it until RemoveVolume.
+	PausedRetention time.Duration
+	// AllowOut is added to the allow-list of every limited network policy. The worker has
+	// to reach the control plane, whose address SandboxCreateOptions does not carry: name
+	// its host here if it serves on port 80 or 443, its IP or CIDR otherwise.
+	AllowOut   []string
+	HTTPClient *http.Client
+}
+
+// E2BProvider implements contracts.SandboxProvider on E2B's HTTP APIs. A session's
+// files live in the sandbox itself, so the sandbox is never removed while the session
+// exists: Stop pauses it and the next Create for the same volume resumes it.
+type E2BProvider struct {
+	cfg  E2BConfig
+	http *http.Client
+	// keepAlive is how often a running exec renews the sandbox timeout.
+	keepAlive time.Duration
+	// envd remembers the daemon credentials Create got, by sandbox ID.
+	envd sync.Map
+}
+
+var (
+	_ contracts.SandboxProvider = (*E2BProvider)(nil)
+	_ CapabilityProvider        = (*E2BProvider)(nil)
+	_ ProviderNamer             = (*E2BProvider)(nil)
+	_ SandboxLister             = (*E2BProvider)(nil)
+)
+
+func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
+	if cfg.APIKey == "" || cfg.Template == "" {
+		return nil, errors.New("the e2b provider needs an API key and a template")
+	}
+	if cfg.Domain == "" {
+		cfg.Domain = defaultE2BDomain
+	}
+	if cfg.APIURL == "" {
+		cfg.APIURL = "https://api." + cfg.Domain
+	}
+	cfg.APIURL = strings.TrimRight(cfg.APIURL, "/")
+	cfg.SandboxURL = strings.TrimRight(cfg.SandboxURL, "/")
+	if cfg.Scope == "" {
+		cfg.Scope = "default"
+	}
+	if cfg.Timeout < time.Second {
+		cfg.Timeout = defaultE2BTimeout
+	}
+	if cfg.PausedRetention != 0 && cfg.PausedRetention < time.Hour {
+		return nil, errors.New("E2B keeps a paused sandbox for at least one hour; set a longer retention or none")
+	}
+	p := &E2BProvider{cfg: cfg, http: cfg.HTTPClient, keepAlive: cfg.Timeout / 3}
+	if p.http == nil {
+		p.http = &http.Client{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := p.find(ctx, "running", nil); err != nil {
+		return nil, fmt.Errorf("reach E2B API: %w", err)
+	}
+	return p, nil
+}
+
+func (p *E2BProvider) Name() string { return "e2b" }
+
+// PauseResume is true because a resumed sandbox still has its processes and memory.
+func (p *E2BProvider) Capabilities() Capabilities {
+	return Capabilities{PersistentVolume: true, PauseResume: true}
+}
+
+type e2bError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *e2bError) Error() string {
+	return fmt.Sprintf("e2b %d: %s", e.Status, e.Message)
+}
+
+func e2bStatus(err error) int {
+	var ee *e2bError
+	if errors.As(err, &ee) {
+		return ee.Status
+	}
+	return 0
+}
+
+// do sends one request to the API or to a sandbox's daemon. Statuses >= 400 come back
+// as *e2bError; both services answer them with a JSON object holding a message.
+func (p *E2BProvider) do(req *http.Request) (*http.Response, error) {
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 400 {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var doc struct {
+		Message   string          `json:"message"`
+		ErrorCode string          `json:"error_code"`
+		Code      json.RawMessage `json:"code"`
+	}
+	e := &e2bError{Status: resp.StatusCode, Message: strings.TrimSpace(string(raw))}
+	if json.Unmarshal(raw, &doc) == nil && doc.Message != "" {
+		e.Message, e.Code = doc.Message, doc.ErrorCode
+		if e.Code == "" {
+			e.Code = strings.Trim(string(doc.Code), `"`)
+		}
+	}
+	if e.Message == "" {
+		e.Message = http.StatusText(resp.StatusCode)
+	}
+	return nil, e
+}
+
+// api calls the E2B control API; out may be nil. The response headers carry the
+// paging cursor of a list.
+func (p *E2BProvider) api(ctx context.Context, method, apiPath string, body, out any) (http.Header, error) {
+	var rd io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.cfg.APIURL+apiPath, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-API-Key", p.cfg.APIKey)
+	if rd != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := p.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return resp.Header, json.NewDecoder(resp.Body).Decode(out)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.Header, nil
+}
+
+// e2bSandbox is what the API returns for a started or resumed sandbox.
+type e2bSandbox struct {
+	ID     string `json:"sandboxID"`
+	Token  string `json:"envdAccessToken"`
+	Domain string `json:"domain"`
+}
+
+type e2bListed struct {
+	ID       string            `json:"sandboxID"`
+	State    string            `json:"state"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+type e2bNetwork struct {
+	AllowOut []string `json:"allowOut,omitempty"`
+	DenyOut  []string `json:"denyOut,omitempty"`
+}
+
+type e2bCreateBody struct {
+	TemplateID             string            `json:"templateID"`
+	Timeout                int               `json:"timeout"`
+	AutoPause              bool              `json:"autoPause"`
+	PausedRetentionSeconds int64             `json:"pausedRetentionSeconds,omitempty"`
+	Metadata               map[string]string `json:"metadata"`
+	Network                *e2bNetwork       `json:"network,omitempty"`
+}
+
+type e2bTimeoutBody struct {
+	Timeout int `json:"timeout"`
+}
+
+func (p *E2BProvider) timeoutBody() e2bTimeoutBody {
+	return e2bTimeoutBody{Timeout: int(p.cfg.Timeout.Seconds())}
+}
+
+// find lists this deployment's sandboxes in the given states ("running", "paused" or
+// both, comma-separated), narrowed by more metadata.
+func (p *E2BProvider) find(ctx context.Context, states string, match map[string]string) ([]e2bListed, error) {
+	// The API takes the filter as one query value that is itself a query string.
+	filter := url.Values{dockerManagedLabel: {"true"}, dockerScopeLabel: {p.cfg.Scope}}
+	for k, v := range match {
+		filter.Set(k, v)
+	}
+	q := url.Values{"metadata": {filter.Encode()}, "state": {states}, "limit": {"100"}}
+	var all []e2bListed
+	for {
+		var page []e2bListed
+		hdr, err := p.api(ctx, http.MethodGet, "/v2/sandboxes?"+q.Encode(), nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		next := hdr.Get("X-Next-Token")
+		if next == "" {
+			return all, nil
+		}
+		q.Set("nextToken", next)
+	}
+}
+
+func (p *E2BProvider) network(opts contracts.SandboxCreateOptions) (e2bNetwork, error) {
+	pol, err := ParseNetworkPolicy(opts.NetworkingJSON)
+	if err != nil {
+		return e2bNetwork{}, err
+	}
+	if pol.Type == NetworkModeUnrestricted {
+		return e2bNetwork{}, nil
+	}
+	if len(p.cfg.AllowOut) == 0 {
+		return e2bNetwork{}, unsupportedError("the e2b provider can enforce a limited network policy only when it is configured with the control plane's address to keep reachable; configure it or use an unrestricted environment")
+	}
+	// A host name is matched on ports 80 and 443 only, by HTTP Host and TLS SNI.
+	return e2bNetwork{
+		AllowOut: append(append([]string{}, p.cfg.AllowOut...), pol.AllowedHosts...),
+		DenyOut:  []string{e2bAllTraffic},
+	}, nil
+}
+
+func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
+	network, err := p.network(opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts.OutboundProxyAddr != "" {
+		return nil, unsupportedError("the e2b provider cannot route sandbox traffic through an outbound proxy; use the microsandbox provider")
+	}
+	// microsandbox keeps secret values on the host and substitutes them on the network
+	// path; an E2B sandbox would have to hold the real value, so refuse instead.
+	if len(opts.Secrets) > 0 {
+		return nil, unsupportedError("the e2b provider cannot keep vault secrets out of the sandbox; use the microsandbox provider")
+	}
+
+	volName := opts.VolumeName
+	if volName == "" {
+		volName = "vol-" + opts.SessionID
+	}
+	volName = sanitizeSandboxName(volName)
+	existing, err := p.find(ctx, "running,paused", map[string]string{dockerVolumeLabel: volName})
+	if err != nil {
+		return nil, fmt.Errorf("look up sandbox for %s: %w", volName, err)
+	}
+
+	var sb e2bSandbox
+	fresh := len(existing) == 0
+	if !fresh {
+		sb, err = p.connect(ctx, existing[0].ID)
+		// The list can name a sandbox that was killed a moment ago.
+		fresh = e2bStatus(err) == http.StatusNotFound
+	}
+	if fresh {
+		// E2B fixes metadata at creation, so the generation recorded here goes stale
+		// once a later generation resumes the sandbox. List leaves it out.
+		meta := maps.Clone(opts.Labels)
+		if meta == nil {
+			meta = make(map[string]string, 5)
+		}
+		meta[dockerManagedLabel] = "true"
+		meta[dockerScopeLabel] = p.cfg.Scope
+		meta["oac.session_id"] = opts.SessionID
+		meta["oac.generation"] = strconv.FormatInt(opts.Generation, 10)
+		meta[dockerVolumeLabel] = volName
+		body := e2bCreateBody{
+			TemplateID: p.cfg.Template,
+			Timeout:    p.timeoutBody().Timeout,
+			// Without this a sandbox that times out is killed, or thrown back to its
+			// last pause, and the session's files with it.
+			AutoPause:              true,
+			PausedRetentionSeconds: int64(p.cfg.PausedRetention.Seconds()),
+			Metadata:               meta,
+		}
+		if len(network.DenyOut) > 0 {
+			body.Network = &network
+		}
+		_, err = p.api(ctx, http.MethodPost, "/v2/sandboxes", body, &sb)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("start sandbox for %s: %w", volName, err)
+	}
+	p.envd.Store(sb.ID, sb)
+
+	if !fresh {
+		err = p.reclaim(ctx, sb, network)
+	}
+	if err == nil {
+		err = p.applyPatches(ctx, sb, opts, fresh)
+	}
+	if err != nil {
+		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if fresh {
+			// A half-initialised sandbox must not be resumed by a later retry.
+			_ = p.kill(cctx, sb.ID)
+		} else {
+			_ = p.Stop(cctx, sb.ID)
+		}
+		return nil, fmt.Errorf("initialise sandbox %s: %w", sb.ID, err)
+	}
+	return &contracts.SandboxInstance{InstanceRef: sb.ID, VolumeRef: volName, State: "running"}, nil
+}
+
+// connect resumes a paused sandbox, or extends the timeout of a running one.
+func (p *E2BProvider) connect(ctx context.Context, id string) (e2bSandbox, error) {
+	var sb e2bSandbox
+	apiPath := "/v2/sandboxes/" + id + "/connect"
+	_, err := p.api(ctx, http.MethodPost, apiPath, p.timeoutBody(), &sb)
+	var ee *e2bError
+	if errors.As(err, &ee) && ee.Code == "sandbox_snapshot_guest_agent_unresponsive" {
+		// E2B refuses to restore the memory of a sandbox whose daemon hung before the
+		// pause. Booting it from disk loses its processes and keeps the files.
+		_, err = p.api(ctx, http.MethodPost, apiPath, map[string]any{"timeout": p.timeoutBody().Timeout, "memory": false}, &sb)
+	}
+	return sb, err
+}
+
+// reclaim readies a sandbox an earlier Create left behind for this one.
+func (p *E2BProvider) reclaim(ctx context.Context, sb e2bSandbox, network e2bNetwork) error {
+	// The environment may have changed since the sandbox was created. An empty body
+	// clears the rules.
+	if _, err := p.api(ctx, http.MethodPut, "/sandboxes/"+sb.ID+"/network", network, nil); err != nil {
+		return fmt.Errorf("set network policy: %w", err)
+	}
+	// A worker of an earlier generation can still be running here, or have been
+	// frozen with the sandbox and now be running again.
+	var list struct {
+		Processes []struct {
+			Pid uint32 `json:"pid"`
+			Tag string `json:"tag"`
+		} `json:"processes"`
+	}
+	if err := p.rpc(ctx, sb, "List", struct{}{}, &list); err != nil {
+		return fmt.Errorf("list leftover processes: %w", err)
+	}
+	for _, proc := range list.Processes {
+		if proc.Tag == e2bExecTag {
+			_ = p.rpc(ctx, sb, "SendSignal", e2bSignalBody{Process: e2bSelector{Pid: proc.Pid}, Signal: e2bSigKill}, nil)
+		}
+	}
+	return nil
+}
+
+func e2bShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// e2bPatchPlan turns patches into a shell script plus the regular files it extracts
+// from the tar named by its first argument. Directories and symlinks are made by the
+// script, because extracting them would reset the mode of directories that exist.
+func e2bPatchPlan(patches []contracts.RootfsPatch, fresh bool) (string, []dockerTarEntry, error) {
+	var files []dockerTarEntry
+	var sh strings.Builder
+	sh.WriteString("set -eu\ntrap 'rm -f \"$1\"' EXIT\n")
+	now := time.Now()
+	for _, pt := range patches {
+		guest := pt.Path
+		if pt.Kind == contracts.PatchSymlink {
+			guest = pt.Link
+		}
+		guest = path.Clean("/" + guest)
+		if guest == "/" {
+			return "", nil, fmt.Errorf("%s patch has no path", pt.Kind)
+		}
+		q := e2bShellQuote(guest)
+		mode := pt.Mode
+		if mode == 0 {
+			mode = 0o644
+		}
+		// On a resumed sandbox the path exists because an earlier Create wrote it.
+		if fresh && !pt.Replace && pt.Kind != contracts.PatchMkdir {
+			fmt.Fprintf(&sh, "if [ -e %[1]s ] || [ -L %[1]s ]; then echo %[2]s >&2; exit 1; fi\n", q,
+				e2bShellQuote(fmt.Sprintf("%s patch: %s already exists and replace is not set", pt.Kind, guest)))
+		}
+		e := dockerTarEntry{}
+		switch pt.Kind {
+		case contracts.PatchMkdir:
+			if pt.Mode == 0 {
+				mode = 0o755
+			}
+			fmt.Fprintf(&sh, "[ -d %[1]s ] || mkdir -p -m %[2]o %[1]s\n", q, mode)
+			continue
+		case contracts.PatchSymlink:
+			fmt.Fprintf(&sh, "mkdir -p %s && rm -rf %s && ln -s %s %s\n", e2bShellQuote(path.Dir(guest)), q, e2bShellQuote(pt.Target), q)
+			continue
+		case contracts.PatchText:
+			e.data = []byte(pt.Content)
+			if len(pt.RawBytes) > 0 {
+				e.data = pt.RawBytes
+			}
+			e.hdr.Size = int64(len(e.data))
+		case contracts.PatchCopyFile:
+			st, err := os.Stat(pt.Src)
+			if err != nil {
+				return "", nil, fmt.Errorf("copy_file patch %s: %w", guest, err)
+			}
+			e.src, e.hdr.Size = pt.Src, st.Size()
+		default:
+			return "", nil, fmt.Errorf("the e2b provider does not support patch kind %q", pt.Kind)
+		}
+		e.hdr.Typeflag, e.hdr.Name, e.hdr.Mode, e.hdr.ModTime = tar.TypeReg, guest[1:], int64(mode), now
+		files = append(files, e)
+	}
+	if len(files) > 0 {
+		sh.WriteString("tar -xf \"$1\" -C /\n")
+	}
+	return sh.String(), files, nil
+}
+
+// applyPatches builds the same rootfs layout the docker provider uploads.
+func (p *E2BProvider) applyPatches(ctx context.Context, sb e2bSandbox, opts contracts.SandboxCreateOptions, fresh bool) error {
+	script, files, err := e2bPatchPlan(append([]contracts.RootfsPatch{
+		{Kind: contracts.PatchMkdir, Path: "/mnt/session"},
+		{Kind: contracts.PatchMkdir, Path: "/opt/oac"},
+		{Kind: contracts.PatchSymlink, Target: "/workspace/.home", Link: "/root", Replace: true},
+		{Kind: contracts.PatchSymlink, Target: "/workspace/.ma/events/" + opts.SessionID, Link: "/mnt/session/events", Replace: true},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.home"},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.tmp"},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.ma/events/" + opts.SessionID},
+		{Kind: contracts.PatchMkdir, Path: "/workspace/.ma/exec-log/" + opts.SessionID},
+	}, opts.Patches...), fresh)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		go func() { pw.CloseWithError(writeDockerTar(pw, files)) }()
+		q := url.Values{"path": {e2bPatchTar}, "username": {"root"}}
+		resp, err := p.envdDo(ctx, sb, "/files?"+q.Encode(), "application/octet-stream", pr)
+		if err != nil {
+			return fmt.Errorf("upload rootfs patches: %w", err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	var out bytes.Buffer
+	h, err := p.exec(ctx, sb, contracts.ExecStreamSpec{Cmd: "sh", Args: []string{"-c", script, "sh", e2bPatchTar}, Cwd: "/"}, &out, &out)
+	if err != nil {
+		return fmt.Errorf("apply rootfs patches: %w", err)
+	}
+	defer h.Close()
+	code, err := h.Wait(ctx)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit %d: %s", code, strings.TrimSpace(out.String()))
+	}
+	if err != nil {
+		return fmt.Errorf("apply rootfs patches: %w", err)
+	}
+	return nil
+}
+
+// envdDo sends one request to the daemon inside a sandbox, as root.
+func (p *E2BProvider) envdDo(ctx context.Context, sb e2bSandbox, urlPath, contentType string, body io.Reader) (*http.Response, error) {
+	base := p.cfg.SandboxURL
+	if base == "" {
+		domain := sb.Domain
+		if domain == "" {
+			domain = p.cfg.Domain
+		}
+		base = "https://" + e2bEnvdPort + "-" + sb.ID + "." + domain
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+urlPath, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("X-Access-Token", sb.Token)
+	req.Header.Set("E2b-Sandbox-Id", sb.ID)
+	req.Header.Set("E2b-Sandbox-Port", e2bEnvdPort)
+	// The agent installs packages and owns /root, whatever user the template defaults to.
+	req.SetBasicAuth("root", "")
+	req.Header.Set("Keepalive-Ping-Interval", strconv.Itoa(e2bPingSeconds))
+	resp, err := p.do(req)
+	if st := e2bStatus(err); st == http.StatusBadGateway {
+		// The proxy in front of the sandbox answers 502 when it is paused or gone.
+		return nil, fmt.Errorf("%w: %v", ErrSandboxNotFound, err)
+	}
+	return resp, err
+}
+
+// rpc calls one unary method of the daemon's process service; out may be nil.
+func (p *E2BProvider) rpc(ctx context.Context, sb e2bSandbox, method string, in, out any) error {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	resp, err := p.envdDo(ctx, sb, "/process.Process/"+method, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+type e2bSelector struct {
+	Pid uint32 `json:"pid"`
+}
+
+type e2bProcessRef struct {
+	Process e2bSelector `json:"process"`
+}
+
+type e2bSignalBody struct {
+	Process e2bSelector `json:"process"`
+	Signal  string      `json:"signal"`
+}
+
+type e2bProcessConfig struct {
+	Cmd  string            `json:"cmd"`
+	Args []string          `json:"args,omitempty"`
+	Envs map[string]string `json:"envs,omitempty"`
+	Cwd  string            `json:"cwd,omitempty"`
+}
+
+type e2bStartBody struct {
+	Process e2bProcessConfig `json:"process"`
+	Stdin   bool             `json:"stdin"`
+	Tag     string           `json:"tag"`
+}
+
+type e2bInputBody struct {
+	Process e2bSelector `json:"process"`
+	Input   struct {
+		Stdin []byte `json:"stdin"`
+	} `json:"input"`
+}
+
+// e2bStreamMsg is one message of the Start stream. Error is only set on the
+// closing message, when the call failed.
+type e2bStreamMsg struct {
+	Event struct {
+		Start *struct {
+			Pid uint32 `json:"pid"`
+		} `json:"start"`
+		Data *struct {
+			Stdout []byte `json:"stdout"`
+			Stderr []byte `json:"stderr"`
+		} `json:"data"`
+		End *struct {
+			ExitCode int  `json:"exitCode"`
+			Exited   bool `json:"exited"`
+		} `json:"end"`
+	} `json:"event"`
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// e2bEnvelope frames one message of a Connect stream: a flag byte, the big-endian
+// length, then the JSON.
+func e2bEnvelope(flags byte, msg any) []byte {
+	raw, _ := json.Marshal(msg)
+	buf := make([]byte, 5, 5+len(raw))
+	buf[0] = flags
+	binary.BigEndian.PutUint32(buf[1:], uint32(len(raw)))
+	return append(buf, raw...)
+}
+
+// readE2BStream returns the next message, or io.EOF once the stream closed cleanly.
+func readE2BStream(r io.Reader) (e2bStreamMsg, error) {
+	var msg e2bStreamMsg
+	var hdr [5]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return msg, err
+	}
+	raw := make([]byte, binary.BigEndian.Uint32(hdr[1:]))
+	if _, err := io.ReadFull(r, raw); err != nil {
+		return msg, err
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return msg, fmt.Errorf("decode exec event: %w", err)
+	}
+	// Flag 2 marks the closing message of the stream.
+	if hdr[0]&2 != 0 {
+		if msg.Error != nil {
+			return msg, fmt.Errorf("envd %s: %s", msg.Error.Code, msg.Error.Message)
+		}
+		return msg, io.EOF
+	}
+	return msg, nil
+}
+
+type e2bExecHandle struct {
+	p        *E2BProvider
+	sb       e2bSandbox
+	pid      uint32
+	cancel   context.CancelFunc // ends the output stream
+	killed   atomic.Bool
+	done     chan struct{}
+	exitCode int
+	err      error
+}
+
+func (h *e2bExecHandle) Wait(ctx context.Context) (int, error) {
+	select {
+	case <-h.done:
+		return h.exitCode, h.err
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	}
+}
+
+func (h *e2bExecHandle) Kill(ctx context.Context) error {
+	select {
+	case <-h.done:
+		// Without a recorded exit the stream ended first and the process may still run.
+		if h.err == nil {
+			return nil
+		}
+	default:
+	}
+	h.killed.Store(true)
+	err := h.p.rpc(ctx, h.sb, "SendSignal", e2bSignalBody{Process: e2bSelector{Pid: h.pid}, Signal: e2bSigKill}, nil)
+	if err == nil {
+		select {
+		case <-h.done:
+			return nil
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+	}
+	// Dropping the stream makes Wait return even when the signal could not be sent
+	// (sandbox already paused) or the exit never arrives.
+	h.cancel()
+	if errors.Is(err, ErrSandboxNotFound) || e2bStatus(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (h *e2bExecHandle) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = h.Kill(ctx)
+	cancel()
+	h.cancel()
+	return nil
+}
+
+func (h *e2bExecHandle) pump(body io.ReadCloser, br *bufio.Reader, stdout, stderr io.Writer) {
+	defer close(h.done)
+	defer body.Close()
+	idle := time.AfterFunc(e2bStreamIdle, h.cancel)
+	defer idle.Stop()
+	for {
+		msg, err := readE2BStream(br)
+		if err != nil {
+			h.exitCode, h.err = -1, fmt.Errorf("exec stream ended before the process exited: %w", err)
+			return
+		}
+		idle.Reset(e2bStreamIdle)
+		if d := msg.Event.Data; d != nil {
+			if len(d.Stdout) > 0 {
+				_, _ = stdout.Write(d.Stdout)
+			}
+			if len(d.Stderr) > 0 {
+				_, _ = stderr.Write(d.Stderr)
+			}
+		}
+		if end := msg.Event.End; end != nil {
+			h.exitCode = end.ExitCode
+			// The daemon reports -1 for a process a signal ended; docker reports 137.
+			if !end.Exited && h.killed.Load() {
+				h.exitCode = 137
+			}
+			return
+		}
+	}
+}
+
+// renew keeps the sandbox running while the exec does: E2B pauses a sandbox when its
+// timeout passes, whatever is running inside.
+func (h *e2bExecHandle) renew() {
+	t := time.NewTicker(h.p.keepAlive)
+	defer t.Stop()
+	for {
+		select {
+		case <-h.done:
+			return
+		case <-t.C:
+			ctx, cancel := context.WithTimeout(context.Background(), h.p.keepAlive)
+			_, _ = h.p.api(ctx, http.MethodPost, "/sandboxes/"+h.sb.ID+"/timeout", h.p.timeoutBody(), nil)
+			cancel()
+		}
+	}
+}
+
+func (p *E2BProvider) ExecStream(ctx context.Context, instanceRef string, spec contracts.ExecStreamSpec, stdout, stderr io.Writer) (contracts.ExecHandle, error) {
+	var sb e2bSandbox
+	if v, ok := p.envd.Load(instanceRef); ok {
+		sb = v.(e2bSandbox)
+	} else {
+		// Another process created it; a paused sandbox is reported as gone, as docker
+		// does for a stopped container.
+		var info struct {
+			e2bSandbox
+			State string `json:"state"`
+		}
+		_, err := p.api(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(instanceRef), nil, &info)
+		if st := e2bStatus(err); st == http.StatusNotFound || st == http.StatusBadRequest || (err == nil && info.State != "running") {
+			return nil, fmt.Errorf("%w: %s", ErrSandboxNotFound, instanceRef)
+		}
+		if err != nil {
+			return nil, err
+		}
+		sb = info.e2bSandbox
+	}
+	if spec.Cwd == "" {
+		spec.Cwd = "/workspace"
+	}
+	return p.exec(ctx, sb, spec, stdout, stderr)
+}
+
+// exec starts a process and returns once it runs and has its stdin; ctx only bounds that.
+func (p *E2BProvider) exec(ctx context.Context, sb e2bSandbox, spec contracts.ExecStreamSpec, stdout, stderr io.Writer) (*e2bExecHandle, error) {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	start := e2bStartBody{
+		Process: e2bProcessConfig{Cmd: spec.Cmd, Args: spec.Args, Envs: spec.Env, Cwd: spec.Cwd},
+		// Without stdin the process reads /dev/null, which is the closed stdin callers expect.
+		Stdin: len(spec.StdinData) > 0,
+		Tag:   e2bExecTag,
+	}
+	// The daemon does not stop a process whose stream is dropped, and sets no time
+	// limit unless the request asks for one, so the stream can outlive ctx.
+	streamCtx, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	resp, err := p.envdDo(streamCtx, sb, "/process.Process/Start", "application/connect+json", bytes.NewReader(e2bEnvelope(0, start)))
+	var br *bufio.Reader
+	var first e2bStreamMsg
+	if err == nil {
+		br = bufio.NewReader(resp.Body)
+		first, err = readE2BStream(br)
+		if err == nil && first.Event.Start == nil {
+			err = errors.New("the first exec event is not a start event")
+		}
+	}
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		cancel()
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, fmt.Errorf("start exec: %w", err)
+	}
+	h := &e2bExecHandle{p: p, sb: sb, pid: first.Event.Start.Pid, cancel: cancel, done: make(chan struct{})}
+	// Reading starts before stdin is written so a chatty process cannot deadlock the write.
+	go h.pump(resp.Body, br, stdout, stderr)
+	go h.renew()
+
+	in := e2bInputBody{Process: e2bSelector{Pid: h.pid}}
+	for data := spec.StdinData; len(data) > 0 && err == nil; {
+		n := min(len(data), e2bStdinChunk)
+		in.Input.Stdin, data = data[:n], data[n:]
+		err = p.rpc(ctx, sb, "SendInput", in, nil)
+	}
+	if err == nil && start.Stdin {
+		err = p.rpc(ctx, sb, "CloseStdin", e2bProcessRef{Process: in.Process}, nil)
+	}
+	// The daemon answers this way once the process has exited or closed its stdin.
+	// That is not a failed exec: Wait reports how the process ended.
+	var ee *e2bError
+	if errors.As(err, &ee) && (ee.Code == "not_found" || ee.Code == "failed_precondition") {
+		err = nil
+	}
+	if err != nil {
+		_ = h.Close()
+		return nil, fmt.Errorf("write exec stdin: %w", err)
+	}
+	return h, nil
+}
+
+// Stop pauses the sandbox, which is what keeps /workspace for the next Create.
+func (p *E2BProvider) Stop(ctx context.Context, instanceRef string) error {
+	_, err := p.api(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(instanceRef)+"/pause", nil, nil)
+	switch e2bStatus(err) {
+	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID:
+	// after a failed Create the dispatcher stops the sandbox by the name it asked for.
+	case http.StatusConflict, http.StatusNotFound, http.StatusBadRequest:
+		return nil
+	}
+	return err
+}
+
+// Remove does nothing. The dispatcher removes the instance after every run and when
+// reconciling, and here the instance is also the volume: killing it would delete the
+// session's files. RemoveVolume is what ends the sandbox.
+func (p *E2BProvider) Remove(context.Context, string) error { return nil }
+
+func (p *E2BProvider) kill(ctx context.Context, id string) error {
+	p.envd.Delete(id)
+	_, err := p.api(ctx, http.MethodDelete, "/sandboxes/"+id, nil, nil)
+	if e2bStatus(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func (p *E2BProvider) RemoveVolume(ctx context.Context, volumeRef string) error {
+	found, err := p.find(ctx, "running,paused", map[string]string{dockerVolumeLabel: sanitizeSandboxName(volumeRef)})
+	if err != nil {
+		return err
+	}
+	for _, sb := range found {
+		if err := p.kill(ctx, sb.ID); err != nil {
+			return fmt.Errorf("kill sandbox %s: %w", sb.ID, err)
+		}
+	}
+	return nil
+}
+
+// e2bState maps E2B sandbox states onto the vocabulary the other providers report.
+func e2bState(s string) string {
+	if s == "paused" {
+		return "stopped"
+	}
+	return s
+}
+
+func (p *E2BProvider) Inspect(ctx context.Context, instanceRef string) (*contracts.SandboxInstance, error) {
+	var info e2bListed
+	_, err := p.api(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(instanceRef), nil, &info)
+	if st := e2bStatus(err); st == http.StatusNotFound || st == http.StatusBadRequest {
+		return nil, ErrSandboxNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &contracts.SandboxInstance{InstanceRef: info.ID, VolumeRef: info.Metadata[dockerVolumeLabel], State: e2bState(info.State)}, nil
+}
+
+// List reports running sandboxes only. A paused one is a volume at rest: there is
+// nothing for reconciliation to stop, and RemoveVolume finds it without this list.
+func (p *E2BProvider) List(ctx context.Context) ([]ListedSandbox, error) {
+	found, err := p.find(ctx, "running", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ListedSandbox, 0, len(found))
+	for _, sb := range found {
+		// These were true when the sandbox was created. A stale generation would make
+		// reconciliation stop a sandbox that a newer generation is using.
+		delete(sb.Metadata, "oac.generation")
+		delete(sb.Metadata, "oac.attempt")
+		out = append(out, ListedSandbox{
+			InstanceRef: sb.ID,
+			VolumeRef:   sb.Metadata[dockerVolumeLabel],
+			State:       e2bState(sb.State),
+			Labels:      sb.Metadata,
+		})
+	}
+	return out, nil
+}
