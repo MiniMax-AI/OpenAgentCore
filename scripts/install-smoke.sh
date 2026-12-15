@@ -73,7 +73,7 @@ if [[ "$sandbox" == microsandbox ]]; then
 
   echo "A limited environment reaches its allowed host and nothing else"
   limited=$(api /v1/environments "${json[@]}" -d '{"name":"limited","config":{"type":"cloud","networking":{"type":"limited","allowed_hosts":["example.com"]}}}' | jq -er .id)
-  session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$limited"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -sS -o /dev/null -m 15 -w allowed-%{http_code} https://example.com 2>&1; curl -sS -o /dev/null -m 15 -w _other-%{http_code} https://www.wikipedia.org 2>&1`"}]}]}' | jq -er .id)
+  session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$limited"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `getent ahosts example.com | head -4; curl -sS -o /dev/null -m 15 -w plain-%{http_code} http://example.com 2>&1; curl -4 -sv -o /dev/null -m 15 https://example.com 2>&1 | grep -E -i \"trying|connected|tls|ssl|error|alert\" | head -12; curl -sS -o /dev/null -m 15 -w allowed-%{http_code} https://example.com 2>&1; curl -sS -o /dev/null -m 15 -w _other-%{http_code} https://www.wikipedia.org 2>&1`"}]}]}' | jq -er .id)
   reply "$session" 1 120
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("allowed-200") and (contains("other-200") | not) and contains("_other-"))' <<<"$events" >/dev/null
 fi
