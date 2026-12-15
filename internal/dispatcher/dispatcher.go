@@ -440,6 +440,17 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	patches = appendMemoryMountPatches(patches, work.Spec.MemoryMounts)
 	patches = appendSkillMountPatches(patches, work.Spec.SkillMounts)
 
+	// A session that arrives from another home has none of its files here. If it lived here
+	// once before, what it left is out of date, so the workspace starts empty as it is told.
+	moved := work.PreviousHome != "" && work.PreviousHome != d.cfg.PollScope.Home
+	if moved {
+		if err := d.clearWorkspace(slotCtx, work.SessionID, volRef); err != nil {
+			d.reportErr(fmt.Errorf("clear old workspace %s: %w", volRef, err))
+			cleanupVM("", "failed", err.Error())
+			return
+		}
+	}
+
 	if ve, ok := d.provider.(sandbox.VolumeEnsurer); ok {
 		if err := ve.EnsureVolume(slotCtx, volRef, d.cfg.VolumeQuotaMiB); err != nil {
 			d.reportErr(fmt.Errorf("ensure volume %s: %w", volRef, err))
@@ -543,12 +554,14 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
-	// A session that arrives from another home has none of its files here. Say so, to the
-	// agent and to whoever reads the session, whatever the provider.
-	moved := work.PreviousHome != "" && work.PreviousHome != d.cfg.PollScope.Home
+	// Say so, to the agent and to whoever reads the session, whatever the provider. The
+	// session does not run until it has been told: the next attempt is still a move.
 	if moved && d.cfg.RebuildReporter != nil {
 		if rErr := d.cfg.RebuildReporter(slotCtx, work.SessionID, work.Generation, contracts.RebuildWorkspaceLost); rErr != nil {
+			handoffCancel()
 			d.reportErr(fmt.Errorf("rebuild reporter (%s g%d): %w", work.SessionID, work.Generation, rErr))
+			cleanupVM(sbName, "failed", rErr.Error())
+			return
 		}
 	}
 
@@ -861,6 +874,27 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// clearWorkspace removes what a session left on this host: its old sandboxes, which hold
+// the volume, and the volume.
+func (d *Dispatcher) clearWorkspace(ctx context.Context, sessionID, volRef string) error {
+	if lister, ok := d.provider.(sandbox.SandboxLister); ok {
+		listed, err := lister.List(ctx)
+		if err != nil {
+			return err
+		}
+		for _, vm := range listed {
+			if sessionIDFromListed(vm) != sessionID || vm.InstanceRef == "" {
+				continue
+			}
+			_ = d.provider.Stop(ctx, vm.InstanceRef)
+			if err := d.provider.Remove(ctx, vm.InstanceRef); err != nil {
+				return err
+			}
+		}
+	}
+	return d.provider.RemoveVolume(ctx, volRef)
 }
 
 func sessionIDFromListed(vm sandbox.ListedSandbox) string {

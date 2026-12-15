@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS `work` (
   `owner`             VARCHAR(191) NULL,
   `sandbox_id`        VARCHAR(64) NOT NULL DEFAULT '',
   `home`              VARCHAR(191) NOT NULL DEFAULT '',
+  `moved_from`        VARCHAR(191) NOT NULL DEFAULT '',
   `lease_until`       BIGINT NULL,
   `last_heartbeat_ms` BIGINT NOT NULL DEFAULT 0,
   `last_active_ms`    BIGINT NOT NULL DEFAULT 0,

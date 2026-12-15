@@ -66,8 +66,8 @@ func TestASessionStaysWithTheHomeThatHasItsFiles(t *testing.T) {
 		t.Fatalf("home B took a session whose files are on a live home A: %+v", got)
 	}
 	back := poll("disp-a", homeA)
-	if back == nil || back.PreviousHome != homeA.Home {
-		t.Fatalf("home A did not get its session back: %+v", back)
+	if back == nil || back.PreviousHome != "" {
+		t.Fatalf("home A did not get its session back as its own: %+v", back)
 	}
 	stop(back)
 
@@ -78,6 +78,14 @@ func TestASessionStaysWithTheHomeThatHasItsFiles(t *testing.T) {
 	moved := poll("disp-b", homeB)
 	if moved == nil || moved.PreviousHome != homeA.Home {
 		t.Fatalf("home B did not take over from a home that is gone: %+v", moved)
+	}
+
+	// The sandbox on home B did not start, so the session was not told. The next attempt
+	// is still a move.
+	stop(moved)
+	moved = poll("disp-b", homeB)
+	if moved == nil || moved.PreviousHome != homeA.Home {
+		t.Fatalf("a second attempt on home B forgot that the session moved: %+v", moved)
 	}
 
 	// What the dispatcher of home B then reports reaches the session once.
@@ -94,8 +102,15 @@ func TestASessionStaysWithTheHomeThatHasItsFiles(t *testing.T) {
 		t.Fatalf("lost-workspace notices: got %d, want 1", notices)
 	}
 
-	// A deleted session's files can only be removed where they are.
+	// Once told, the session's files are on home B.
 	stop(moved)
+	settled := poll("disp-b", homeB)
+	if settled == nil || settled.PreviousHome != "" {
+		t.Fatalf("home B still treats its session as moved: %+v", settled)
+	}
+
+	// A deleted session's files can only be removed where they are.
+	stop(settled)
 	if _, err := db.ExecContext(ctx, `UPDATE session_metadata SET deleted_at = 1 WHERE session_id = ?`, sess.SessionID); err != nil {
 		t.Fatal(err)
 	}

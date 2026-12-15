@@ -83,11 +83,28 @@ if [[ "$sandbox" == microsandbox ]]; then
   reply "$session" 4 120
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("open-200"))' <<<"$events" >/dev/null
 
+  first=$session
   echo "A limited environment reaches its allowed host and nothing else"
   limited=$(api /v1/environments "${json[@]}" -d '{"name":"limited","config":{"type":"cloud","networking":{"type":"limited","allowed_hosts":["example.com"]}}}' | jq -er .id)
   session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$limited"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -sS -o /dev/null -m 15 -w plain-%{http_code} http://example.com 2>&1; curl -sS -o /dev/null -m 15 -w _allowed-%{http_code} https://example.com 2>&1; curl -sS -o /dev/null -m 15 -w _other-%{http_code} https://www.wikipedia.org 2>&1`"}]}]}' | jq -er .id)
   reply "$session" 1 120
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("plain-200") and contains("_allowed-200") and contains("_other-000"))' <<<"$events" >/dev/null
+
+  echo "Switched to Docker, the session continues at once with an empty workspace and is told"
+  sed -i -e 's|^OAC_SANDBOX=.*|OAC_SANDBOX=docker|' -e 's|^OAC_SANDBOX_IMAGE=.*|OAC_SANDBOX_IMAGE=|' "$home/.env"
+  applied=$("$home/oac" apply 2>&1)
+  echo "$applied"
+  grep -q 'oac prune' <<<"$applied"
+  say "$first" 'Run `cat /workspace/keep.txt 2>/dev/null; echo after-switch`'
+  reply "$first" 5 120
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: after-switch"))' <<<"$events" >/dev/null
+  jq -e '[.data[] | select(.type == "system.message") | .content[0].text | select(contains("/workspace is empty"))] | length == 1' <<<"$events" >/dev/null
+  api /v1/cluster | jq -e '[.instances[] | select(.role == "dispatcher" and .status == "up") | .provider] == ["docker"]' >/dev/null
+
+  echo "The microVM files stay until oac prune"
+  [[ -n "$(docker volume ls -q --filter name='^oac-core_msb$')" ]]
+  "$home/oac" prune
+  [[ -z "$(docker volume ls -q --filter name='^oac-core_msb$')" ]]
 fi
 
 echo "Uninstall with --purge leaves nothing"
