@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Agent, type BudgetLimit, type Environment, type FileMetadata, type MemoryStore, type ModelConfig, type Session, type Vault } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+
+const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), terminated: t('terminated') };
 
 export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
   const { api, workspaceEpoch } = useAuth();
@@ -74,7 +77,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
       setMemoryStores(msRes.data || []);
     } catch (err) {
       if (reqId !== listReqRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load sessions');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load sessions'));
     } finally {
       if (reqId === listReqRef.current) setLoading(false);
     }
@@ -108,7 +111,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!agentId || !envId) {
-      setFormError('Select both an Agent and an Environment first.');
+      setFormError(t('Select both an Agent and an Environment first.'));
       return;
     }
     const opEpoch = epochRef.current;
@@ -120,7 +123,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
         .map(([fileId, cfg]) => {
           const mp = cfg.mountPath.trim();
           if (mp && (!mp.startsWith('/mnt/session/uploads/') || mp.split('/').includes('..') || mp === '/mnt/session/uploads/')) {
-            throw new Error(`Invalid mount path "${mp}": it must be a file path under /mnt/session/uploads/`);
+            throw new Error(t('Invalid mount path "{path}": it must be a file path under /mnt/session/uploads/', { path: mp }));
           }
           return {
             type: 'file' as const,
@@ -157,21 +160,21 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
         if (tokStr) {
           const bTok = Number(tokStr);
           if (!Number.isInteger(bTok) || bTok <= 0) {
-            throw new Error('budget.max_tokens must be a positive integer');
+            throw new Error(t('budget.max_tokens must be a positive integer'));
           }
           limitObj.max_tokens = bTok;
         }
         if (secStr) {
           const bSec = Number(secStr);
           if (!Number.isFinite(bSec) || bSec <= 0) {
-            throw new Error('budget.max_active_seconds must be a positive number');
+            throw new Error(t('budget.max_active_seconds must be a positive number'));
           }
           limitObj.max_active_seconds = bSec;
         }
         if (usdStr) {
           const bUsd = Number(usdStr);
           if (!Number.isFinite(bUsd) || bUsd <= 0) {
-            throw new Error('budget.max_list_cost must be a positive USD amount');
+            throw new Error(t('budget.max_list_cost must be a positive USD amount'));
           }
           limitObj.max_list_cost = { amount: usdStr, currency: 'USD' };
         }
@@ -199,7 +202,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
       if (err instanceof APIRequestError || err instanceof Error) {
         setFormError(err.message);
       } else {
-        setFormError('Failed to create session');
+        setFormError(t('Failed to create session'));
       }
     } finally {
       if (opEpoch === epochRef.current) setSaving(false);
@@ -214,7 +217,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
       await load();
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to archive session');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to archive session'));
     }
   };
 
@@ -226,14 +229,14 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
       await load();
     } catch (err) {
       if (opEpoch !== epochRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete session');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete session'));
     }
   };
 
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Sessions</h1>
+        <h1 className="page-title">{t('Sessions')}</h1>
         <div className="page-actions">
           <label className="check-row">
             <input
@@ -242,11 +245,11 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               checked={includeArchived}
               onChange={(e) => setIncludeArchived(e.target.checked)}
             />
-            Include archived
+            {t('Include archived')}
           </label>
-          <button type="button" className="btn" onClick={() => void load()}>Refresh</button>
+          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
           <button type="button" data-testid="btn-new-session" className="btn btn-primary" onClick={openCreate}>
-            New Session
+            {t('New Session')}
           </button>
         </div>
       </div>
@@ -257,20 +260,20 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
         <table data-testid="sessions-table">
           <thead>
             <tr>
-              <th>Title / Session ID</th>
-              <th>Status</th>
-              <th>Agent</th>
-              <th>Environment</th>
-              <th>Updated</th>
-              <th>Actions</th>
+              <th>{t('Title / Session ID')}</th>
+              <th>{t('Status')}</th>
+              <th>{t('Agent')}</th>
+              <th>{t('Environment')}</th>
+              <th>{t('Updated')}</th>
+              <th>{t('Actions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">Loading sessions...</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading sessions...')}</td></tr>
             ) : sessions.length === 0 ? (
               <tr><td colSpan={6} className="empty-state">
-                No sessions yet. <button type="button" className="text-link" onClick={() => navigate('/start')}>Get started</button>
+                {tn('No sessions yet. {link}', { link: <button type="button" className="text-link" onClick={() => navigate('/start')}>{t('Get started')}</button> })}
               </td></tr>
             ) : (
               sessions.map((s) => (
@@ -286,13 +289,13 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                     {s.title && <div className="mono" style={{ color: 'var(--ink-muted)', marginTop: 3 }}>{s.id}</div>}
                     {s.parent_session_id && (
                       <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-                        child of {s.parent_session_id}
+                        {t('child of {id}', { id: s.parent_session_id })}
                       </div>
                     )}
                   </td>
                   <td>
-                    <span className={`pill pill-${s.status}`}>{s.status}</span>
-                    {s.archived_at && <span className="pill pill-warn" style={{ marginLeft: 6 }}>archived</span>}
+                    <span className={`pill pill-${s.status}`}>{STATUS_LABEL[s.status] ?? s.status}</span>
+                    {s.archived_at && <span className="pill pill-warn" style={{ marginLeft: 6 }}>{t('archived')}</span>}
                   </td>
                   <td className="mono">{s.agent ? `${s.agent.name || s.agent.id} (v${s.agent.version})` : '—'}</td>
                   <td className="mono">{s.environment_id}</td>
@@ -305,7 +308,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                         className="btn btn-sm"
                         onClick={() => navigate(`/sessions/${s.id}`)}
                       >
-                        Open
+                        {t('Open')}
                       </button>
                       {!s.archived_at && (
                         <button
@@ -314,7 +317,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                           className="btn btn-sm"
                           onClick={() => void archive(s.id)}
                         >
-                          Archive
+                          {t('Archive')}
                         </button>
                       )}
                       <button
@@ -323,7 +326,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                         className="btn btn-sm btn-danger"
                         onClick={() => void remove(s.id)}
                       >
-                        Delete
+                        {t('Delete')}
                       </button>
                     </div>
                   </td>
@@ -336,26 +339,26 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
 
       {modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label="New Session">
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('New Session')}>
             <div className="modal-header">
-              <h2 className="modal-title">New Session</h2>
-              <button type="button" className="btn btn-sm" onClick={() => { setGitRepoUrl(''); setGitRepoMount(''); setGitRepoBranch(''); setGitRepoToken(''); setModalOpen(false); }}>Close</button>
+              <h2 className="modal-title">{t('New Session')}</h2>
+              <button type="button" className="btn btn-sm" onClick={() => { setGitRepoUrl(''); setGitRepoMount(''); setGitRepoBranch(''); setGitRepoToken(''); setModalOpen(false); }}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submit}>
               <div className="field">
-                <label htmlFor="sess-parent">Parent Session ID (optional)</label>
+                <label htmlFor="sess-parent">{t('Parent Session ID (optional)')}</label>
                 <input
                   id="sess-parent"
                   data-testid="session-parent-id"
                   className="input mono"
-                  placeholder="sess_... (optional)"
+                  placeholder={t('sess_... (optional)')}
                   value={parentSessionId}
                   onChange={(e) => setParentSessionId(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label>Budget Limit (optional; cannot be added later)</label>
+                <label>{t('Budget Limit (optional; cannot be added later)')}</label>
                 <div className="row-gap" style={{ gap: 8 }}>
                   <input
                     data-testid="session-budget-tokens"
@@ -382,25 +385,25 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                     type="number"
                     min="0"
                     step="any"
-                    placeholder="max USD"
+                    placeholder={t('max USD')}
                     value={budgetUsd}
                     onChange={(e) => setBudgetUsd(e.target.value)}
                   />
                 </div>
               </div>
               <div className="field">
-                <label htmlFor="sess-title">Title</label>
+                <label htmlFor="sess-title">{t('Title')}</label>
                 <input
                   id="sess-title"
                   data-testid="session-title"
                   className="input"
-                  placeholder="Debug workspace task"
+                  placeholder={t('Debug workspace task')}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="sess-agent">Agent</label>
+                <label htmlFor="sess-agent">{t('Agent')}</label>
                 <select
                   id="sess-agent"
                   data-testid="session-agent"
@@ -409,14 +412,14 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   value={agentId}
                   onChange={(e) => setAgentId(e.target.value)}
                 >
-                  <option value="" disabled>Select an agent...</option>
+                  <option value="" disabled>{t('Select an agent...')}</option>
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>{a.name} ({a.id} v{a.version})</option>
                   ))}
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="sess-env">Environment</label>
+                <label htmlFor="sess-env">{t('Environment')}</label>
                 <select
                   id="sess-env"
                   data-testid="session-env"
@@ -425,14 +428,14 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   value={envId}
                   onChange={(e) => setEnvId(e.target.value)}
                 >
-                  <option value="" disabled>Select an environment...</option>
+                  <option value="" disabled>{t('Select an environment...')}</option>
                   {envs.map((env) => (
                     <option key={env.id} value={env.id}>{env.name} ({env.id})</option>
                   ))}
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="sess-model">Model Alias Override (optional)</label>
+                <label htmlFor="sess-model">{t('Model Alias Override (optional)')}</label>
                 <select
                   id="sess-model"
                   data-testid="session-model-alias"
@@ -440,7 +443,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                   value={modelAlias}
                   onChange={(e) => setModelAlias(e.target.value)}
                 >
-                  <option value="">Use Agent default model</option>
+                  <option value="">{t('Use Agent default model')}</option>
                   {models.map((m) => (
                     <option key={m.model_alias} value={m.model_alias}>{m.model_alias}</option>
                   ))}
@@ -448,7 +451,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               </div>
               {files.length > 0 && (
                 <div className="field">
-                  <label>Mount Files into /mnt/session/uploads/</label>
+                  <label>{t('Mount Files into /mnt/session/uploads/')}</label>
                   <div className="col-gap" style={{ maxHeight: 150, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {files.map((f) => {
                       const entry = selectedFiles[f.id] || { selected: false, mountPath: `/mnt/session/uploads/${f.id}-${f.filename}` };
@@ -490,7 +493,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               )}
               {memoryStores.length > 0 && (
                 <div className="field">
-                  <label>Mount Memory Stores into /mnt/memory/</label>
+                  <label>{t('Mount Memory Stores into /mnt/memory/')}</label>
                   <div className="col-gap" style={{ maxHeight: 150, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {memoryStores.map((ms) => {
                       const entry = selectedMemoryStores[ms.id] || { selected: false, access: 'read_write' as const, instructions: '' };
@@ -524,14 +527,14 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                                   }))
                                 }
                               >
-                                <option value="read_write">read_write</option>
-                                <option value="read_only">read_only</option>
+                                <option value="read_write">{t('read_write')}</option>
+                                <option value="read_only">{t('read_only')}</option>
                               </select>
                               <input
                                 type="text"
                                 data-testid={`session-memory-instr-${ms.id}`}
                                 className="input"
-                                placeholder="Instructions (optional)"
+                                placeholder={t('Instructions (optional)')}
                                 value={entry.instructions}
                                 onChange={(e) =>
                                   setSelectedMemoryStores((prev) => ({
@@ -549,7 +552,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                 </div>
               )}
               <div className="field">
-                <label>Clone GitHub Repository into /workspace/ (optional)</label>
+                <label>{t('Clone GitHub Repository into /workspace/ (optional)')}</label>
                 <div className="col-gap" style={{ gap: 6 }}>
                   <input
                     data-testid="session-git-url"
@@ -562,14 +565,14 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                     <input
                       data-testid="session-git-mount"
                       className="input mono"
-                      placeholder="/workspace/repo (optional)"
+                      placeholder={t('/workspace/repo (optional)')}
                       value={gitRepoMount}
                       onChange={(e) => setGitRepoMount(e.target.value)}
                     />
                     <input
                       data-testid="session-git-branch"
                       className="input mono"
-                      placeholder="branch (optional)"
+                      placeholder={t('branch (optional)')}
                       value={gitRepoBranch}
                       onChange={(e) => setGitRepoBranch(e.target.value)}
                     />
@@ -578,7 +581,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                     type="password"
                     data-testid="session-git-token"
                     className="input mono"
-                    placeholder="authorization_token (optional; encrypted at rest)"
+                    placeholder={t('authorization_token (optional; encrypted at rest)')}
                     value={gitRepoToken}
                     onChange={(e) => setGitRepoToken(e.target.value)}
                   />
@@ -586,7 +589,7 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               </div>
               {vaults.length > 0 && (
                 <div className="field">
-                  <label>Attach Credential Vaults (optional)</label>
+                  <label>{t('Attach Credential Vaults (optional)')}</label>
                   <div className="col-gap" style={{ maxHeight: 120, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {vaults.map((v) => (
                       <label key={v.id} className="check-row">
@@ -607,9 +610,9 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                 </div>
               )}
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => { setGitRepoUrl(''); setGitRepoMount(''); setGitRepoBranch(''); setGitRepoToken(''); setModalOpen(false); }}>Cancel</button>
+                <button type="button" className="btn" onClick={() => { setGitRepoUrl(''); setGitRepoMount(''); setGitRepoBranch(''); setGitRepoToken(''); setModalOpen(false); }}>{t('Cancel')}</button>
                 <button type="submit" data-testid="session-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Creating...' : 'Create & Open'}
+                  {saving ? t('Creating...') : t('Create & Open')}
                 </button>
               </div>
             </form>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t, tn } from '../../core/i18n';
 import type { Agent, ClusterView, Environment, Session, SessionTrace } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { ClusterMap } from './ClusterMap';
@@ -18,16 +19,12 @@ import {
 const REFRESH_MS = 5000;
 const TRACED_SESSIONS = 20;
 
-const STATUS_TEXT: Record<string, string> = { up: 'Online', down: 'Unreachable', seen: 'Seen in traces', none: 'Configured' };
-const ROLE_TEXT: Record<string, string> = { cp: 'Control plane', runner: 'Runner', disp: 'Dispatcher' };
+const STATUS_TEXT: Record<string, string> = { up: t('Online'), down: t('Unreachable'), seen: t('Seen in traces'), none: t('Configured') };
+const ROLE_TEXT: Record<string, string> = { cp: t('Control plane'), runner: t('Runner'), disp: t('Dispatcher') };
 
 function parseSessionParam(route: string): string {
   const qIdx = route.indexOf('?');
   return qIdx >= 0 ? new URLSearchParams(route.slice(qIdx)).get('session') || '' : '';
-}
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 const StatusCell: React.FC<{ inst: MapInstance }> = ({ inst }) => (
@@ -63,7 +60,7 @@ export const ClusterPage: React.FC<{
         setError('');
       } catch (err) {
         if (!alive()) return;
-        setError(err instanceof Error ? err.message : 'Failed to load the cluster map');
+        setError(err instanceof Error ? err.message : t('Failed to load the cluster map'));
       }
       try {
         const list = (await api.listSessions(false, undefined, TRACED_SESSIONS)).data || [];
@@ -139,13 +136,13 @@ export const ClusterPage: React.FC<{
       <table data-testid="cluster-instances-table">
         <thead>
           <tr>
-            {withRole && <th>Role</th>}
-            <th>Instance</th>
-            <th>Status</th>
-            <th>Address</th>
-            <th>Load</th>
-            <th>Last heartbeat</th>
-            <th>Calls in traces</th>
+            {withRole && <th>{t('Role')}</th>}
+            <th>{t('Instance')}</th>
+            <th>{t('Status')}</th>
+            <th>{t('Address')}</th>
+            <th>{t('Load')}</th>
+            <th>{t('Last heartbeat')}</th>
+            <th>{t('Calls in traces')}</th>
           </tr>
         </thead>
         <tbody>
@@ -157,7 +154,7 @@ export const ClusterPage: React.FC<{
               <td className="mono">{inst.addr || '—'}</td>
               <td>{inst.load ?? '—'}</td>
               <td>{inst.lastHeartbeatMs ? formatAgo(model.nowMs, inst.lastHeartbeatMs) : '—'}</td>
-              <td>{inst.calls > 0 ? `${inst.calls}${inst.errors ? `, ${inst.errors} failed` : ''}` : '—'}</td>
+              <td>{inst.calls > 0 ? (inst.errors ? t('{calls}, {errors} failed', { calls: inst.calls, errors: inst.errors }) : `${inst.calls}`) : '—'}</td>
             </tr>
           ))}
         </tbody>
@@ -168,29 +165,31 @@ export const ClusterPage: React.FC<{
   let detail: React.ReactNode;
   if (selInst) {
     const rows: [string, string, boolean?][] = [
-      ['Component', GROUP_TITLES[selInst.group]],
-      ['Status', STATUS_TEXT[selInst.status], selInst.status === 'down'],
-      ['Address', selInst.addr || ''],
-      ['Kind', selInst.kind === 'edge' ? 'Edge dispatcher (self-hosted environments only)' : selInst.kind || ''],
-      ['Sandbox', selInst.provider || ''],
-      ['Load', selInst.load == null ? '' : selInst.group === 'disp' ? plural(selInst.load, 'active sandbox', 'active sandboxes') : plural(selInst.load, 'active turn')],
-      ['Last heartbeat', selInst.lastHeartbeatMs ? formatAgo(model.nowMs, selInst.lastHeartbeatMs) : ''],
-      ['Owner', selInst.owner || ''],
-      ['State', selInst.state || ''],
-      ['Session', selInst.sessionId || ''],
-      ['Calls in traces', selInst.calls ? String(selInst.calls) : ''],
-      ['Failed', selInst.errors ? String(selInst.errors) : '', true],
-      ['Total time', selInst.calls ? formatDuration(selInst.totalMs) : ''],
-      ['Sessions', selInst.sessions.size ? String(selInst.sessions.size) : ''],
-      ['Last seen', selInst.lastSeenMs ? formatAgo(model.nowMs, selInst.lastSeenMs) : ''],
+      [t('Component'), GROUP_TITLES[selInst.group]],
+      [t('Status'), STATUS_TEXT[selInst.status], selInst.status === 'down'],
+      [t('Address'), selInst.addr || ''],
+      [t('Kind'), selInst.kind === 'edge' ? t('Edge dispatcher (self-hosted environments only)') : selInst.kind || ''],
+      [t('Sandbox'), selInst.provider || ''],
+      [t('Load'), selInst.load == null ? '' : selInst.group === 'disp'
+        ? selInst.load === 1 ? t('{n} active sandbox', { n: selInst.load }) : t('{n} active sandboxes', { n: selInst.load })
+        : selInst.load === 1 ? t('{n} active turn', { n: selInst.load }) : t('{n} active turns', { n: selInst.load })],
+      [t('Last heartbeat'), selInst.lastHeartbeatMs ? formatAgo(model.nowMs, selInst.lastHeartbeatMs) : ''],
+      [t('Owner'), selInst.owner || ''],
+      [t('State'), selInst.state || ''],
+      [t('Session'), selInst.sessionId || ''],
+      [t('Calls in traces'), selInst.calls ? String(selInst.calls) : ''],
+      [t('Failed'), selInst.errors ? String(selInst.errors) : '', true],
+      [t('Total time'), selInst.calls ? formatDuration(selInst.totalMs) : ''],
+      [t('Sessions##count'), selInst.sessions.size ? String(selInst.sessions.size) : ''],
+      [t('Last seen'), selInst.lastSeenMs ? formatAgo(model.nowMs, selInst.lastSeenMs) : ''],
     ];
     detail = (
       <>
         <h2><span className={`cl-dot is-${selInst.status}`} />{selInst.id}</h2>
         <p className="cl-about">{GROUP_ABOUT[selInst.group]}</p>
         <dl className="cl-kv" data-testid="cluster-instance-detail">
-          {rows.filter((r) => r[1]).map(([k, v, bad]) => (
-            <React.Fragment key={k}>
+          {rows.filter((r) => r[1]).map(([k, v, bad], i) => (
+            <React.Fragment key={i}>
               <dt>{k}</dt>
               <dd className={bad ? 'is-bad' : ''}>{v}</dd>
             </React.Fragment>
@@ -210,11 +209,11 @@ export const ClusterPage: React.FC<{
   } else {
     detail = (
       <>
-        <h2>Processes</h2>
+        <h2>{t('Processes')}</h2>
         <p className="cl-about">
-          Every control plane, runner and dispatcher reports a heartbeat every few seconds. Click a box or a row on the map for details.
+          {t('Every control plane, runner and dispatcher reports a heartbeat every few seconds. Click a box or a row on the map for details.')}
         </p>
-        {processes.length > 0 ? instanceTable(processes, true) : <div className="empty-state">No process has registered yet.</div>}
+        {processes.length > 0 ? instanceTable(processes, true) : <div className="empty-state">{t('No process has registered yet.')}</div>}
       </>
     );
   }
@@ -223,21 +222,24 @@ export const ClusterPage: React.FC<{
     <div data-testid="cluster-page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Cluster</h1>
+          <h1 className="page-title">{t('Cluster')}</h1>
           <p className="page-subtitle">
-            {cluster
-              ? plural(registered.length, 'process', 'processes') + (down ? `, ${down} unreachable` : registered.length ? ', all reachable' : '')
-              : 'Loading…'}
+            {!cluster
+              ? t('Loading…')
+              : down
+                ? registered.length === 1 ? t('{n} process, {down} unreachable', { n: registered.length, down }) : t('{n} processes, {down} unreachable', { n: registered.length, down })
+                : registered.length === 0
+                  ? t('{n} processes', { n: registered.length })
+                  : registered.length === 1 ? t('{n} process, all reachable', { n: registered.length }) : t('{n} processes, all reachable', { n: registered.length })}
           </p>
         </div>
         <label className="cl-session-pick">
-          Highlight a session
+          {t('Highlight a session')}
           <select className="select" value={sessionId} onChange={(e) => pickSession(e.target.value)} data-testid="cluster-session-select">
-            <option value="">None</option>
+            <option value="">{t('None')}</option>
             {sessions.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.title || s.id}
-                {s.status === 'running' ? ' (running)' : ''}
+                {s.status === 'running' ? t('{name} (running)', { name: s.title || s.id }) : s.title || s.id}
               </option>
             ))}
           </select>
@@ -248,25 +250,29 @@ export const ClusterPage: React.FC<{
 
       <section className="cl-panel">
         <div className="cl-panel-head">
-          Map
+          {t('Map')}
           <span className="cl-spacer" />
           <span className="cl-legend">
-            <span><i className="cl-dot is-up" />Online</span>
-            <span><i className="cl-dot is-seen" />Seen only in traces</span>
-            <span><i className="cl-dot is-down" />Unreachable</span>
+            <span><i className="cl-dot is-up" />{t('Online')}</span>
+            <span><i className="cl-dot is-seen" />{t('Seen only in traces')}</span>
+            <span><i className="cl-dot is-down" />{t('Unreachable')}</span>
           </span>
         </div>
         <ClusterMap model={model} usage={usage} live={live} selected={selected} onSelect={setSelected} />
         {highlighted && (
           <div className="cl-path-note" data-testid="cluster-session-path">
-            <b>{highlighted.title || highlighted.id}</b>
             {summary
-              ? `: ${formatDuration(summary.total_duration_ms)}, ${plural(summary.llm_calls, 'model call')}, ${plural(summary.sandbox_calls, 'sandbox command')}, ${plural(summary.mcp_calls, 'MCP call')}`
-              : ': no trace yet'}
-            {summary && summary.error_count > 0 && <span className="is-bad">, {summary.error_count} failed</span>}
-            {'. '}
+              ? tn('{name}: {duration}, {models}, {commands}, {mcp}{failed}. ', {
+                  name: <b>{highlighted.title || highlighted.id}</b>,
+                  duration: formatDuration(summary.total_duration_ms),
+                  models: summary.llm_calls === 1 ? t('{n} model call', { n: summary.llm_calls }) : t('{n} model calls', { n: summary.llm_calls }),
+                  commands: summary.sandbox_calls === 1 ? t('{n} sandbox command', { n: summary.sandbox_calls }) : t('{n} sandbox commands', { n: summary.sandbox_calls }),
+                  mcp: summary.mcp_calls === 1 ? t('{n} MCP call', { n: summary.mcp_calls }) : t('{n} MCP calls', { n: summary.mcp_calls }),
+                  failed: summary.error_count > 0 && <span className="is-bad">{t(', {n} failed', { n: summary.error_count })}</span>,
+                })
+              : tn('{name}: no trace yet. ', { name: <b>{highlighted.title || highlighted.id}</b> })}
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate(`/traces?session=${encodeURIComponent(highlighted.id)}`)}>
-              Open trace
+              {t('Open trace')}
             </button>
           </div>
         )}

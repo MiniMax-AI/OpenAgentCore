@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { APIRequestError, type ModelConfig, type ModelConfigInput } from '../../core/types';
+import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
+
+const THINKING_LABEL: Record<string, string> = {
+  off: t('off'),
+  low: t('low'),
+  medium: t('medium'),
+  high: t('high'),
+};
 
 export const ModelsPage: React.FC = () => {
   const { api, workspaceEpoch } = useAuth();
@@ -27,7 +35,7 @@ export const ModelsPage: React.FC = () => {
       const res = await api.listModels();
       setModels(res.data || []);
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load model configs');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load model configs'));
     } finally {
       setLoading(false);
     }
@@ -87,7 +95,7 @@ export const ModelsPage: React.FC = () => {
       setModalOpen(false);
       await load();
     } catch (err) {
-      setFormError(err instanceof APIRequestError ? err.message : 'Failed to save model config');
+      setFormError(err instanceof APIRequestError ? err.message : t('Failed to save model config'));
     } finally {
       setSaving(false);
     }
@@ -98,20 +106,20 @@ export const ModelsPage: React.FC = () => {
       await api.deleteModel(modelAlias);
       await load();
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete model config');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete model config'));
     }
   };
 
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Model Configs</h1>
+        <h1 className="page-title">{t('Model Configs')}</h1>
         <div className="page-actions">
           <button type="button" className="btn" onClick={() => void load()}>
-            Refresh
+            {t('Refresh')}
           </button>
           <button type="button" data-testid="btn-new-model" className="btn btn-primary" onClick={openCreate}>
-            New Model Config
+            {t('New Model Config')}
           </button>
         </div>
       </div>
@@ -122,24 +130,24 @@ export const ModelsPage: React.FC = () => {
         <table data-testid="models-table">
           <thead>
             <tr>
-              <th>Alias</th>
-              <th>Provider</th>
-              <th>Upstream Model</th>
-              <th>Base URL</th>
-              <th>Thinking</th>
-              <th>API Key</th>
-              <th>Status</th>
-              <th>Actions</th>
+              <th>{t('Alias')}</th>
+              <th>{t('Provider')}</th>
+              <th>{t('Upstream Model')}</th>
+              <th>{t('Base URL')}</th>
+              <th>{t('Thinking')}</th>
+              <th>{t('API Key')}</th>
+              <th>{t('Status')}</th>
+              <th>{t('Actions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={8} className="empty-state">Loading model configs...</td>
+                <td colSpan={8} className="empty-state">{t('Loading model configs...')}</td>
               </tr>
             ) : models.length === 0 ? (
               <tr>
-                <td colSpan={8} className="empty-state">No model configs yet. Add one with New Model Config so agents have a model to call.</td>
+                <td colSpan={8} className="empty-state">{t('No model configs yet. Add one with New Model Config so agents have a model to call.')}</td>
               </tr>
             ) : (
               models.map((m) => (
@@ -148,11 +156,11 @@ export const ModelsPage: React.FC = () => {
                   <td>{m.provider_type}</td>
                   <td className="mono">{m.upstream_model}</td>
                   <td className="mono">{m.base_url || '—'}</td>
-                  <td>{m.thinking_level}</td>
-                  <td className="mono">{m.masked_api_key || (m.has_api_key ? 'configured' : '—')}</td>
+                  <td>{THINKING_LABEL[m.thinking_level] || m.thinking_level}</td>
+                  <td className="mono">{m.masked_api_key || (m.has_api_key ? t('configured') : '—')}</td>
                   <td>
                     <span className={`pill ${m.enabled ? 'pill-success' : 'pill-warn'}`}>
-                      {m.enabled ? 'enabled' : 'disabled'}
+                      {m.enabled ? t('enabled') : t('disabled')}
                     </span>
                   </td>
                   <td>
@@ -163,7 +171,7 @@ export const ModelsPage: React.FC = () => {
                         className="btn btn-sm"
                         onClick={() => openEdit(m)}
                       >
-                        Edit
+                        {t('Edit')}
                       </button>
                       <button
                         type="button"
@@ -171,7 +179,7 @@ export const ModelsPage: React.FC = () => {
                         className="btn btn-sm btn-danger"
                         onClick={() => void remove(m.model_alias)}
                       >
-                        Delete
+                        {t('Delete')}
                       </button>
                     </div>
                   </td>
@@ -184,15 +192,15 @@ export const ModelsPage: React.FC = () => {
 
       {modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={editingAlias ? 'Edit Model Config' : 'New Model Config'}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={editingAlias ? t('Edit Model Config') : t('New Model Config')}>
             <div className="modal-header">
-              <h2 className="modal-title">{editingAlias ? `Edit ${editingAlias}` : 'New Model Config'}</h2>
-              <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>Close</button>
+              <h2 className="modal-title">{editingAlias ? t('Edit {name}', { name: editingAlias }) : t('New Model Config')}</h2>
+              <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submit}>
               <div className="field">
-                <label htmlFor="mc-alias">Model Alias</label>
+                <label htmlFor="mc-alias">{t('Model Alias')}</label>
                 <input
                   id="mc-alias"
                   data-testid="mc-alias"
@@ -206,7 +214,7 @@ export const ModelsPage: React.FC = () => {
               </div>
               <div className="grid-2">
                 <div className="field">
-                  <label htmlFor="mc-provider">Provider Type</label>
+                  <label htmlFor="mc-provider">{t('Provider Type')}</label>
                   <select
                     id="mc-provider"
                     data-testid="mc-provider"
@@ -219,7 +227,7 @@ export const ModelsPage: React.FC = () => {
                   </select>
                 </div>
                 <div className="field">
-                  <label htmlFor="mc-thinking">Thinking Level</label>
+                  <label htmlFor="mc-thinking">{t('Thinking Level')}</label>
                   <select
                     id="mc-thinking"
                     data-testid="mc-thinking"
@@ -227,15 +235,15 @@ export const ModelsPage: React.FC = () => {
                     value={thinkingLevel}
                     onChange={(e) => setThinkingLevel(e.target.value)}
                   >
-                    <option value="off">off</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
+                    <option value="off">{THINKING_LABEL.off}</option>
+                    <option value="low">{THINKING_LABEL.low}</option>
+                    <option value="medium">{THINKING_LABEL.medium}</option>
+                    <option value="high">{THINKING_LABEL.high}</option>
                   </select>
                 </div>
               </div>
               <div className="field">
-                <label htmlFor="mc-upstream">Upstream Model</label>
+                <label htmlFor="mc-upstream">{t('Upstream Model')}</label>
                 <input
                   id="mc-upstream"
                   data-testid="mc-upstream"
@@ -247,7 +255,7 @@ export const ModelsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="mc-baseurl">Base URL</label>
+                <label htmlFor="mc-baseurl">{t('Base URL')}</label>
                 <input
                   id="mc-baseurl"
                   data-testid="mc-baseurl"
@@ -258,14 +266,14 @@ export const ModelsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="mc-apikey">API Key {editingAlias ? '(leave blank to keep existing key)' : ''}</label>
+                <label htmlFor="mc-apikey">{editingAlias ? t('API Key (leave blank to keep existing key)') : t('API Key')}</label>
                 <input
                   id="mc-apikey"
                   data-testid="mc-apikey"
                   className="input"
                   type="password"
                   required={!editingAlias}
-                  placeholder={editingAlias ? 'Leave blank to keep encrypted key' : 'sk-...'}
+                  placeholder={editingAlias ? t('Leave blank to keep encrypted key') : 'sk-...'}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                 />
@@ -277,12 +285,12 @@ export const ModelsPage: React.FC = () => {
                   checked={enabled}
                   onChange={(e) => setEnabled(e.target.checked)}
                 />
-                Enabled
+                {t('Enabled')}
               </label>
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => setModalOpen(false)}>Cancel</button>
+                <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="mc-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Saving...' : 'Save'}
+                  {saving ? t('Saving...') : t('Save')}
                 </button>
               </div>
             </form>

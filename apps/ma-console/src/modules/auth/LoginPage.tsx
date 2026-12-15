@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { lang, setLang, t } from '../../core/i18n';
 import { APIRequestError } from '../../core/types';
 import { OacMarkIcon } from '../layout/ConsoleShell';
 import { useAuth } from './AuthContext';
@@ -28,7 +29,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
       if (err instanceof APIRequestError) {
         setError(err.message);
       } else {
-        setError('Authentication failed.');
+        setError(t('Authentication failed.'));
       }
     } finally {
       setSubmitting(false);
@@ -55,7 +56,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
                 setError('');
               }}
             >
-              Sign In
+              {t('Sign In')}
             </button>
             <button
               type="button"
@@ -66,7 +67,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
                 setError('');
               }}
             >
-              Create Account
+              {t('Create Account')}
             </button>
           </div>
         )}
@@ -79,7 +80,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
 
         <form onSubmit={submit} data-testid="auth-form">
           <div className="field">
-            <label htmlFor="auth-email">Email</label>
+            <label htmlFor="auth-email">{t('Email')}</label>
             <input
               id="auth-email"
               data-testid="auth-email"
@@ -93,7 +94,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
             />
           </div>
           <div className="field">
-            <label htmlFor="auth-password">Password</label>
+            <label htmlFor="auth-password">{t('Password')}</label>
             <input
               id="auth-password"
               data-testid="auth-password"
@@ -102,7 +103,7 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
               required
               minLength={6}
               autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-              placeholder={mode === "signup" ? "At least 6 characters" : "Password"}
+              placeholder={mode === 'signup' ? t('At least 6 characters') : t('Password')}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -114,9 +115,12 @@ export const LoginPage: React.FC<{ onAuthenticated: () => void }> = ({ onAuthent
             style={{ width: '100%', height: 38 }}
             disabled={submitting}
           >
-            {submitting ? 'Working...' : mode === 'signup' ? 'Create Account' : 'Sign In'}
+            {submitting ? t('Working...') : mode === 'signup' ? t('Create Account') : t('Sign In')}
           </button>
         </form>
+        <button type="button" data-testid="auth-lang" className="auth-lang" onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
+          {lang === 'zh' ? 'English' : '中文'}
+        </button>
       </div>
     </div>
   );

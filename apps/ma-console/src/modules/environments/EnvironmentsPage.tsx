@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Environment, type EnvironmentBuild, type EnvironmentNetworking, type EnvironmentPackages } from '../../core/types';
+import { t } from '../../core/i18n';
 import { useSandbox } from '../../core/sandbox';
 import { useAuth } from '../auth/AuthContext';
+
+const BUILD_STATUS_LABEL: Record<string, string> = {
+  waiting: t('waiting'),
+  building: t('building'),
+  ready: t('ready'),
+  error: t('error'),
+};
 
 export const EnvironmentsPage: React.FC = () => {
   const { api, workspaceEpoch } = useAuth();
@@ -62,7 +70,7 @@ export const EnvironmentsPage: React.FC = () => {
       return list;
     } catch (err) {
       if (epochRef.current !== startEpoch) return [];
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load environments');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load environments'));
       return [];
     } finally {
       if (epochRef.current === startEpoch) {
@@ -167,7 +175,7 @@ export const EnvironmentsPage: React.FC = () => {
       await load();
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setFormError(err instanceof APIRequestError ? err.message : 'Failed to save environment');
+      setFormError(err instanceof APIRequestError ? err.message : t('Failed to save environment'));
     } finally {
       if (epochRef.current === startEpoch) {
         setSaving(false);
@@ -183,7 +191,7 @@ export const EnvironmentsPage: React.FC = () => {
       await load();
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to archive environment');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to archive environment'));
     }
   };
 
@@ -195,14 +203,14 @@ export const EnvironmentsPage: React.FC = () => {
       await load();
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete environment');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete environment'));
     }
   };
 
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Environments</h1>
+        <h1 className="page-title">{t('Environments')}</h1>
         <div className="page-actions">
           <label className="check-row">
             <input
@@ -211,11 +219,11 @@ export const EnvironmentsPage: React.FC = () => {
               checked={includeArchived}
               onChange={(e) => setIncludeArchived(e.target.checked)}
             />
-            Include archived
+            {t('Include archived')}
           </label>
-          <button type="button" className="btn" onClick={() => void load()}>Refresh</button>
+          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
           <button type="button" data-testid="btn-new-env" className="btn btn-primary" onClick={openCreate}>
-            New Environment
+            {t('New Environment')}
           </button>
         </div>
       </div>
@@ -226,26 +234,26 @@ export const EnvironmentsPage: React.FC = () => {
         <table data-testid="environments-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>ID</th>
-              <th>Runtime</th>
-              <th>Networking</th>
-              <th>Status</th>
-              <th>Actions</th>
+              <th>{t('Name')}</th>
+              <th>{t('ID')}</th>
+              <th>{t('Runtime')}</th>
+              <th>{t('Networking')}</th>
+              <th>{t('Status')}</th>
+              <th>{t('Actions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">Loading environments...</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading environments...')}</td></tr>
             ) : envs.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No environments yet. Create one with New Environment; every session runs in one.</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('No environments yet. Create one with New Environment; every session runs in one.')}</td></tr>
             ) : (
               envs.map((env) => {
                 const nw = env.networking || { type: 'limited' };
                 const netDesc =
                   nw.type === 'unrestricted'
-                    ? 'unrestricted'
-                    : `limited (${(nw.allowed_hosts || []).join(', ') || 'no hosts'})`;
+                    ? t('unrestricted')
+                    : t('limited ({hosts})', { hosts: (nw.allowed_hosts || []).join(', ') || t('no hosts') });
                 return (
                   <tr key={env.id} data-testid={`env-row-${env.name}`}>
                     <td>
@@ -255,7 +263,7 @@ export const EnvironmentsPage: React.FC = () => {
                     <td className="mono">{env.id}</td>
                     <td>
                       <span className={`pill ${(env.config?.type || env.kind) === 'self_hosted' ? 'pill-warn' : 'pill-success'}`}>
-                        {(env.config?.type || env.kind) === 'self_hosted' ? 'self_hosted' : 'cloud'}
+                        {(env.config?.type || env.kind) === 'self_hosted' ? t('self_hosted') : t('cloud')}
                       </span>
                       {(env.config?.type || env.kind) === 'self_hosted' && env.config?.edge_pool && (
                         <div className="mono" style={{ fontSize: 11, marginTop: 4 }}>{env.config.edge_pool}</div>
@@ -264,7 +272,7 @@ export const EnvironmentsPage: React.FC = () => {
                     <td className="mono">{netDesc}</td>
                     <td>
                       <span className={`pill ${env.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                        {env.archived_at ? 'archived' : 'active'}
+                        {env.archived_at ? t('archived') : t('active##in-use')}
                       </span>
                     </td>
                     <td>
@@ -287,7 +295,7 @@ export const EnvironmentsPage: React.FC = () => {
                               }
                             } catch (err) {
                               if (epochRef.current === startEpoch) {
-                                setModalError(err instanceof APIRequestError ? err.message : 'Failed to load builds');
+                                setModalError(err instanceof APIRequestError ? err.message : t('Failed to load builds'));
                               }
                             } finally {
                               if (epochRef.current === startEpoch) {
@@ -296,12 +304,12 @@ export const EnvironmentsPage: React.FC = () => {
                             }
                           }}
                         >
-                          Builds
+                          {t('Builds')}
                         </button>
                         {!env.archived_at && (
                           <>
                             <button type="button" className="btn btn-sm" onClick={() => openEdit(env)}>
-                              Edit
+                              {t('Edit')}
                             </button>
                             <button
                               type="button"
@@ -309,7 +317,7 @@ export const EnvironmentsPage: React.FC = () => {
                               className="btn btn-sm"
                               onClick={() => void archive(env.id)}
                             >
-                              Archive
+                              {t('Archive')}
                             </button>
                           </>
                         )}
@@ -319,7 +327,7 @@ export const EnvironmentsPage: React.FC = () => {
                           className="btn btn-sm btn-danger"
                           onClick={() => void remove(env.id)}
                         >
-                          Delete
+                          {t('Delete')}
                         </button>
                       </div>
                     </td>
@@ -333,15 +341,15 @@ export const EnvironmentsPage: React.FC = () => {
 
       {modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? 'Edit Environment' : 'New Environment'}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Environment') : t('New Environment')}>
             <div className="modal-header">
-              <h2 className="modal-title">{editing ? `Edit ${editing.name}` : 'New Environment'}</h2>
-              <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>Close</button>
+              <h2 className="modal-title">{editing ? t('Edit {name}', { name: editing.name }) : t('New Environment')}</h2>
+              <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submit}>
               <div className="field">
-                <label htmlFor="env-name">Name</label>
+                <label htmlFor="env-name">{t('Name')}</label>
                 <input
                   id="env-name"
                   data-testid="env-name"
@@ -353,18 +361,18 @@ export const EnvironmentsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="env-desc">Description</label>
+                <label htmlFor="env-desc">{t('Description')}</label>
                 <input
                   id="env-desc"
                   data-testid="env-desc"
                   className="input"
-                  placeholder="Optional description"
+                  placeholder={t('Optional description')}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="env-type">Environment Runtime</label>
+                <label htmlFor="env-type">{t('Environment Runtime')}</label>
                 <select
                   id="env-type"
                   data-testid="env-type"
@@ -372,13 +380,13 @@ export const EnvironmentsPage: React.FC = () => {
                   value={envType}
                   onChange={(e) => setEnvType(e.target.value as 'cloud' | 'self_hosted')}
                 >
-                  <option value="cloud">cloud (sandboxes run by this installation)</option>
-                  <option value="self_hosted">self_hosted (sandboxes run by an edge dispatcher)</option>
+                  <option value="cloud">{t('cloud (sandboxes run by this installation)')}</option>
+                  <option value="self_hosted">{t('self_hosted (sandboxes run by an edge dispatcher)')}</option>
                 </select>
               </div>
               {envType === 'self_hosted' && (
                 <div className="field">
-                  <label htmlFor="env-edge-pool">Edge Pool (optional)</label>
+                  <label htmlFor="env-edge-pool">{t('Edge Pool (optional)')}</label>
                   <input
                     id="env-edge-pool"
                     data-testid="env-edge-pool"
@@ -391,7 +399,7 @@ export const EnvironmentsPage: React.FC = () => {
                 </div>
               )}
               <div className="field">
-                <label htmlFor="env-net-type">Networking Mode</label>
+                <label htmlFor="env-net-type">{t('Networking Mode')}</label>
                 <select
                   id="env-net-type"
                   data-testid="env-net-type"
@@ -403,14 +411,14 @@ export const EnvironmentsPage: React.FC = () => {
                     setAllowMcpServers(next === 'unrestricted');
                   }}
                 >
-                  <option value="unrestricted">unrestricted</option>
-                  <option value="limited" disabled={noLimited && netType !== 'limited'}>limited</option>
+                  <option value="unrestricted">{t('unrestricted')}</option>
+                  <option value="limited" disabled={noLimited && netType !== 'limited'}>{t('limited')}</option>
                 </select>
                 {noLimited && (
                   <p className="field-note" data-testid="env-net-note">
                     {netType === 'limited'
-                      ? `Sessions in this environment will not start: this installation runs ${sandbox.label} sandboxes, which cannot restrict network access. Choose unrestricted, or run MicroSandbox.`
-                      : `Limited networking is not available: this installation runs ${sandbox.label} sandboxes, which cannot restrict network access.`}
+                      ? t('Sessions in this environment will not start: this installation runs {sandbox} sandboxes, which cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })
+                      : t('Limited networking is not available: this installation runs {sandbox} sandboxes, which cannot restrict network access.', { sandbox: sandbox.label })}
                   </p>
                 )}
               </div>
@@ -422,12 +430,12 @@ export const EnvironmentsPage: React.FC = () => {
                     checked={allowMcpServers}
                     onChange={(e) => setAllowMcpServers(e.target.checked)}
                   />
-                  Allow Remote MCP Servers (allow_mcp_servers)
+                  {t('Allow Remote MCP Servers (allow_mcp_servers)')}
                 </label>
               </div>
               {netType === 'limited' && (
                 <div className="field">
-                  <label htmlFor="env-allowed-hosts">Allowed Hosts (comma or newline separated)</label>
+                  <label htmlFor="env-allowed-hosts">{t('Allowed Hosts (comma or newline separated)')}</label>
                   <textarea
                     id="env-allowed-hosts"
                     data-testid="env-allowed-hosts"
@@ -446,11 +454,11 @@ export const EnvironmentsPage: React.FC = () => {
                     checked={allowPkgManagers}
                     onChange={(e) => setAllowPkgManagers(e.target.checked)}
                   />
-                  Allow Package Managers at Runtime (allow_package_managers)
+                  {t('Allow Package Managers at Runtime (allow_package_managers)')}
                 </label>
               </div>
               <div className="field">
-                <label>Packages to preinstall (optional; starts a build in the background)</label>
+                <label>{t('Packages to preinstall (optional; starts a build in the background)')}</label>
                 <div className="row-gap" style={{ gap: 8 }}>
                   <input
                     data-testid="env-pkg-apt"
@@ -476,9 +484,9 @@ export const EnvironmentsPage: React.FC = () => {
                 </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>Cancel</button>
+                <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="env-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Saving...' : 'Save'}
+                  {saving ? t('Saving...') : t('Save')}
                 </button>
               </div>
             </form>
@@ -488,9 +496,9 @@ export const EnvironmentsPage: React.FC = () => {
 
       {buildsModalEnv && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={`Builds for ${buildsModalEnv.name}`}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('Builds for {name}', { name: buildsModalEnv.name })}>
             <div className="modal-header">
-              <h2 className="modal-title">Builds — {buildsModalEnv.name}</h2>
+              <h2 className="modal-title">{t('Builds — {name}', { name: buildsModalEnv.name })}</h2>
               <div className="row-gap">
                 <button
                   type="button"
@@ -513,7 +521,7 @@ export const EnvironmentsPage: React.FC = () => {
                       }
                     }
                     if (Object.keys(buildPayload).length === 1) {
-                      setModalError('Environment has no packages, image/template, dockerfile, or build steps configured.');
+                      setModalError(t('Environment has no packages, image/template, dockerfile, or build steps configured.'));
                       return;
                     }
                     setBuildBusy(true);
@@ -530,40 +538,40 @@ export const EnvironmentsPage: React.FC = () => {
                       if (freshEnv) setBuildsModalEnv(freshEnv);
                     } catch (err) {
                       if (epochRef.current !== startEpoch) return;
-                      setModalError(err instanceof APIRequestError ? err.message : 'Failed to trigger build');
+                      setModalError(err instanceof APIRequestError ? err.message : t('Failed to trigger build'));
                     } finally {
                       if (epochRef.current === startEpoch) setBuildBusy(false);
                     }
                   }}
                 >
-                  {buildBusy ? 'Working...' : 'Trigger Build'}
+                  {buildBusy ? t('Working...') : t('Trigger Build')}
                 </button>
-                <button type="button" className="btn btn-sm" disabled={buildBusy} onClick={() => { setModalError(''); setBuildsModalEnv(null); }}>Close</button>
+                <button type="button" className="btn btn-sm" disabled={buildBusy} onClick={() => { setModalError(''); setBuildsModalEnv(null); }}>{t('Close')}</button>
               </div>
             </div>
             {modalError && <div data-testid="env-builds-modal-error" className="alert alert-error">{modalError}</div>}
             <div className="mono" style={{ fontSize: 12, marginBottom: 8 }}>
-              Active build: {buildsModalEnv.active_build_id || '(none)'}
+              {t('Active build: {id}', { id: buildsModalEnv.active_build_id || t('(none)') })}
             </div>
             <div style={{ overflowX: 'auto' }}>
               <table data-testid="env-builds-table">
                 <thead>
                   <tr>
-                    <th>Build ID</th>
-                    <th>Status</th>
-                    <th>Logs</th>
+                    <th>{t('Build ID')}</th>
+                    <th>{t('Status')}</th>
+                    <th>{t('Logs')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {builds.length === 0 ? (
-                    <tr><td colSpan={3} className="empty-state">No builds recorded.</td></tr>
+                    <tr><td colSpan={3} className="empty-state">{t('No builds recorded.')}</td></tr>
                   ) : (
                     builds.map((b) => (
                       <tr key={b.id}>
                         <td className="mono">{b.id}</td>
                         <td>
                           <span className={`pill ${b.status === 'ready' ? 'pill-success' : b.status === 'error' ? 'pill-warn' : ''}`}>
-                            {b.status}
+                            {BUILD_STATUS_LABEL[b.status] || b.status}
                           </span>
                         </td>
                         <td>
@@ -580,11 +588,11 @@ export const EnvironmentsPage: React.FC = () => {
                                 setSelectedLogs({ buildId: res.id, status: res.status, logs: res.logs });
                               } catch (err) {
                                 if (epochRef.current !== startEpoch) return;
-                                setModalError(err instanceof APIRequestError ? err.message : 'Failed to load build logs');
+                                setModalError(err instanceof APIRequestError ? err.message : t('Failed to load build logs'));
                               }
                             }}
                           >
-                            View Logs
+                            {t('View Logs')}
                           </button>
                         </td>
                       </tr>
@@ -595,7 +603,7 @@ export const EnvironmentsPage: React.FC = () => {
             </div>
             {selectedLogs && (
               <pre data-testid="env-build-logs-pre" className="mono" style={{ marginTop: 12, padding: 10, background: 'var(--inset)', borderRadius: 6, maxHeight: 180, overflowY: 'auto', fontSize: 12 }}>
-                {selectedLogs.logs || '(empty logs)'}
+                {selectedLogs.logs || t('(empty logs)')}
               </pre>
             )}
           </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { t } from './core/i18n';
 import { AccountPage } from './modules/account/AccountPage';
 import { AgentsPage } from './modules/agents/AgentsPage';
 import { AutomationsPage } from './modules/automations/AutomationsPage';
@@ -67,7 +68,7 @@ const AppRouter: React.FC<{
   }, [loading, user, route, currentGroupId, api, navigate]);
 
   if (loading) {
-    return <div className="empty-state">Loading OpenAgentCore Console...</div>;
+    return <div className="empty-state">{t('Loading OpenAgentCore Console...')}</div>;
   }
 
   if (!user || route === '/login') {

@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 export class SSEError extends Error {
   status?: number;
 
@@ -45,7 +47,7 @@ export function subscribeSessionStream(sessionId: string, opts: SSEOptions): () 
       signal: controller.signal,
     });
     if (!res.ok || !res.body) {
-      throw new SSEError(`SSE stream failed (${res.status})`, res.status);
+      throw new SSEError(t('SSE stream failed ({status})', { status: res.status }), res.status);
     }
     opts.onOpen?.();
 

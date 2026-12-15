@@ -40,6 +40,7 @@ jobs:
       - name: Typecheck & build Console SPA
         run: |
           pnpm --dir apps/ma-console typecheck
+          pnpm --dir apps/ma-console i18n
           pnpm --dir apps/ma-console build
 
   go-test:

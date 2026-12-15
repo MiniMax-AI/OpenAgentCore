@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { t, tn } from '../../core/i18n';
 import { APIRequestError, type EdgeDispatcher } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 
 const RESERVED_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+// Server values shown as labels; a value not listed here is shown as it is.
+const STATUS_LABEL: Record<string, string> = { active: t('active##valid'), revoked: t('revoked') };
 
 function parseLabelsText(text: string): { labels?: Record<string, string>; error?: string } {
   const lines = text
@@ -13,25 +17,25 @@ function parseLabelsText(text: string): { labels?: Record<string, string>; error
     return {};
   }
   if (lines.length > 32) {
-    return { error: 'At most 32 labels are allowed per edge dispatcher.' };
+    return { error: t('At most 32 labels are allowed per edge dispatcher.') };
   }
   const out: Record<string, string> = Object.create(null) as Record<string, string>;
   const seen = new Set<string>();
   for (const line of lines) {
     const eq = line.indexOf('=');
     if (eq <= 0 || eq === line.length - 1) {
-      return { error: `Invalid label "${line}". Expected key=value format.` };
+      return { error: t('Invalid label "{line}". Expected key=value format.', { line }) };
     }
     const k = line.slice(0, eq).trim();
     const v = line.slice(eq + 1).trim();
     if (!k || !v) {
-      return { error: `Invalid label "${line}". Both key and value must be non-empty.` };
+      return { error: t('Invalid label "{line}". Both key and value must be non-empty.', { line }) };
     }
     if (RESERVED_LABEL_KEYS.has(k)) {
-      return { error: `Label key "${k}" is reserved.` };
+      return { error: t('Label key "{key}" is reserved.', { key: k }) };
     }
     if (seen.has(k)) {
-      return { error: `Duplicate label key "${k}".` };
+      return { error: t('Duplicate label key "{key}".', { key: k }) };
     }
     seen.add(k);
     out[k] = v;
@@ -83,7 +87,7 @@ export const EdgeDispatchersPage: React.FC = () => {
       setItems(res.data || []);
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load edge dispatchers');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load edge dispatchers'));
     } finally {
       if (epochRef.current === startEpoch) {
         setLoading(false);
@@ -99,7 +103,7 @@ export const EdgeDispatchersPage: React.FC = () => {
     e.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName || trimmedName.length > 128) {
-      setFormError('Dispatcher name is required and must be at most 128 characters.');
+      setFormError(t('Dispatcher name is required and must be at most 128 characters.'));
       return;
     }
     const parsed = parseLabelsText(labelsText);
@@ -127,7 +131,7 @@ export const EdgeDispatchersPage: React.FC = () => {
       await load();
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setFormError(err instanceof APIRequestError ? err.message : 'Failed to register edge dispatcher');
+      setFormError(err instanceof APIRequestError ? err.message : t('Failed to register edge dispatcher'));
     } finally {
       if (epochRef.current === startEpoch) {
         setSaving(false);
@@ -162,7 +166,7 @@ export const EdgeDispatchersPage: React.FC = () => {
       setCopied(true);
     } catch {
       setCopied(false);
-      setCopyError('Clipboard unavailable — please select and copy the token manually.');
+      setCopyError(t('Clipboard unavailable — please select and copy the token manually.'));
     } finally {
       ta.remove();
     }
@@ -182,7 +186,7 @@ export const EdgeDispatchersPage: React.FC = () => {
       await load();
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to revoke edge dispatcher');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to revoke edge dispatcher'));
     } finally {
       if (epochRef.current === startEpoch) {
         setBusyId('');
@@ -193,9 +197,9 @@ export const EdgeDispatchersPage: React.FC = () => {
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Edge Dispatchers</h1>
+        <h1 className="page-title">{t('Edge Dispatchers')}</h1>
         <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>Refresh</button>
+          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
           <button
             type="button"
             data-testid="btn-new-edge-dispatcher"
@@ -207,7 +211,7 @@ export const EdgeDispatchersPage: React.FC = () => {
               setModalOpen(true);
             }}
           >
-            Register Edge Dispatcher
+            {t('Register Edge Dispatcher')}
           </button>
         </div>
       </div>
@@ -222,7 +226,7 @@ export const EdgeDispatchersPage: React.FC = () => {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
             <div>
-              Edge token created for <strong>{revealedToken.name}</strong> ({revealedToken.id}). Save it now — it cannot be retrieved again:
+              {tn('Edge token created for {name} ({id}). Save it now — it cannot be retrieved again:', { name: <strong>{revealedToken.name}</strong>, id: revealedToken.id })}
             </div>
             <div className="row-gap">
               <button
@@ -231,7 +235,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                 className="btn btn-sm"
                 onClick={() => void copyToken(revealedToken.token)}
               >
-                {copied ? 'Copied' : 'Copy Token'}
+                {copied ? t('Copied') : t('Copy Token')}
               </button>
               <button
                 type="button"
@@ -242,7 +246,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                   setCopyError('');
                 }}
               >
-                Dismiss
+                {t('Dismiss')}
               </button>
             </div>
           </div>
@@ -251,7 +255,11 @@ export const EdgeDispatchersPage: React.FC = () => {
           </code>
           {copyError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-            Example launch command (point <code className="mono">-rpc-url</code> at the Control Plane internal RPC endpoint on port 8081 and <code className="mono">-worker-public-url</code> at the Control Plane Worker RPC endpoint on port 8082 reachable from your sandboxes; bind Sessions to a <code className="mono">self_hosted</code> Environment):
+            {tn('Example launch command (point {rpcUrl} at the Control Plane internal RPC endpoint on port 8081 and {workerUrl} at the Control Plane Worker RPC endpoint on port 8082 reachable from your sandboxes; bind Sessions to a {selfHosted} Environment):', {
+              rpcUrl: <code className="mono">-rpc-url</code>,
+              workerUrl: <code className="mono">-worker-public-url</code>,
+              selfHosted: <code className="mono">self_hosted</code>,
+            })}
           </div>
           <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
             {`OAC_EDGE_TOKEN="${revealedToken.token}" oac-dispatcher -rpc-url http://<CONTROL_PLANE_HOST>:8081 -worker-public-url http://<CONTROL_PLANE_HOST>:8082/rpc -poll-scope-env-type self_hosted -sandbox-provider microsandbox`}
@@ -263,20 +271,20 @@ export const EdgeDispatchersPage: React.FC = () => {
         <table data-testid="edge-dispatchers-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>ID</th>
-              <th>Status</th>
-              <th>Labels</th>
-              <th>Last Seen</th>
-              <th>Created</th>
-              <th>Actions</th>
+              <th>{t('Name')}</th>
+              <th>{t('ID')}</th>
+              <th>{t('Status')}</th>
+              <th>{t('Labels')}</th>
+              <th>{t('Last Seen')}</th>
+              <th>{t('Created')}</th>
+              <th>{t('Actions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={7} className="empty-state">Loading edge dispatchers...</td></tr>
+              <tr><td colSpan={7} className="empty-state">{t('Loading edge dispatchers...')}</td></tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={7} className="empty-state">No edge dispatchers yet. Register one to run sandboxes inside your own network.</td></tr>
+              <tr><td colSpan={7} className="empty-state">{t('No edge dispatchers yet. Register one to run sandboxes inside your own network.')}</td></tr>
             ) : (
               items.map((d) => {
                 const labelEntries = Object.entries(d.labels || {});
@@ -286,7 +294,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                     <td className="mono">{d.id}</td>
                     <td>
                       <span className={`pill ${d.status === 'active' ? 'pill-success' : 'pill-warn'}`}>
-                        {d.status}
+                        {STATUS_LABEL[d.status] ?? d.status}
                       </span>
                     </td>
                     <td className="mono" style={{ fontSize: 12 }}>
@@ -295,7 +303,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                         : labelEntries.map(([k, v]) => `${k}=${v}`).join(', ')}
                     </td>
                     <td style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      {d.last_seen_at || 'never'}
+                      {d.last_seen_at || t('never')}
                     </td>
                     <td style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
                       {d.created_at}
@@ -311,7 +319,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                               disabled={busyId === d.id}
                               onClick={() => void revoke(d.id)}
                             >
-                              Confirm Revoke
+                              {t('Confirm Revoke')}
                             </button>
                             <button
                               type="button"
@@ -319,7 +327,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                               disabled={busyId === d.id}
                               onClick={() => setConfirmRevokeId(null)}
                             >
-                              Cancel
+                              {t('Cancel')}
                             </button>
                           </div>
                         ) : (
@@ -329,11 +337,11 @@ export const EdgeDispatchersPage: React.FC = () => {
                             className="btn btn-sm btn-danger"
                             onClick={() => setConfirmRevokeId(d.id)}
                           >
-                            Revoke
+                            {t('Revoke')}
                           </button>
                         )
                       ) : (
-                        <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Revoked</span>
+                        <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{t('Revoked')}</span>
                       )}
                     </td>
                   </tr>
@@ -346,15 +354,15 @@ export const EdgeDispatchersPage: React.FC = () => {
 
       {modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label="Register Edge Dispatcher">
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('Register Edge Dispatcher')}>
             <div className="modal-header">
-              <h2 className="modal-title">Register Edge Dispatcher</h2>
-              <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>Close</button>
+              <h2 className="modal-title">{t('Register Edge Dispatcher')}</h2>
+              <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submitCreate}>
               <div className="field">
-                <label htmlFor="edge-name">Name</label>
+                <label htmlFor="edge-name">{t('Name')}</label>
                 <input
                   id="edge-name"
                   data-testid="edge-name"
@@ -367,7 +375,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="edge-labels">Labels (optional, one key=value per line)</label>
+                <label htmlFor="edge-labels">{t('Labels (optional, one key=value per line)')}</label>
                 <textarea
                   id="edge-labels"
                   data-testid="edge-labels"
@@ -379,9 +387,9 @@ export const EdgeDispatchersPage: React.FC = () => {
                 />
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>Cancel</button>
+                <button type="button" className="btn" disabled={saving} onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="btn-submit-edge" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Registering...' : 'Register'}
+                  {saving ? t('Registering...') : t('Register')}
                 </button>
               </div>
             </form>

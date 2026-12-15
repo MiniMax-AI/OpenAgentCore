@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { lang, setLang, t, type Lang } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 
 export interface NavEntry {
@@ -16,41 +17,41 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     id: 'monitor',
-    label: 'Monitor',
+    label: t('Monitor'),
     items: [
-      { path: '/sessions', label: 'Sessions', testId: 'nav-sessions' },
-      { path: '/traces', label: 'Traces & Map', testId: 'nav-traces' },
-      { path: '/cluster', label: 'Cluster', testId: 'nav-cluster' },
-      { path: '/usage', label: 'Usage', testId: 'nav-usage' },
+      { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
+      { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
+      { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster' },
+      { path: '/usage', label: t('Usage'), testId: 'nav-usage' },
     ],
   },
   {
     id: 'resources',
-    label: 'Resources',
+    label: t('Resources'),
     items: [
-      { path: '/agents', label: 'Agents', testId: 'nav-agents' },
-      { path: '/automations', label: 'Automations', testId: 'nav-automations' },
-      { path: '/skills', label: 'Skills', testId: 'nav-skills' },
-      { path: '/files', label: 'Files', testId: 'nav-files' },
-      { path: '/vaults', label: 'Vaults', testId: 'nav-vaults' },
-      { path: '/memory', label: 'Memory', testId: 'nav-memory' },
-      { path: '/environments', label: 'Environments', testId: 'nav-environments' },
+      { path: '/agents', label: t('Agents'), testId: 'nav-agents' },
+      { path: '/automations', label: t('Automations'), testId: 'nav-automations' },
+      { path: '/skills', label: t('Skills'), testId: 'nav-skills' },
+      { path: '/files', label: t('Files'), testId: 'nav-files' },
+      { path: '/vaults', label: t('Vaults'), testId: 'nav-vaults' },
+      { path: '/memory', label: t('Memory'), testId: 'nav-memory' },
+      { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
     ],
   },
   {
     id: 'infra',
-    label: 'Infrastructure',
+    label: t('Infrastructure'),
     items: [
-      { path: '/edge', label: 'Edge Dispatchers', testId: 'nav-edge' },
-      { path: '/webhooks', label: 'Webhooks', testId: 'nav-webhooks' },
-      { path: '/models', label: 'Model Configs', testId: 'nav-models' },
+      { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge' },
+      { path: '/webhooks', label: t('Webhooks'), testId: 'nav-webhooks' },
+      { path: '/models', label: t('Model Configs'), testId: 'nav-models' },
     ],
   },
   {
     id: 'system',
-    label: 'System',
+    label: t('System'),
     items: [
-      { path: '/account', label: 'Account & Keys', testId: 'nav-account' },
+      { path: '/account', label: t('Account & Keys'), testId: 'nav-account' },
     ],
   },
 ];
@@ -265,7 +266,7 @@ export const ConsoleShell: React.FC<{
           type="button"
           data-testid="btn-nav-menu"
           className="btn btn-sm btn-ghost mobile-menu-btn"
-          aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
+          aria-label={navOpen ? t('Close navigation') : t('Open navigation')}
           aria-expanded={navOpen}
           aria-controls="console-sidebar"
           onClick={() => setNavOpen((open) => !open)}
@@ -286,9 +287,9 @@ export const ConsoleShell: React.FC<{
         </div>
 
         <div className="ws-box">
-          <div className="ws-label">Workspace</div>
+          <div className="ws-label">{t('Workspace')}</div>
           <select
-            aria-label="Workspace selector"
+            aria-label={t('Workspace selector')}
             data-testid="workspace-selector"
             className="select"
             value={currentGroupId}
@@ -303,7 +304,7 @@ export const ConsoleShell: React.FC<{
           </select>
         </div>
 
-        <nav className="nav-list" aria-label="Main navigation">
+        <nav className="nav-list" aria-label={t('Main navigation')}>
           {NAV_GROUPS.map((group) => {
             const visibleItems = group.items.filter(
               (item) => item.path !== '/automations' || config.automations_enabled !== false,
@@ -339,7 +340,7 @@ export const ConsoleShell: React.FC<{
         </nav>
 
         <div className="sidebar-footer">
-          <div className="theme-switch" role="group" aria-label="Appearance">
+          <div className="theme-switch" role="group" aria-label={t('Appearance')}>
             {(['light', 'dark', 'system'] as ThemePref[]).map((opt) => (
               <button
                 key={opt}
@@ -348,7 +349,14 @@ export const ConsoleShell: React.FC<{
                 className={themePref === opt ? 'active' : ''}
                 onClick={() => setThemePref(opt)}
               >
-                {opt === 'light' ? 'Light' : opt === 'dark' ? 'Dark' : 'Auto'}
+                {opt === 'light' ? t('Light') : opt === 'dark' ? t('Dark') : t('Auto')}
+              </button>
+            ))}
+          </div>
+          <div className="theme-switch lang-switch" role="group" aria-label={t('Language')}>
+            {(['en', 'zh'] as Lang[]).map((opt) => (
+              <button key={opt} type="button" data-testid={`lang-btn-${opt}`} className={lang === opt ? 'active' : ''} onClick={() => setLang(opt)}>
+                {opt === 'en' ? 'English' : '中文'}
               </button>
             ))}
           </div>
@@ -357,7 +365,7 @@ export const ConsoleShell: React.FC<{
               {user?.email}
             </div>
             <button type="button" data-testid="btn-logout" className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void logout()}>
-              Sign Out
+              {t('Sign Out')}
             </button>
           </div>
         </div>
@@ -371,7 +379,7 @@ export const ConsoleShell: React.FC<{
                 <strong>[{banner.status} {banner.type}]</strong> {banner.message}
               </span>
               <button type="button" className="btn btn-sm" onClick={clearBanner}>
-                Dismiss
+                {t('Dismiss')}
               </button>
             </div>
           )}

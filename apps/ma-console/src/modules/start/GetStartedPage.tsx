@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Agent, type Environment, type ModelConfig } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 
@@ -19,14 +20,14 @@ interface Provider {
 const PROVIDERS: Provider[] = [
   { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', model: 'MiniMax-M2.7', modelHint: 'MiniMax-M2.7' },
   { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', model: 'claude-fable-5-2', modelHint: 'claude-fable-5-2' },
-  { id: 'openai', label: 'OpenAI-compatible', type: 'openai-completions', baseUrl: '', model: '', modelHint: 'The model name your endpoint serves' },
-  { id: 'ollama', label: 'Ollama on this machine', type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', model: '', modelHint: 'A model you have pulled, e.g. qwen3:8b', fixedKey: 'ollama' },
+  { id: 'openai', label: t('OpenAI-compatible'), type: 'openai-completions', baseUrl: '', model: '', modelHint: t('The model name your endpoint serves') },
+  { id: 'ollama', label: t('Ollama on this machine'), type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', model: '', modelHint: t('A model you have pulled, e.g. qwen3:8b'), fixedKey: 'ollama' },
 ];
 
 const EXAMPLES = [
-  'Introduce yourself and list what you can do here.',
-  'Write a haiku about a server that never sleeps.',
-  'Explain what a managed agent is in three sentences.',
+  t('Introduce yourself and list what you can do here.'),
+  t('Write a haiku about a server that never sleeps.'),
+  t('Explain what a managed agent is in three sentences.'),
 ];
 
 const SANDBOX_DOCS = 'https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md#attach-a-sandbox';
@@ -54,8 +55,8 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const [modelName, setModelName] = useState(provider.model);
   const [apiKey, setApiKey] = useState('');
 
-  const [agentName, setAgentName] = useState('Assistant');
-  const [instructions, setInstructions] = useState('You are a helpful assistant. Be concise and say when you are unsure.');
+  const [agentName, setAgentName] = useState(t('Assistant'));
+  const [instructions, setInstructions] = useState(t('You are a helpful assistant. Be concise and say when you are unsure.'));
   const [withTools, setWithTools] = useState(false);
 
   const [agentId, setAgentId] = useState('');
@@ -121,7 +122,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
       });
       setApiKey('');
       await load();
-    }, 'Could not save the model. Check the address and key, then try again.');
+    }, t('Could not save the model. Check the address and key, then try again.'));
   };
 
   const createAgent = (ev: React.FormEvent) => {
@@ -136,7 +137,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
       });
       setAgentId(agent.id);
       await load();
-    }, 'Could not create the agent.');
+    }, t('Could not create the agent.'));
   };
 
   const startSession = (ev: React.FormEvent) => {
@@ -153,11 +154,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
         initial_events: [{ type: 'user.message', content: [{ type: 'text', text }] }],
       });
       navigate(`/sessions/${encodeURIComponent(session.id)}`);
-    }, 'Could not start the session.');
+    }, t('Could not start the session.'));
   };
 
   if (!loaded) {
-    return <div className="empty-state">Loading...</div>;
+    return <div className="empty-state">{t('Loading...')}</div>;
   }
 
   const order: StepId[] = ['model', 'agent', 'message'];
@@ -173,9 +174,9 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     <div className="st-page" data-testid="start-page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Get started</h1>
+          <h1 className="page-title">{t('Get started')}</h1>
           <p className="page-subtitle">
-            {current === 'done' ? 'This workspace is set up.' : 'Three steps to your first agent reply.'}
+            {current === 'done' ? t('This workspace is set up.') : t('Three steps to your first agent reply.')}
           </p>
         </div>
       </div>
@@ -183,12 +184,12 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
       <ol className="st-steps">
-        <Step n={1} state={stateOf('model')} title="Connect a model"
-          summary={model ? `${model.upstream_model} at ${model.base_url.replace(/^https?:\/\//, '')}` : ''}
-          action={{ label: 'Model Configs', go: () => navigate('/models') }}>
-          <p className="st-lead">The model your agents think with. The key is stored encrypted and never shown again.</p>
+        <Step n={1} state={stateOf('model')} title={t('Connect a model')}
+          summary={model ? t('{model} at {address}', { model: model.upstream_model, address: model.base_url.replace(/^https?:\/\//, '') }) : ''}
+          action={{ label: t('Model Configs'), go: () => navigate('/models') }}>
+          <p className="st-lead">{t('The model your agents think with. The key is stored encrypted and never shown again.')}</p>
           <form onSubmit={connectModel} data-testid="start-model-form">
-            <div className="st-seg" role="radiogroup" aria-label="Model provider">
+            <div className="st-seg" role="radiogroup" aria-label={t('Model provider')}>
               {PROVIDERS.map((p) => (
                 <button key={p.id} type="button" role="radio" aria-checked={p.id === providerId}
                   className={`st-seg-btn ${p.id === providerId ? 'is-on' : ''}`} onClick={() => pickProvider(p)}>
@@ -198,74 +199,75 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
             </div>
             {!provider.fixedKey && (
               <div className="field">
-                <label htmlFor="st-key">API key</label>
+                <label htmlFor="st-key">{t('API key')}</label>
                 <input id="st-key" data-testid="start-api-key" className="input mono" type="password" autoComplete="off"
                   value={apiKey} onChange={(e) => setApiKey(e.target.value)} required />
               </div>
             )}
             <div className="grid-2">
               <div className="field">
-                <label htmlFor="st-model">Model</label>
+                <label htmlFor="st-model">{t('Model')}</label>
                 <input id="st-model" data-testid="start-model-name" className="input mono" value={modelName}
                   placeholder={provider.modelHint} onChange={(e) => setModelName(e.target.value)} required />
               </div>
               <div className="field">
-                <label htmlFor="st-url">API address</label>
+                <label htmlFor="st-url">{t('API address')}</label>
                 <input id="st-url" data-testid="start-base-url" className="input mono" value={baseUrl}
                   placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} required />
               </div>
             </div>
             <button type="submit" className="btn btn-primary" data-testid="start-connect" disabled={busy}>
-              {busy ? 'Connecting...' : 'Connect model'}
+              {busy ? t('Connecting...') : t('Connect model')}
             </button>
           </form>
         </Step>
 
-        <Step n={2} state={stateOf('agent')} title="Create an agent"
+        <Step n={2} state={stateOf('agent')} title={t('Create an agent')}
           summary={pickedAgent ? pickedAgent.name : ''}
-          action={{ label: 'Agents', go: () => navigate('/agents') }}>
-          <p className="st-lead">An agent is a model plus instructions and tools. You can change all of it later.</p>
+          action={{ label: t('Agents'), go: () => navigate('/agents') }}>
+          <p className="st-lead">{t('An agent is a model plus instructions and tools. You can change all of it later.')}</p>
           <form onSubmit={createAgent} data-testid="start-agent-form">
             <div className="field">
-              <label htmlFor="st-agent-name">Name</label>
+              <label htmlFor="st-agent-name">{t('Name')}</label>
               <input id="st-agent-name" className="input" value={agentName} onChange={(e) => setAgentName(e.target.value)} required />
             </div>
             <div className="field">
-              <label htmlFor="st-instructions">Instructions</label>
+              <label htmlFor="st-instructions">{t('Instructions')}</label>
               <textarea id="st-instructions" className="textarea" rows={3} value={instructions}
                 onChange={(e) => setInstructions(e.target.value)} />
             </div>
             <label className="check-row st-check">
               <input type="checkbox" checked={withTools} onChange={(e) => setWithTools(e.target.checked)} />
-              Let it run commands and edit files
+              {t('Let it run commands and edit files')}
             </label>
             {!sandboxOnline && (
               <p className="st-note">
-                This needs a sandbox, and none is attached yet. Without one the agent can still talk and call MCP or custom
-                tools. <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">How to attach a sandbox</a>
+                {tn('This needs a sandbox, and none is attached yet. Without one the agent can still talk and call MCP or custom tools. {link}', {
+                  link: <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">{t('How to attach a sandbox')}</a>,
+                })}
               </p>
             )}
             <button type="submit" className="btn btn-primary" data-testid="start-create-agent" disabled={busy}>
-              {busy ? 'Creating...' : 'Create agent'}
+              {busy ? t('Creating...') : t('Create agent')}
             </button>
           </form>
         </Step>
 
-        <Step n={3} state={stateOf('message')} title="Send the first message"
-          summary={hasSession ? 'Done' : ''}
-          action={{ label: 'Sessions', go: () => navigate('/sessions') }}>
-          <p className="st-lead">This starts a session: one conversation with the agent, kept with its full history.</p>
+        <Step n={3} state={stateOf('message')} title={t('Send the first message')}
+          summary={hasSession ? t('Done##step') : ''}
+          action={{ label: t('Sessions'), go: () => navigate('/sessions') }}>
+          <p className="st-lead">{t('This starts a session: one conversation with the agent, kept with its full history.')}</p>
           <form onSubmit={startSession} data-testid="start-message-form">
             {agents.length > 1 && (
               <div className="field">
-                <label htmlFor="st-agent">Agent</label>
+                <label htmlFor="st-agent">{t('Agent')}</label>
                 <select id="st-agent" className="input select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
                   {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
               </div>
             )}
             <div className="field">
-              <label htmlFor="st-message">Message</label>
+              <label htmlFor="st-message">{t('Message')}</label>
               <textarea id="st-message" data-testid="start-message" className="textarea" rows={3} value={message}
                 onChange={(e) => setMessage(e.target.value)} required />
             </div>
@@ -275,7 +277,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
               ))}
             </div>
             <button type="submit" className="btn btn-primary" data-testid="start-send" disabled={busy || !message.trim()}>
-              {busy ? 'Starting...' : 'Start session'}
+              {busy ? t('Starting...') : t('Start session')}
             </button>
           </form>
         </Step>
@@ -283,13 +285,13 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
 
       {current === 'done' && (
         <div className="st-next">
-          <h2 className="card-title">Where to go next</h2>
+          <h2 className="card-title">{t('Where to go next')}</h2>
           <ul>
-            <li><button type="button" className="text-link" onClick={() => navigate('/sessions')}>Sessions</button> to talk to your agents and watch them work.</li>
-            <li><button type="button" className="text-link" onClick={() => navigate('/account')}>Account &amp; Keys</button> to create an API key and call the API from your own code.</li>
-            <li><button type="button" className="text-link" onClick={() => navigate('/cluster')}>Cluster</button> to see every running part of this install.</li>
+            <li>{tn('{link} to talk to your agents and watch them work.', { link: <button type="button" className="text-link" onClick={() => navigate('/sessions')}>{t('Sessions')}</button> })}</li>
+            <li>{tn('{link} to create an API key and call the API from your own code.', { link: <button type="button" className="text-link" onClick={() => navigate('/account')}>{t('Account & Keys')}</button> })}</li>
+            <li>{tn('{link} to see every running part of this install.', { link: <button type="button" className="text-link" onClick={() => navigate('/cluster')}>{t('Cluster')}</button> })}</li>
             {!sandboxOnline && (
-              <li><a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">Attach a sandbox</a> so agents can run commands and edit files.</li>
+              <li>{tn('{link} so agents can run commands and edit files.', { link: <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">{t('Attach a sandbox')}</a> })}</li>
             )}
           </ul>
         </div>

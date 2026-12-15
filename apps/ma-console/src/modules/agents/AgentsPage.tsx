@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type ModelConfig, type SkillHead } from '../../core/types';
+import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 
 export const AgentsPage: React.FC = () => {
@@ -67,7 +68,7 @@ export const AgentsPage: React.FC = () => {
       setSkillsList(skRes.data || []);
     } catch (err) {
       if (reqId !== listReqRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load agents');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load agents'));
     } finally {
       if (reqId === listReqRef.current) setLoading(false);
     }
@@ -164,23 +165,23 @@ export const AgentsPage: React.FC = () => {
         const srvName = row.name.trim();
         const srvUrl = row.url.trim();
         if (!srvName) {
-          throw new Error(`MCP server #${i + 1}: name is required.`);
+          throw new Error(t('MCP server #{n}: name is required.', { n: i + 1 }));
         }
         if (srvName.length > 255) {
-          throw new Error(`MCP server #${i + 1}: name must be at most 255 characters.`);
+          throw new Error(t('MCP server #{n}: name must be at most 255 characters.', { n: i + 1 }));
         }
         if (seenMcpNames.has(srvName)) {
-          throw new Error(`Duplicate MCP server name "${srvName}".`);
+          throw new Error(t('Duplicate MCP server name "{name}".', { name: srvName }));
         }
         seenMcpNames.add(srvName);
         let parsedUrl: URL;
         try {
           parsedUrl = new URL(srvUrl);
         } catch {
-          throw new Error(`MCP server "${srvName}": invalid URL.`);
+          throw new Error(t('MCP server "{name}": invalid URL.', { name: srvName }));
         }
         if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || !parsedUrl.hostname) {
-          throw new Error(`MCP server "${srvName}": URL must use http:// or https://.`);
+          throw new Error(t('MCP server "{name}": URL must use http:// or https://.', { name: srvName }));
         }
         const prevSrv = existingMCPServers.get(row.origName ?? srvName);
         normalizedMCP.push({
@@ -230,15 +231,15 @@ export const AgentsPage: React.FC = () => {
         try {
           parsed = JSON.parse(customToolsJson);
         } catch {
-          throw new Error('Custom tools JSON must be a valid JSON array.');
+          throw new Error(t('Custom tools JSON must be a valid JSON array.'));
         }
         if (!Array.isArray(parsed)) {
-          throw new Error('Custom tools JSON must be an array.');
+          throw new Error(t('Custom tools JSON must be an array.'));
         }
         for (let i = 0; i < parsed.length; i += 1) {
           const item = parsed[i];
           if (!item || typeof item !== 'object' || (item as { type?: unknown }).type !== 'custom') {
-            throw new Error(`Custom tool #${i + 1} must be an object with "type": "custom".`);
+            throw new Error(t('Custom tool #{n} must be an object with "type": "custom".', { n: i + 1 }));
           }
           tools.push(item as AgentToolDef);
         }
@@ -275,7 +276,7 @@ export const AgentsPage: React.FC = () => {
       await load();
     } catch (err) {
       if (workspaceEpochRef.current !== epochAtSubmit) return;
-      setFormError(err instanceof Error ? err.message : 'Failed to save agent');
+      setFormError(err instanceof Error ? err.message : t('Failed to save agent'));
     } finally {
       if (workspaceEpochRef.current === epochAtSubmit) setSaving(false);
     }
@@ -286,14 +287,14 @@ export const AgentsPage: React.FC = () => {
       await api.archiveAgent(id);
       await load();
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : 'Failed to archive agent');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to archive agent'));
     }
   };
 
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Agents</h1>
+        <h1 className="page-title">{t('Agents')}</h1>
         <div className="page-actions">
           <label className="check-row">
             <input
@@ -302,11 +303,11 @@ export const AgentsPage: React.FC = () => {
               checked={includeArchived}
               onChange={(e) => setIncludeArchived(e.target.checked)}
             />
-            Include archived
+            {t('Include archived')}
           </label>
-          <button type="button" className="btn" onClick={() => void load()}>Refresh</button>
+          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
           <button type="button" data-testid="btn-new-agent" className="btn btn-primary" onClick={openCreate}>
-            New Agent
+            {t('New Agent')}
           </button>
         </div>
       </div>
@@ -317,25 +318,25 @@ export const AgentsPage: React.FC = () => {
         <table data-testid="agents-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>ID</th>
-              <th>Version</th>
-              <th>Model</th>
-              <th>Harness</th>
-              <th>Tools</th>
-              <th>Status</th>
-              <th>Actions</th>
+              <th>{t('Name')}</th>
+              <th>{t('ID')}</th>
+              <th>{t('Version')}</th>
+              <th>{t('Model')}</th>
+              <th>{t('Harness')}</th>
+              <th>{t('Tools')}</th>
+              <th>{t('Status')}</th>
+              <th>{t('Actions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={8} className="empty-state">Loading agents...</td></tr>
+              <tr><td colSpan={8} className="empty-state">{t('Loading agents...')}</td></tr>
             ) : agents.length === 0 ? (
-              <tr><td colSpan={8} className="empty-state">No agents yet. Create one with New Agent.</td></tr>
+              <tr><td colSpan={8} className="empty-state">{t('No agents yet. Create one with New Agent.')}</td></tr>
             ) : (
               agents.map((a) => {
                 const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';
-                const hLabel = a.harness?.id ? `${a.harness.id}@${a.harness.version || 'latest'}` : 'default';
+                const hLabel = a.harness?.id ? `${a.harness.id}@${a.harness.version || 'latest'}` : t('default');
                 return (
                   <tr key={a.id} data-testid={`agent-row-${a.name}`}>
                     <td>
@@ -356,7 +357,7 @@ export const AgentsPage: React.FC = () => {
                     </td>
                     <td>
                       <span className={`pill ${a.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                        {a.archived_at ? 'archived' : 'active'}
+                        {a.archived_at ? t('archived') : t('active##in-use')}
                       </span>
                     </td>
                     <td>
@@ -368,7 +369,7 @@ export const AgentsPage: React.FC = () => {
                             className="btn btn-sm"
                             onClick={() => openEdit(a)}
                           >
-                            Edit
+                            {t('Edit')}
                           </button>
                           <button
                             type="button"
@@ -376,7 +377,7 @@ export const AgentsPage: React.FC = () => {
                             className="btn btn-sm"
                             onClick={() => void archive(a.id)}
                           >
-                            Archive
+                            {t('Archive')}
                           </button>
                         </div>
                       )}
@@ -391,15 +392,15 @@ export const AgentsPage: React.FC = () => {
 
       {modalOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? 'Edit Agent' : 'New Agent'}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={editing ? t('Edit Agent') : t('New Agent')}>
             <div className="modal-header">
-              <h2 className="modal-title">{editing ? `Edit ${editing.name} (v${editing.version})` : 'New Agent'}</h2>
-              <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>Close</button>
+              <h2 className="modal-title">{editing ? t('Edit {name} (v{version})', { name: editing.name, version: editing.version }) : t('New Agent')}</h2>
+              <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submit}>
               <div className="field">
-                <label htmlFor="ag-name">Name</label>
+                <label htmlFor="ag-name">{t('Name')}</label>
                 <input
                   id="ag-name"
                   data-testid="agent-name"
@@ -411,18 +412,18 @@ export const AgentsPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="ag-desc">Description</label>
+                <label htmlFor="ag-desc">{t('Description')}</label>
                 <input
                   id="ag-desc"
                   className="input"
-                  placeholder="Optional description"
+                  placeholder={t('Optional description')}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
               <div className="grid-2">
                 <div className="field">
-                  <label htmlFor="ag-model">Model Alias / ID</label>
+                  <label htmlFor="ag-model">{t('Model Alias / ID')}</label>
                   <input
                     id="ag-model"
                     data-testid="agent-model"
@@ -440,7 +441,7 @@ export const AgentsPage: React.FC = () => {
                   </datalist>
                 </div>
                 <div className="field">
-                  <label htmlFor="ag-harness">Harness</label>
+                  <label htmlFor="ag-harness">{t('Harness')}</label>
                   <select
                     id="ag-harness"
                     data-testid="agent-harness"
@@ -460,7 +461,7 @@ export const AgentsPage: React.FC = () => {
                 </div>
               </div>
               <div className="field">
-                <label htmlFor="ag-system">System Prompt</label>
+                <label htmlFor="ag-system">{t('System Prompt')}</label>
                 <textarea
                   id="ag-system"
                   data-testid="agent-system"
@@ -477,11 +478,11 @@ export const AgentsPage: React.FC = () => {
                     checked={enableToolset}
                     onChange={(e) => setEnableToolset(e.target.checked)}
                   />
-                  Built-in tools (agent_toolset_20260401)
+                  {t('Built-in tools (agent_toolset_20260401)')}
                 </label>
                 {enableToolset && (
                   <div className="field">
-                    <label htmlFor="ag-policy">Tool Permission Policy</label>
+                    <label htmlFor="ag-policy">{t('Tool Permission Policy')}</label>
                     <select
                       id="ag-policy"
                       data-testid="agent-policy"
@@ -489,15 +490,15 @@ export const AgentsPage: React.FC = () => {
                       value={permPolicy}
                       onChange={(e) => setPermPolicy(e.target.value as 'always_allow' | 'always_ask')}
                     >
-                      <option value="always_allow">always_allow</option>
-                      <option value="always_ask">always_ask</option>
+                      <option value="always_allow">{t('always_allow')}</option>
+                      <option value="always_ask">{t('always_ask')}</option>
                     </select>
                   </div>
                 )}
               </div>
               {enableToolset && (
                 <div className="field">
-                  <label>Web Tools</label>
+                  <label>{t('Web Tools')}</label>
                   <div className="row-gap">
                     <label className="check-row">
                       <input
@@ -513,7 +514,7 @@ export const AgentsPage: React.FC = () => {
               )}
               <div className="field">
                 <div className="row-gap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                  <label style={{ marginBottom: 0 }}>Remote MCP Servers</label>
+                  <label style={{ marginBottom: 0 }}>{t('Remote MCP Servers')}</label>
                   <button
                     type="button"
                     data-testid="agent-add-mcp"
@@ -533,11 +534,11 @@ export const AgentsPage: React.FC = () => {
                       ])
                     }
                   >
-                    + Add MCP Server
+                    {t('+ Add MCP Server')}
                   </button>
                 </div>
                 {mcpRows.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '6px 0', textAlign: 'left' }}>No remote MCP servers configured.</div>
+                  <div className="empty-state" style={{ padding: '6px 0', textAlign: 'left' }}>{t('No remote MCP servers configured.')}</div>
                 ) : (
                   <div className="col-gap">
                     {mcpRows.map((row, idx) => (
@@ -577,8 +578,8 @@ export const AgentsPage: React.FC = () => {
                             )
                           }
                         >
-                          <option value="always_ask">always_ask</option>
-                          <option value="always_allow">always_allow</option>
+                          <option value="always_ask">{t('always_ask')}</option>
+                          <option value="always_allow">{t('always_allow')}</option>
                         </select>
                         <button
                           type="button"
@@ -586,7 +587,7 @@ export const AgentsPage: React.FC = () => {
                           className="btn btn-sm"
                           onClick={() => setMcpRows((prev) => prev.filter((r) => r.id !== row.id))}
                         >
-                          Remove
+                          {t('Remove')}
                         </button>
                       </div>
                     ))}
@@ -594,9 +595,9 @@ export const AgentsPage: React.FC = () => {
                 )}
               </div>
               <div className="field">
-                <label>Skills (optional)</label>
+                <label>{t('Skills (optional)')}</label>
                 {skillsList.length === 0 ? (
-                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>No skills in this workspace yet. Upload one on the Skills page.</div>
+                  <div className="empty-state" style={{ padding: '8px 0', textAlign: 'left' }}>{t('No skills in this workspace yet. Upload one on the Skills page.')}</div>
                 ) : (
                   <div className="col-gap" style={{ maxHeight: 140, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
                     {skillsList.map((sk) => {
@@ -619,7 +620,7 @@ export const AgentsPage: React.FC = () => {
                           <span>
                             {sk.display_name}{' '}
                             <span className="mono">
-                              ({sk.name || sk.id} {existing?.version ? `pinned v${existing.version}` : `latest v${sk.latest_version_id}`})
+                              ({sk.name || sk.id} {existing?.version ? t('pinned v{version}', { version: existing.version }) : t('latest v{version}', { version: sk.latest_version_id })})
                             </span>
                           </span>
                         </label>
@@ -629,7 +630,7 @@ export const AgentsPage: React.FC = () => {
                 )}
               </div>
               <div className="field">
-                <label htmlFor="ag-custom-tools">Custom Tools JSON (optional array)</label>
+                <label htmlFor="ag-custom-tools">{t('Custom Tools JSON (optional array)')}</label>
                 <textarea
                   id="ag-custom-tools"
                   className="textarea mono"
@@ -639,9 +640,9 @@ export const AgentsPage: React.FC = () => {
                 />
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => setModalOpen(false)}>Cancel</button>
+                <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="agent-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Saving...' : editing ? 'Save New Version' : 'Create Agent'}
+                  {saving ? t('Saving...') : editing ? t('Save New Version') : t('Create Agent')}
                 </button>
               </div>
             </form>

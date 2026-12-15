@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type FileMetadata } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
+import { t } from '../../core/i18n';
 
 export const FilesPage: React.FC = () => {
   const { api, workspaceEpoch } = useAuth();
@@ -36,7 +37,7 @@ export const FilesPage: React.FC = () => {
       setFiles(res.data || []);
     } catch (err) {
       if (reqId !== listReqRef.current) return;
-      setError(err instanceof APIRequestError ? err.message : 'Failed to load files');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to load files'));
     } finally {
       if (reqId === listReqRef.current) setLoading(false);
     }
@@ -49,14 +50,14 @@ export const FilesPage: React.FC = () => {
   const submitUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pickedFile) {
-      setFormError('Select a file to upload.');
+      setFormError(t('Select a file to upload.'));
       return;
     }
     let ttl: number | undefined = undefined;
     if (ttlSeconds.trim() !== '') {
       const parsed = Number(ttlSeconds.trim());
       if (!Number.isInteger(parsed) || parsed <= 0) {
-        setFormError('Expiry must be a positive whole number of seconds.');
+        setFormError(t('Expiry must be a positive whole number of seconds.'));
         return;
       }
       ttl = parsed;
@@ -68,7 +69,7 @@ export const FilesPage: React.FC = () => {
       closeUpload();
       await load();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to upload file');
+      setFormError(err instanceof Error ? err.message : t('Failed to upload file'));
     } finally {
       setSaving(false);
     }
@@ -84,7 +85,7 @@ export const FilesPage: React.FC = () => {
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : 'Failed to download file');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to download file'));
     }
   };
 
@@ -93,23 +94,23 @@ export const FilesPage: React.FC = () => {
       await api.deleteFile(id);
       await load();
     } catch (err) {
-      setError(err instanceof APIRequestError ? err.message : 'Failed to delete file');
+      setError(err instanceof APIRequestError ? err.message : t('Failed to delete file'));
     }
   };
 
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Files</h1>
+        <h1 className="page-title">{t('Files')}</h1>
         <div className="page-actions">
-          <button type="button" className="btn" onClick={() => void load()}>Refresh</button>
+          <button type="button" className="btn" onClick={() => void load()}>{t('Refresh')}</button>
           <button
             type="button"
             data-testid="btn-new-file"
             className="btn btn-primary"
             onClick={() => { setFormError(''); setPickedFile(null); setTtlSeconds(''); setUploadOpen(true); }}
           >
-            Upload File
+            {t('Upload File')}
           </button>
         </div>
       </div>
@@ -120,19 +121,19 @@ export const FilesPage: React.FC = () => {
         <table data-testid="files-table">
           <thead>
             <tr>
-              <th>Filename</th>
-              <th>File ID</th>
-              <th>MIME Type</th>
-              <th>Size</th>
-              <th>Created</th>
-              <th>Actions</th>
+              <th>{t('Filename')}</th>
+              <th>{t('File ID')}</th>
+              <th>{t('MIME Type')}</th>
+              <th>{t('Size')}</th>
+              <th>{t('Created')}</th>
+              <th>{t('Actions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="empty-state">Loading files...</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('Loading files...')}</td></tr>
             ) : files.length === 0 ? (
-              <tr><td colSpan={6} className="empty-state">No files yet. Upload one with Upload File, then mount it when you start a session.</td></tr>
+              <tr><td colSpan={6} className="empty-state">{t('No files yet. Upload one with Upload File, then mount it when you start a session.')}</td></tr>
             ) : (
               files.map((f) => (
                 <tr key={f.id} data-testid={`file-row-${f.id}`}>
@@ -149,7 +150,7 @@ export const FilesPage: React.FC = () => {
                         className="btn btn-sm"
                         onClick={() => void download(f)}
                       >
-                        Download
+                        {t('Download')}
                       </button>
                       <button
                         type="button"
@@ -157,7 +158,7 @@ export const FilesPage: React.FC = () => {
                         className="btn btn-sm btn-danger"
                         onClick={() => void remove(f.id)}
                       >
-                        Delete
+                        {t('Delete')}
                       </button>
                     </div>
                   </td>
@@ -170,15 +171,15 @@ export const FilesPage: React.FC = () => {
 
       {uploadOpen && (
         <div className="modal-backdrop">
-          <div className="modal" role="dialog" aria-modal="true" aria-label="Upload File">
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('Upload File')}>
             <div className="modal-header">
-              <h2 className="modal-title">Upload File</h2>
-              <button type="button" className="btn btn-sm" onClick={closeUpload}>Close</button>
+              <h2 className="modal-title">{t('Upload File')}</h2>
+              <button type="button" className="btn btn-sm" onClick={closeUpload}>{t('Close')}</button>
             </div>
             {formError && <div className="alert alert-error">{formError}</div>}
             <form onSubmit={submitUpload}>
               <div className="field">
-                <label htmlFor="f-input">File</label>
+                <label htmlFor="f-input">{t('File')}</label>
                 <input
                   id="f-input"
                   data-testid="file-upload-input"
@@ -188,22 +189,22 @@ export const FilesPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="f-ttl">Expires In Seconds (optional)</label>
+                <label htmlFor="f-ttl">{t('Expires In Seconds (optional)')}</label>
                 <input
                   id="f-ttl"
                   data-testid="file-ttl-input"
                   className="input mono"
                   type="number"
                   min={1}
-                  placeholder="No expiry"
+                  placeholder={t('No expiry')}
                   value={ttlSeconds}
                   onChange={(e) => setTtlSeconds(e.target.value)}
                 />
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={closeUpload}>Cancel</button>
+                <button type="button" className="btn" onClick={closeUpload}>{t('Cancel')}</button>
                 <button type="submit" data-testid="file-submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Uploading...' : 'Upload'}
+                  {saving ? t('Uploading...') : t('Upload')}
                 </button>
               </div>
             </form>

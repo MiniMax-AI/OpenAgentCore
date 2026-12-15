@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { ConsoleAPI } from '../../core/api';
 import { DEFAULT_BOOTSTRAP, fetchBootstrapConfig } from '../../core/config';
 import { ConsoleHTTPClient } from '../../core/http';
+import { t } from '../../core/i18n';
 import { APIRequestError, type BannerAlert, type BootstrapConfig, type GroupInfo, type UserInfo } from '../../core/types';
 
 const GROUP_STORAGE_KEY = 'oac_console_group_id';
@@ -173,7 +174,7 @@ export const AuthProvider: React.FC<{
         if (err instanceof APIRequestError) {
           setBanner({ status: err.status, type: err.errorType, message: err.message });
         } else {
-          setBanner({ status: 0, type: 'network_error', message: 'Failed to switch workspace due to a network error.' });
+          setBanner({ status: 0, type: 'network_error', message: t('Failed to switch workspace due to a network error.') });
         }
       } finally {
         setSwitchingGroup(false);
