@@ -757,14 +757,23 @@ func (m *MicroSandboxProvider) Inspect(ctx context.Context, instanceRef string) 
 		return nil, err
 	}
 	volRef := ""
-	if cfg, cfgErr := sh.Config(); cfgErr == nil && cfg != nil {
-		volRef = cfg.Labels["oac.volume_ref"]
+	if cfg, cfgErr := sh.Config(ctx); cfgErr == nil && cfg != nil {
+		volRef = cfg.Spec.Labels["oac.volume_ref"]
 	}
 	return &contracts.SandboxInstance{
 		InstanceRef: sh.Name(),
 		VolumeRef:   volRef,
-		State:       strings.ToLower(string(sh.Status())),
+		State:       msbState(ctx, sh),
 	}, nil
+}
+
+// msbState is the sandbox's status as the runtime reports it now, or "" when it cannot say.
+func msbState(ctx context.Context, sh *microsandbox.Sandbox) string {
+	status, err := sh.Status(ctx)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(string(status))
 }
 
 func (m *MicroSandboxProvider) List(ctx context.Context) ([]ListedSandbox, error) {
@@ -783,8 +792,8 @@ func (m *MicroSandboxProvider) List(ctx context.Context) ([]ListedSandbox, error
 		}
 		for _, sh := range page.Sandboxes {
 			var labels map[string]string
-			if cfg, cfgErr := sh.Config(); cfgErr == nil && cfg != nil {
-				labels = maps.Clone(cfg.Labels)
+			if cfg, cfgErr := sh.Config(ctx); cfgErr == nil && cfg != nil {
+				labels = maps.Clone(cfg.Spec.Labels)
 			}
 			sid := ""
 			volRef := ""
@@ -798,7 +807,7 @@ func (m *MicroSandboxProvider) List(ctx context.Context) ([]ListedSandbox, error
 			out = append(out, ListedSandbox{
 				InstanceRef: sh.Name(),
 				VolumeRef:   volRef,
-				State:       strings.ToLower(string(sh.Status())),
+				State:       msbState(ctx, sh),
 				Labels:      labels,
 			})
 		}

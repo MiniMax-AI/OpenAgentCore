@@ -92,11 +92,11 @@ const client = new Anthropic({
 ## MicroSandbox
 
 MicroSandbox runs each sandbox as a microVM. It needs Linux on amd64 with `/dev/kvm`, a C
-compiler, and two files from the `oac-v0.7.11-2` release of the SDK fork that `go.mod` pins:
+compiler, and two files from the `oac-v0.8.5-1` release of the SDK fork that `go.mod` pins:
 
 ```bash
 mkdir -p ~/.oac/cache && cd ~/.oac/cache
-base=https://github.com/SaladDay/microsandbox/releases/download/oac-v0.7.11-2
+base=https://github.com/SaladDay/microsandbox/releases/download/oac-v0.8.5-1
 curl -fLO "$base/libmicrosandbox_go_ffi-linux-amd64.so"
 curl -fLO "$base/microsandbox-linux-x86_64.tar.gz"
 ```

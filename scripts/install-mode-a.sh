@@ -93,8 +93,8 @@ chmod 700 "$INSTALL_DIR/data"
 
 echo "[3/5] Building oac-server (sandbox_provider=$SANDBOX_PROVIDER)..."
 if [ "$SANDBOX_PROVIDER" = "microsandbox" ]; then
-  FFI_CACHE="${OAC_FFI_CACHE:-$OAC_CACHE_DIR/c04e6256ee24335e2de4635361d5ae53674573818859113474020274d1fd0a29.so}"
-  EXPECTED_SHA="c04e6256ee24335e2de4635361d5ae53674573818859113474020274d1fd0a29"
+  FFI_CACHE="${OAC_FFI_CACHE:-$OAC_CACHE_DIR/58869ddc47834229cfecbffae9fdcb8e3a832a40b8b9719f9c21d3315b652659.so}"
+  EXPECTED_SHA="58869ddc47834229cfecbffae9fdcb8e3a832a40b8b9719f9c21d3315b652659"
   if [ ! -f "$FFI_CACHE" ]; then
     echo "MicroSandbox FFI library not found at $FFI_CACHE (set OAC_CACHE_DIR or OAC_FFI_CACHE)" >&2
     exit 1
@@ -145,7 +145,7 @@ chmod 755 "$INSTALL_DIR/bin/oac-ctl" "$INSTALL_DIR/bin/oac-server" "$INSTALL_DIR
 # 5. Stage MicroSandbox runtime (when enabled) and initialize config.env once.
 if [ "$SANDBOX_PROVIDER" = "microsandbox" ]; then
   echo "[5/5] Staging MicroSandbox runtime..."
-  MSB_ARCHIVE="${OAC_MSB_ARCHIVE:-$OAC_CACHE_DIR/microsandbox-oac-v0.7.11-2-linux-x86_64.tar.gz}"
+  MSB_ARCHIVE="${OAC_MSB_ARCHIVE:-$OAC_CACHE_DIR/microsandbox-oac-v0.8.5-1-linux-x86_64.tar.gz}"
   if [ ! -f "$MSB_ARCHIVE" ]; then
     echo "MicroSandbox runtime archive not found at $MSB_ARCHIVE" >&2
     exit 1
