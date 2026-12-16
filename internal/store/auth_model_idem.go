@@ -291,20 +291,16 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 		enInt = 1
 	}
 
-	if in.APIKey == "" {
-		// Preserve existing encrypted API key on metadata-only update if row exists.
-		res, err := s.db.ExecContext(ctx,
+	if in.APIKey == "" && cur != nil {
+		// An update that names no key keeps the stored one.
+		if _, err := s.db.ExecContext(ctx,
 			`UPDATE model_configs
 			 SET provider_type = ?, upstream_model = ?, base_url = ?, thinking_level = ?,
 			     extra_headers_json = ?, enabled = ?, updated_at = ?
 			 WHERE group_id = ? AND model_alias = ?`,
 			provider, in.UpstreamModel, in.BaseURL, thinking, headersJSON, enInt, now, groupID, alias,
-		)
-		if err != nil {
+		); err != nil {
 			return nil, err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil, &InvalidInputError{Message: "api_key is required when creating a model_config"}
 		}
 		return s.Get(ctx, groupID, alias)
 	}
@@ -452,14 +448,17 @@ func (s *ModelConfigStore) ResolveDriverLLMConfig(ctx context.Context, groupID, 
 	if err != nil {
 		return contracts.DriverLLMConfig{}, err
 	}
-	aad := []byte(v.GroupID + ":" + v.ModelAlias)
-	dek, err := openAESGCM(encDEK, s.masterKey, aad)
-	if err != nil {
-		return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config DEK: %w", err)
-	}
-	plainKey, err := openAESGCM(cipherKey, dek, aad)
-	if err != nil {
-		return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config API key: %w", err)
+	// A config saved without a key, for an endpoint that asks for none, has nothing to decrypt.
+	var plainKey []byte
+	if v.HasAPIKey {
+		aad := []byte(v.GroupID + ":" + v.ModelAlias)
+		dek, err := openAESGCM(encDEK, s.masterKey, aad)
+		if err != nil {
+			return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config DEK: %w", err)
+		}
+		if plainKey, err = openAESGCM(cipherKey, dek, aad); err != nil {
+			return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config API key: %w", err)
+		}
 	}
 	return contracts.DriverLLMConfig{
 		BaseURL:       v.BaseURL,
@@ -828,10 +827,12 @@ type BuiltinUserInfo struct {
 	SessionVer int    `json:"session_ver"`
 }
 
-// CreateUser registers a local user + default workspace group and returns a signed session token.
+// CreateUser registers a local user and its first space, and returns a signed session token.
+// The space is named after the account: the part of the email before the @.
 func (p *BuiltinAuthProvider) CreateUser(ctx context.Context, email, password, defaultGroupID string) (*BuiltinUserInfo, string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if email == "" || len(password) < 6 {
+	groupName, _, _ := strings.Cut(email, "@")
+	if groupName == "" || len(groupName) > 128 || len(password) < 6 {
 		return nil, "", &InvalidInputError{Message: "valid email and password (min 6 chars) are required"}
 	}
 	hash, err := hashPasswordScrypt(password)
@@ -878,7 +879,7 @@ func (p *BuiltinAuthProvider) CreateUser(ctx context.Context, email, password, d
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO local_groups (group_id, user_id, group_name, role, status, created_at, updated_at)
 		 VALUES (?, ?, ?, 'owner', 'active', ?, ?)`,
-		groupID, userID, "Default Workspace", now, now,
+		groupID, userID, groupName, now, now,
 	); err != nil {
 		return nil, "", err
 	}
@@ -1414,9 +1415,6 @@ func (p *BuiltinAuthProvider) AddGroupMember(ctx context.Context, groupID, email
 	}
 	if err != nil {
 		return nil, err
-	}
-	if groupName == "" {
-		groupName = "Workspace"
 	}
 
 	now, err := p.nowMs(ctx)

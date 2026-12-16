@@ -15,8 +15,6 @@ const start: Record<string, string> = {
   // step 2
   'Create an agent': '创建智能体',
   Instructions: '提示词',
-  Assistant: '助手',
-  'You are a helpful assistant. Be concise and say when you are unsure.': '你是一个乐于助人的助手。回答要简洁，不确定时请直接说明。',
   'Let it run commands and edit files': '允许它运行命令、编辑文件',
   'This needs a sandbox, and none is attached yet. {link}': '这需要沙箱，目前还没有接入。{link}',
   'How to attach a sandbox': '如何接入沙箱',

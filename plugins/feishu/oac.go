@@ -118,34 +118,6 @@ func (c *oacClient) list(ctx context.Context, group, kind string) ([]named, erro
 	return page.Data, err
 }
 
-func (c *oacClient) hasModel(ctx context.Context, group, alias string) (bool, error) {
-	var page struct {
-		Data []struct {
-			Alias string `json:"model_alias"`
-		} `json:"data"`
-	}
-	if err := c.call(ctx, group, http.MethodGet, "/v1/model_configs", nil, &page); err != nil {
-		return false, err
-	}
-	for _, m := range page.Data {
-		if m.Alias == alias {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (c *oacClient) createAgent(ctx context.Context, group, name, model string) (named, error) {
-	var out named
-	err := c.call(ctx, group, http.MethodPost, "/v1/agents", map[string]any{
-		"name":   name,
-		"model":  map[string]string{"id": model},
-		"system": "You are a helpful assistant.",
-		"tools":  []map[string]string{{"type": "agent_toolset_20260401"}},
-	}, &out)
-	return out, err
-}
-
 func (c *oacClient) createSession(ctx context.Context, group, agentID, environmentID, title, chatType string) (string, error) {
 	var out struct {
 		ID string `json:"id"`

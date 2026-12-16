@@ -55,8 +55,8 @@ var feishuWait = 3 * time.Second
 
 func feishuAdd(args []string) error {
 	fs := newFlags("feishu add")
-	agent := fs.String("agent", "", "the agent the bot talks for, by name or id (default: the workspace's only agent)")
-	env := fs.String("env", "", "the environment its sessions run in, by name or id (default: the only one, or the one named default)")
+	agent := fs.String("agent", "", "the agent the bot talks for, by name or id (default: the space's only agent)")
+	env := fs.String("env", "", "the environment its sessions run in, by name or id (default: the space's only environment)")
 	appID := fs.String("app-id", "", "use an existing Feishu app instead of creating one by scanning; its secret is read from stdin")
 	lark := fs.Bool("lark", false, "with --app-id: the app is on Lark, not Feishu")
 	noWait := fs.Bool("no-wait", false, "print the link to open and return, without waiting for the scan")

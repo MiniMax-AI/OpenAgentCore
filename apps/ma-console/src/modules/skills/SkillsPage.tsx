@@ -13,9 +13,9 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
   const [error, setError] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [slug, setSlug] = useState('repo-check');
+  const [slug, setSlug] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [skillMd, setSkillMd] = useState('---\nname: repo-check\ndescription: Inspect repository checks\n---\nRun diagnostics carefully.');
+  const [skillMd, setSkillMd] = useState('');
   const [pickedFiles, setPickedFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
@@ -58,15 +58,14 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
     setFormError('');
     try {
       const bundle: Array<{ relPath: string; blob: Blob }> = [];
+      const cleanSlug = slug.trim();
+      if (!cleanSlug) throw new Error(t('Skill slug is required.'));
       if (pickedFiles.length > 0) {
-        const cleanSlug = slug.trim() || 'custom-skill';
         for (const f of pickedFiles) {
           const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || `${cleanSlug}/${f.name}`;
           bundle.push({ relPath: rel, blob: f });
         }
       } else {
-        const cleanSlug = slug.trim();
-        if (!cleanSlug) throw new Error(t('Skill slug is required.'));
         bundle.push({
           relPath: `${cleanSlug}/SKILL.md`,
           blob: new Blob([skillMd], { type: 'text/markdown' }),
@@ -191,6 +190,8 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
                   id="sk-md"
                   data-testid="skill-md"
                   className="textarea mono"
+                  placeholder={'---\nname: \ndescription: \n---\n'}
+                  required={pickedFiles.length === 0}
                   value={skillMd}
                   onChange={(e) => setSkillMd(e.target.value)}
                 />

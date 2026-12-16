@@ -446,8 +446,9 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 				FirstKey *store.BuiltinAPIKeyCreated `json:"first_key,omitempty"`
 			}{BuiltinGroupInfo: grp}
 			if req.WithKey {
-				// Giving someone access is one step: the new workspace comes with the key to hand over.
-				if out.FirstKey, err = cp.BuiltinAuth.CreateAPIKey(r.Context(), grp.GroupID, p.SubjectID, "first key", 0); err != nil {
+				// Giving someone access is one step: the new workspace comes with the key to hand
+				// over, named like the workspace.
+				if out.FirstKey, err = cp.BuiltinAuth.CreateAPIKey(r.Context(), grp.GroupID, p.SubjectID, grp.GroupName, 0); err != nil {
 					writeStoreError(w, err)
 					return
 				}

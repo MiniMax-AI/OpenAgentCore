@@ -13,16 +13,15 @@ interface Provider {
   label: string;
   type: ModelConfig['provider_type'];
   baseUrl: string;
-  model: string;
-  // A local model server takes no real key; the field is hidden and this value is stored.
-  fixedKey?: string;
+  // A hosted provider needs a key, an endpoint of your own may, a local model server has none.
+  key: 'required' | 'optional' | 'none';
 }
 
 const PROVIDERS: Provider[] = [
-  { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', model: 'MiniMax-M2.7' },
-  { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', model: 'claude-fable-5-2' },
-  { id: 'openai', label: t('OpenAI-compatible'), type: 'openai-completions', baseUrl: '', model: '' },
-  { id: 'ollama', label: t('Ollama on this machine'), type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', model: '', fixedKey: 'ollama' },
+  { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', key: 'required' },
+  { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', key: 'required' },
+  { id: 'openai', label: t('OpenAI-compatible'), type: 'openai-completions', baseUrl: '', key: 'optional' },
+  { id: 'ollama', label: t('Ollama on this machine'), type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', key: 'none' },
 ];
 
 const EXAMPLES = [
@@ -53,11 +52,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const [providerId, setProviderId] = useState(PROVIDERS[0].id);
   const provider = PROVIDERS.find((p) => p.id === providerId) || PROVIDERS[0];
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
-  const [modelName, setModelName] = useState(provider.model);
+  const [modelName, setModelName] = useState('');
   const [apiKey, setApiKey] = useState('');
 
-  const [agentName, setAgentName] = useState(t('Assistant'));
-  const [instructions, setInstructions] = useState(t('You are a helpful assistant. Be concise and say when you are unsure.'));
+  const [agentName, setAgentName] = useState('');
+  const [instructions, setInstructions] = useState('');
   const [withTools, setWithTools] = useState(false);
 
   const [agentModel, setAgentModel] = useState('');
@@ -97,7 +96,6 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const pickProvider = (p: Provider) => {
     setProviderId(p.id);
     setBaseUrl(p.baseUrl);
-    setModelName(p.model);
     setError(null);
   };
 
@@ -117,11 +115,12 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     ev.preventDefault();
     void act(async () => {
       await api.createModel({
-        model_alias: 'default',
+        // Agents name the model by what it is called; a path in front of the name is dropped.
+        model_alias: modelName.trim().split('/').pop() || '',
         provider_type: provider.type,
         upstream_model: modelName.trim(),
         base_url: baseUrl.trim().replace(/\/+$/, ''),
-        api_key: provider.fixedKey || apiKey.trim(),
+        ...(provider.key !== 'none' && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
       });
       setApiKey('');
       await load();
@@ -135,7 +134,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
       const agent = await api.createAgent({
         name: agentName.trim(),
         model: { id: model.model_alias },
-        system: instructions.trim(),
+        ...(instructions.trim() ? { system: instructions.trim() } : {}),
         ...(withTools ? { tools: [{ type: 'agent_toolset_20260401' }] } : {}),
       });
       setAgentId(agent.id);
@@ -146,12 +145,13 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const startSession = (ev: React.FormEvent) => {
     ev.preventDefault();
     void act(async () => {
-      // A session runs in an environment; a new workspace gets a default one.
+      // A session runs in an environment; a space without one gets one named after the agent.
+      const agent = agents.find((a) => a.id === agentId) || agents[0];
       const environment =
-        environments[0] || (await api.createEnvironment({ name: 'default', networking: { type: 'unrestricted' } }));
+        environments[0] || (await api.createEnvironment({ name: agent.name, networking: { type: 'unrestricted' } }));
       const text = message.trim();
       const session = await api.createSession({
-        agent: agentId,
+        agent: agent.id,
         environment_id: environment.id,
         title: text.length > 60 ? `${text.slice(0, 57)}...` : text,
         initial_events: [{ type: 'user.message', content: [{ type: 'text', text }] }],
@@ -192,11 +192,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
                 </button>
               ))}
             </div>
-            {!provider.fixedKey && (
+            {provider.key !== 'none' && (
               <div className="field">
                 <label htmlFor="st-key">{t('API key')}</label>
                 <input id="st-key" data-testid="start-api-key" className="input mono" type="password" autoComplete="off"
-                  value={apiKey} onChange={(e) => setApiKey(e.target.value)} required />
+                  value={apiKey} onChange={(e) => setApiKey(e.target.value)} required={provider.key === 'required'} />
               </div>
             )}
             <div className="grid-2">
@@ -223,7 +223,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
           <form onSubmit={createAgent} data-testid="start-agent-form">
             <div className="field">
               <label htmlFor="st-agent-name">{t('Name')}</label>
-              <input id="st-agent-name" className="input" value={agentName} onChange={(e) => setAgentName(e.target.value)} required />
+              <input id="st-agent-name" data-testid="start-agent-name" className="input" value={agentName} onChange={(e) => setAgentName(e.target.value)} required />
             </div>
             {usable.length > 1 && (
               <div className="field">
@@ -236,7 +236,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
             )}
             <div className="field">
               <label htmlFor="st-instructions">{t('Instructions')}</label>
-              <textarea id="st-instructions" className="textarea" rows={3} value={instructions}
+              <textarea id="st-instructions" data-testid="start-instructions" className="textarea" rows={3} value={instructions}
                 onChange={(e) => setInstructions(e.target.value)} />
             </div>
             <label className="check-row st-check">

@@ -5,7 +5,6 @@ const agents: Record<string, string> = {
   Harness: 'Harness',
   Tools: '工具',
   'No agents yet.': '还没有智能体。',
-  default: '默认',
   archived: '已归档',
   'Failed to load agents': '加载智能体失败',
   'Failed to save agent': '保存智能体失败',

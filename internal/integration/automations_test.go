@@ -931,3 +931,69 @@ func TestIdempotencyClaimTokenAndDeletedSessionReplyFailure(t *testing.T) {
 		t.Fatalf("expected deleted session reply to become failed without stalling, got %q", replyStatus)
 	}
 }
+
+// A turn whose model is gone fails with that error, whatever other models the space has,
+// and the channel is told so.
+func TestRunWithoutItsModelFailsAndTheChannelReplySaysSo(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStack(t, nil)
+	_, engine, srv := attachAutomations(t, st, automation.Config{})
+	key, envID, agID := seedGroupAndEnvAgent(t, st, "grp_gone", "gone@example.com", "fake-model", "")
+	if _, err := st.models.Put(ctx, "grp_gone", store.ModelConfigInput{
+		ModelAlias: "default", ProviderType: "anthropic-messages", UpstreamModel: "other", BaseURL: "http://127.0.0.1:1", APIKey: "sk-other",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.models.Delete(ctx, "grp_gone", "fake-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	replies := make(chan string, 4)
+	replySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		replies <- body.Text
+	}))
+	defer replySrv.Close()
+	code, _, conn, raw := httpJSON(t, "POST", srv.URL+"/v1/channels/connections", key, nil, map[string]any{
+		"provider": "webhook", "name": "ops-bot", "config": map[string]any{"reply_url": replySrv.URL},
+	})
+	if code != 200 {
+		t.Fatalf("create connection: %d %s", code, raw)
+	}
+	connID, secret := conn["id"].(string), conn["secret"].(string)
+	if code, _, _, raw := httpJSON(t, "POST", srv.URL+"/v1/channels/bindings", key, nil, map[string]any{
+		"connection_id": connID, "chat_id": "chat_1", "session_mode": "new_session",
+		"session_params": map[string]any{"agent": agID, "environment_id": envID},
+	}); code != 200 {
+		t.Fatalf("create binding: %d %s", code, raw)
+	}
+	ts := fmt.Sprintf("%d", time.Now().Unix())
+	msg := []byte(`{"event_id":"ev_1","chat_id":"chat_1","text":"hello"}`)
+	if code, _, raw := httpMethodRaw(t, "POST", srv.URL+"/v1/hooks/channels/"+connID, "", map[string]string{
+		"X-OAC-Timestamp": ts, "X-OAC-Signature": signHookReq(secret, ts, msg),
+	}, msg); code != 202 {
+		t.Fatalf("inbound message: %d %s", code, raw)
+	}
+	if _, err := engine.DispatchDueOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := engine.ProcessRepliesOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case text := <-replies:
+			if !strings.HasPrefix(text, "Session failed: ") || !strings.Contains(text, `"fake-model"`) {
+				t.Fatalf("the reply for a failed run: %q", text)
+			}
+			return
+		default:
+			time.Sleep(35 * time.Millisecond)
+		}
+	}
+	t.Fatal("no reply for the failed run")
+}

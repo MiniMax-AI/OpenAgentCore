@@ -32,7 +32,7 @@ export const MemoryStoreDetailPage: React.FC<{ storeId: string; navigate: (subpa
   // Memory dialog (create or edit)
   const [memModalOpen, setMemModalOpen] = useState(false);
   const [editingMem, setEditingMem] = useState<MemoryEntry | null>(null);
-  const [memPath, setMemPath] = useState('/notes/fact.md');
+  const [memPath, setMemPath] = useState('');
   const [memContent, setMemContent] = useState('');
   const [savingMem, setSavingMem] = useState(false);
   const [memFormErr, setMemFormErr] = useState('');
@@ -67,7 +67,7 @@ export const MemoryStoreDetailPage: React.FC<{ storeId: string; navigate: (subpa
   const closeMemModal = () => {
     setMemModalOpen(false);
     setEditingMem(null);
-    setMemPath('/notes/fact.md');
+    setMemPath('');
     setMemContent('');
     setMemFormErr('');
   };

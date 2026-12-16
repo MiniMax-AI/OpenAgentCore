@@ -22,7 +22,7 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
   const [pickedEnv, setEnvId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState('');
   const [initialMessageText, setInitialMessageText] = useState('');
-  const [scheduleCron, setScheduleCron] = useState(automationId ? '' : '*/15 * * * *');
+  const [scheduleCron, setScheduleCron] = useState('');
   const [scheduleTimezone, setScheduleTimezone] = useState('UTC');
   const [overlapPolicy, setOverlapPolicy] = useState<'forbid' | 'allow'>('forbid');
   const [webhookEndpointId, setWebhookEndpointId] = useState('');
@@ -131,7 +131,6 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
         } else {
           const createdWh = await api.createWebhookEndpoint({
             url: u,
-            description: `Automation callback for ${name.trim()}`,
             event_types: ['deployment.paused', 'deployment_run.failed', 'deployment_run.succeeded', 'session.status_idled'],
           });
           if (epochRef.current !== startEpoch) return;

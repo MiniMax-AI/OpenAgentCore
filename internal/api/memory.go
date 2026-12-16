@@ -62,9 +62,6 @@ func presentMemoryVersion(rec *store.MemoryVersionRecord) map[string]any {
 	if len(rec.CreatedByJSON) > 0 && string(rec.CreatedByJSON) != "null" {
 		_ = json.Unmarshal(rec.CreatedByJSON, &createdBy)
 	}
-	if createdBy == nil {
-		createdBy = map[string]any{"type": "api_actor", "api_key_id": "apikey_system"}
-	}
 	var redactedBy any
 	if len(rec.RedactedByJSON) > 0 && string(rec.RedactedByJSON) != "null" {
 		_ = json.Unmarshal(rec.RedactedByJSON, &redactedBy)
@@ -86,19 +83,15 @@ func presentMemoryVersion(rec *store.MemoryVersionRecord) map[string]any {
 	}
 }
 
+// memoryActorFromPrincipal names the caller behind a memory change: the signed-in user, or
+// the API key (for a credential that is not a stored key, the subject its provider gave).
 func memoryActorFromPrincipal(p *contracts.AuthPrincipal) map[string]any {
-	if p == nil {
-		return map[string]any{"type": "api_actor", "api_key_id": "apikey_system"}
-	}
-	if p.TokenType == "session" && p.SubjectID != "" {
+	if p.TokenType == "session" {
 		return map[string]any{"type": "user_actor", "user_id": p.SubjectID}
 	}
-	id := strings.TrimSpace(p.TokenID)
+	id := p.TokenID
 	if id == "" {
-		id = strings.TrimSpace(p.SubjectID)
-	}
-	if id == "" {
-		id = "apikey_" + p.GroupID
+		id = p.SubjectID
 	}
 	return map[string]any{"type": "api_actor", "api_key_id": id}
 }

@@ -19,7 +19,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillRef[]>([]);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [modelId, setModelId] = useState('default');
+  const [modelId, setModelId] = useState('');
   const [harnessId, setHarnessId] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [enableToolset, setEnableToolset] = useState(true);
@@ -40,13 +40,13 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const defaultHarness = config.harnesses?.[0]?.id || 'minimax-code';
+  const defaultHarness = config.harnesses?.[0]?.id || '';
 
   // The form takes the agent's current settings.
   const fill = (a: Agent) => {
     setName(a.name);
     setDescription(a.description || '');
-    setModelId(typeof a.model === 'string' ? a.model : a.model?.id || 'default');
+    setModelId(typeof a.model === 'string' ? a.model : a.model?.id || '');
     setHarnessId(a.harness?.id || defaultHarness);
     setSystemPrompt(a.system || '');
     const toolset = (a.tools || []).find((t) => t.type === 'agent_toolset_20260401');
@@ -99,9 +99,8 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
     if (loaded.agent) {
       fill(loaded.agent);
     } else {
-      setModelId(loaded.models[0]?.model_alias || 'default');
+      setModelId(loaded.models[0]?.model_alias || '');
       setHarnessId(defaultHarness);
-      setSystemPrompt('You are a helpful coding assistant.');
     }
   }, [loaded]);
 
@@ -212,7 +211,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
         }
       }
 
-      const resolvedModelId = modelId.trim() || 'default';
+      const resolvedModelId = modelId.trim();
       const preservedModel =
         editing && typeof editing.model === 'object' && editing.model !== null && (editing.model.speed || editing.model.effort)
           ? { ...editing.model, id: resolvedModelId }
@@ -283,7 +282,6 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
             onChange={(e) => setModelId(e.target.value)}
           />
           <datalist id="model-alias-list">
-            <option value="default" />
             {models.map((m) => (
               <option key={m.model_alias} value={m.model_alias} />
             ))}

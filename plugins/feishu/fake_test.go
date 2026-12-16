@@ -142,7 +142,6 @@ type fakeServer struct {
 	mu       sync.Mutex
 	agents   map[string][]named // by workspace
 	envs     map[string][]named
-	models   map[string][]string
 	sessions map[string]*fakeSession
 	order    []string // session IDs as created
 }
@@ -163,7 +162,7 @@ type fakeEvent struct {
 const testToken = "plugin-secret"
 
 func newFakeServer(t *testing.T) *fakeServer {
-	s := &fakeServer{agents: map[string][]named{}, envs: map[string][]named{}, models: map[string][]string{}, sessions: map[string]*fakeSession{}}
+	s := &fakeServer{agents: map[string][]named{}, envs: map[string][]named{}, sessions: map[string]*fakeSession{}}
 	mux := http.NewServeMux()
 	list := func(from map[string][]named) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -174,28 +173,6 @@ func newFakeServer(t *testing.T) *fakeServer {
 	}
 	mux.HandleFunc("GET /v1/agents", list(s.agents))
 	mux.HandleFunc("GET /v1/environments", list(s.envs))
-	mux.HandleFunc("GET /v1/model_configs", func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		out := []map[string]string{}
-		for _, alias := range s.models[r.Header.Get("X-OAC-Group-Id")] {
-			out = append(out, map[string]string{"model_alias": alias})
-		}
-		writeJSON(w, 200, map[string]any{"data": out})
-	})
-	mux.HandleFunc("POST /v1/agents", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Name  string            `json:"name"`
-			Model map[string]string `json:"model"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		a := named{ID: "agent_created_" + req.Model["id"], Name: req.Name}
-		g := r.Header.Get("X-OAC-Group-Id")
-		s.agents[g] = append(s.agents[g], a)
-		writeJSON(w, 200, a)
-	})
 	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Agent       string            `json:"agent"`
@@ -415,7 +392,7 @@ const (
 func newWorld(t *testing.T) *world {
 	w := &world{t: t, feishu: newFakeFeishu(), server: newFakeServer(t), reg: newFakeRegistration(t), dsn: testmysql.New(t, "oac_feishu_test_")}
 	w.server.agents[testGroup] = []named{{ID: "agent_1", Name: "Assistant"}}
-	w.server.envs[testGroup] = []named{{ID: "env_1", Name: "default"}}
+	w.server.envs[testGroup] = []named{{ID: "env_1", Name: "cpu"}}
 	w.feishu.apps[testApp] = "app-secret-value"
 	w.start()
 	t.Cleanup(func() { w.svc.Close() })

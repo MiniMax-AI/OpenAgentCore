@@ -24,11 +24,11 @@ COPY plugins plugins
 RUN if [ "$TARGETARCH" = amd64 ] && [ "$BUILDARCH" = amd64 ]; then cgo=1 tags="microsandbox microsandbox_ffi_path"; else cgo=0 tags=; fi && \
     CGO_ENABLED=$cgo go build -tags "$tags" -o /out/oac-server ./cmd/oac-server && \
     CGO_ENABLED=$cgo go build -tags "$tags" -o /out/oac-dispatcher ./cmd/oac-dispatcher && \
-    CGO_ENABLED=0 go build -o /out/oac-feishu ./cmd/oac-feishu && \
-    CGO_ENABLED=0 go build -o /out/fake-harness ./cmd/fake-harness
+    CGO_ENABLED=0 go build -o /out/oac-feishu ./cmd/oac-feishu
 
 # The MicroSandbox runtime (amd64 only): the msb command, the kernel library it loads and the
-# SDK's native library, from the SDK release that go.mod pins.
+# SDK's native library. They come from release oac-v0.8.5-1 of the fork that go.mod replaces
+# the SDK with; the release is cut from the commit go.mod pins.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS msb-runtime
 ARG TARGETARCH
 ADD --checksum=sha256:58869ddc47834229cfecbffae9fdcb8e3a832a40b8b9719f9c21d3315b652659 \
@@ -68,7 +68,6 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 COPY --from=go-builder /out/oac-server /usr/local/bin/oac-server
 COPY --from=go-builder /out/oac-dispatcher /usr/local/bin/oac-dispatcher
 COPY --from=go-builder /out/oac-feishu /usr/local/bin/oac-feishu
-COPY --from=go-builder /out/fake-harness /usr/local/bin/fake-harness
 COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
 COPY --from=console-builder /src/harnesses/minimax-code /opt/oac/harnesses/minimax-code
