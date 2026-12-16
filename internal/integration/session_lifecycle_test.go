@@ -127,6 +127,7 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 	if err != nil {
 		t.Fatal(err)
 	}
+	sessions.SetModelStore(models)
 	idem := store.NewIdempotencyStore(db, nil)
 	builtin, err := store.NewBuiltinAuthProvider(db, []byte("integration-auth-secret-32bytes!"), nil)
 	if err != nil {

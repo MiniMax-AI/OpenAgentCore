@@ -176,7 +176,7 @@ process.stdin.on("end", () => {
   process.stdout.write(JSON.stringify({ schemaVersion: 1, sequence: 5, type: "item.completed", sessionId: "cli_sess_1", item: { id: "r1", type: "reasoning", content: "plan..." } }) + "\n");
   process.stdout.write(JSON.stringify({ schemaVersion: 1, sequence: 6, type: "item.started", sessionId: "cli_sess_1", item: { id: "m1", type: "agent_message", contentDelta: reply } }) + "\n");
   process.stdout.write(JSON.stringify({ schemaVersion: 1, sequence: 7, type: "item.completed", sessionId: "cli_sess_1", item: { id: "m1", type: "agent_message", content: reply } }) + "\n");
-  process.stdout.write(JSON.stringify({ schemaVersion: 1, sequence: 8, type: "turn.completed", sessionId: "cli_sess_1", model: modelFlag ? modelFlag.slice(8) : "anthropic/MiniMax-Text-01", usage: { inputTokens: 10, outputTokens: 5 } }) + "\n");
+  process.stdout.write(JSON.stringify({ schemaVersion: 1, sequence: 8, type: "turn.completed", sessionId: "cli_sess_1", model: modelFlag ? modelFlag.slice(8) : "anthropic/MiniMax-Text-01", usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 3, cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: 15 }, usageSource: "completed_responses", usageIncomplete: false }) + "\n");
   process.stdout.write(JSON.stringify({ schemaVersion: 1, sequence: 9, type: "exec.completed", sessionId: "cli_sess_1", result: { status: "succeeded", finalText: reply } }) + "\n");
 });
 `
@@ -312,7 +312,8 @@ process.stdin.on("end", () => {
 		}
 		if ev.Type == "span.model_request_end" {
 			sawSpanEnd = true
-			if !strings.Contains(string(ev.Body), `"inputTokens":10`) || !strings.Contains(string(ev.Body), `"model":"MiniMax-Text-01"`) {
+			// The turn's usage, in the counts the server sums; reasoning tokens are not added.
+			if !strings.Contains(string(ev.Body), `"model_usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}`) || !strings.Contains(string(ev.Body), `"model":"MiniMax-Text-01"`) {
 				t.Fatalf("expected the model and model_usage in span.model_request_end, got: %s", string(ev.Body))
 			}
 		}

@@ -358,15 +358,10 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 
 		case "span.model_request_end":
 			var b struct {
-				ModelRequestID string `json:"model_request_id"`
-				Model          string `json:"model"`
-				StopReason     string `json:"stop_reason"`
-				ModelUsage     struct {
-					InputTokens       int64 `json:"input_tokens"`
-					InputTokensCamel  int64 `json:"inputTokens"`
-					OutputTokens      int64 `json:"output_tokens"`
-					OutputTokensCamel int64 `json:"outputTokens"`
-				} `json:"model_usage"`
+				ModelRequestID string           `json:"model_request_id"`
+				Model          string           `json:"model"`
+				StopReason     string           `json:"stop_reason"`
+				ModelUsage     store.TokenUsage `json:"model_usage"`
 			}
 			_ = json.Unmarshal(ev.Body, &b)
 			reqID := b.ModelRequestID
@@ -375,14 +370,6 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				idx, ok = activeLLMByThread[threadID]
 			}
 			if ok {
-				inTok := b.ModelUsage.InputTokens
-				if inTok == 0 {
-					inTok = b.ModelUsage.InputTokensCamel
-				}
-				outTok := b.ModelUsage.OutputTokens
-				if outTok == 0 {
-					outTok = b.ModelUsage.OutputTokensCamel
-				}
 				spans[idx].EndMs = maxInt64(ev.CreatedAt, spans[idx].StartMs+1)
 				spans[idx].DurationMs = maxInt64(1, spans[idx].EndMs-spans[idx].StartMs)
 				if b.StopReason == "error" {
@@ -394,8 +381,8 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 					spans[idx].Model = b.Model
 					spans[idx].Name = "llm." + b.Model
 				}
-				spans[idx].InputTokens = inTok
-				spans[idx].OutputTokens = outTok
+				spans[idx].InputTokens = b.ModelUsage.InputTokens
+				spans[idx].OutputTokens = b.ModelUsage.OutputTokens
 				if b.StopReason != "" {
 					spans[idx].Attributes["stop_reason"] = b.StopReason
 				}

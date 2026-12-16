@@ -24,6 +24,8 @@ one that does not is refused. Nothing else in `tools` or `mcp_servers` reaches t
    with the prompt on stdin, and with `--session=<id>` when the thread already has a CLI
    session.
 4. Turns the CLI's `schemaVersion: 1` frames into preview deltas and the turn's events
-   (`span.model_request_*`, `agent.message`, `session.status_idle`).
+   (`span.model_request_*`, `agent.message`, `session.status_idle`). The CLI reports the
+   tokens of a turn as one total, however many model requests it made, so a turn is one
+   `span.model_request_end` with that total as its [usage](../../docs/contracts.md#usage).
 5. Stops the `mcode` process on `cancel`, and removes the config and system prompt files
    when the turn ends.

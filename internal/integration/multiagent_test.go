@@ -191,10 +191,10 @@ func TestMultiagentThreadsOutcomesBudgetsAndSegmentsHTTP(t *testing.T) {
 	if _, err := st.usageSegs.CloseOpenSegment(ctx, sessID, "session_idle", 2500); err != nil {
 		t.Fatal(err)
 	}
-	// Exceed 100 token limit via agent.message usage.
+	// Exceed the 100 token limit with one model request.
 	_, _ = st.sl.PostEvent(ctx, mainRef, contracts.NewEvent{
-		Type: "agent.message",
-		Body: contracts.RawJSON(`{"record":{"message_id":"msg_budget_1","message":{"role":"assistant","usage":{"input":80,"output":40}}}}`),
+		Type: "span.model_request_end",
+		Body: contracts.RawJSON(`{"model_request_id":"mr_budget_1","model_usage":{"input_tokens":80,"output_tokens":40},"stop_reason":"end_turn"}`),
 	})
 	// Budget gate blocks new user.message until raised.
 	code, _, _, raw = httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sessID+"/events", apiKey, nil, map[string]any{

@@ -2,6 +2,9 @@ package harness
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,5 +113,85 @@ try { console.log('model=' + endpointLlm({ baseUrl: 'http://127.0.0.1:1' }).mode
 	out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "error=The model config names no model." {
 		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// The harness reports what a request used in four counts: input tokens that were neither
+// read from a cache nor written to it, output tokens (reasoning included, once), and the
+// tokens read from and written to a cache. Each protocol's response says this its own way.
+func TestHarnessReadsUsageFromBothProtocols(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"input_tokens":20,"output_tokens":30,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}`
+	for _, tc := range []struct{ name, api, path, body, want string }{
+		{
+			// The usage chunk follows the last choice and has none of its own. prompt_tokens
+			// counts the cached tokens, completion_tokens the reasoning tokens.
+			name: "chat completions", api: "openai-completions", path: "/v1/chat/completions",
+			body: `data: {"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}],"usage":null}
+
+data: {"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"model":"m","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150,"prompt_tokens_details":{"cached_tokens":100},"completion_tokens_details":{"reasoning_tokens":12}}}
+
+data: [DONE]
+
+`,
+			want: `{"input_tokens":20,"output_tokens":30,"cache_read_input_tokens":100,"cache_creation_input_tokens":0}`,
+		},
+		{
+			name: "messages", api: "anthropic-messages", path: "/v1/messages",
+			body: `event: message_start
+data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":20,"cache_creation_input_tokens":7,"cache_read_input_tokens":100,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":30}}
+
+`,
+			want: want,
+		},
+		{
+			// Some endpoints of this protocol count the input only at the end.
+			name: "messages, input counted at the end", api: "anthropic-messages", path: "/v1/messages",
+			body: `event: message_start
+data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":0,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":20,"output_tokens":30,"cache_creation_input_tokens":7,"cache_read_input_tokens":100}}
+
+`,
+			want: want,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			script := `import { endpointLlm } from ` + strconv.Quote(filepath.Join(dir, "runtime", "llm.mjs")) + `;
+const res = await endpointLlm({ baseUrl: ` + strconv.Quote(srv.URL) + `, model: 'm', api: ` + strconv.Quote(tc.api) + ` }).request({ messages: [{ role: 'user', content: 'hi' }] });
+console.log(JSON.stringify(res.usage));`
+			out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
+			if got := strings.TrimSpace(string(out)); err != nil || got != tc.want {
+				t.Fatalf("usage %s, want %s (%v)", got, tc.want, err)
+			}
+		})
 	}
 }

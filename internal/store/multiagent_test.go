@@ -129,12 +129,30 @@ func TestGraderIsolationThreadsAndInterruptFanout(t *testing.T) {
 		t.Fatalf("PostEvent session.thread_created: %v", err)
 	}
 
+	// One model request on each thread. A thread reports its own, and the session the sum
+	// of the threads it lists: a grader's tokens reach it with the outcome evaluation.
+	for ref, usage := range map[contracts.ThreadRef]string{
+		{SessionID: sess.SessionID, ThreadID: contracts.MainThreadID}: `{"input_tokens":5,"output_tokens":2}`,
+		childRef:  `{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":9}`,
+		graderRef: `{"input_tokens":11,"output_tokens":1}`,
+	} {
+		if _, err := sl.PostEvent(ctx, ref, contracts.NewEvent{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_usage":` + usage + `}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	threads, err := sessions.ListSessionThreads(ctx, grp, sess.SessionID, segs)
 	if err != nil {
 		t.Fatalf("ListSessionThreads: %v", err)
 	}
 	if len(threads) != 2 || threads[0].ID != contracts.MainThreadID || threads[1].ID != childID {
 		t.Fatalf("unexpected thread list: %+v", threads)
+	}
+	if main, child := threads[0].Usage, threads[1].Usage; main == nil || child == nil || main.InputTokens != 5 || main.OutputTokens != 2 ||
+		child.InputTokens != 7 || child.OutputTokens != 3 || child.CacheReadInputTokens != 9 {
+		t.Fatalf("thread usage: main %+v, child %+v", main, child)
+	}
+	if total, err := sessions.AggregateSessionUsage(ctx, sess.SessionID); err != nil || total.InputTokens != 12 || total.OutputTokens != 5 || total.CacheReadInputTokens != 9 {
+		t.Fatalf("session usage %+v, %v", total, err)
 	}
 	if _, err := sessions.GetSessionThread(ctx, grp, sess.SessionID, graderRef.ThreadID, segs); err == nil {
 		t.Fatalf("expected ThreadNotFoundError for direct grader lookup")
@@ -313,11 +331,11 @@ func TestSegmentsBudgetsAndHelperSessions(t *testing.T) {
 		t.Fatalf("expected total_active_ms=2100 (400+1000+700), got %d", res.TotalActiveMs)
 	}
 
-	// Token usage projection via assistant record.message.usage + budget exceeded + raise/remove rules.
+	// Token usage of a model request + budget exceeded + raise/remove rules.
 	mainRef := contracts.ThreadRef{SessionID: parent.SessionID, ThreadID: contracts.MainThreadID}
 	_, _ = sl.PostEvent(ctx, mainRef, contracts.NewEvent{
-		Type: "agent.message",
-		Body: contracts.RawJSON(`{"record":{"message_id":"msg_1","message":{"role":"assistant","usage":{"input":70,"output":40}}}}`),
+		Type: "span.model_request_end",
+		Body: contracts.RawJSON(`{"model_request_id":"mr_1","model_usage":{"input_tokens":70,"output_tokens":40},"stop_reason":"end_turn"}`),
 	})
 	eval, err := segs.EvaluateSessionBudget(ctx, sessions, grp, parent.SessionID, 16_700)
 	if err != nil {
@@ -325,6 +343,16 @@ func TestSegmentsBudgetsAndHelperSessions(t *testing.T) {
 	}
 	if !eval.Exceeded || eval.Reason != "max_tokens" || eval.ConsumedTokens != 110 {
 		t.Fatalf("expected budget exceeded (max_tokens, 110), got %+v", eval)
+	}
+	// A web_fetch call that ran is one request; a call the agent was refused is none.
+	for _, permission := range []string{"allow", "deny"} {
+		_, _ = sl.PostEvent(ctx, mainRef, contracts.NewEvent{
+			Type: "agent.tool_use",
+			Body: contracts.RawJSON(`{"tool_use_id":"tu_` + permission + `","name":"web_fetch","input":{"url":"https://example.com"},"evaluated_permission":"` + permission + `"}`),
+		})
+	}
+	if used, err := sessions.AggregateSessionUsage(ctx, parent.SessionID); err != nil || used.WebFetchRequests != 1 || used.InputTokens != 70 {
+		t.Fatalf("usage %+v, %v", used, err)
 	}
 	// Disarm once returns true, second returns false.
 	if armed, _ := segs.DisarmBudgetWebhook(ctx, parent.SessionID); !armed {
@@ -532,6 +560,11 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 	})
 	graderRef := contracts.ThreadRef{SessionID: s1.SessionID, ThreadID: "ograd_outc_1_0"}
 	_ = sl.CreateThreadFenced(ctx, m1, mOwnBg, graderRef)
+	// The grader made one model request before it failed.
+	_, _ = sl.PostEventFenced(ctx, m1, mOwnBg, graderRef, contracts.NewEvent{
+		Type: "span.model_request_end",
+		Body: contracts.RawJSON(`{"model_request_id":"mr_g","model_usage":{"input_tokens":9,"output_tokens":3},"stop_reason":"end_turn"}`),
+	})
 	_ = rq1.Release(ctx, m1, mcBg.Epoch, contracts.RunReleaseOptions{})
 
 	bgClaim, err := rq1.Claim(ctx, "r4_owner", 5000, 1)
@@ -551,7 +584,7 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 		if gErr != nil {
 			return gErr
 		}
-		if pTx == nil || len(oeeAppended) != 1 || !strings.Contains(string(oeeAppended[0].Body), `"outcome_evaluation_start_id":"sevt_`) || !strings.Contains(string(oeeAppended[0].Body), `"usage":{"`) {
+		if pTx == nil || len(oeeAppended) != 1 || !strings.Contains(string(oeeAppended[0].Body), `"outcome_evaluation_start_id":"sevt_`) || !strings.Contains(string(oeeAppended[0].Body), `"usage":{"input_tokens":9,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}`) {
 			t.Fatalf("expected oee with outcome_evaluation_start_id and usage, got %+v", oeeAppended)
 		}
 		return nil
