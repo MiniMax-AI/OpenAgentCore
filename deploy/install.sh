@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the oac command for this machine and runs `oac install` with the given flags.
 # oac does the rest: it checks Docker, writes ~/.oac/core and starts the core.
+# With --cli it only puts the oac command on this machine, to use a server that runs elsewhere.
 # The whole script is one function called on the last line, so a cut-off download never runs partway.
 main() {
 set -euo pipefail
@@ -8,8 +9,9 @@ case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) echo 'This instal
 case "$(uname -m)" in x86_64) arch=amd64;; arm64|aarch64) arch=arm64;; *) echo 'Unsupported CPU architecture.' >&2; exit 1;; esac
 # Read the release tag without copying "$@": an empty array aborts bash < 4.4 under set -u.
 version=latest previous=
+cli=
 for argument in "$@"; do
-  case "$previous/$argument" in --version/*) version="$argument";; */--version=*) version="${argument#--version=}";; esac
+  case "$previous/$argument" in --version/*) version="$argument";; */--version=*) version="${argument#--version=}";; */--cli) cli=1;; esac
   previous="$argument"
 done
 [[ "$previous" != --version ]] || { echo 'Missing release tag after --version.' >&2; exit 1; }
@@ -63,6 +65,17 @@ if [[ ! -s "$binary" ]] || ! verified; then
 fi
 chmod 700 "$binary"
 trap - INT
+if [[ -n "$cli" ]]; then
+  directory="${OAC_BIN_DIR:-/usr/local/bin}"
+  if [[ -z "${OAC_BIN_DIR:-}" && ! -w "$directory" ]]; then directory="$HOME/.local/bin"; fi
+  mkdir -p "$directory"
+  install -m 755 "$binary" "$directory/oac"
+  rm -rf "$cache"
+  echo "oac $("$directory/oac" version) is installed at $directory/oac"
+  case ":$PATH:" in *":$directory:"*) ;; *) echo "It is not on your PATH yet: export PATH=\"$directory:\$PATH\"";; esac
+  echo 'Next: oac login --api-url <server address> --with-api-key'
+  exit 0
+fi
 status=0
 "$binary" install "$@" || status=$?
 if (( status == 0 )); then rm -rf "$cache"; fi

@@ -28,6 +28,7 @@ jobs:
           cp -r website/* _site/
           cp docs/assets/console-session.png _site/
           bash -n _site/install.sh
+          bash -n _site/cli.sh
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
