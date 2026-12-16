@@ -638,6 +638,13 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 
 	// What the environment's ENV steps set reaches the agent's commands through the worker.
 	workerEnv := maps.Clone(sw.env)
+	// And the vaults' plain values, which win over the environment's.
+	if len(work.Spec.Env) > 0 {
+		if workerEnv == nil {
+			workerEnv = make(map[string]string, len(work.Spec.Env))
+		}
+		maps.Copy(workerEnv, work.Spec.Env)
+	}
 	tp := telemetry.TraceparentFromContext(handoffCtx)
 	if tp == "" {
 		tp = work.Spec.Traceparent

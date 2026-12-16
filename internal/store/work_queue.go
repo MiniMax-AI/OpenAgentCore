@@ -572,11 +572,15 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			_ = json.Unmarshal([]byte(vaultSnap.String), &parsedVaultIDs)
 		}
 		if q.vaults != nil && len(parsedVaultIDs) > 0 {
-			secs, sErr := q.vaults.ResolveSandboxSecretsTx(ctx, tx, groupID, parsedVaultIDs)
+			creds, sErr := q.vaults.ResolveEnvCredentialsTx(ctx, tx, groupID, parsedVaultIDs)
 			if sErr != nil {
 				return fmt.Errorf("resolve session vault secrets: %w", sErr)
 			}
-			spec.Secrets = secs
+			addEnvCredentials(&spec, creds)
+			// One row for each credential a sandbox of this session is started with.
+			for _, c := range creds {
+				q.vaults.recordAuditOn(ctx, tx, groupID, c.VaultID, c.CredentialID, sessionID, "deliver", "ok", c.EnvVar)
+			}
 		}
 		if resSnap.Valid && strings.TrimSpace(resSnap.String) != "" {
 			gitMounts, gErr := ResolveSessionGitReposTx(ctx, tx, q.masterKey, q.vaults, groupID, sessionID, contracts.RawJSON(resSnap.String), parsedVaultIDs)
@@ -839,6 +843,44 @@ func (q *MySQLWorkQueue) verifyWorkClaims(workID, token string) (*WorkTokenClaim
 		}
 	}
 	return claims, nil
+}
+
+// addEnvCredentials puts the vaults' credentials into a sandbox spec: secrets for the
+// sandbox provider to keep out of the sandbox, plain values as environment variables.
+func addEnvCredentials(spec *contracts.SandboxSpec, creds []EnvCredential) {
+	for _, c := range creds {
+		if c.Secret {
+			spec.Secrets = append(spec.Secrets, c.SandboxSecretSpec)
+			continue
+		}
+		if spec.Env == nil {
+			spec.Env = map[string]string{}
+		}
+		spec.Env[c.EnvVar] = c.Value
+	}
+}
+
+// SandboxSecrets implements contracts.SandboxSecretReader: the secrets of the vaults of a
+// session, read now, for the sandbox of its work item of this generation. A work item that
+// has stopped or been replaced gets none.
+func (q *MySQLWorkQueue) SandboxSecrets(ctx context.Context, sessionID string, generation int64) ([]contracts.SandboxSecretSpec, error) {
+	var groupID, state string
+	var vaultSnap sql.NullString
+	err := q.db.QueryRowContext(ctx,
+		`SELECT sm.group_id, sm.vault_ids_json, w.state
+		 FROM work w JOIN session_metadata sm ON sm.session_id = w.session_id
+		 WHERE w.session_id = ? AND w.generation = ? AND sm.deleted_at IS NULL`,
+		sessionID, generation,
+	).Scan(&groupID, &vaultSnap, &state)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && state == string(contracts.WorkStateStopped)) {
+		return nil, &OwnershipLostError{Ref: contracts.ThreadRef{SessionID: sessionID, ThreadID: contracts.MainThreadID}, Detail: "the work item is no longer running"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var vaultIDs []string
+	_ = json.Unmarshal([]byte(vaultSnap.String), &vaultIDs)
+	return q.vaults.ResolveSandboxSecrets(ctx, groupID, vaultIDs)
 }
 
 func (q *MySQLWorkQueue) Ack(ctx context.Context, workID, owner string) error {
@@ -1468,8 +1510,8 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 		_ = json.Unmarshal([]byte(vaultSnap.String), &parsedVaultIDs)
 	}
 	if q.vaults != nil && len(parsedVaultIDs) > 0 {
-		if secs, sErr := q.vaults.ResolveSandboxSecretsTx(ctx, tx, groupID, parsedVaultIDs); sErr == nil {
-			spec.Secrets = secs
+		if creds, sErr := q.vaults.ResolveEnvCredentialsTx(ctx, tx, groupID, parsedVaultIDs); sErr == nil {
+			addEnvCredentials(&spec, creds)
 		}
 	}
 	if resSnap.Valid && strings.TrimSpace(resSnap.String) != "" {

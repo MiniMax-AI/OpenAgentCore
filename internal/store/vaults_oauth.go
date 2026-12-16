@@ -77,6 +77,7 @@ type VaultAuditRecord struct {
 	AuditID      string `json:"id"`
 	VaultID      string `json:"vault_id"`
 	CredentialID string `json:"credential_id,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
 	Action       string `json:"action"`
 	Status       string `json:"status"`
 	Detail       string `json:"detail,omitempty"`
@@ -181,6 +182,14 @@ func (s *VaultStore) recordAudit(ctx context.Context, groupID, vaultID, credID, 
 	if s == nil || s.db == nil {
 		return
 	}
+	s.recordAuditOn(ctx, s.db, groupID, vaultID, credID, "", action, status, detail)
+}
+
+// recordAuditOn writes an audit row on db, which may be a transaction. sessionID names the
+// session a credential was handed to and is empty otherwise.
+func (s *VaultStore) recordAuditOn(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, groupID, vaultID, credID, sessionID, action, status, detail string) {
 	now, err := s.nowMs(ctx)
 	if err != nil {
 		now = time.Now().UnixMilli()
@@ -188,10 +197,10 @@ func (s *VaultStore) recordAudit(ctx context.Context, groupID, vaultID, credID, 
 	if len(detail) > 1000 {
 		detail = detail[:1000]
 	}
-	_, _ = s.db.ExecContext(ctx,
-		`INSERT INTO vault_audit (audit_id, group_id, vault_id, credential_id, action, status, detail, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		newRandomID("vaud"), normGroup(groupID), strings.TrimSpace(vaultID), strings.TrimSpace(credID),
+	_, _ = db.ExecContext(ctx,
+		`INSERT INTO vault_audit (audit_id, group_id, vault_id, credential_id, session_id, action, status, detail, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		newRandomID("vaud"), normGroup(groupID), strings.TrimSpace(vaultID), strings.TrimSpace(credID), sessionID,
 		action, status, detail, now,
 	)
 }
@@ -206,7 +215,7 @@ func (s *VaultStore) ListVaultAudit(ctx context.Context, groupID, vaultID string
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT audit_id, vault_id, credential_id, action, status, detail, created_at
+		`SELECT audit_id, vault_id, credential_id, session_id, action, status, detail, created_at
 		 FROM vault_audit WHERE group_id = ? AND vault_id = ?
 		 ORDER BY id DESC LIMIT ?`,
 		groupID, vaultID, limit,
@@ -218,7 +227,7 @@ func (s *VaultStore) ListVaultAudit(ctx context.Context, groupID, vaultID string
 	out := make([]VaultAuditRecord, 0, limit)
 	for rows.Next() {
 		var r VaultAuditRecord
-		if err := rows.Scan(&r.AuditID, &r.VaultID, &r.CredentialID, &r.Action, &r.Status, &r.Detail, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.AuditID, &r.VaultID, &r.CredentialID, &r.SessionID, &r.Action, &r.Status, &r.Detail, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

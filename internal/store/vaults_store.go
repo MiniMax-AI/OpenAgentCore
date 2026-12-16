@@ -549,6 +549,18 @@ func buildPublicAndSecretForCreate(auth map[string]any) (authType string, pubJSO
 			return "", nil, sec, snErr
 		}
 		secVal, _ := auth["secret_value"].(string)
+		// A value that is no secret, an app ID for one, is given as "value": it is stored
+		// and shown as it is, and reaches the sandbox as an ordinary environment variable.
+		if plain, isPlain := auth["value"].(string); isPlain {
+			if plain == "" || secVal != "" {
+				return "", nil, sec, &InvalidInputError{Message: "environment_variable takes a non-empty value or a secret_value, not both"}
+			}
+			if len(plain) > 4096 || strings.ContainsAny(plain, "\x00\n") {
+				return "", nil, sec, &InvalidInputError{Message: "environment_variable.value must be one line of at most 4096 characters"}
+			}
+			pubBytes, _ := json.Marshal(map[string]any{"type": "environment_variable", "secret_name": secName, "value": plain})
+			return authType, contracts.RawJSON(pubBytes), sec, nil
+		}
 		if secVal == "" {
 			return "", nil, sec, &InvalidInputError{Message: "environment_variable.secret_value is required"}
 		}
@@ -729,6 +741,7 @@ func (s *VaultStore) CreateCredential(ctx context.Context, groupID, vaultID stri
 	); err != nil {
 		return nil, err
 	}
+	s.recordAudit(ctx, groupID, vaultID, credID, "create", "ok", authType)
 	return s.GetCredential(ctx, groupID, vaultID, credID)
 }
 
@@ -919,12 +932,29 @@ func (s *VaultStore) UpdateCredential(ctx context.Context, groupID, vaultID, cre
 						return &InvalidInputError{Message: "secret_name is immutable after credential creation"}
 					}
 				}
+				_, isPlain := pubMap["value"]
+				if vRaw, hasV := authPatch["value"]; hasV && vRaw != nil {
+					v, ok := vRaw.(string)
+					if !isPlain {
+						return &InvalidInputError{Message: "this credential is a secret: update secret_value"}
+					}
+					if !ok || v == "" || len(v) > 4096 || strings.ContainsAny(v, "\x00\n") {
+						return &InvalidInputError{Message: "value must be one non-empty line of at most 4096 characters"}
+					}
+					pubMap["value"] = v
+				}
 				if svRaw, hasSV := authPatch["secret_value"]; hasSV && svRaw != nil {
 					sv, ok := svRaw.(string)
+					if isPlain {
+						return &InvalidInputError{Message: "this credential is not a secret: update value"}
+					}
 					if !ok || sv == "" {
 						return &InvalidInputError{Message: "secret_value must be a non-empty string"}
 					}
 					sec.SecretValue = sv
+				}
+				if isPlain {
+					break
 				}
 				if nwRaw, ok := authPatch["networking"].(map[string]any); ok && nwRaw != nil {
 					nw, nerr := validateCredentialNetworking(nwRaw)
@@ -1059,6 +1089,12 @@ func (s *VaultStore) UpdateCredential(ctx context.Context, groupID, vaultID, cre
 	if err != nil {
 		return nil, err
 	}
+	// Says whether the secret or the settings changed, never what they are.
+	detail := "settings"
+	if authPatch != nil {
+		detail = "auth"
+	}
+	s.recordAudit(ctx, groupID, vaultID, credID, "update", "ok", detail)
 	return s.GetCredential(ctx, groupID, vaultID, credID)
 }
 
@@ -1082,6 +1118,7 @@ func (s *VaultStore) ArchiveCredential(ctx context.Context, groupID, vaultID, cr
 	); err != nil {
 		return nil, err
 	}
+	s.recordAudit(ctx, groupID, vaultID, credID, "archive", "ok", "")
 	return s.GetCredential(ctx, groupID, vaultID, credID)
 }
 
@@ -1103,6 +1140,7 @@ func (s *VaultStore) DeleteCredential(ctx context.Context, groupID, vaultID, cre
 	if n == 0 {
 		return &ResourceNotFoundError{Kind: "credential", ID: credID}
 	}
+	s.recordAudit(ctx, groupID, vaultID, credID, "delete", "ok", "")
 	return nil
 }
 
@@ -1212,8 +1250,18 @@ func (s *VaultStore) isCredentialExpired(ctx context.Context, expiresAt string) 
 	return nowMs >= t.UnixMilli()
 }
 
-// ResolveSandboxSecrets decrypts active environment_variable credentials from attached vaults
-// in declared vault_ids precedence order (first matching secret_name wins).
+// EnvCredential is one environment_variable credential as a sandbox gets it: a secret with
+// the hosts it may be sent to, or a plain value.
+type EnvCredential struct {
+	CredentialID string
+	VaultID      string
+	Secret       bool
+	contracts.SandboxSecretSpec
+}
+
+// ResolveSandboxSecrets decrypts the secrets among the active environment_variable
+// credentials of the vaults, in the order the vaults are given: the first credential of a
+// name wins.
 func (s *VaultStore) ResolveSandboxSecrets(ctx context.Context, groupID string, vaultIDs []string) ([]contracts.SandboxSecretSpec, error) {
 	if s == nil {
 		return nil, nil
@@ -1221,14 +1269,31 @@ func (s *VaultStore) ResolveSandboxSecrets(ctx context.Context, groupID string, 
 	return s.ResolveSandboxSecretsTx(ctx, s.db, groupID, vaultIDs)
 }
 
-// ResolveSandboxSecretsTx decrypts active environment_variable credentials using the supplied querier (e.g. a *sql.Tx).
+// ResolveSandboxSecretsTx is ResolveSandboxSecrets on the supplied querier (e.g. a *sql.Tx).
 func (s *VaultStore) ResolveSandboxSecretsTx(ctx context.Context, q sqlQuerier, groupID string, vaultIDs []string) ([]contracts.SandboxSecretSpec, error) {
+	creds, err := s.ResolveEnvCredentialsTx(ctx, q, groupID, vaultIDs)
+	if err != nil {
+		return nil, err
+	}
+	var out []contracts.SandboxSecretSpec
+	for _, c := range creds {
+		if c.Secret {
+			out = append(out, c.SandboxSecretSpec)
+		}
+	}
+	return out, nil
+}
+
+// ResolveEnvCredentialsTx reads every active environment_variable credential of the vaults,
+// secrets and plain values, in the order the vaults are given: the first credential of a
+// name wins.
+func (s *VaultStore) ResolveEnvCredentialsTx(ctx context.Context, q sqlQuerier, groupID string, vaultIDs []string) ([]EnvCredential, error) {
 	if s == nil || q == nil || len(vaultIDs) == 0 {
 		return nil, nil
 	}
 	groupID = normGroup(groupID)
 	seenNames := make(map[string]struct{})
-	var out []contracts.SandboxSecretSpec
+	var out []EnvCredential
 	for _, rawVID := range vaultIDs {
 		vid := strings.TrimSpace(rawVID)
 		if vid == "" {
@@ -1264,7 +1329,8 @@ func (s *VaultStore) ResolveSandboxSecretsTx(ctx context.Context, q sqlQuerier, 
 				return nil, scanErr
 			}
 			var pub struct {
-				SecretName string `json:"secret_name"`
+				SecretName string  `json:"secret_name"`
+				Value      *string `json:"value"`
 				Networking struct {
 					Type         string   `json:"type"`
 					AllowedHosts []string `json:"allowed_hosts"`
@@ -1278,6 +1344,12 @@ func (s *VaultStore) ResolveSandboxSecretsTx(ctx context.Context, q sqlQuerier, 
 				continue
 			}
 			if _, dup := seenNames[pub.SecretName]; dup {
+				continue
+			}
+			seenNames[pub.SecretName] = struct{}{}
+			if pub.Value != nil {
+				out = append(out, EnvCredential{CredentialID: credID, VaultID: vid,
+					SandboxSecretSpec: contracts.SandboxSecretSpec{EnvVar: pub.SecretName, Value: *pub.Value}})
 				continue
 			}
 			sec, decErr := s.openCredentialSecrets(groupID, vid, credID, ct)
@@ -1296,14 +1368,14 @@ func (s *VaultStore) ResolveSandboxSecretsTx(ctx context.Context, q sqlQuerier, 
 			if pub.InjectionLocation.Body != nil {
 				injB = *pub.InjectionLocation.Body
 			}
-			seenNames[pub.SecretName] = struct{}{}
-			out = append(out, contracts.SandboxSecretSpec{
-				EnvVar:       pub.SecretName,
-				Value:        sec.SecretValue,
-				Allow:        allow,
-				InjectHeader: injH,
-				InjectBody:   injB,
-			})
+			out = append(out, EnvCredential{CredentialID: credID, VaultID: vid, Secret: true,
+				SandboxSecretSpec: contracts.SandboxSecretSpec{
+					EnvVar:       pub.SecretName,
+					Value:        sec.SecretValue,
+					Allow:        allow,
+					InjectHeader: injH,
+					InjectBody:   injB,
+				}})
 		}
 		if rerr := rows.Err(); rerr != nil {
 			_ = rows.Close()

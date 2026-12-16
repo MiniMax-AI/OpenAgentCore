@@ -735,6 +735,7 @@ CREATE TABLE IF NOT EXISTS `vault_audit` (
   `group_id`      VARCHAR(128) NOT NULL DEFAULT '',
   `vault_id`      VARCHAR(64) NOT NULL DEFAULT '',
   `credential_id` VARCHAR(64) NOT NULL DEFAULT '',
+  `session_id`    VARCHAR(64) NOT NULL DEFAULT '',
   `action`        VARCHAR(48) NOT NULL DEFAULT '',
   `status`        VARCHAR(24) NOT NULL DEFAULT 'ok',
   `detail`        VARCHAR(1024) NOT NULL DEFAULT '',
