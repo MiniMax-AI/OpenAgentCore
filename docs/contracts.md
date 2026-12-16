@@ -107,12 +107,19 @@ An agent has the tools its definition lists, and no others:
 - `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
   `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
   a host.
+- `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
+  entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
 - Each `custom` entry in `tools` is a tool the caller runs.
-- Its `mcp_servers` bring their tools; with `mcp_toolset` entries in `tools`, only the
-  servers those name.
 
 An agent that lists none of these can only answer in text. When the model calls a tool the
 agent does not have, the call gets an error result and nothing runs.
+
+Both toolsets take a `default_config` for all their tools and `configs` for one tool each,
+by `name`. `"enabled": false` takes a tool away from the agent. `"permission_policy":
+{"type": "always_ask"}` holds each call: the session goes idle with the stop reason
+`requires_action`, and the call runs, or gets an error result, once a
+`user.tool_confirmation` event with that `tool_use_id` answers `allow` or `deny`. With
+`always_allow`, or with no policy, a call runs at once.
 
 ### Models
 

@@ -155,14 +155,18 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
             <Panel title={t('MCP servers')} testId="agent-detail-mcp">
               <ul className="fact-list">
                 {servers.map((srv) => {
-                  const policy = mcpToolsets.get(srv.name)?.default_config?.permission_policy?.type;
+                  // A server's tools are the agent's through its mcp_toolset entry.
+                  const config = mcpToolsets.get(srv.name)?.default_config;
+                  const policy = config?.permission_policy?.type || 'always_allow';
                   return (
                     <li key={srv.name}>
                       <span className="fact-main">
                         {srv.name}
                         <span className="mono cell-sub">{srv.url}</span>
                       </span>
-                      {policy && <span className="badge">{POLICY_LABEL[policy] ?? policy}</span>}
+                      <span className="badge">
+                        {!mcpToolsets.has(srv.name) || config?.enabled === false ? t('disabled') : POLICY_LABEL[policy] ?? policy}
+                      </span>
                     </li>
                   );
                 })}
