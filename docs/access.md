@@ -42,9 +42,10 @@ A user's identity is the API key of their space. The same key
 A user creates and changes things, and sends messages, through the API, `oac` or a plugin;
 the Console gives them no form for it. In the Console a user can
 
-- look: the lists of agents, environments, skills, files, vaults, memory stores, sessions,
-  webhook endpoints and automations, session timelines, traces, usage, memory contents,
-  build logs and run history, and download files and skills. The name of an agent, an
+- look: the lists of [templates](templates.md), agents, environments, skills, files,
+  vaults, memory stores, sessions, webhook endpoints and automations, session timelines,
+  traces, usage, memory contents, build logs and run history, and download files and
+  skills. The name of an agent, an
   environment, an automation, a vault or a credential opens its settings, as does the
   title of an open memory store: the administrator's form with every field disabled.
   Secrets are never shown;

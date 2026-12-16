@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox, give an
-# environment a package and a setup script, give an agent a vault secret. Then removes it.
+# environment a package and a setup script, save an agent and an environment as a template
+# and use it, give an agent a vault secret. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -118,6 +119,16 @@ if [[ "$sandbox" == docker ]]; then
   done
   api "/v1/environments/$env_id/builds" | jq -e '.data | length == 1' >/dev/null
 fi
+
+echo "A template saved from that agent and environment makes a copy that has the software too"
+cli templates create -f name=Tools --agent "$agent" --environment "$env_id" >/dev/null
+made=$(cli templates use Tools --name tools-copy --json)
+first_agent=$agent agent=$(jq -er .agent.id <<<"$made") env_id=$(jq -er .environment.id <<<"$made")
+cli environments builds logs "$env_id" "$(jq -er .build.id <<<"$made")" --follow >/dev/null
+ask 'Run `semver -i patch 1.2.3`'
+reply "$asked" 1 240
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: 1.2.4"))' <<<"$events" >/dev/null
+agent=$first_agent
 
 echo "A package that cannot be installed fails the build with the reason, and a session is told"
 # pip is installed before npm, so this build gets one step further than the one above and

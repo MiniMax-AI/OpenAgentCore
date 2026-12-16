@@ -137,7 +137,7 @@ items have them. Anything else prints as JSON. `--json` prints JSON always, as t
 gave it. An empty list prints `No results.` on stderr.
 
 Lists of skills, files, vaults, credentials, memory stores, memories, events, usage,
-webhook endpoints and models come in pages: `--limit` sets the size, and `--all` reads every
+webhook endpoints, models and templates come in pages: `--limit` sets the size, and `--all` reads every
 page. Lists of agents, environments, sessions, automations, runs and builds are one page:
 `--limit` goes up to 100, and the server gives no cursor for more.
 
