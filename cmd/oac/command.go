@@ -483,7 +483,7 @@ var sampleIDs = map[string]string{
 	"build_id": "envb_0b9e6a41d2f3", "resource_id": "sesrsc_41c8e7a0b6d2", "thread_id": "main", "outcome_id": "outc_3e7a9c10f5b2",
 	"skill_id": "skill_9a4e1b7c03d5", "version": "1", "file_id": "file_c2b7e9140a6f", "vault_id": "vlt_18f3a6c9d0e2",
 	"credential_id": "vcrd_5d0b3e8a71c4", "client_id": "vocr_7e2a9b4c1d06", "memory_store_id": "memstore_a91c3f5e7b20",
-	"memory_id": "mem_4f6b0d2a8c1e", "memory_version_id": "memver_8c2e4a6b0d1f", "model_id": "fast",
+	"memory_id": "mem_4f6b0d2a8c1e", "memory_version_id": "memver_8c2e4a6b0d1f", "model_id": "fast", "model_config_id": "fast",
 	"webhook_endpoint_id": "whk_3b5d7f9a1c2e", "automation_id": "auto_6d8f0a2c4e1b", "run_id": "run_0a2c4e6b8d1f",
 	"group_id": "grp_2e4a6c8b0d1f", "user_id": "usr_9b1d3f5a7c2e", "api_key_id": "key_5a7c9e1b3d2f",
 }

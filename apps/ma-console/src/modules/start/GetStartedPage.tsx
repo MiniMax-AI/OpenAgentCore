@@ -3,6 +3,8 @@ import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Agent, type Environment, type ModelConfig } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { PageHead } from '../ui/controls';
+import { Suggest } from '../ui/forms';
+import { useDiscovered } from '../models/info';
 
 // The shortest path from a fresh install to an agent's first reply: connect a model,
 // create an agent, send a message. Each step is skipped once the workspace has what it makes.
@@ -90,6 +92,9 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   }, [load, workspaceEpoch]);
 
   const usable = useMemo(() => models.filter((m) => m.enabled), [models]);
+  // A provider that needs a key is asked for its models once the key is there.
+  const discovered = useDiscovered(api, provider.type, baseUrl, provider.key === 'none' ? '' : apiKey,
+    loaded && usable.length === 0 && (provider.key !== 'required' || apiKey.trim() !== ''));
   const model = usable.find((m) => m.model_alias === agentModel) || usable[0] || null;
   const current: StepId | 'done' = !model ? 'model' : agents.length === 0 ? 'agent' : !hasSession ? 'message' : 'done';
 
@@ -202,8 +207,8 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
             <div className="grid-2">
               <div className="field">
                 <label htmlFor="st-model">{t('Model')}</label>
-                <input id="st-model" data-testid="start-model-name" className="input mono" value={modelName}
-                  onChange={(e) => setModelName(e.target.value)} required />
+                <Suggest id="st-model" testId="start-model-name" value={modelName} onChange={setModelName} required
+                  options={discovered.map((d) => ({ value: d.id, note: d.info.name || undefined }))} />
               </div>
               <div className="field">
                 <label htmlFor="st-url">{t('API address')}</label>

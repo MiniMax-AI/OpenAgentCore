@@ -85,6 +85,7 @@ const sessions: Record<string, string> = {
   // budget and stats
   'Active Seconds:': '活跃时长：',
   'Duration:': '总时长：',
+  'Cost:': '费用：',
   'Usage:': '用量：',
   'Budget:': '预算：',
   'none (cannot be added later)': '无（创建后不能补加）',

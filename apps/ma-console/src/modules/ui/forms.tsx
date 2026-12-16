@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { t } from '../../core/i18n';
 import { PageHead } from './controls';
 import { Icon } from './icons';
@@ -131,3 +131,60 @@ export const FormAlert: React.FC<{ children: React.ReactNode; testId?: string }>
     <span>{children}</span>
   </div>
 );
+
+/** A text field that offers values to pick from under it, and takes any other text typed. */
+export const Suggest: React.FC<{
+  id?: string;
+  testId?: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: Array<{ value: string; note?: string }>;
+  required?: boolean;
+  className?: string;
+}> = ({ id, testId, value, onChange, options, required, className = 'input mono' }) => {
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(-1);
+  const typed = value.trim().toLowerCase();
+  // A value that is one of the options has been picked: the whole list is offered again.
+  const picked = options.some((o) => o.value === value);
+  const shown = options.filter((o) => picked || `${o.value} ${o.note || ''}`.toLowerCase().includes(typed)).slice(0, 50);
+  const pick = (v: string) => {
+    onChange(v);
+    setOpen(false);
+    setAt(-1);
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      setOpen(false);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (shown.length === 0) return;
+      e.preventDefault();
+      setOpen(true);
+      setAt((cur) => (cur + (e.key === 'ArrowDown' ? 1 : shown.length - 1) + (cur < 0 && e.key === 'ArrowUp' ? 1 : 0)) % shown.length);
+    } else if (e.key === 'Enter' && open && shown[at]) {
+      e.preventDefault();
+      pick(shown[at].value);
+    }
+  };
+  return (
+    <div className="suggest">
+      <input id={id} data-testid={testId} className={className} value={value} required={required} autoComplete="off"
+        role="combobox" aria-expanded={open && shown.length > 0} aria-autocomplete="list"
+        onChange={(e) => { onChange(e.target.value); setOpen(true); setAt(-1); }}
+        onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={onKey} />
+      {open && shown.length > 0 && (
+        <div className="suggest-menu" role="listbox">
+          {shown.map((o, i) => (
+            <button key={o.value} type="button" role="option" tabIndex={-1} aria-selected={i === at}
+              className={`menu-item ${i === at ? 'is-on' : ''}`} data-testid={testId ? `${testId}-option` : undefined}
+              // Before the field loses focus and the list closes under the pointer.
+              onMouseDown={(e) => { e.preventDefault(); pick(o.value); }}>
+              <span className="mono">{o.value}</span>
+              {o.note && <span className="suggest-note">{o.note}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

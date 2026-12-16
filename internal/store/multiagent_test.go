@@ -381,6 +381,7 @@ func TestSegmentsBudgetsAndHelperSessions(t *testing.T) {
 
 func TestTxSingleConnRetriesExhaustedAndFencedOrder(t *testing.T) {
 	ctx, es, sl, _, _, _, files, sessions, segs, grp, agentID, envID := setupMultiagentStoreDeps(t)
+	connectModel(t, sessions, grp, "claude-sonnet-4-5", `{"input":3,"output":15}`)
 
 	sess, err := sessions.CreateSession(ctx, CreateSessionInput{
 		GroupID:       grp,

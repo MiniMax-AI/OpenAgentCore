@@ -1,14 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { APIRequestError, type ModelConfig, type ModelConfigInput } from '../../core/types';
+import { APIRequestError, type CatalogModel, type ModelConfig, type ModelConfigInput, type ModelInfo } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
+import { CreateButton, ListBody, PageHead, Pair, Pairs, RefreshButton, RowActions, Toolbar } from '../ui/controls';
+import { Suggest } from '../ui/forms';
+import { INFO_FIELDS, infoPatch, infoText, infoTexts, priceText, tokenCount, useDiscovered } from './info';
 
 const THINKING_LABEL: Record<string, string> = {
   off: t('off'),
+  none: t('off'),
   low: t('low'),
   medium: t('medium'),
   high: t('high'),
+};
+const THINKING_LEVELS = ['off', 'low', 'medium', 'high'];
+
+/** A model's record, read: what it is, what it can do, its limits and its prices. */
+const ModelRecord: React.FC<{ model: ModelConfig }> = ({ model }) => {
+  const info = model.info;
+  const text = (key: string) => infoText(info, key) || '—';
+  const flag = (v?: boolean | null) => (v == null ? '—' : v ? t('Yes') : t('No'));
+  const cache = info?.cost && (info.cost.cache_read != null || info.cost.cache_write != null)
+    ? ` · ${t('cache')} $${info.cost.cache_read ?? '—'} / $${info.cost.cache_write ?? '—'}` : '';
+  return (
+    <Pairs>
+      <Pair label={t('Name')}>{text('name')}</Pair>
+      <Pair label={t('Catalog model')}><span className="mono">{model.catalog_model || '—'}</span></Pair>
+      <Pair label={t('Family')}>{text('family')}</Pair>
+      <Pair label={t('Released')}>{text('release_date')}</Pair>
+      <Pair label={t('Knowledge cutoff')}>{text('knowledge')}</Pair>
+      <Pair label={t('Context / output')}>{tokenCount(info?.limit?.context)} / {tokenCount(info?.limit?.output)}</Pair>
+      <Pair label={t('Input modalities')}>{text('modalities.input')}</Pair>
+      <Pair label={t('Output modalities')}>{text('modalities.output')}</Pair>
+      <Pair label={t('Tool calling')}>{flag(info?.tool_call)}</Pair>
+      <Pair label={t('Reasoning')}>{flag(info?.reasoning)}</Pair>
+      <Pair label={t('Thinking levels')}>{text('efforts')}</Pair>
+      <Pair label={t('In / out per 1M')}>{priceText(info)}{cache}</Pair>
+    </Pairs>
+  );
 };
 
 export const ModelsPage: React.FC = () => {
@@ -18,6 +47,7 @@ export const ModelsPage: React.FC = () => {
   const [error, setError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAlias, setEditingAlias] = useState<string | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
 
   const [alias, setAlias] = useState('');
   const [providerType, setProviderType] = useState<'anthropic-messages' | 'openai-completions'>('anthropic-messages');
@@ -26,8 +56,17 @@ export const ModelsPage: React.FC = () => {
   const [apiKey, setApiKey] = useState('');
   const [thinkingLevel, setThinkingLevel] = useState('medium');
   const [enabled, setEnabled] = useState(true);
+  // The record as the form holds it, and which of its values the person has changed: only
+  // those are sent, so that what the endpoint and the catalog said stays theirs.
+  const [stored, setStored] = useState<ModelInfo | null>(null);
+  const [info, setInfo] = useState<Record<string, string>>(infoTexts(null));
+  const [touched, setTouched] = useState<Set<string>>(new Set());
+  const [catalogModel, setCatalogModel] = useState('');
+  const [catalogFound, setCatalogFound] = useState<CatalogModel[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+
+  const discovered = useDiscovered(api, providerType, baseUrl, apiKey, modalOpen);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -46,30 +85,50 @@ export const ModelsPage: React.FC = () => {
     void load();
   }, [load]);
 
-  const openCreate = () => {
-    setEditingAlias(null);
-    setAlias('');
-    setProviderType('anthropic-messages');
-    setUpstreamModel('');
-    setBaseUrl('');
+  // The catalog is searched for what is typed in its field.
+  useEffect(() => {
+    if (!modalOpen || !touched.has('catalog_model')) return undefined;
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      api.searchModelCatalog(catalogModel.trim()).then((res) => { if (!stale) setCatalogFound(res.data || []); }).catch(() => undefined);
+    }, 300);
+    return () => { stale = true; window.clearTimeout(timer); };
+  }, [api, modalOpen, catalogModel, touched]);
+
+  // What is known of the model, shown in the fields the person has not written in.
+  const showRecord = (record: ModelInfo | null, named: string | null) => {
+    setStored(record);
+    setInfo((cur) => ({ ...infoTexts(record), ...Object.fromEntries([...touched].filter((k) => k in cur).map((k) => [k, cur[k]])) }));
+    if (!touched.has('catalog_model')) setCatalogModel(named || '');
+  };
+
+  const openForm = (m: ModelConfig | null) => {
+    setEditingAlias(m ? m.model_alias : null);
+    setAlias(m ? m.model_alias : '');
+    setProviderType(m ? m.provider_type : 'anthropic-messages');
+    setUpstreamModel(m ? m.upstream_model : '');
+    setBaseUrl(m?.base_url || '');
     setApiKey('');
-    setThinkingLevel('medium');
-    setEnabled(true);
+    setThinkingLevel(m?.thinking_level || 'medium');
+    setEnabled(m ? m.enabled : true);
+    setStored(m?.info || null);
+    setInfo(infoTexts(m?.info));
+    setTouched(new Set());
+    setCatalogModel(m?.catalog_model || '');
+    setCatalogFound([]);
     setFormError('');
     setModalOpen(true);
   };
 
-  const openEdit = (m: ModelConfig) => {
-    setEditingAlias(m.model_alias);
-    setAlias(m.model_alias);
-    setProviderType(m.provider_type);
-    setUpstreamModel(m.upstream_model);
-    setBaseUrl(m.base_url || '');
-    setApiKey('');
-    setThinkingLevel(m.thinking_level || 'medium');
-    setEnabled(m.enabled);
-    setFormError('');
-    setModalOpen(true);
+  const pickUpstream = (name: string) => {
+    setUpstreamModel(name);
+    const found = discovered.find((d) => d.id === name);
+    if (found && !editingAlias) showRecord(found.info, found.catalog_model);
+  };
+
+  const setValue = (key: string, value: string) => {
+    setInfo((cur) => ({ ...cur, [key]: value }));
+    setTouched((cur) => new Set(cur).add(key));
   };
 
   const submit = async (e: React.FormEvent) => {
@@ -84,9 +143,13 @@ export const ModelsPage: React.FC = () => {
         base_url: baseUrl.trim(),
         thinking_level: thinkingLevel,
         enabled,
+        info: infoPatch(info, touched, stored),
       };
       if (apiKey.trim()) {
         payload.api_key = apiKey.trim();
+      }
+      if (touched.has('catalog_model')) {
+        payload.catalog_model = catalogModel.trim() || null;
       }
       if (editingAlias) {
         await api.updateModel(editingAlias, payload);
@@ -94,6 +157,21 @@ export const ModelsPage: React.FC = () => {
         await api.createModel(payload);
       }
       setModalOpen(false);
+      await load();
+    } catch (err) {
+      setFormError(err instanceof APIRequestError ? err.message : t('Failed to save model config'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const refresh = async () => {
+    if (!editingAlias) return;
+    setSaving(true);
+    setFormError('');
+    try {
+      const m = await api.refreshModel(editingAlias);
+      showRecord(m.info || null, m.catalog_model);
       await load();
     } catch (err) {
       setFormError(err instanceof APIRequestError ? err.message : t('Failed to save model config'));
@@ -111,7 +189,13 @@ export const ModelsPage: React.FC = () => {
     }
   };
 
-  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Model Config')} onClick={openCreate} />;
+  const newButton = (testId: string) => <CreateButton testId={testId} label={t('New Model Config')} onClick={() => openForm(null)} />;
+
+  // A model that lists its thinking levels is set to one of them; any other to the usual ones.
+  // "none" is such a model's own word for off.
+  const listed = (info.efforts || '').split(/[\s,]+/).filter(Boolean);
+  const levels = !listed.length ? [...THINKING_LEVELS] : listed.includes('none') ? listed : ['off', ...listed.filter((l) => l !== 'off')];
+  if (!levels.includes(thinkingLevel)) levels.push(thinkingLevel);
 
   return (
     <div>
@@ -128,9 +212,10 @@ export const ModelsPage: React.FC = () => {
           <thead>
             <tr>
               <th>{t('Alias')}</th>
-              <th>{t('Provider')}</th>
               <th>{t('Upstream Model')}</th>
               <th>{t('Base URL')}</th>
+              <th>{t('Context')}</th>
+              <th>{t('In / out per 1M')}</th>
               <th>{t('Thinking')}</th>
               <th>{t('API Key')}</th>
               <th>{t('Status')}</th>
@@ -139,28 +224,40 @@ export const ModelsPage: React.FC = () => {
           </thead>
           <tbody>
             {models.map((m) => (
-              <tr key={m.model_alias} data-testid={`model-row-${m.model_alias}`}>
-                <td><span className="cell-title mono">{m.model_alias}</span></td>
-                <td>{m.provider_type}</td>
-                <td className="mono">{m.upstream_model}</td>
-                <td className="mono">{m.base_url || '—'}</td>
-                <td>{THINKING_LABEL[m.thinking_level] || m.thinking_level}</td>
-                <td className="mono">{m.masked_api_key || (m.has_api_key ? t('configured') : '—')}</td>
-                <td>
-                  <span className={`pill ${m.enabled ? 'pill-success' : 'pill-warn'}`}>
-                    {m.enabled ? t('enabled') : t('disabled')}
-                  </span>
-                </td>
-                <td className="cell-actions">
-                  <RowActions
-                    testId={`model-actions-${m.model_alias}`}
-                    actions={[
-                      { label: t('Edit'), icon: 'pencil', testId: `btn-edit-model-${m.model_alias}`, onClick: () => openEdit(m) },
-                      { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-model-${m.model_alias}`, onClick: () => void remove(m.model_alias) },
-                    ]}
-                  />
-                </td>
-              </tr>
+              <React.Fragment key={m.model_alias}>
+                <tr data-testid={`model-row-${m.model_alias}`}>
+                  <td style={{ whiteSpace: 'nowrap' }}><span className="cell-title mono">{m.model_alias}</span></td>
+                  <td>
+                    <div className="mono">{m.upstream_model}</div>
+                    <div className="cell-sub" style={{ whiteSpace: 'nowrap' }}>{m.provider_type}</div>
+                  </td>
+                  <td className="mono">{m.base_url || '—'}</td>
+                  <td className="mono" data-testid={`model-context-${m.model_alias}`}>{tokenCount(m.info?.limit?.context)}</td>
+                  <td className="mono" data-testid={`model-price-${m.model_alias}`}>{priceText(m.info)}</td>
+                  <td>{THINKING_LABEL[m.thinking_level] || m.thinking_level}</td>
+                  <td className="mono">{m.masked_api_key || (m.has_api_key ? t('configured') : '—')}</td>
+                  <td>
+                    <span className={`pill ${m.enabled ? 'pill-success' : 'pill-warn'}`}>
+                      {m.enabled ? t('enabled') : t('disabled')}
+                    </span>
+                  </td>
+                  <td className="cell-actions">
+                    <RowActions
+                      testId={`model-actions-${m.model_alias}`}
+                      actions={[
+                        { label: t('Details'), icon: 'list', testId: `btn-show-model-${m.model_alias}`, onClick: () => setShown(shown === m.model_alias ? null : m.model_alias) },
+                        { label: t('Edit'), icon: 'pencil', testId: `btn-edit-model-${m.model_alias}`, onClick: () => openForm(m) },
+                        { label: t('Delete'), icon: 'trash', danger: true, testId: `btn-delete-model-${m.model_alias}`, onClick: () => void remove(m.model_alias) },
+                      ]}
+                    />
+                  </td>
+                </tr>
+                {shown === m.model_alias && (
+                  <tr data-testid={`model-record-${m.model_alias}`}>
+                    <td colSpan={9}><ModelRecord model={m} /></td>
+                  </tr>
+                )}
+              </React.Fragment>
             ))}
           </tbody>
         </table>
@@ -210,23 +307,9 @@ export const ModelsPage: React.FC = () => {
                     value={thinkingLevel}
                     onChange={(e) => setThinkingLevel(e.target.value)}
                   >
-                    <option value="off">{THINKING_LABEL.off}</option>
-                    <option value="low">{THINKING_LABEL.low}</option>
-                    <option value="medium">{THINKING_LABEL.medium}</option>
-                    <option value="high">{THINKING_LABEL.high}</option>
+                    {levels.map((level) => <option key={level} value={level}>{THINKING_LABEL[level] || level}</option>)}
                   </select>
                 </div>
-              </div>
-              <div className="field">
-                <label htmlFor="mc-upstream">{t('Upstream Model')}</label>
-                <input
-                  id="mc-upstream"
-                  data-testid="mc-upstream"
-                  className="input"
-                  required
-                  value={upstreamModel}
-                  onChange={(e) => setUpstreamModel(e.target.value)}
-                />
               </div>
               <div className="field">
                 <label htmlFor="mc-baseurl">{t('Base URL')}</label>
@@ -249,6 +332,35 @@ export const ModelsPage: React.FC = () => {
                   onChange={(e) => setApiKey(e.target.value)}
                 />
               </div>
+              <div className="field">
+                <label htmlFor="mc-upstream">{t('Upstream Model')}</label>
+                <Suggest id="mc-upstream" testId="mc-upstream" className="input" required value={upstreamModel} onChange={pickUpstream}
+                  options={discovered.map((d) => ({ value: d.id, note: d.info.name || undefined }))} />
+              </div>
+              <div className="field">
+                <label htmlFor="mc-catalog">{t('Catalog model')}</label>
+                <Suggest id="mc-catalog" testId="mc-catalog" value={catalogModel}
+                  onChange={(v) => { setCatalogModel(v); setTouched((cur) => new Set(cur).add('catalog_model')); }}
+                  options={catalogFound.map((c) => ({ value: c.id, note: c.name || undefined }))} />
+              </div>
+              <div className="grid-fit">
+                {INFO_FIELDS.map((f) => (
+                  <div className="field" key={f.key}>
+                    <label htmlFor={`mc-info-${f.key}`}>{f.label}</label>
+                    {f.kind === 'flag' ? (
+                      <select id={`mc-info-${f.key}`} data-testid={`mc-info-${f.key}`} className="select" value={info[f.key]} onChange={(e) => setValue(f.key, e.target.value)}>
+                        <option value="">—</option>
+                        <option value="yes">{t('Yes')}</option>
+                        <option value="no">{t('No')}</option>
+                      </select>
+                    ) : (
+                      <input id={`mc-info-${f.key}`} data-testid={`mc-info-${f.key}`} className="input"
+                        type={f.kind === 'tokens' || f.kind === 'price' ? 'number' : 'text'} min="0" step={f.kind === 'price' ? 'any' : '1'}
+                        value={info[f.key]} onChange={(e) => setValue(f.key, e.target.value)} />
+                    )}
+                  </div>
+                ))}
+              </div>
               <label className="check-row">
                 <input
                   type="checkbox"
@@ -259,6 +371,9 @@ export const ModelsPage: React.FC = () => {
                 {t('Enabled')}
               </label>
               <div className="modal-footer">
+                {editingAlias && (
+                  <button type="button" data-testid="mc-refresh" className="btn" style={{ marginRight: 'auto' }} disabled={saving} onClick={() => void refresh()}>{t('Refresh')}</button>
+                )}
                 <button type="button" className="btn" onClick={() => setModalOpen(false)}>{t('Cancel')}</button>
                 <button type="submit" data-testid="mc-submit" className="btn btn-primary" disabled={saving}>
                   {saving ? t('Saving...') : t('Save')}

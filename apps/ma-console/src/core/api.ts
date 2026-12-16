@@ -22,6 +22,8 @@ import type {
   MemoryListItem,
   MemoryStore,
   MemoryVersion,
+  CatalogModel,
+  DiscoveredModel,
   ModelConfig,
   ModelConfigInput,
   Session,
@@ -134,6 +136,19 @@ export class ConsoleAPI {
 
   deleteModel(alias: string): Promise<unknown> {
     return this.http.request('DELETE', `${this.aBase}/model_configs/${encodeURIComponent(alias)}`);
+  }
+
+  // The models an endpoint lists, with what it and the catalog say of each.
+  discoverModels(input: Pick<ModelConfigInput, 'provider_type' | 'base_url' | 'api_key'>): Promise<{ data: DiscoveredModel[] }> {
+    return this.http.request('POST', `${this.aBase}/model_configs/discover`, input);
+  }
+
+  refreshModel(alias: string): Promise<ModelConfig> {
+    return this.http.request('POST', `${this.aBase}/model_configs/${encodeURIComponent(alias)}/refresh`);
+  }
+
+  searchModelCatalog(q: string): Promise<{ data: CatalogModel[] }> {
+    return this.http.request('GET', `${this.aBase}/model_catalog?q=${encodeURIComponent(q)}`);
   }
 
   // Environments

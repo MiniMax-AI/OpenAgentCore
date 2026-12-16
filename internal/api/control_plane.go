@@ -18,6 +18,7 @@ import (
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/automation"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/modelinfo"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/policy"
@@ -693,6 +694,15 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 		cp.handlePlugins(w, r, segs[1:])
 	case "models":
 		cp.handleModels(w, r, dialect, segs[1:])
+	case "model_catalog":
+		// The public catalog of models, searched here for the administrator who says which
+		// of its models a connected model is.
+		p, _ := PrincipalFromContext(r.Context())
+		if dialect == contracts.DialectCMA || cp.Models == nil {
+			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "model_catalog is only available on /v1"))
+		} else if requireAdmin(w, p, "search the model catalog") {
+			writeJSON(w, http.StatusOK, map[string]any{"data": cp.Models.SearchCatalog(r.Context(), r.URL.Query().Get("q"))})
+		}
 	case "model_configs":
 		if dialect == contracts.DialectCMA {
 			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "model_configs is only available on /v1"))
@@ -1418,7 +1428,16 @@ func (cp *ControlPlane) presentSession(ctx context.Context, rec *store.SessionMe
 	}
 	var usageVal any
 	if dialect == contracts.DialectMA {
-		usageVal = rec.Usage
+		// list_cost is what the session has used at its model's price, null when the model
+		// has none.
+		var listCost any
+		if usd := cp.Sessions.ListCost(ctx, rec); usd != nil {
+			listCost = map[string]any{"amount": strconv.FormatFloat(*usd, 'f', 6, 64), "currency": "USD"}
+		}
+		usageVal = struct {
+			store.SessionUsageSnapshot
+			ListCost any `json:"list_cost"`
+		}{rec.Usage, listCost}
 	}
 	var vaultIDs []string
 	_ = json.Unmarshal(rec.VaultIDsJSON, &vaultIDs)
@@ -2145,26 +2164,57 @@ func (cp *ControlPlane) handleThreadStream(w http.ResponseWriter, r *http.Reques
 // Model Configs (/v1/model_configs)
 // -----------------------------------------------------------------------------
 
-// modelForUser is what a workspace sees of a model: enough to choose it by name. The
-// address and the key stay with the administrator.
+// modelForUser is what a workspace sees of a model: enough to choose it by name, and its
+// record. The address and the key stay with the administrator.
 type modelForUser struct {
-	ModelAlias    string `json:"model_alias"`
-	ProviderType  string `json:"provider_type"`
-	UpstreamModel string `json:"upstream_model"`
+	ModelAlias    string         `json:"model_alias"`
+	ProviderType  string         `json:"provider_type"`
+	UpstreamModel string         `json:"upstream_model"`
+	Info          modelinfo.Info `json:"info"`
+}
+
+func forUser(v *store.ModelConfigView) modelForUser {
+	return modelForUser{v.ModelAlias, v.ProviderType, v.UpstreamModel, v.Info}
 }
 
 // presentModel is a connected model as a client that lists models expects it: the name
-// agents use and when it was connected, nothing of where it points. What the installation
-// does not know about a model, its limits and capabilities, is null.
+// agents use and when it was connected, nothing of where it points. Its limits and
+// capabilities are taken from the model's record, and null where the record does not say.
 func presentModel(v *store.ModelConfigView) map[string]any {
+	info := &v.Info
+	name := v.ModelAlias
+	if info.Name != nil {
+		name = *info.Name
+	}
+	var maxInput, maxOutput *int64
+	if l := info.Limit; l != nil {
+		if maxInput, maxOutput = l.Input, l.Output; maxInput == nil {
+			maxInput = l.Context
+		}
+	}
+	supported := func(b *bool) any {
+		if b == nil {
+			return nil
+		}
+		return map[string]any{"supported": *b}
+	}
+	var image *bool
+	if m := info.Modalities; m != nil && m.Input != nil {
+		has := slices.Contains(m.Input, "image")
+		image = &has
+	}
+	var capabilities any
+	if image != nil || info.Reasoning != nil || info.StructuredOutput != nil {
+		capabilities = map[string]any{"image_input": supported(image), "thinking": supported(info.Reasoning), "structured_outputs": supported(info.StructuredOutput)}
+	}
 	return map[string]any{
 		"type":             "model",
 		"id":               v.ModelAlias,
-		"display_name":     v.ModelAlias,
+		"display_name":     name,
 		"created_at":       isoMs(v.CreatedAt),
-		"capabilities":     nil,
-		"max_input_tokens": nil,
-		"max_tokens":       nil,
+		"capabilities":     capabilities,
+		"max_input_tokens": maxInput,
+		"max_tokens":       maxOutput,
 		"lifecycle":        "active",
 		"line":             nil,
 		"deprecated_at":    nil,
@@ -2281,7 +2331,7 @@ func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Reques
 				usable := []modelForUser{}
 				for _, v := range list {
 					if v.Enabled {
-						usable = append(usable, modelForUser{v.ModelAlias, v.ProviderType, v.UpstreamModel})
+						usable = append(usable, forUser(&v))
 					}
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"data": usable})
@@ -2311,6 +2361,24 @@ func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Reques
 
 	case 1:
 		alias := rest[0]
+		if alias == "discover" && r.Method == http.MethodPost {
+			var in store.ModelConfigInput
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+				writeStoreError(w, &store.InvalidInputError{Message: "invalid JSON"})
+				return
+			}
+			models, reason, err := cp.Models.Discover(r.Context(), in)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			found := map[string]any{"data": models}
+			if reason != "" {
+				found["reason"] = reason
+			}
+			writeJSON(w, http.StatusOK, found)
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			v, err := cp.Models.Get(r.Context(), p.GroupID, alias)
@@ -2322,7 +2390,7 @@ func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Reques
 			case p.Admin:
 				writeJSON(w, http.StatusOK, v)
 			case v.Enabled:
-				writeJSON(w, http.StatusOK, modelForUser{v.ModelAlias, v.ProviderType, v.UpstreamModel})
+				writeJSON(w, http.StatusOK, forUser(v))
 			default: // a model nobody can use is not there for a user
 				writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, fmt.Sprintf("No model_config %s.", alias)))
 			}
@@ -2348,6 +2416,14 @@ func (cp *ControlPlane) handleModelConfigs(w http.ResponseWriter, r *http.Reques
 		default:
 			writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "method not allowed"))
 		}
+
+	case 2: // POST /model_configs/{alias}/refresh
+		v, err := cp.Models.Refresh(r.Context(), p.GroupID, rest[0])
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
 
 	default:
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown model_configs endpoint"))

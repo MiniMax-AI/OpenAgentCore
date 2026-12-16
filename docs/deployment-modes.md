@@ -40,6 +40,15 @@ A variable that is not set is read from `secrets.json` in `-data-dir`, which the
 creates on first start. With neither, the server makes up new keys at every start and
 stored model keys become unreadable.
 
+## Model catalog
+
+A control plane fills in what a connected model's endpoint does not state, such as its
+context window and prices, from a public catalog: `-model-catalog-url` or
+`OAC_MODEL_CATALOG_URL`, by default `https://models.dev/api.json`. It downloads the file
+whole, at most twice a day, and searches its own copy. Empty turns it off; an installation that
+cannot reach it works the same, with those values left for the administrator to set. See
+[Model info](./contracts.md#model-info).
+
 ## Sandbox providers
 
 `-sandbox-provider` selects how a dispatcher runs sandboxes.

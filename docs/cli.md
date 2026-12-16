@@ -118,7 +118,8 @@ oac <resource> <command> [arguments] [flags]
 ```
 
 The resources are `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
-`memory-stores`, `models`, `usage`, `webhook-endpoints`, `automations` and `console`.
+`memory-stores`, `models`, `model-configs`, `model-catalog`, `usage`, `webhook-endpoints`,
+`automations` and `console`.
 `oac <resource> --help` lists a resource's commands, and `oac <resource> <command> --help`
 shows the arguments, the flags, the request it makes and an example. Ids in the path are
 arguments, in order; query parameters are flags.
@@ -134,6 +135,21 @@ oac files upload report.pdf
 oac files download file_c2b7e9140a6f -o report.pdf
 oac skills create ./deploy-check                     # a directory with SKILL.md at its top
 oac automations pause auto_6d8f0a2c4e1b
+```
+
+An administrator connects models with `model-configs`, and completes what is known of one:
+
+```bash
+oac model-configs discover -f provider_type=openai-completions -f base_url=http://10.0.0.5:8000/v1
+oac model-configs create -f model_alias=fast -f provider_type=openai-completions \
+  -f base_url=http://10.0.0.5:8000/v1 -f upstream_model=Qwen/Qwen4-35B-A3B
+oac model-catalog search --q 'qwen4 35b'
+oac model-configs update fast -f catalog_model=alibaba/qwen4-35b-a3b
+oac model-configs update fast -f info.limit.context:=262144 -f info.limit.output:=32768 \
+  -f info.tool_call:=true -f info.reasoning:=true -f info.modalities.input:='["text","image"]'
+oac model-configs update fast -f info.cost:='{"input":0.06,"output":0.36}'
+oac model-configs update fast -f info.cost:=null     # no price again
+oac model-configs refresh fast                       # ask the endpoint and the catalog again
 ```
 
 ### The body of a write
@@ -172,7 +188,7 @@ Commands under `console groups` and `console api-keys` need an account, not an A
 
 ```bash
 oac api agents                                  # GET /v1/agents
-oac api POST model_configs -d @model.json
+oac api POST model_configs -d @model.json       # the same as oac model-configs create
 oac api sessions -q limit=5 -H 'X-Trace: on'
 oac api GET /healthz --no-auth
 oac api GET sessions/sess_6625f6cacf12/events -o events.json
@@ -180,8 +196,8 @@ oac api GET sessions/sess_6625f6cacf12/events -o events.json
 
 The method defaults to `GET`, and a path without a leading slash is under `/v1`. `-q` adds
 a query parameter, `-H` a header, `-d` and `-f` build the body as above, and `-o` saves the
-answer to a file. The routes without a command of their own are reached this way: model
-configs, the cluster, edge dispatchers, channels and plugins.
+answer to a file. The routes without a command of their own are reached this way: the
+cluster, edge dispatchers, channels and plugins.
 
 ## Open the Console
 

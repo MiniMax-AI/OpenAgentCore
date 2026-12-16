@@ -49,6 +49,7 @@ func TestOutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create env: %v", err)
 	}
+	connectModel(t, sessions, grp, "m", `{"input":1,"output":1}`)
 	sess, err := sessions.CreateSession(ctx, CreateSessionInput{
 		GroupID:       grp,
 		AgentRef:      contracts.AgentRef{ID: "ag_ob"},

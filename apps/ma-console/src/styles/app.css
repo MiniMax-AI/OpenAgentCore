@@ -891,6 +891,37 @@ td > .pill {
   cursor: default;
 }
 
+/* A field with values to pick from under it. */
+.suggest {
+  position: relative;
+}
+
+.suggest-menu {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 232px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-overlay);
+}
+
+.suggest-menu .menu-item.is-on {
+  background: var(--hover);
+}
+
+.suggest-note {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
 /* Fields ------------------------------------------------------------------ */
 
 .field {
@@ -1363,6 +1394,13 @@ input.switch:disabled {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
+}
+
+/* Short fields side by side, as many as fit. */
+.grid-fit {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0 14px;
 }
 
 /* Narrow screens -----------------------------------------------------------

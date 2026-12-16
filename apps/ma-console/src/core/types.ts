@@ -92,16 +92,54 @@ export interface APIKeyCreated {
   created_at: number;
 }
 
-// What everyone sees of a model: enough to choose it by name.
+// A model's record, in the public catalog's names. A value nobody has stated is null.
+export interface ModelInfo {
+  name: string | null;
+  description: string | null;
+  family: string | null;
+  release_date: string | null;
+  knowledge: string | null;
+  open_weights: boolean | null;
+  status: string | null;
+  modalities: { input: string[] | null; output: string[] | null } | null;
+  attachment: boolean | null;
+  tool_call: boolean | null;
+  reasoning: boolean | null;
+  reasoning_options: Array<{ type: string; values?: string[]; min?: number; max?: number }> | null;
+  interleaved: unknown;
+  structured_output: boolean | null;
+  temperature: boolean | null;
+  // In tokens.
+  limit: { context: number | null; input: number | null; output: number | null } | null;
+  // In USD per million tokens.
+  cost: { input: number; output: number; cache_read: number | null; cache_write: number | null } | null;
+  source?: Record<string, string>;
+}
+
+// What everyone sees of a model: enough to choose it by name, and its record.
 export interface ModelName {
   model_alias: string;
   provider_type: 'anthropic-messages' | 'openai-completions';
   upstream_model: string;
+  info?: ModelInfo;
+}
+
+// A model an endpoint lists, and one the catalog has.
+export interface DiscoveredModel {
+  id: string;
+  catalog_model: string | null;
+  info: ModelInfo;
+}
+
+export interface CatalogModel {
+  id: string;
+  name: string | null;
 }
 
 // The rest is the administrator's: where the model is and how it is called.
 export interface ModelConfig extends ModelName {
   group_id: string;
+  catalog_model: string | null;
   base_url: string;
   thinking_level: string;
   headers?: Record<string, string>;
@@ -120,6 +158,9 @@ export interface ModelConfigInput {
   api_key?: string;
   thinking_level?: string;
   enabled?: boolean;
+  // The values of the record to set, null to clear one.
+  catalog_model?: string | null;
+  info?: Record<string, unknown>;
 }
 
 export interface EnvironmentNetworking {
@@ -342,7 +383,8 @@ export interface Session {
     duration_seconds?: number;
   };
   vault_ids?: string[];
-  usage?: Record<string, unknown>;
+  // Token counts, and list_cost: what they cost at the model's price, null when it has none.
+  usage?: Record<string, unknown> & { list_cost?: { amount: string; currency: string } | null };
   created_at: string;
   updated_at: string;
   archived_at: string | null;

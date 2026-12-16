@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/modelinfo"
 )
 
 const DefaultMaxSegmentWindowMs int64 = 12 * 60 * 60 * 1000
@@ -60,12 +61,15 @@ type BudgetLimitConfig struct {
 
 // BudgetEvaluation describes whether a session has exceeded its configured spend/runtime budget.
 type BudgetEvaluation struct {
-	HasBudget             bool
-	Exceeded              bool
-	Reason                string
-	WebhookArmed          bool
-	BudgetJSON            contracts.RawJSON
-	ConsumedListCostUSD   float64
+	HasBudget    bool
+	Exceeded     bool
+	Reason       string
+	WebhookArmed bool
+	BudgetJSON   contracts.RawJSON
+	// Model is the session's model, and ConsumedListCostUSD what it has used at that
+	// model's price: nil when the model has none.
+	Model                 string
+	ConsumedListCostUSD   *float64
 	ConsumedActiveSeconds float64
 	ConsumedTokens        int64
 	Usage                 SessionUsageSnapshot
@@ -112,37 +116,6 @@ func parseBudgetAmountFloat(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-type modelListRates struct {
-	inputPer1M         float64
-	outputPer1M        float64
-	cacheReadPer1M     float64
-	cacheCreationPer1M float64
-}
-
-// EstimateListCostUSD prices cumulative tokens using standard model list rates (fallback: $3/$15 per 1M tokens).
-func EstimateListCostUSD(modelID string, usage SessionUsageSnapshot) float64 {
-	m := strings.ToLower(strings.TrimSpace(modelID))
-	rates := modelListRates{
-		inputPer1M:         3.0,
-		outputPer1M:        15.0,
-		cacheReadPer1M:     0.30,
-		cacheCreationPer1M: 3.75,
-	}
-	switch {
-	case strings.Contains(m, "opus"):
-		rates = modelListRates{inputPer1M: 15.0, outputPer1M: 75.0, cacheReadPer1M: 1.50, cacheCreationPer1M: 18.75}
-	case strings.Contains(m, "haiku"):
-		rates = modelListRates{inputPer1M: 0.80, outputPer1M: 4.0, cacheReadPer1M: 0.08, cacheCreationPer1M: 1.0}
-	case strings.Contains(m, "minimax"):
-		rates = modelListRates{inputPer1M: 0.50, outputPer1M: 2.0, cacheReadPer1M: 0.05, cacheCreationPer1M: 0.625}
-	}
-	const perM = 1_000_000.0
-	return (float64(usage.InputTokens)*rates.inputPer1M +
-		float64(usage.OutputTokens)*rates.outputPer1M +
-		float64(usage.CacheReadInputTokens)*rates.cacheReadPer1M +
-		float64(usage.CacheCreationInputTokens)*rates.cacheCreationPer1M) / perM
 }
 
 // OpenOrRolloverSegment opens an active segment or rolls over an open segment if stale (lease_timeout) or >= MaxWindowMs (window_12h).
@@ -625,39 +598,59 @@ func (s *UsageSegmentStore) EvaluateSessionBudget(ctx context.Context, sessions 
 	if s != nil {
 		activeMs, _ = s.SessionActiveMs(ctx, sessionID, nowMs)
 	}
-	modelID := sess.ModelAlias
-	if modelID == "" && sessions.agents != nil {
-		if rawAgent, aErr := sessions.agents.GetAgent(ctx, sess.GroupID, contracts.AgentRef{ID: sess.AgentID, Version: &sess.AgentVersion}); aErr == nil {
-			var am struct {
-				Model struct {
-					ID string `json:"id"`
-				} `json:"model"`
-			}
-			if json.Unmarshal(rawAgent, &am) == nil && am.Model.ID != "" {
-				modelID = am.Model.ID
-			}
-		}
-	}
-	return evaluateBudgetFromInputs(sess.BudgetJSON, armedInt != 0, modelID, usage, activeMs)
+	model, cost := sessions.price(ctx, sessions.db, sess.GroupID, sess.ModelAlias, sess.AgentID, sess.AgentVersion)
+	return evaluateBudgetFromInputs(sess.BudgetJSON, armedInt != 0, model, cost, usage, activeMs)
 }
 
-func resolveAgentModelIDTx(ctx context.Context, tx *sql.Tx, groupID, agentID string, agentVersion int64) string {
-	var rawAgent string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT body FROM agents WHERE group_id = ? AND agent_id = ? AND version = ?`,
-		groupID, agentID, agentVersion,
-	).Scan(&rawAgent); err != nil || rawAgent == "" {
-		return ""
+// price gives the model a session runs with, its own or its agent's, and that model's
+// price: nil when it has none.
+func (s *SessionMetadataStore) price(ctx context.Context, q queryRunner, groupID, modelAlias, agentID string, agentVersion int64) (string, *modelinfo.Cost) {
+	if modelAlias == "" {
+		var rawAgent string
+		_ = q.QueryRowContext(ctx,
+			`SELECT body FROM agents WHERE group_id = ? AND agent_id = ? AND version = ?`,
+			groupID, agentID, agentVersion,
+		).Scan(&rawAgent)
+		modelAlias = agentModelID([]byte(rawAgent))
 	}
+	return modelAlias, s.models.costOf(ctx, q, groupID, modelAlias)
+}
+
+func agentModelID(rawAgent []byte) string {
 	var am struct {
 		Model struct {
 			ID string `json:"id"`
 		} `json:"model"`
 	}
-	if json.Unmarshal([]byte(rawAgent), &am) == nil {
-		return am.Model.ID
+	_ = json.Unmarshal(rawAgent, &am)
+	return am.Model.ID
+}
+
+// noPrice refuses a cost budget on a model whose cost nobody has stated.
+func noPrice(model string) error {
+	return &InvalidInputError{Message: fmt.Sprintf("budget.max_list_cost needs a price, and the model %q has none. Its administrator can set one in the model config.", model)}
+}
+
+// ListCost is what a session has used across its threads, at its model's price: nil when
+// the model has none.
+func (s *SessionMetadataStore) ListCost(ctx context.Context, rec *SessionMetadataRecord) *float64 {
+	_, cost := s.price(ctx, s.db, rec.GroupID, rec.ModelAlias, rec.AgentID, rec.AgentVersion)
+	if cost == nil {
+		return nil
 	}
-	return ""
+	usage, err := aggregateSessionUsageWithQueryer(ctx, s.db, rec.SessionID, false)
+	if err != nil {
+		usage = rec.Usage
+	}
+	return listCost(cost, usage)
+}
+
+func listCost(cost *modelinfo.Cost, usage SessionUsageSnapshot) *float64 {
+	if cost == nil {
+		return nil
+	}
+	usd := cost.USD(usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
+	return &usd
 }
 
 func evaluateSessionBudgetTx(
@@ -678,27 +671,26 @@ func evaluateSessionBudgetTx(
 	if err != nil {
 		return nil, err
 	}
-	modelID := modelAlias
-	if modelID == "" && sessions != nil {
-		modelID = resolveAgentModelIDTx(ctx, tx, groupID, agentID, agentVersion)
-	}
-	return evaluateBudgetFromInputs(budgetJSON, webhookArmed, modelID, usage, activeMs)
+	model, cost := sessions.price(ctx, tx, groupID, modelAlias, agentID, agentVersion)
+	return evaluateBudgetFromInputs(budgetJSON, webhookArmed, model, cost, usage, activeMs)
 }
 
 func evaluateBudgetFromInputs(
 	budgetJSON contracts.RawJSON,
 	webhookArmed bool,
-	modelID string,
+	model string,
+	cost *modelinfo.Cost,
 	usage SessionUsageSnapshot,
 	activeMs int64,
 ) (*BudgetEvaluation, error) {
 	activeSec := float64(activeMs) / 1000.0
 	totalTokens := usage.InputTokens + usage.OutputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens
-	listCostUSD := EstimateListCostUSD(modelID, usage)
+	listCostUSD := listCost(cost, usage)
 
 	ev := &BudgetEvaluation{
 		WebhookArmed:          webhookArmed,
 		BudgetJSON:            budgetJSON,
+		Model:                 model,
 		ConsumedListCostUSD:   listCostUSD,
 		ConsumedActiveSeconds: activeSec,
 		ConsumedTokens:        totalTokens,
@@ -718,8 +710,9 @@ func evaluateBudgetFromInputs(
 	}
 	ev.HasBudget = true
 
-	if cfg.MaxListCost != nil {
-		if amt, ok := parseBudgetAmountFloat(cfg.MaxListCost.Amount); ok && listCostUSD >= amt {
+	// A cost limit on a model that has lost its price cannot be held; the others still are.
+	if cfg.MaxListCost != nil && listCostUSD != nil {
+		if amt, ok := parseBudgetAmountFloat(cfg.MaxListCost.Amount); ok && *listCostUSD >= amt {
 			ev.Exceeded = true
 			ev.Reason = "max_list_cost"
 			return ev, nil

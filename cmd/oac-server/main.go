@@ -33,6 +33,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/webhooks"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/dispatcher"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/modelinfo"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/runner"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
@@ -78,6 +79,7 @@ func main() {
 	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
+	modelCatalogURL := flag.String("model-catalog-url", modelCatalogDefault(), "public catalog read for the limits and prices a model's endpoint does not state; it is downloaded whole and searched here (empty = no catalog)")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
 	flag.Parse()
 	e2bCfg := sandbox.E2BConfig{
@@ -287,6 +289,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("model config store: %v", err)
 	}
+	models.SetInfoResolver(modelinfo.NewResolver(*modelCatalogURL))
+	sessions.SetModelStore(models)
 	idem := store.NewIdempotencyStore(db, nil)
 	builtinAuth, err := store.NewBuiltinAuthProvider(db, tokenSecret, nil)
 	if err != nil {
@@ -809,6 +813,15 @@ func workerURLInSandbox(provider, url string) string {
 		return sandbox.E2BWorkerURL
 	}
 	return url
+}
+
+// modelCatalogDefault is the catalog address unless OAC_MODEL_CATALOG_URL is set; set and
+// empty, it turns the catalog off.
+func modelCatalogDefault() string {
+	if v, ok := os.LookupEnv("OAC_MODEL_CATALOG_URL"); ok {
+		return v
+	}
+	return modelinfo.DefaultCatalogURL
 }
 
 func envOr(k, def string) string {
