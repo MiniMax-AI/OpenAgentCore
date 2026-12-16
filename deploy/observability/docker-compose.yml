@@ -5,18 +5,18 @@ services:
     volumes:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
     ports:
-      - "4317:4317"
-      - "4318:4318"
-      - "8888:8888"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8888:8888"
     depends_on:
       - jaeger
 
   jaeger:
     image: jaegertracing/jaeger:2.1.0
     ports:
-      - "16686:16686"
-      - "14317:4317"
-      - "14318:4318"
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:14317:4317"
+      - "127.0.0.1:14318:4318"
 
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -25,15 +25,15 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
   grafana:
     image: grafana/grafana:11.3.0
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - "GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in deploy/observability/.env}"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
       - jaeger

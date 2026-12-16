@@ -49,10 +49,10 @@ stored model keys become unreadable.
 | `docker` | One container per session | Needs the Docker socket. Limits are listed in [`install.md`](./install.md#docker-on-the-same-machine) |
 | `microsandbox` | One microVM per session | Linux amd64 with `/dev/kvm`. The amd64 image has it; a build from source needs the `microsandbox` tag, see [`mode-a-install.md`](./mode-a-install.md) |
 | `e2b` | One sandbox per session in an E2B account | `E2B_API_KEY`. The sandboxes need no route to the control plane; the dispatcher carries the worker's calls |
-| `fake` | A local process, no isolation | For tests |
+| `fake` | A local process, no isolation | For tests. `oac-dispatcher` takes it from the flag only, not from `OAC_SANDBOX_PROVIDER` |
 | `none` | No dispatcher in this process | `oac-server` only, and its default |
 
-`oac-dispatcher` defaults to `microsandbox`, so pass the provider explicitly.
+`oac-dispatcher` has no default and does not start without a provider.
 
 Docker flags: `-docker-image` (default `node:22-bookworm-slim`), `-docker-network`,
 `-docker-runtime`, `-docker-socket`, and `-docker-scope`, a name that must differ between

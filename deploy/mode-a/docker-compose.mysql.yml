@@ -3,13 +3,13 @@ services:
     image: mysql:8.0
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${OAC_MYSQL_ROOT_PASSWORD:-oac_dev_password}
+      MYSQL_ROOT_PASSWORD: "${OAC_MYSQL_ROOT_PASSWORD:?set OAC_MYSQL_ROOT_PASSWORD in deploy/mode-a/.env}"
       MYSQL_DATABASE: ${OAC_MYSQL_DATABASE:-oac}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_bin
     ports:
-      - "${OAC_MYSQL_PORT:-33306}:3306"
+      - "127.0.0.1:${OAC_MYSQL_PORT:-33306}:3306"
     volumes:
       - oac_mysql_data:/var/lib/mysql
     healthcheck:

@@ -1,7 +1,6 @@
-# Mode D: Outbound-only Customer VPC Edge Dispatcher.
-# No inbound ports required; communicates outbound using tenant-scoped oac_edge_* token.
-# Defaults to OAC_SANDBOX_PROVIDER=fake for portable container startup; switch to microsandbox
-# when using a KVM binary built with -tags microsandbox and mounted MicroSandbox runtime.
+# Mode D: a dispatcher inside a private network. It publishes no ports and connects out
+# with the edge token in edge-dispatcher.env. OAC_SANDBOX_PROVIDER in that file names how
+# sandboxes run; README.md says what each provider needs from this file.
 services:
   edge-dispatcher:
     build: ../..
@@ -11,8 +10,12 @@ services:
       - -metrics-addr=:9091
     env_file:
       - ./edge-dispatcher.env
+    # docker: the group that owns /var/run/docker.sock, from `stat -c %g /var/run/docker.sock`.
+    # group_add: ["<gid>"]
     volumes:
       - oac-edge-state:/var/lib/oac-edge
+      # docker:
+      # - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   oac-edge-state:
