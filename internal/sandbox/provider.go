@@ -35,6 +35,13 @@ type Capabilities struct {
 	PauseResume      bool `json:"pause_resume"`
 	SnapshotRestore  bool `json:"snapshot_restore"`
 	WarmPool         bool `json:"warm_pool"`
+	// InstallAtStart: the provider keeps no image of an environment's software, so it is
+	// installed inside each new sandbox before the worker starts. A provider that says
+	// neither this nor implements EnvironmentImageBuilder installs nothing.
+	InstallAtStart bool `json:"install_at_start"`
+	// ImageRef: a sandbox starts from the image named when it is created, so an
+	// environment can choose its own.
+	ImageRef bool `json:"image_ref"`
 }
 
 // ListedSandbox represents a provider-side VM instance discovered by Reconciler.

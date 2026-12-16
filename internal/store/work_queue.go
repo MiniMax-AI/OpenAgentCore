@@ -273,6 +273,10 @@ func (q *MySQLWorkQueue) candidateSessionsScoped(ctx context.Context, nowMs, rec
 		   AND s.deleted_at IS NULL
 		   AND s.archived_at IS NULL
 		   AND s.sandbox_pending > 0
+		   AND NOT EXISTS (
+		     SELECT 1 FROM environment_builds eb
+		     WHERE eb.build_id = sm.environment_build_id AND eb.status IN ('waiting', 'building')
+		   )
 		   AND (
 		     w.session_id IS NULL
 		     OR w.state IN ('stopped', 'queued')
@@ -642,9 +646,7 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 				}
 			}
 		}
-		if spec.EnvironmentBuildID != "" {
-			spec.EnvironmentBuildStatus, spec.EnvironmentProviderRef = loadBuildSpecSnapshotTx(ctx, tx, groupID, spec.EnvironmentBuildID)
-		}
+		loadBuildSnapshotTx(ctx, tx, groupID, &spec)
 		if len(spec.NetworkingJSON) == 0 && envID != "" {
 			var netStr sql.NullString
 			if err := tx.QueryRowContext(ctx, `SELECT networking_json FROM environments WHERE env_id = ? AND group_id = ?`, envID, groupID).Scan(&netStr); err == nil && netStr.Valid && netStr.String != "" {
@@ -1443,9 +1445,7 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 			}
 		}
 	}
-	if spec.EnvironmentBuildID != "" {
-		spec.EnvironmentBuildStatus, spec.EnvironmentProviderRef = loadBuildSpecSnapshotTx(ctx, tx, groupID, spec.EnvironmentBuildID)
-	}
+	loadBuildSnapshotTx(ctx, tx, groupID, &spec)
 	if len(spec.NetworkingJSON) == 0 && envID != "" {
 		var netStr sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT networking_json FROM environments WHERE group_id = ? AND env_id = ?`, groupID, envID).Scan(&netStr); err == nil && netStr.Valid && netStr.String != "" {
@@ -1481,21 +1481,35 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 	return &spec, groupID, nil
 }
 
-func loadBuildSpecSnapshotTx(ctx context.Context, q sqlQuerier, groupID, buildID string) (string, contracts.RawJSON) {
-	buildID = strings.TrimSpace(buildID)
-	if buildID == "" {
-		return "", nil
+// loadBuildSnapshotTx fills in the state of the build a session started with: the software
+// of a ready one, the reason of a failed one. A build that no longer exists is "missing".
+func loadBuildSnapshotTx(ctx context.Context, q sqlQuerier, groupID string, spec *contracts.SandboxSpec) {
+	if spec.EnvironmentBuildID == "" {
+		return
 	}
-	var status, refStr string
+	var status, specStr, reasonStr string
 	if err := q.QueryRowContext(ctx,
-		`SELECT status, COALESCE(provider_ref_json, '{}') FROM environment_builds WHERE build_id = ? AND group_id = ?`,
-		buildID, normGroup(groupID),
-	).Scan(&status, &refStr); err != nil {
-		return "missing", nil
+		`SELECT status, build_spec_json, status_reason_json FROM environment_builds WHERE build_id = ? AND group_id = ?`,
+		spec.EnvironmentBuildID, normGroup(groupID),
+	).Scan(&status, &specStr, &reasonStr); err != nil {
+		spec.EnvironmentBuildStatus = "missing"
+		return
 	}
-	refStr = strings.TrimSpace(refStr)
-	if refStr == "" || refStr == "{}" || refStr == "null" {
-		return status, nil
+	spec.EnvironmentBuildStatus = status
+	switch status {
+	case BuildStatusReady:
+		var bs contracts.EnvironmentBuildSpec
+		if json.Unmarshal([]byte(specStr), &bs) == nil {
+			// Force belongs to the build that was asked for it, not to the sandboxes after it.
+			bs.Force = false
+			spec.EnvironmentBuildSpec = &bs
+		}
+	case BuildStatusError:
+		var reason struct{ Step, Message string }
+		_ = json.Unmarshal([]byte(reasonStr), &reason)
+		spec.EnvironmentBuildReason = strings.TrimSpace(reason.Step + ": " + reason.Message)
+		if reason.Step == "" {
+			spec.EnvironmentBuildReason = reason.Message
+		}
 	}
-	return status, contracts.RawJSON(refStr)
 }

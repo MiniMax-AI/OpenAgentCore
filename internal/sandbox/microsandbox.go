@@ -179,7 +179,7 @@ func (m *MicroSandboxProvider) Home(context.Context) (string, error) {
 }
 
 func (m *MicroSandboxProvider) Capabilities() Capabilities {
-	return Capabilities{PersistentVolume: true}
+	return Capabilities{PersistentVolume: true, InstallAtStart: true, ImageRef: true}
 }
 
 // RegisterWorkerArtifact maps a 64-char SHA-256 digest to a host bundle file so Create
@@ -584,6 +584,10 @@ func (m *MicroSandboxProvider) ExecStream(ctx context.Context, instanceRef strin
 	}
 	if len(spec.StdinData) > 0 {
 		execOpts = append(execOpts, microsandbox.WithExecStdinPipe())
+	}
+	// Without this a command runs as the image's own user, which need not be root.
+	if spec.User != "" {
+		execOpts = append(execOpts, microsandbox.WithExecUser(spec.User))
 	}
 
 	h, err := rec.sb.ExecStream(ctx, spec.Cmd, spec.Args, execOpts...)

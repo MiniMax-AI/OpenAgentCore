@@ -271,12 +271,12 @@ func (cp *ControlPlane) handleEnvironmentBuilds(w http.ResponseWriter, r *http.R
 				writeStoreError(w, err)
 				return
 			}
-			spec, err := contracts.ValidateEnvironmentBuildRequest(raw)
+			force, err := contracts.ValidateEnvironmentBuildRequest(raw)
 			if err != nil {
 				writeStoreError(w, err)
 				return
 			}
-			rec, err := cp.EnvBuilds.CreateBuild(r.Context(), groupID, envID, *spec)
+			rec, err := cp.EnvBuilds.CreateBuild(r.Context(), groupID, envID, force)
 			if err != nil {
 				writeStoreError(w, err)
 				return
@@ -306,12 +306,29 @@ func (cp *ControlPlane) handleEnvironmentBuilds(w http.ResponseWriter, r *http.R
 
 	case 2:
 		buildID := rest[0]
-		if r.Method != http.MethodGet {
-			writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "GET required"))
-			return
-		}
 		if err := checkQueryParams(r, dialect); err != nil {
 			writeStoreError(w, err)
+			return
+		}
+		if rest[1] == "activate" {
+			if r.Method != http.MethodPost {
+				writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "POST required"))
+				return
+			}
+			if _, err := cp.EnvBuilds.SetActiveBuild(r.Context(), groupID, envID, buildID); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			env, err := cp.Envs.Get(r.Context(), groupID, envID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, presentEnvironment(env))
+			return
+		}
+		if r.Method != http.MethodGet {
+			writeAPIError(w, http.StatusMethodNotAllowed, contracts.NewAPIError(contracts.ErrorTypeInvalidRequest, "GET required"))
 			return
 		}
 		rec, err := cp.EnvBuilds.GetBuild(r.Context(), groupID, envID, buildID)
@@ -341,13 +358,22 @@ func (cp *ControlPlane) handleEnvironmentBuilds(w http.ResponseWriter, r *http.R
 			}
 			writeJSON(w, http.StatusOK, out)
 		case "logs":
-			writeJSON(w, http.StatusOK, map[string]any{
+			// The log grows while the build runs; status says whether more will come, and
+			// status_reason why it ended in error.
+			out := map[string]any{
 				"type":           "environment_build_logs",
 				"id":             rec.BuildID,
 				"environment_id": rec.EnvID,
 				"status":         rec.Status,
 				"logs":           rec.LogsText,
-			})
+			}
+			if len(rec.StatusReason) > 0 {
+				var sr any
+				if json.Unmarshal(rec.StatusReason, &sr) == nil {
+					out["status_reason"] = sr
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
 		default:
 			writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown environment build endpoint"))
 		}

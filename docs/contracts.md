@@ -186,7 +186,12 @@ Besides create, read, update and `archive`: `POST /automations/{id}/pause` and `
 
 ### Builds and usage
 
-- `POST /environments/{id}/builds` answers `202`.
+- `POST /environments/{id}/builds` builds the environment as it is saved and answers `202`.
+  The body is empty or `{"force": true}`. A build is `waiting` until a dispatcher takes it,
+  then `building`, then `ready` or `error` with `status_reason` `{"step", "message"}`.
+  `GET .../builds/{build_id}/logs` answers the log so far at any time.
+- `POST /environments/{id}/builds/{build_id}/activate` makes a `ready` build the one new
+  sessions start from, and answers the environment.
 - `GET /usage/segments` takes a time window as `start` and `end`, each an RFC 3339 time or
   milliseconds.
 
@@ -223,11 +228,11 @@ edge token on the internal RPC, a work token on the worker RPC.
 
 A dispatcher in another process uses these internal RPC methods and no others:
 `queue.poll`, `queue.beat`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
-`queue.pendingDeletes`, `queue.confirmDeleted`, `work.reportDegradedRebuild` and
-`memory.syncFromSession`. An edge token is checked on every request. It may call only
-these, only for sessions of its group that use a `self_hosted` environment, and only for
-memory stores mounted read-write on the session. A session that does not exist and one the
-token may not see get the same `403`.
+`queue.pendingDeletes`, `queue.confirmDeleted`, `build.claim`, `build.report`,
+`work.reportDegradedRebuild` and `memory.syncFromSession`. An edge token is checked on
+every request. It may call only these, only for sessions and builds of its group that use a
+`self_hosted` environment, and only for memory stores mounted read-write on the session. A
+session that does not exist and one the token may not see get the same `403`.
 
 `queue.fail` is for a sandbox that cannot be created: it answers the session's open sandbox
 tool calls with an error and stops the work, so the turn ends.

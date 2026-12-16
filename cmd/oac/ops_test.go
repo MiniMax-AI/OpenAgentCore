@@ -1,13 +1,88 @@
 package main
 
 import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 )
+
+// A build is started without a body and can be followed: its log is printed once, piece
+// by piece as it grows, and the command ends when the build does, as an error if it failed.
+func TestBuildCommandsFollowTheLogToTheEnd(t *testing.T) {
+	const logs = "/v1/environments/env_1/builds/envb_1/logs"
+	answer := func(status, log, reason string) string {
+		return fmt.Sprintf(`{"id":"envb_1","environment_id":"env_1","status":%q,"logs":%q%s}`, status, log, reason)
+	}
+	var steps, requests, bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests, bodies = append(requests, r.Method+" "+r.URL.Path), append(bodies, string(body))
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/environments/env_1/builds":
+			w.WriteHeader(202)
+			fmt.Fprint(w, `{"id":"envb_1","environment_id":"env_1","status":"waiting","build_spec":{}}`)
+		case "POST /v1/environments/env_1/builds/envb_0/activate":
+			fmt.Fprint(w, `{"id":"env_1","active_build_id":"envb_0"}`)
+		case "GET " + logs:
+			fmt.Fprint(w, steps[0])
+			if len(steps) > 1 {
+				steps = steps[1:]
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("OAC_CONFIG_DIR", t.TempDir())
+	t.Setenv("OAC_API_URL", srv.URL)
+	t.Setenv("OAC_API_KEY", "key")
+	buildPoll = time.Millisecond
+	defer func() { buildPoll = time.Second }()
+
+	steps = []string{answer("waiting", "", ""), answer("building", "==> [1/2] check the image\n", ""), answer("building", "==> [1/2] check the image\nNode.js 22.1.0\n==> [2/2] npm", ""),
+		answer("ready", "==> [1/2] check the image\nNode.js 22.1.0\n==> [2/2] npm install -g semver\n", "")}
+	out, _, err := output(t, "environments", "builds", "create", "env_1", "--follow")
+	if err != nil || out != "==> [1/2] check the image\nNode.js 22.1.0\n==> [2/2] npm install -g semver\nBuild envb_1 is ready.\n" {
+		t.Fatalf("follow to ready: err=%v out=%q", err, out)
+	}
+	if requests[0] != "POST /v1/environments/env_1/builds" || bodies[0] != "" || len(requests) != 5 {
+		t.Fatalf("requests = %v, first body %q", requests, bodies[0])
+	}
+
+	// A failed build is an error, so the exit status is 1, and names the step and the reason.
+	requests, bodies = nil, nil
+	steps = []string{answer("building", "==> [1/2] npm install -g nope\n", ""),
+		answer("error", "==> [1/2] npm install -g nope\nnpm error 404\n", `,"status_reason":{"step":"packages.npm","message":"npm error 404"}`)}
+	out, _, err = output(t, "environments", "builds", "create", "env_1", "--force", "--follow")
+	if err == nil || err.Error() != "build envb_1 failed at packages.npm: npm error 404" || out != "==> [1/2] npm install -g nope\nnpm error 404\n" {
+		t.Fatalf("follow to error: err=%v out=%q", err, out)
+	}
+	if bodies[0] != `{"force":true}` {
+		t.Fatalf("--force sent %q", bodies[0])
+	}
+
+	// The log of a build that someone else started is followed the same way.
+	steps = []string{answer("building", "a\n", ""), answer("ready", "a\nb\n", "")}
+	if out, _, err = output(t, "environments", "builds", "logs", "env_1", "envb_1", "--follow"); err != nil || out != "a\nb\nBuild envb_1 is ready.\n" {
+		t.Fatalf("logs --follow: err=%v out=%q", err, out)
+	}
+	// Without --follow both answer once, with what the server said.
+	requests = nil
+	if out, _, err = output(t, "environments", "builds", "create", "env_1"); err != nil || !strings.Contains(out, `"status": "waiting"`) || len(requests) != 1 {
+		t.Fatalf("create without --follow: err=%v out=%q requests=%v", err, out, requests)
+	}
+	if out, _, err = output(t, "environments", "builds", "activate", "env_1", "envb_0"); err != nil || !strings.Contains(out, `"active_build_id": "envb_0"`) {
+		t.Fatalf("activate: err=%v out=%q", err, out)
+	}
+}
 
 // Every route the server serves has a command, or a line in notExposed that says why not;
 // every command calls a route the server serves. A route added to the server fails here

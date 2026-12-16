@@ -2,20 +2,11 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
-	"bytes"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
-	"sync"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -25,349 +16,13 @@ const (
 	BuildStatusBuilding = "building"
 	BuildStatusReady    = "ready"
 	BuildStatusError    = "error"
+
+	// buildLeaseMs is how long a build may go without a report from its dispatcher before
+	// another may start it again. A dispatcher reports every few seconds.
+	buildLeaseMs = 60_000
+	// buildLogMaxBytes is where a build's log stops growing.
+	buildLogMaxBytes = 4 << 20
 )
-
-// TemplateBuildResult holds opaque provider build artifacts & logs returned by TemplateBuildPort.
-type TemplateBuildResult struct {
-	Provider    string            `json:"provider"`
-	ProviderRef contracts.RawJSON `json:"provider_ref"`
-	Logs        string            `json:"logs"`
-}
-
-// BuildStepFailureError represents a typed build failure with step name and partial logs.
-type BuildStepFailureError struct {
-	Step    string
-	Message string
-	Logs    string
-}
-
-func (e *BuildStepFailureError) Error() string {
-	if e.Step != "" {
-		return fmt.Sprintf("build failed at %s: %s", e.Step, e.Message)
-	}
-	return e.Message
-}
-
-// TemplateBuildPort abstracts sandbox image/template construction (E2B / MicroSandbox / AgentENV).
-type TemplateBuildPort interface {
-	BuildTemplate(ctx context.Context, groupID, envID, buildID string, spec contracts.EnvironmentBuildSpec) (*TemplateBuildResult, error)
-}
-
-var (
-	pkgTokenPattern = regexp.MustCompile(`^[A-Za-z0-9@._/+~][A-Za-z0-9@._/+:~=-]{0,127}$`)
-	envKeyPattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	layerBuildMu    sync.Mutex
-)
-
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
-}
-
-func validatePackageTokens(mgr string, pkgs []string) ([]string, error) {
-	out := make([]string, 0, len(pkgs))
-	for _, raw := range pkgs {
-		tok := strings.TrimSpace(raw)
-		if !pkgTokenPattern.MatchString(tok) {
-			return nil, &BuildStepFailureError{
-				Step:    "packages." + mgr,
-				Message: fmt.Sprintf("invalid %s package specifier %q", mgr, raw),
-			}
-		}
-		out = append(out, tok)
-	}
-	return out, nil
-}
-
-// DefaultLocalTemplateBuilder lowers declarative packages + steps into reproducible build logs,
-// validated package/env manifests, optional step execution, and content-addressed layer artifacts
-// cached on disk for local KVM / MicroSandbox environments.
-type DefaultLocalTemplateBuilder struct {
-	ProviderName string
-	ArtifactDir  string
-	ExecuteSteps bool
-	StepExecutor func(ctx context.Context, workdir, stepName, command string) (string, error)
-}
-
-func (b *DefaultLocalTemplateBuilder) BuildTemplate(ctx context.Context, _ string, envID, buildID string, spec contracts.EnvironmentBuildSpec) (*TemplateBuildResult, error) {
-	prov := b.ProviderName
-	if prov == "" {
-		prov = "microsandbox"
-	}
-	baseImg := strings.TrimSpace(spec.FromImage)
-	if baseImg == "" {
-		baseImg = strings.TrimSpace(spec.FromTemplate)
-	}
-	if baseImg == "" {
-		baseImg = "node:22-bookworm-slim"
-	}
-	var logLines []string
-	logLines = append(logLines, fmt.Sprintf("[build %s] env=%s provider=%s base=%s", buildID, envID, prov, baseImg))
-
-	provisionCmds := []string{"#!/bin/sh", "set -e"}
-	pkgSummary := map[string][]string{}
-	pkgCommands := []struct {
-		mgr string
-		cmd string
-	}{}
-	addPkgMgr := func(mgr string, pkgs []string, prefix string) error {
-		if len(pkgs) == 0 {
-			return nil
-		}
-		valid, err := validatePackageTokens(mgr, pkgs)
-		if err != nil {
-			return err
-		}
-		pkgSummary[mgr] = valid
-		quoted := make([]string, 0, len(valid))
-		for _, p := range valid {
-			quoted = append(quoted, shellSingleQuote(p))
-		}
-		fullCmd := prefix + " " + strings.Join(quoted, " ")
-		pkgCommands = append(pkgCommands, struct {
-			mgr string
-			cmd string
-		}{mgr: "packages." + mgr, cmd: fullCmd})
-		logLines = append(logLines, fmt.Sprintf("[step packages.%s] install %s", mgr, strings.Join(valid, " ")))
-		provisionCmds = append(provisionCmds, fullCmd)
-		return nil
-	}
-	if spec.Packages != nil {
-		if err := addPkgMgr("apt", spec.Packages.Apt, "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --"); err != nil {
-			return nil, &BuildStepFailureError{Step: err.(*BuildStepFailureError).Step, Message: err.(*BuildStepFailureError).Message, Logs: strings.Join(logLines, "\n")}
-		}
-		if err := addPkgMgr("npm", spec.Packages.Npm, "npm install -g --"); err != nil {
-			return nil, &BuildStepFailureError{Step: err.(*BuildStepFailureError).Step, Message: err.(*BuildStepFailureError).Message, Logs: strings.Join(logLines, "\n")}
-		}
-		if err := addPkgMgr("pip", spec.Packages.Pip, "pip install --no-cache-dir --"); err != nil {
-			return nil, &BuildStepFailureError{Step: err.(*BuildStepFailureError).Step, Message: err.(*BuildStepFailureError).Message, Logs: strings.Join(logLines, "\n")}
-		}
-		if err := addPkgMgr("go", spec.Packages.Go, "go install"); err != nil {
-			return nil, &BuildStepFailureError{Step: err.(*BuildStepFailureError).Step, Message: err.(*BuildStepFailureError).Message, Logs: strings.Join(logLines, "\n")}
-		}
-		if err := addPkgMgr("cargo", spec.Packages.Cargo, "cargo install"); err != nil {
-			return nil, &BuildStepFailureError{Step: err.(*BuildStepFailureError).Step, Message: err.(*BuildStepFailureError).Message, Logs: strings.Join(logLines, "\n")}
-		}
-		if err := addPkgMgr("gem", spec.Packages.Gem, "gem install --no-document --"); err != nil {
-			return nil, &BuildStepFailureError{Step: err.(*BuildStepFailureError).Step, Message: err.(*BuildStepFailureError).Message, Logs: strings.Join(logLines, "\n")}
-		}
-	}
-
-	envVars := map[string]string{}
-	workdir := ""
-	runCmds := []struct {
-		name string
-		cmd  string
-	}{}
-	for i, st := range spec.Steps {
-		typ := strings.ToUpper(strings.TrimSpace(st.Type))
-		stepName := fmt.Sprintf("step.%d.%s", i+1, strings.ToLower(typ))
-		switch typ {
-		case "RUN", "COPY", "USER", "ENV", "WORKDIR":
-		default:
-			return nil, &BuildStepFailureError{Step: stepName, Message: fmt.Sprintf("unsupported build step type %q", st.Type), Logs: strings.Join(logLines, "\n")}
-		}
-		if len(st.Args) == 0 {
-			return nil, &BuildStepFailureError{Step: stepName, Message: fmt.Sprintf("%s step requires non-empty args", typ), Logs: strings.Join(logLines, "\n")}
-		}
-		for _, arg := range st.Args {
-			if strings.ContainsRune(arg, '\x00') || (typ != "RUN" && strings.ContainsAny(arg, "\r\n")) {
-				return nil, &BuildStepFailureError{Step: stepName, Message: fmt.Sprintf("%s step contains invalid control or newline character", typ), Logs: strings.Join(logLines, "\n")}
-			}
-		}
-		logLines = append(logLines, fmt.Sprintf("[step %d] %s %s", i+1, typ, strings.Join(st.Args, " ")))
-		switch typ {
-		case "ENV":
-			joined := strings.Join(st.Args, " ")
-			k, v, ok := strings.Cut(joined, "=")
-			if !ok && len(st.Args) >= 2 {
-				k = st.Args[0]
-				v = strings.Join(st.Args[1:], " ")
-				ok = true
-			}
-			k = strings.TrimSpace(k)
-			if !ok || !envKeyPattern.MatchString(k) {
-				return nil, &BuildStepFailureError{Step: stepName, Message: fmt.Sprintf("invalid ENV assignment %q", joined), Logs: strings.Join(logLines, "\n")}
-			}
-			envVars[k] = v
-			provisionCmds = append(provisionCmds, "export "+k+"="+shellSingleQuote(v))
-		case "WORKDIR":
-			workdir = strings.TrimSpace(st.Args[0])
-			provisionCmds = append(provisionCmds, "mkdir -p "+shellSingleQuote(workdir)+" && cd "+shellSingleQuote(workdir))
-		case "RUN":
-			cmdStr := strings.Join(st.Args, " ")
-			runCmds = append(runCmds, struct {
-				name string
-				cmd  string
-			}{name: stepName, cmd: cmdStr})
-			provisionCmds = append(provisionCmds, cmdStr)
-		case "COPY":
-			provisionCmds = append(provisionCmds, "# COPY "+strings.Join(st.Args, " "))
-		case "USER":
-			provisionCmds = append(provisionCmds, "# USER "+strings.Join(st.Args, " "))
-		}
-	}
-	if strings.TrimSpace(spec.Dockerfile) != "" {
-		logLines = append(logLines, "[dockerfile] parsed custom instructions")
-	}
-	if strings.TrimSpace(spec.StartCmd) != "" {
-		logLines = append(logLines, fmt.Sprintf("[start_cmd] %s", spec.StartCmd))
-	}
-	if strings.TrimSpace(spec.ReadyCmd) != "" {
-		logLines = append(logLines, fmt.Sprintf("[ready_cmd] %s", spec.ReadyCmd))
-	}
-
-	canonSpec := spec
-	canonSpec.Force = false
-	specBytes, _ := json.Marshal(canonSpec)
-	sum := sha256.Sum256(append([]byte(baseImg+"|"+prov+"|"), specBytes...))
-	digestHex := hex.EncodeToString(sum[:])
-	digest := "sha256:" + digestHex
-
-	provisionScript := strings.Join(provisionCmds, "\n") + "\n"
-	var envLines []string
-	if len(envVars) > 0 {
-		keys := make([]string, 0, len(envVars))
-		for k := range envVars {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			envLines = append(envLines, "export "+k+"="+shellSingleQuote(envVars[k]))
-		}
-	}
-	envScript := ""
-	if len(envLines) > 0 {
-		envScript = strings.Join(envLines, "\n") + "\n"
-	}
-
-	refPayload := map[string]any{
-		"template_id":      envID,
-		"build_id":         buildID,
-		"base_image":       baseImg,
-		"digest":           digest,
-		"packages":         pkgSummary,
-		"provision_script": provisionScript,
-	}
-	if len(envVars) > 0 {
-		refPayload["env_vars"] = envVars
-	}
-	if workdir != "" {
-		refPayload["workdir"] = workdir
-	}
-	if strings.TrimSpace(spec.StartCmd) != "" {
-		refPayload["start_cmd"] = strings.TrimSpace(spec.StartCmd)
-	}
-	if strings.TrimSpace(spec.ReadyCmd) != "" {
-		refPayload["ready_cmd"] = strings.TrimSpace(spec.ReadyCmd)
-	}
-
-	layerDir := ""
-	cacheHit := false
-	if root := strings.TrimSpace(b.ArtifactDir); root != "" {
-		layerBuildMu.Lock()
-		defer layerBuildMu.Unlock()
-		layerDir = filepath.Join(root, digestHex[:16])
-		manifestPath := filepath.Join(layerDir, "manifest.json")
-		if !spec.Force {
-			if mb, rErr := os.ReadFile(manifestPath); rErr == nil {
-				var cached struct {
-					Digest string `json:"digest"`
-				}
-				if json.Unmarshal(mb, &cached) == nil && cached.Digest == digest {
-					cacheHit = true
-					logLines = append(logLines, fmt.Sprintf("[cache hit] reusing verified layer %s", layerDir))
-				}
-			}
-		}
-		refPayload["layer_dir"] = layerDir
-	}
-
-	if !cacheHit {
-		executor := b.StepExecutor
-		if executor == nil && b.ExecuteSteps {
-			executor = func(c context.Context, wdir, _, command string) (string, error) {
-				cmd := exec.CommandContext(c, "/bin/sh", "-c", command)
-				if wdir != "" {
-					cmd.Dir = wdir
-				}
-				var outBuf bytes.Buffer
-				cmd.Stdout = &outBuf
-				cmd.Stderr = &outBuf
-				err := cmd.Run()
-				return outBuf.String(), err
-			}
-		}
-		workExecDir := ""
-		if b.ArtifactDir != "" {
-			if tmpDir, tErr := os.MkdirTemp("", "oac-env-build-*"); tErr == nil {
-				defer os.RemoveAll(tmpDir)
-				workExecDir = tmpDir
-			}
-		}
-		if executor != nil {
-			for _, pc := range pkgCommands {
-				out, execErr := executor(ctx, workExecDir, pc.mgr, pc.cmd)
-				if strings.TrimSpace(out) != "" {
-					logLines = append(logLines, strings.TrimSpace(out))
-				}
-				if execErr != nil {
-					return nil, &BuildStepFailureError{Step: pc.mgr, Message: execErr.Error(), Logs: strings.Join(logLines, "\n") + "\n"}
-				}
-			}
-			for _, rc := range runCmds {
-				out, execErr := executor(ctx, workExecDir, rc.name, rc.cmd)
-				if strings.TrimSpace(out) != "" {
-					logLines = append(logLines, strings.TrimSpace(out))
-				}
-				if execErr != nil {
-					return nil, &BuildStepFailureError{Step: rc.name, Message: execErr.Error(), Logs: strings.Join(logLines, "\n") + "\n"}
-				}
-			}
-		}
-		if layerDir != "" {
-			if mkErr := os.MkdirAll(filepath.Join(layerDir, "rootfs"), 0o755); mkErr != nil {
-				return nil, &BuildStepFailureError{Step: "artifact.mkdir", Message: mkErr.Error(), Logs: strings.Join(logLines, "\n")}
-			}
-			writeAtomic := func(target string, data []byte, perm os.FileMode) error {
-				f, cErr := os.CreateTemp(layerDir, ".tmp-*")
-				if cErr != nil {
-					return cErr
-				}
-				tmpPath := f.Name()
-				if _, wErr := f.Write(data); wErr != nil {
-					_ = f.Close()
-					_ = os.Remove(tmpPath)
-					return wErr
-				}
-				_ = f.Close()
-				_ = os.Chmod(tmpPath, perm)
-				if rErr := os.Rename(tmpPath, target); rErr != nil {
-					_ = os.Remove(tmpPath)
-					return rErr
-				}
-				return nil
-			}
-			manifestBytes, _ := json.MarshalIndent(refPayload, "", "  ")
-			if wErr := writeAtomic(filepath.Join(layerDir, "provision.sh"), []byte(provisionScript), 0o755); wErr != nil {
-				return nil, &BuildStepFailureError{Step: "artifact.provision", Message: wErr.Error(), Logs: strings.Join(logLines, "\n")}
-			}
-			if envScript != "" {
-				_ = writeAtomic(filepath.Join(layerDir, "env.sh"), []byte(envScript), 0o644)
-			}
-			if wErr := writeAtomic(filepath.Join(layerDir, "manifest.json"), append(manifestBytes, '\n'), 0o644); wErr != nil {
-				return nil, &BuildStepFailureError{Step: "artifact.manifest", Message: wErr.Error(), Logs: strings.Join(logLines, "\n")}
-			}
-		}
-	}
-
-	logLines = append(logLines, fmt.Sprintf("[ready] digest=%s", digest))
-	refBytes, _ := json.Marshal(refPayload)
-	return &TemplateBuildResult{
-		Provider:    prov,
-		ProviderRef: contracts.RawJSON(refBytes),
-		Logs:        strings.Join(logLines, "\n") + "\n",
-	}, nil
-}
 
 // EnvironmentBuildRecord mirrors a row in environment_builds.
 type EnvironmentBuildRecord struct {
@@ -385,44 +40,23 @@ type EnvironmentBuildRecord struct {
 	CreatedAt    int64             `json:"created_at"`
 }
 
-// EnvironmentBuildStore manages async environment_builds lifecycle and active_build_id promotion.
+// EnvironmentBuildStore keeps the builds of environments. It runs none of them: a build
+// waits here until the dispatcher that runs the sandboxes claims it, and the dispatcher
+// reports the log and the outcome back.
 type EnvironmentBuildStore struct {
-	db      *sql.DB
-	builder TemplateBuildPort
-	outbox  *OutboxStore
-	clock   func() int64
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	db     *sql.DB
+	outbox *OutboxStore
+	clock  func() int64
 }
 
-// NewEnvironmentBuildStore creates an EnvironmentBuildStore with a default or custom TemplateBuildPort.
-func NewEnvironmentBuildStore(db *sql.DB, builder TemplateBuildPort, outbox *OutboxStore, clock ...func() int64) *EnvironmentBuildStore {
-	if builder == nil {
-		builder = &DefaultLocalTemplateBuilder{}
-	}
-	var clk func() int64
+var _ contracts.EnvironmentBuildQueue = (*EnvironmentBuildStore)(nil)
+
+func NewEnvironmentBuildStore(db *sql.DB, outbox *OutboxStore, clock ...func() int64) *EnvironmentBuildStore {
+	s := &EnvironmentBuildStore{db: db, outbox: outbox}
 	if len(clock) > 0 {
-		clk = clock[0]
+		s.clock = clock[0]
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	return &EnvironmentBuildStore{
-		db:      db,
-		builder: builder,
-		outbox:  outbox,
-		clock:   clk,
-		ctx:     ctx,
-		cancel:  cancel,
-	}
-}
-
-// Close cancels and waits for in-flight async build workers.
-func (s *EnvironmentBuildStore) Close() {
-	if s == nil {
-		return
-	}
-	s.cancel()
-	s.wg.Wait()
+	return s
 }
 
 func (s *EnvironmentBuildStore) nowMs(ctx context.Context) (int64, error) {
@@ -432,62 +66,22 @@ func (s *EnvironmentBuildStore) nowMs(ctx context.Context) (int64, error) {
 	return queryDBNowMs(ctx, s.db)
 }
 
-// ExtractBuildSpecFromConfig inspects an environment config JSON object and returns a build spec
-// plus true iff packages or explicit build instructions (steps/from_image/from_template/dockerfile) are present.
-func ExtractBuildSpecFromConfig(cfgJSON contracts.RawJSON) (contracts.EnvironmentBuildSpec, bool) {
-	var cfg struct {
-		Packages     *contracts.EnvironmentPackagesSpec   `json:"packages"`
-		FromImage    string                               `json:"from_image"`
-		FromTemplate string                               `json:"from_template"`
-		Dockerfile   string                               `json:"dockerfile"`
-		Steps        []contracts.EnvironmentBuildStepSpec `json:"steps"`
-		StartCmd     string                               `json:"start_cmd"`
-		ReadyCmd     string                               `json:"ready_cmd"`
-	}
-	if len(strings.TrimSpace(string(cfgJSON))) == 0 {
-		return contracts.EnvironmentBuildSpec{}, false
-	}
-	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
-		return contracts.EnvironmentBuildSpec{}, false
-	}
-	hasPkgs := cfg.Packages != nil && (len(cfg.Packages.Apt) > 0 || len(cfg.Packages.Cargo) > 0 ||
-		len(cfg.Packages.Gem) > 0 || len(cfg.Packages.Go) > 0 || len(cfg.Packages.Npm) > 0 || len(cfg.Packages.Pip) > 0)
-	hasCustom := strings.TrimSpace(cfg.FromImage) != "" || strings.TrimSpace(cfg.FromTemplate) != "" ||
-		strings.TrimSpace(cfg.Dockerfile) != "" || len(cfg.Steps) > 0
-	if !hasPkgs && !hasCustom {
-		return contracts.EnvironmentBuildSpec{}, false
-	}
-	return contracts.EnvironmentBuildSpec{
-		FromImage:    cfg.FromImage,
-		FromTemplate: cfg.FromTemplate,
-		Dockerfile:   cfg.Dockerfile,
-		Packages:     cfg.Packages,
-		Steps:        cfg.Steps,
-		StartCmd:     cfg.StartCmd,
-		ReadyCmd:     cfg.ReadyCmd,
-	}, true
-}
-
-// CreateBuild validates env ownership, inserts a waiting build record, updates latest_build_id,
-// and launches an asynchronous worker to transition waiting -> building -> ready|error.
-func (s *EnvironmentBuildStore) CreateBuild(ctx context.Context, groupID, envID string, spec contracts.EnvironmentBuildSpec) (*EnvironmentBuildRecord, error) {
+// CreateBuild starts a build of the environment's saved software. force rebuilds what a
+// dispatcher has cached.
+func (s *EnvironmentBuildStore) CreateBuild(ctx context.Context, groupID, envID string, force bool) (*EnvironmentBuildRecord, error) {
 	groupID = normGroup(groupID)
-	specBytes, err := json.Marshal(spec)
-	if err != nil {
-		return nil, err
-	}
 	now, err := s.nowMs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	buildID := newRandomID("envb")
-
 	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
+		var config string
 		var arch sql.NullInt64
 		qErr := tx.QueryRowContext(ctx,
-			`SELECT archived_at FROM environments WHERE env_id = ? AND group_id = ? FOR UPDATE`,
+			`SELECT config_json, archived_at FROM environments WHERE env_id = ? AND group_id = ? FOR UPDATE`,
 			envID, groupID,
-		).Scan(&arch)
+		).Scan(&config, &arch)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return newValidationErr(404, contracts.ErrorTypeNotFound, fmt.Sprintf("No environment %s.", envID))
 		}
@@ -497,6 +91,15 @@ func (s *EnvironmentBuildStore) CreateBuild(ctx context.Context, groupID, envID 
 		if arch.Valid {
 			return &InvalidInputError{Message: fmt.Sprintf("Environment %s is archived.", envID)}
 		}
+		spec := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(config))
+		if !spec.HasSoftware() {
+			return &InvalidInputError{Message: fmt.Sprintf("Environment %s has no base image, packages or steps to build.", envID)}
+		}
+		spec.Force = force
+		specBytes, mErr := json.Marshal(spec)
+		if mErr != nil {
+			return mErr
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO environment_builds
 			 (build_id, env_id, group_id, build_spec_json, status, provider, provider_ref_json, status_reason_json, logs_text, started_at, finished_at, created_at)
@@ -505,126 +108,220 @@ func (s *EnvironmentBuildStore) CreateBuild(ctx context.Context, groupID, envID 
 		); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
+		_, err := tx.ExecContext(ctx,
 			`UPDATE environments SET latest_build_id = ?, updated_at = ? WHERE env_id = ? AND group_id = ?`,
 			buildID, now, envID, groupID,
-		); err != nil {
-			return err
-		}
-		return nil
+		)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	return s.GetBuild(ctx, groupID, envID, buildID)
+}
+
+// ClearBuilds is for an environment whose software was removed: its sessions start from
+// the installation's image again. The earlier builds stay in the list.
+func (s *EnvironmentBuildStore) ClearBuilds(ctx context.Context, groupID, envID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE environments SET active_build_id = '', latest_build_id = '' WHERE env_id = ? AND group_id = ?`,
+		envID, normGroup(groupID),
+	)
+	return err
+}
+
+// SetActiveBuild makes an earlier ready build the one new sessions start from.
+func (s *EnvironmentBuildStore) SetActiveBuild(ctx context.Context, groupID, envID, buildID string) (*EnvironmentBuildRecord, error) {
+	groupID = normGroup(groupID)
 	rec, err := s.GetBuild(ctx, groupID, envID, buildID)
 	if err != nil {
 		return nil, err
 	}
-	s.wg.Add(1)
-	go s.runBuildAsync(groupID, envID, buildID, spec)
+	if rec.Status != BuildStatusReady {
+		return nil, &ConflictError{Message: fmt.Sprintf("Build %s is %s. Only a ready build can be made active.", buildID, rec.Status)}
+	}
+	now, err := s.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE environments SET active_build_id = ?, updated_at = ? WHERE env_id = ? AND group_id = ? AND archived_at IS NULL`,
+		buildID, now, envID, groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, &InvalidInputError{Message: fmt.Sprintf("Environment %s is archived.", envID)}
+	}
 	return rec, nil
 }
 
-func (s *EnvironmentBuildStore) runBuildAsync(groupID, envID, buildID string, spec contracts.EnvironmentBuildSpec) {
-	defer s.wg.Done()
-	ctx := s.ctx
-	if ctx.Err() != nil {
-		return
+// ClaimBuild hands owner the oldest build in its scope that nobody is running: one that
+// waits, or one whose dispatcher has stopped reporting.
+func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, scope contracts.WorkPollScope) (*contracts.EnvironmentBuildJob, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return nil, &InvalidInputError{Message: "build claim owner is required"}
 	}
-	startMs, err := s.nowMs(ctx)
+	now, err := s.nowMs(ctx)
 	if err != nil {
-		return
+		return nil, err
 	}
-	_, _ = s.db.ExecContext(ctx,
-		`UPDATE environment_builds SET status = ?, started_at = ? WHERE build_id = ? AND group_id = ? AND status = ?`,
-		BuildStatusBuilding, startMs, buildID, groupID, BuildStatusWaiting,
-	)
-
-	res, buildErr := s.builder.BuildTemplate(ctx, groupID, envID, buildID, spec)
-	finishMs, nErr := s.nowMs(ctx)
-	if nErr != nil || finishMs < startMs {
-		finishMs = startMs
+	query := `SELECT b.build_id, b.env_id, b.group_id, b.build_spec_json, b.status, e.networking_json
+		 FROM environment_builds b
+		 JOIN environments e ON e.env_id = b.env_id AND e.group_id = b.group_id
+		 WHERE (b.status = 'waiting' OR (b.status = 'building' AND b.heartbeat_at < ?))`
+	args := []any{now - buildLeaseMs}
+	if g := strings.TrimSpace(scope.GroupID); g != "" {
+		query += ` AND b.group_id = ?`
+		args = append(args, g)
 	}
+	if et := strings.TrimSpace(scope.EnvironmentType); et == "cloud" || et == "self_hosted" {
+		query += ` AND ` + normalizeEnvTypeExpr() + ` = ?`
+		args = append(args, et)
+	}
+	query += ` ORDER BY b.created_at, b.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED`
 
-	var outboxIDs []int64
-	if buildErr == nil && res != nil {
-		provRef := string(res.ProviderRef)
-		if strings.TrimSpace(provRef) == "" {
-			provRef = "{}"
+	var job *contracts.EnvironmentBuildJob
+	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
+		var j contracts.EnvironmentBuildJob
+		var spec, status, networking string
+		qErr := tx.QueryRowContext(ctx, query, args...).Scan(&j.BuildID, &j.EnvironmentID, &j.GroupID, &spec, &status, &networking)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return nil
 		}
-		txErr := withTx(ctx, s.db, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE environment_builds
-				 SET status = ?, provider = ?, provider_ref_json = ?, logs_text = ?, finished_at = ?
-				 WHERE build_id = ? AND group_id = ?`,
-				BuildStatusReady, res.Provider, provRef, res.Logs, finishMs, buildID, groupID,
-			); err != nil {
+		if qErr != nil {
+			return qErr
+		}
+		if err := json.Unmarshal([]byte(spec), &j.Spec); err != nil {
+			return fmt.Errorf("build %s spec: %w", j.BuildID, err)
+		}
+		j.NetworkingJSON = contracts.RawJSON(networking)
+		note := ""
+		if status == BuildStatusBuilding {
+			note = "\nThe dispatcher that ran this build stopped reporting. Starting again.\n"
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE environment_builds
+			 SET status = 'building', owner = ?, heartbeat_at = ?, started_at = IF(started_at = 0, ?, started_at),
+			     logs_text = CONCAT(logs_text, ?)
+			 WHERE build_id = ?`,
+			owner, now, now, note, j.BuildID,
+		); err != nil {
+			return err
+		}
+		job = &j
+		return nil
+	})
+	return job, err
+}
+
+// BuildEnvironmentScope reports the group and environment type of a build, for the check
+// that holds an edge dispatcher to its own. sql.ErrNoRows when there is no such build.
+func (s *EnvironmentBuildStore) BuildEnvironmentScope(ctx context.Context, buildID string) (groupID, envType string, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT b.group_id, `+normalizeEnvTypeExpr()+`
+		 FROM environment_builds b
+		 JOIN environments e ON e.env_id = b.env_id AND e.group_id = b.group_id
+		 WHERE b.build_id = ?`, buildID,
+	).Scan(&groupID, &envType)
+	return groupID, envType, err
+}
+
+// ReportBuild appends to the log of a build its owner is running and, when the report is
+// the last one, records how it ended. false means the build is not this owner's any more.
+func (s *EnvironmentBuildStore) ReportBuild(ctx context.Context, r contracts.EnvironmentBuildReport) (bool, error) {
+	now, err := s.nowMs(ctx)
+	if err != nil {
+		return false, err
+	}
+	held := false
+	var outboxIDs []int64
+	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
+		var status, owner, envID, groupID string
+		var rowID, createdAt, logLen int64
+		qErr := tx.QueryRowContext(ctx,
+			`SELECT status, owner, env_id, group_id, id, created_at, LENGTH(logs_text) FROM environment_builds WHERE build_id = ? FOR UPDATE`,
+			r.BuildID,
+		).Scan(&status, &owner, &envID, &groupID, &rowID, &createdAt, &logLen)
+		if errors.Is(qErr, sql.ErrNoRows) || (qErr == nil && (status != BuildStatusBuilding || owner != r.Owner)) {
+			return nil
+		}
+		if qErr != nil {
+			return qErr
+		}
+		held = true
+		text := r.Log
+		if logLen > buildLogMaxBytes {
+			text = ""
+		} else if logLen+int64(len(text)) > buildLogMaxBytes {
+			text = strings.ToValidUTF8(text[:buildLogMaxBytes-logLen], "") + "\nThe log stops here: it reached its size limit.\n"
+		}
+		if !r.Done {
+			_, err := tx.ExecContext(ctx,
+				`UPDATE environment_builds SET logs_text = CONCAT(logs_text, ?), heartbeat_at = ? WHERE build_id = ?`,
+				text, now, r.BuildID,
+			)
+			return err
+		}
+
+		status, event, reason := BuildStatusReady, "environment_build.ready", "{}"
+		if r.Error != "" || r.FailedStep != "" {
+			status, event = BuildStatusError, "environment_build.error"
+			m := map[string]string{"message": r.Error}
+			if r.FailedStep != "" {
+				m["step"] = r.FailedStep
+			}
+			b, _ := json.Marshal(m)
+			reason = string(b)
+		}
+		ref := strings.TrimSpace(string(r.ProviderRef))
+		if ref == "" || ref == "null" {
+			ref = "{}"
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE environment_builds
+			 SET status = ?, provider = ?, provider_ref_json = ?, status_reason_json = ?,
+			     logs_text = CONCAT(logs_text, ?), heartbeat_at = ?, finished_at = ?
+			 WHERE build_id = ?`,
+			status, r.Provider, ref, reason, text, now, now, r.BuildID,
+		); err != nil {
+			return err
+		}
+		if status == BuildStatusReady {
+			// The build becomes the one new sessions start from, unless the environment has
+			// since dropped its software or a later build is already active. A failed build
+			// leaves the active one alone.
+			var active, latest string
+			var activeRowID, activeCreatedAt int64
+			if err := tx.QueryRowContext(ctx,
+				`SELECT active_build_id, latest_build_id FROM environments WHERE env_id = ? AND group_id = ? AND archived_at IS NULL FOR UPDATE`,
+				envID, groupID,
+			).Scan(&active, &latest); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			// Atomically promote active_build_id unless a newer build already became active.
-			var curActiveID string
-			var thisID, curActiveRowID int64
-			var thisCreatedAt, curActiveCreatedAt int64
-			_ = tx.QueryRowContext(ctx, `SELECT id, created_at FROM environment_builds WHERE build_id = ?`, buildID).Scan(&thisID, &thisCreatedAt)
-			_ = tx.QueryRowContext(ctx, `SELECT active_build_id FROM environments WHERE env_id = ? AND group_id = ? FOR UPDATE`, envID, groupID).Scan(&curActiveID)
-			if curActiveID != "" {
-				_ = tx.QueryRowContext(ctx, `SELECT id, created_at FROM environment_builds WHERE build_id = ?`, curActiveID).Scan(&curActiveRowID, &curActiveCreatedAt)
+			if active != "" {
+				_ = tx.QueryRowContext(ctx, `SELECT id, created_at FROM environment_builds WHERE build_id = ?`, active).Scan(&activeRowID, &activeCreatedAt)
 			}
-			if curActiveID == "" || thisCreatedAt > curActiveCreatedAt || (thisCreatedAt == curActiveCreatedAt && thisID >= curActiveRowID) {
+			if latest != "" && (createdAt > activeCreatedAt || (createdAt == activeCreatedAt && rowID >= activeRowID)) {
 				if _, err := tx.ExecContext(ctx,
-					`UPDATE environments
-					 SET active_build_id = ?, updated_at = ?
-					 WHERE env_id = ? AND group_id = ? AND archived_at IS NULL`,
-					buildID, finishMs, envID, groupID,
+					`UPDATE environments SET active_build_id = ?, updated_at = ? WHERE env_id = ? AND group_id = ?`,
+					r.BuildID, now, envID, groupID,
 				); err != nil {
 					return err
 				}
 			}
-			return enqueueAndCollectOutboxTx(ctx, tx, s.outbox, &outboxIDs, groupID, "environment_build.ready", "environment_build", buildID, map[string]any{
-				"environment_id": envID,
-				"status":         BuildStatusReady,
-			}, finishMs)
-		})
-		if txErr == nil && len(outboxIDs) > 0 {
-			s.outbox.Notify(outboxIDs...)
 		}
-		return
-	}
-
-	// Failure path: preserve environments.active_build_id intact for running/new sessions.
-	reasonMap := map[string]any{"message": fmt.Sprint(buildErr)}
-	logs := ""
-	var stepErr *BuildStepFailureError
-	if errors.As(buildErr, &stepErr) {
-		reasonMap["message"] = stepErr.Message
-		if stepErr.Step != "" {
-			reasonMap["step"] = stepErr.Step
-		}
-		logs = stepErr.Logs
-	} else if res != nil && res.Logs != "" {
-		logs = res.Logs
-	}
-	if logs == "" {
-		logs = fmt.Sprintf("[build %s] error: %s\n", buildID, reasonMap["message"])
-	}
-	reasonBytes, _ := json.Marshal(reasonMap)
-	txErr := withTx(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE environment_builds
-			 SET status = ?, status_reason_json = ?, logs_text = ?, finished_at = ?
-			 WHERE build_id = ? AND group_id = ?`,
-			BuildStatusError, string(reasonBytes), logs, finishMs, buildID, groupID,
-		); err != nil {
-			return err
-		}
-		return enqueueAndCollectOutboxTx(ctx, tx, s.outbox, &outboxIDs, groupID, "environment_build.error", "environment_build", buildID, map[string]any{
+		return enqueueAndCollectOutboxTx(ctx, tx, s.outbox, &outboxIDs, groupID, event, "environment_build", r.BuildID, map[string]any{
 			"environment_id": envID,
-			"status":         BuildStatusError,
-		}, finishMs)
+			"status":         status,
+		}, now)
 	})
-	if txErr == nil && len(outboxIDs) > 0 {
+	if err == nil && len(outboxIDs) > 0 {
 		s.outbox.Notify(outboxIDs...)
 	}
+	return held, err
 }
 
 func scanEnvBuild(scanner interface{ Scan(...any) error }) (*EnvironmentBuildRecord, error) {
@@ -676,7 +373,7 @@ func (s *EnvironmentBuildStore) ListBuilds(ctx context.Context, groupID, envID s
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT build_id, env_id, group_id, build_spec_json, status, provider, provider_ref_json,
-		        status_reason_json, logs_text, started_at, finished_at, created_at
+		        status_reason_json, '', started_at, finished_at, created_at
 		 FROM environment_builds
 		 WHERE env_id = ? AND group_id = ?
 		 ORDER BY created_at DESC, id DESC

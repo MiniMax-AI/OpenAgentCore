@@ -48,6 +48,8 @@ var workQueueWriteMethods = map[string]bool{
 	"queue.confirmDeleted":       true,
 	"work.reportDegradedRebuild": true,
 	"memory.syncFromSession":     true,
+	"build.claim":                true,
+	"build.report":               true,
 }
 
 var edgeAllowedRPCMethods = map[string]bool{
@@ -61,6 +63,8 @@ var edgeAllowedRPCMethods = map[string]bool{
 	"queue.confirmDeleted":       true,
 	"work.reportDegradedRebuild": true,
 	"memory.syncFromSession":     true,
+	"build.claim":                true,
+	"build.report":               true,
 }
 
 type rpcEdgePrincipalKey struct{}
@@ -276,6 +280,7 @@ type RPCServer struct {
 	RunQueue    *store.MySQLRunQueue
 	WorkQueue       *store.MySQLWorkQueue
 	WorkFailer      contracts.WorkFailer // serves queue.fail; nil leaves the verb unmounted
+	EnvBuilds       *store.EnvironmentBuildStore // serves build.claim and build.report
 	EdgeDispatchers *store.EdgeDispatcherStore
 	Memory          *store.MemoryStore
 	Telemetry       *telemetry.Telemetry
@@ -1052,6 +1057,40 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 			return nil, err
 		}
 		return nil, s.WorkQueue.ConfirmDeleted(ctx, sid)
+
+	case "build.claim":
+		if s.EnvBuilds == nil {
+			return nil, &rpcMethodNotFoundError{Method: method}
+		}
+		owner, err := decodeArg[string](params, 0, true)
+		if err != nil {
+			return nil, err
+		}
+		scope, _ := decodeArg[*contracts.WorkPollScope](params, 1, false)
+		job, err := s.EnvBuilds.ClaimBuild(ctx, owner, dispatcherScope(scope, edge))
+		if err != nil || job == nil {
+			return nil, err
+		}
+		return job, nil
+
+	case "build.report":
+		if s.EnvBuilds == nil {
+			return nil, &rpcMethodNotFoundError{Method: method}
+		}
+		report, err := decodeArg[contracts.EnvironmentBuildReport](params, 0, true)
+		if err != nil {
+			return nil, err
+		}
+		if edge != nil {
+			gid, envType, sErr := s.EnvBuilds.BuildEnvironmentScope(ctx, report.BuildID)
+			if sErr != nil && !errors.Is(sErr, sql.ErrNoRows) {
+				return nil, sErr
+			}
+			if sErr != nil || gid != edge.GroupID || envType != "self_hosted" {
+				return nil, &store.PermissionError{Message: "edge dispatcher cannot report a build outside its group or of a non-self_hosted environment"}
+			}
+		}
+		return s.EnvBuilds.ReportBuild(ctx, report)
 
 	case "work.reportDegradedRebuild":
 		if s.WorkQueue == nil {

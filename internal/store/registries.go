@@ -2313,6 +2313,19 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 	if agentUsesMCPServers(agentRaw) && !IsMCPAllowedByNetworking(env.NetworkingJSON) {
 		return nil, &InvalidInputError{Message: "environment networking disallows MCP servers (set networking.allow_mcp_servers=true or type='unrestricted')"}
 	}
+	// The session keeps one build for life. That is the active one, except that a session
+	// created while a build runs waits for that build, and an environment whose software
+	// has never built gives its failed build, so the session hears why instead of running
+	// without the software.
+	buildID := env.ActiveBuildID
+	if env.LatestBuildID != "" && env.LatestBuildID != buildID {
+		var status string
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT status FROM environment_builds WHERE build_id = ? AND group_id = ?`, env.LatestBuildID, groupID,
+		).Scan(&status); err == nil && (buildID == "" || status == BuildStatusWaiting || status == BuildStatusBuilding) {
+			buildID = env.LatestBuildID
+		}
+	}
 	envSnap, _ := json.Marshal(map[string]any{
 		"env_id":     env.EnvID,
 		"kind":       env.Kind,
@@ -2398,7 +2411,7 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 			  metadata_json, resources_json, budget_json, budget_webhook_armed, vault_ids_json, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			sessionID, groupID, parentSessionID, in.PrincipalID, summary.ID, summary.Version, frozenHID, frozenHVer,
-			env.EnvID, env.ActiveBuildID, string(envSnap), in.ModelAlias, in.Title,
+			env.EnvID, buildID, string(envSnap), in.ModelAlias, in.Title,
 			string(metaJSON), string(resJSON), budgetVal, budgetArmed, string(vaultIDsBytes), now, now,
 		); err != nil {
 			return err

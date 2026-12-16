@@ -115,6 +115,17 @@ oac model-configs update fast -f catalog_model=alibaba/qwen4-35b-a3b
 oac model-configs refresh fast                       # ask the endpoint and the catalog again
 ```
 
+### Following a build
+
+```bash
+oac environments builds create env_52d1c0a9e3b7 --follow
+oac environments builds logs env_52d1c0a9e3b7 envb_0b9e6a41d2f3 --follow
+```
+
+`--follow` prints the log of a [build](install.md#an-environments-software) as it grows and
+ends when the build does, with exit status 1 if it failed. `builds create --force` reuses
+nothing of earlier builds.
+
 ### What is printed
 
 A list prints as a table: the id, a name, a status, a version and the times, as far as the

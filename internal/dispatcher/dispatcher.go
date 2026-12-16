@@ -9,10 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
-	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +29,7 @@ const (
 	defaultReclaimMs    int64 = 45_000
 	defaultHandoffMs    int64 = 30_000
 	defaultSweepEvery         = 30 * time.Second
+	defaultBuildPollEvery     = 2 * time.Second
 )
 
 // RebuildReporter notifies Control Plane when an L0 sandbox is rebuilt for a later generation.
@@ -50,6 +50,8 @@ type Config struct {
 	ReclaimOlderThanMs int64
 	HandoffWaitMs      int64
 	SweepInterval      time.Duration
+	// BuildPollInterval is how often the dispatcher asks for an environment build to run.
+	BuildPollInterval time.Duration
 	WorkerIdleMs       int64
 	WorkerWaitMs       int64
 	WorkerBusyWaitMs   int64
@@ -136,6 +138,9 @@ func NewWithStateStore(cfg Config, wq contracts.WorkQueue, provider contracts.Sa
 	if cfg.SweepInterval <= 0 {
 		cfg.SweepInterval = defaultSweepEvery
 	}
+	if cfg.BuildPollInterval <= 0 {
+		cfg.BuildPollInterval = defaultBuildPollEvery
+	}
 	return &Dispatcher{
 		cfg:      cfg,
 		wq:       wq,
@@ -212,6 +217,12 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 		}
 	}()
 
+	buildsDone := make(chan struct{})
+	go func() {
+		defer close(buildsDone)
+		d.runBuilds(runCtx)
+	}()
+
 	for {
 		if runCtx.Err() != nil {
 			break
@@ -266,6 +277,7 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 shutdown:
 	cancel()
 	<-reconcileDone
+	<-buildsDone
 	d.stopAllLocal()
 	d.wg.Wait()
 	return nil
@@ -367,16 +379,15 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	provName := sandbox.ProviderName(d.provider)
 	caps := sandbox.ProviderCapabilities(d.provider)
 
-	// Reject an environment build that is missing or not ready before creating the sandbox.
+	// The queue holds a session back while its build runs, so a build that is not ready
+	// here has failed or is gone. The session is told why; starting again cannot help.
 	if work.Spec.EnvironmentBuildID != "" && work.Spec.EnvironmentBuildStatus != "ready" {
-		msg := fmt.Sprintf("template_not_ready: build %s status=%s", work.Spec.EnvironmentBuildID, work.Spec.EnvironmentBuildStatus)
-		d.reportErr(fmt.Errorf("%s", msg))
-		mCtx, mCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if row, rErr := d.table.UpsertCreating(slotCtx, work.Spec.GroupID, work.SessionID, work.Generation, provName, volRef, work.Spec.EnvironmentBuildID); rErr == nil {
-			_ = d.table.MarkState(mCtx, row.SandboxID, "failed", "template_not_ready")
+		reason := "the build of the environment's software failed: " + work.Spec.EnvironmentBuildReason
+		if work.Spec.EnvironmentBuildStatus != "error" {
+			reason = fmt.Sprintf("the environment's build %s is %s", work.Spec.EnvironmentBuildID, work.Spec.EnvironmentBuildStatus)
 		}
-		_, _ = d.wq.Stop(mCtx, work.WorkID, work.Secret)
-		mCancel()
+		d.reportErr(fmt.Errorf("session %s: %s", work.SessionID, reason))
+		d.startFailed(work, errors.New(reason), true)
 		return
 	}
 
@@ -435,7 +446,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			})
 		}
 	}
-	patches = appendEnvBuildPatches(patches, work.Spec.EnvironmentProviderRef)
 	patches = appendFileMountPatches(patches, work.Spec.FileMounts)
 	patches = appendMemoryMountPatches(patches, work.Spec.MemoryMounts)
 	patches = appendSkillMountPatches(patches, work.Spec.SkillMounts)
@@ -459,6 +469,24 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
+	// A start that has software to put in place can take minutes. The queue would take a
+	// start that long for a dead one and hand the session to another dispatcher.
+	stopKeep := func() {}
+	if work.Spec.EnvironmentBuildSpec != nil {
+		stopKeep = d.keepClaim(slotCtx, work)
+		defer stopKeep()
+	}
+	swCtx, swCancel := context.WithTimeout(slotCtx, envInstallTimeout)
+	sw, err := d.software(swCtx, work)
+	swCancel()
+	if err != nil {
+		err = fmt.Errorf("the environment's software: %w", err)
+		d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, err))
+		d.startFailed(work, err, isBuildError(err))
+		cleanupVM("", "failed", err.Error())
+		return
+	}
+
 	labels := map[string]string{
 		"oac.session_id": work.SessionID,
 		"oac.generation": strconv.FormatInt(work.Generation, 10),
@@ -471,9 +499,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if work.Spec.EnvironmentBuildID != "" {
 		labels["oac.env_build_id"] = work.Spec.EnvironmentBuildID
 	}
-	if dig := extractProviderRefDigest(work.Spec.EnvironmentProviderRef); dig != "" {
-		labels["oac.env_build_digest"] = dig
-	}
 
 	sbName := fmt.Sprintf("oac-%s-g%d-a%d", work.SessionID, work.Generation, row.Attempt)
 	createOpts := contracts.SandboxCreateOptions{
@@ -481,7 +506,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		SessionID:         work.SessionID,
 		Generation:        work.Generation,
 		Attempt:           row.Attempt,
-		ImageRef:          d.cfg.ImageRef,
+		ImageRef:          sw.image,
 		VolumeName:        volRef,
 		MemoryMiB:         d.cfg.MemoryMiB,
 		CPUs:              d.cfg.CPUs,
@@ -494,7 +519,12 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	}
 
 	createStart := time.Now()
-	handoffCtx, handoffCancel := context.WithTimeout(slotCtx, time.Duration(d.cfg.HandoffWaitMs)*time.Millisecond)
+	handoffWait := time.Duration(d.cfg.HandoffWaitMs) * time.Millisecond
+	startWait := handoffWait
+	if sw.script != "" {
+		startWait += envInstallTimeout
+	}
+	handoffCtx, handoffCancel := context.WithTimeout(slotCtx, startWait)
 	if work.Spec.Traceparent != "" {
 		if sc, ok := telemetry.ParseTraceparent(work.Spec.Traceparent); ok {
 			handoffCtx = telemetry.ContextWithSpanContext(handoffCtx, sc)
@@ -504,7 +534,9 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if d.cfg.Telemetry != nil {
 		handoffCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(handoffCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
 	}
-	inst, err := d.provider.Create(handoffCtx, createOpts)
+	createCtx, createCancel := context.WithTimeout(handoffCtx, handoffWait)
+	inst, err := d.provider.Create(createCtx, createOpts)
+	createCancel()
 	if sbSpan != nil {
 		sbSpan.End()
 	}
@@ -518,23 +550,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if err != nil {
 		handoffCancel()
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, err))
-		// When retrying cannot help, or has not helped, hand the reason to the session
-		// instead of leaving it running: a missing image or a stopped Docker daemon would
-		// otherwise look like an agent that never answers.
-		d.mu.Lock()
-		d.createFailures[work.SessionID]++
-		giveUp := d.createFailures[work.SessionID] >= maxCreateAttempts || errors.Is(err, sandbox.ErrUnsupported)
-		if giveUp {
-			delete(d.createFailures, work.SessionID)
-		}
-		d.mu.Unlock()
-		if wf, ok := d.wq.(contracts.WorkFailer); ok && giveUp {
-			fCtx, fCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			if fErr := wf.Fail(fCtx, work.WorkID, work.Secret, "The sandbox could not be started: "+err.Error()); fErr != nil {
-				d.reportErr(fmt.Errorf("fail work (%s): %w", work.WorkID, fErr))
-			}
-			fCancel()
-		}
+		d.startFailed(work, err, errors.Is(err, sandbox.ErrUnsupported))
 		cleanupVM(sbName, "failed", err.Error())
 		return
 	}
@@ -553,6 +569,21 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			return
 		}
 	}
+
+	if sw.script != "" {
+		installCtx, installCancel := context.WithTimeout(handoffCtx, envInstallTimeout)
+		iErr := d.install(installCtx, inst.InstanceRef, sw.plan, sw.script, d.cfg.WorkerStderr)
+		installCancel()
+		if iErr != nil {
+			handoffCancel()
+			iErr = fmt.Errorf("installing the environment's software failed at %w", iErr)
+			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, iErr))
+			d.startFailed(work, iErr, isBuildError(iErr))
+			cleanupVM(sbName, "failed", iErr.Error())
+			return
+		}
+	}
+	stopKeep()
 
 	// Say so, to the agent and to whoever reads the session, whatever the provider. The
 	// session does not run until it has been told: the next attempt is still a move.
@@ -605,11 +636,17 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		args = append(args, "--heartbeat-ms", strconv.FormatInt(d.cfg.WorkerHeartbeatMs, 10))
 	}
 
-	var workerEnv map[string]string
-	if tp := telemetry.TraceparentFromContext(handoffCtx); tp != "" {
-		workerEnv = map[string]string{"OAC_TRACEPARENT": tp}
-	} else if work.Spec.Traceparent != "" {
-		workerEnv = map[string]string{"OAC_TRACEPARENT": work.Spec.Traceparent}
+	// What the environment's ENV steps set reaches the agent's commands through the worker.
+	workerEnv := maps.Clone(sw.env)
+	tp := telemetry.TraceparentFromContext(handoffCtx)
+	if tp == "" {
+		tp = work.Spec.Traceparent
+	}
+	if tp != "" {
+		if workerEnv == nil {
+			workerEnv = make(map[string]string)
+		}
+		workerEnv["OAC_TRACEPARENT"] = tp
 	}
 	if len(work.Spec.Secrets) > 0 {
 		seenSec := make(map[string]struct{}, len(work.Spec.Secrets))
@@ -726,7 +763,8 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 	bySessionListed := make(map[string][]sandbox.ListedSandbox)
 	for _, vm := range listed {
 		sid := sessionIDFromListed(vm)
-		if sid == "" {
+		// A build's sandbox belongs to no session; the build removes it.
+		if sid == "" || vm.Labels[buildSandboxLabel] != "" {
 			continue
 		}
 		sessionSet[sid] = struct{}{}
@@ -1171,128 +1209,6 @@ func appendSkillMountPatches(patches []contracts.RootfsPatch, mounts []contracts
 				p.RawBytes = f.Content
 			}
 			patches = append(patches, p)
-		}
-	}
-	return patches
-}
-
-func ensurePatchParentDirs(patches []contracts.RootfsPatch, seen map[string]bool, guestFilePath string) []contracts.RootfsPatch {
-	clean := path.Clean("/" + strings.TrimLeft(guestFilePath, "/"))
-	dir := path.Dir(clean)
-	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
-	cur := ""
-	for _, seg := range parts {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur += "/" + seg
-		if !seen[cur] {
-			seen[cur] = true
-			patches = append(patches, contracts.RootfsPatch{
-				Kind:    contracts.PatchMkdir,
-				Path:    cur,
-				Mode:    0o755,
-				Replace: false,
-			})
-		}
-	}
-	return patches
-}
-
-func extractProviderRefDigest(raw contracts.RawJSON) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var m struct {
-		Digest string `json:"digest"`
-	}
-	if json.Unmarshal(raw, &m) == nil {
-		return strings.TrimSpace(m.Digest)
-	}
-	return ""
-}
-
-func appendEnvBuildPatches(patches []contracts.RootfsPatch, raw contracts.RawJSON) []contracts.RootfsPatch {
-	if len(raw) == 0 {
-		return patches
-	}
-	var ref struct {
-		Digest          string            `json:"digest"`
-		LayerDir        string            `json:"layer_dir"`
-		ProvisionScript string            `json:"provision_script"`
-		EnvVars         map[string]string `json:"env_vars"`
-	}
-	if json.Unmarshal(raw, &ref) != nil {
-		return patches
-	}
-	seenDirs := make(map[string]bool)
-	patches = ensurePatchParentDirs(patches, seenDirs, "/opt/oac/env-build/manifest.json")
-	patches = append(patches, contracts.RootfsPatch{
-		Kind:    contracts.PatchText,
-		Path:    "/opt/oac/env-build/manifest.json",
-		Content: string(raw),
-		Mode:    0o644,
-		Replace: true,
-	})
-	if strings.TrimSpace(ref.ProvisionScript) != "" {
-		patches = append(patches, contracts.RootfsPatch{
-			Kind:    contracts.PatchText,
-			Path:    "/opt/oac/env-build/provision.sh",
-			Content: ref.ProvisionScript,
-			Mode:    0o755,
-			Replace: true,
-		})
-	}
-	if len(ref.EnvVars) > 0 {
-		keys := make([]string, 0, len(ref.EnvVars))
-		for k := range ref.EnvVars {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		var lines []string
-		for _, k := range keys {
-			val := "'" + strings.ReplaceAll(ref.EnvVars[k], "'", "'\\''") + "'"
-			lines = append(lines, "export "+k+"="+val)
-		}
-		patches = ensurePatchParentDirs(patches, seenDirs, "/etc/profile.d/oac-env-build.sh")
-		patches = append(patches, contracts.RootfsPatch{
-			Kind:    contracts.PatchText,
-			Path:    "/etc/profile.d/oac-env-build.sh",
-			Content: strings.Join(lines, "\n") + "\n",
-			Mode:    0o644,
-			Replace: true,
-		})
-	}
-	if layerDir := strings.TrimSpace(ref.LayerDir); layerDir != "" {
-		realLayer, lErr1 := filepath.EvalSymlinks(layerDir)
-		rootfsDir := filepath.Join(layerDir, "rootfs")
-		lInfo, lErr2 := os.Lstat(rootfsDir)
-		realRootfs, lErr3 := filepath.EvalSymlinks(rootfsDir)
-		if lErr1 == nil && lErr2 == nil && lErr3 == nil && lInfo.Mode()&os.ModeSymlink == 0 && lInfo.IsDir() &&
-			(realRootfs == realLayer || strings.HasPrefix(realRootfs, realLayer+string(filepath.Separator))) {
-			_ = filepath.WalkDir(realRootfs, func(fpath string, d os.DirEntry, wErr error) error {
-				if wErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
-					return nil
-				}
-				rel, rErr := filepath.Rel(realRootfs, fpath)
-				if rErr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-					return nil
-				}
-				mode := uint32(0o644)
-				if fi, sErr := d.Info(); sErr == nil && fi.Mode().Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				guestPath := path.Clean("/" + filepath.ToSlash(rel))
-				patches = ensurePatchParentDirs(patches, seenDirs, guestPath)
-				patches = append(patches, contracts.RootfsPatch{
-					Kind:    contracts.PatchCopyFile,
-					Src:     fpath,
-					Path:    guestPath,
-					Mode:    mode,
-					Replace: true,
-				})
-				return nil
-			})
 		}
 	}
 	return patches
