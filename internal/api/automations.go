@@ -283,7 +283,8 @@ func (inv *controlPlaneSessionInvoker) ReadSessionReplySummary(ctx context.Conte
 			summary.LastSeq = head.SettledSeq
 		}
 	}
-	var lastMsgText string
+	var lastMsgText, lastError string
+	var failed bool // the run this reply is for stopped on an error
 	var pageCursor string
 	for pageIdx := 0; pageIdx < 50; pageIdx++ {
 		page, err := store.ListEvents(ctx, cp.Log, ref, store.ListEventsOptions{
@@ -304,6 +305,9 @@ func (inv *controlPlaneSessionInvoker) ReadSessionReplySummary(ctx context.Conte
 				StopReason struct {
 					Type string `json:"type"`
 				} `json:"stop_reason"`
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
 			}
 			if json.Unmarshal(rawEv, &ev) != nil {
 				continue
@@ -328,7 +332,10 @@ func (inv *controlPlaneSessionInvoker) ReadSessionReplySummary(ctx context.Conte
 						lastMsgText = sb.String()
 					}
 				}
+			case "session.error":
+				lastError = ev.Error.Message
 			case "session.status_idled", "session.status_idle":
+				failed = ev.StopReason.Type == "retries_exhausted"
 				if ev.StopReason.Type == "requires_action" {
 					summary.RequiresAction = true
 					summary.ConsoleURL = "/ma/sessions/" + sessionID
@@ -347,9 +354,14 @@ func (inv *controlPlaneSessionInvoker) ReadSessionReplySummary(ctx context.Conte
 		pageCursor = *page.NextPage
 	}
 	summary.Text = lastMsgText
-	if summary.Text == "" && summary.RequiresAction {
+	switch {
+	case failed && lastError != "":
+		summary.Text = "Session failed: " + lastError
+	case failed:
+		summary.Text = "Session failed."
+	case summary.Text == "" && summary.RequiresAction:
 		summary.Text = "Session is waiting for user action in Console."
-	} else if summary.Text == "" {
+	case summary.Text == "":
 		summary.Text = "Session completed."
 	}
 	return summary, nil

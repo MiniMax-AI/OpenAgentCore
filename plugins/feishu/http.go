@@ -317,8 +317,7 @@ func (s *Service) updateBot(r *http.Request, group string) (any, error) {
 }
 
 // resolveAgent turns the caller's choice (an ID, a name, or nothing) into an Agent ID of the
-// workspace. With nothing given the workspace's only Agent is used; an empty workspace gets
-// an Agent named Assistant on its only model.
+// space. With nothing given the space's only Agent is used.
 func (s *Service) resolveAgent(ctx context.Context, group string, ref *string) (string, error) {
 	agents, err := s.oac.list(ctx, group, "agents")
 	if err != nil {
@@ -331,20 +330,12 @@ func (s *Service) resolveAgent(ctx context.Context, group string, ref *string) (
 	case 1:
 		return agents[0].ID, nil
 	case 0:
-		models, err := s.oac.models(ctx, group)
-		if err != nil {
-			return "", err
-		}
-		if len(models) != 1 {
-			return "", invalid(`This space has no agent. Create one first, then name it with "agent".`)
-		}
-		a, err := s.oac.createAgent(ctx, group, "Assistant", models[0])
-		return a.ID, err
+		return "", invalid("This space has no agent. Create one first.")
 	}
-	return "", invalid(`This workspace has several agents; say which one with "agent": %s.`, names(agents))
+	return "", invalid(`This space has several agents; say which one with "agent": %s.`, names(agents))
 }
 
-// resolveEnvironment does the same for the environment: the only one, else the one named default.
+// resolveEnvironment does the same for the environment.
 func (s *Service) resolveEnvironment(ctx context.Context, group string, ref *string) (string, error) {
 	envs, err := s.oac.list(ctx, group, "environments")
 	if err != nil {
@@ -353,18 +344,13 @@ func (s *Service) resolveEnvironment(ctx context.Context, group string, ref *str
 	if ref != nil {
 		return pickNamed("environment", envs, strings.TrimSpace(*ref))
 	}
-	if len(envs) == 1 {
+	switch len(envs) {
+	case 1:
 		return envs[0].ID, nil
+	case 0:
+		return "", invalid("This space has no environment. Create one first.")
 	}
-	for _, e := range envs {
-		if e.Name == "default" {
-			return e.ID, nil
-		}
-	}
-	if len(envs) == 0 {
-		return "", invalid(`This workspace has no environment. Create one first, then name it with "environment_id".`)
-	}
-	return "", invalid(`This workspace has several environments and none is named default; say which one with "environment_id": %s.`, names(envs))
+	return "", invalid(`This space has several environments; say which one with "environment_id": %s.`, names(envs))
 }
 
 // pickNamed finds ref among list as an ID first, then as a name.

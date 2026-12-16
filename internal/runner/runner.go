@@ -398,9 +398,6 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		alias = agentMeta.Model.ID
 	}
 	llmCfg, err := r.models.ResolveDriverLLMConfig(ctx, routing.GroupID, alias)
-	if err != nil && alias != "default" {
-		llmCfg, err = r.models.ResolveDriverLLMConfig(ctx, routing.GroupID, "default")
-	}
 	if err != nil {
 		releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("resolve model_config: %v", err)})
 		return

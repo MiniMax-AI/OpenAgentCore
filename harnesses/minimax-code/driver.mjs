@@ -536,7 +536,7 @@ async function handleDrive(params) {
       llm: () => ({
         ...endpointLlm({
           baseUrl: llm.base_url,
-          apiKey: llm.api_key || 'sk-oac-unset',
+          apiKey: llm.api_key,
           model: llm.model,
           api: llm.api || 'anthropic-messages',
           contextWindow: llm.context_window,

@@ -66,16 +66,6 @@ func ResolveMcodeBinary(explicit string) (string, error) {
 	if p, err := exec.LookPath("mcode"); err == nil {
 		return p, nil
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		fnmCands := []string{filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin", "mcode")}
-		matches, _ := filepath.Glob(filepath.Join(home, ".local", "share", "fnm", "node-versions", "v*", "installation", "bin", "mcode"))
-		fnmCands = append(fnmCands, matches...)
-		for _, cand := range fnmCands {
-			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-				return filepath.Abs(cand)
-			}
-		}
-	}
 	return "", fmt.Errorf("mcode binary not found (set OAC_MCODE_BIN or install @minimax-ai/code)")
 }
 

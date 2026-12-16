@@ -60,18 +60,6 @@ func ResolveNodeBinary(explicit string) (string, error) {
 			return p, nil
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		for _, ver := range []string{"v24", "v22"} {
-			matches, _ := filepath.Glob(filepath.Join(home, ".local/share/fnm/node-versions", ver+"*", "installation/bin/node"))
-			if len(matches) > 0 {
-				cand := matches[len(matches)-1]
-				if checkNodeMajorAtLeast(cand, 22) == nil {
-					return cand, nil
-				}
-			}
-		}
-	}
 	return "", fmt.Errorf("node >=22 binary not found (set OAC_NODE_BIN or NodeBinary)")
 }
 

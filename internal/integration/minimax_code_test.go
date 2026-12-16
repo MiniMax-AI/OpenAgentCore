@@ -77,6 +77,7 @@ type scriptedAnthropicServer struct {
 	preemptEntered     chan struct{}
 	failThenRecover    atomic.Int32
 	stopCh             chan struct{}
+	credentials        map[string][]string // by model name: the credential headers of its last request
 }
 
 func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
@@ -86,6 +87,7 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 		interruptEntered: make(chan struct{}, 4),
 		preemptEntered:   make(chan struct{}, 4),
 		stopCh:           make(chan struct{}),
+		credentials:      map[string][]string{},
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -93,6 +95,9 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 
 		var reqMap map[string]any
 		_ = json.Unmarshal(body, &reqMap)
+		s.mu.Lock()
+		s.credentials[fmt.Sprint(reqMap["model"])] = append(r.Header.Values("X-Api-Key"), r.Header.Values("Authorization")...)
+		s.mu.Unlock()
 		if reqMap["thinking"] != nil {
 			s.sawThinkingParam.Store(true)
 		}
@@ -771,6 +776,35 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 			t.Fatalf("expected openai-completions turn completion, got: %s", evRaw)
 		}
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidOAI, ThreadID: "main"})
+	})
+
+	// A model saved without a key is called without a credential; one with a key sends it.
+	t.Run("ModelWithoutKeySendsNoCredential", func(t *testing.T) {
+		for model, protocol := range map[string]string{"local-messages": "anthropic-messages", "local-completions": "openai-completions"} {
+			if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
+				ModelAlias: model, ProviderType: protocol, UpstreamModel: model, BaseURL: llm.srv.URL,
+			}); err != nil {
+				t.Fatalf("a model config without a key: %v", err)
+			}
+			sid := createSession(createAgent(model+"-agent", map[string]any{"model": map[string]any{"id": model}}), model)
+			seq := headSeq(sid)
+			postMsg(sid, "hello "+model)
+			waitTurnAfter(sid, seq)
+			llm.mu.Lock()
+			sent, called := llm.credentials[model]
+			llm.mu.Unlock()
+			if !called || len(sent) != 0 {
+				t.Errorf("%s: called=%v, credential headers %q", model, called, sent)
+			}
+		}
+		llm.mu.Lock()
+		defer llm.mu.Unlock()
+		if got := llm.credentials["claude-test"]; len(got) != 1 || got[0] != "sk-mock-g2" {
+			t.Errorf("the model with a key sent %q", got)
+		}
+		if got := llm.credentials["gpt-test"]; len(got) != 1 || got[0] != "Bearer sk-openai-mock" {
+			t.Errorf("the completions model with a key sent %q", got)
+		}
 	})
 
 	// 7. Agent with registered skill triggers runner.skills.getSkills via host.skills.registry.

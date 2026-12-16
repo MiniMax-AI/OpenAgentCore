@@ -20,7 +20,7 @@ Anyone with an API key of the space can do this, from any machine ([the client
 commands](cli.md)):
 
 ```bash
-oac feishu add --agent Assistant
+oac feishu add --agent helper
 ```
 
 It shows a QR code and a link. Scan it with Feishu and confirm: that creates the bot, and

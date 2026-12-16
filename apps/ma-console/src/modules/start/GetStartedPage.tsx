@@ -14,15 +14,15 @@ interface Provider {
   type: ModelConfig['provider_type'];
   baseUrl: string;
   model: string;
-  // A local model server takes no real key; the field is hidden and this value is stored.
-  fixedKey?: string;
+  // A hosted provider needs a key, an endpoint of your own may, a local model server has none.
+  key: 'required' | 'optional' | 'none';
 }
 
 const PROVIDERS: Provider[] = [
-  { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', model: 'MiniMax-M2.7' },
-  { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', model: 'claude-fable-5-2' },
-  { id: 'openai', label: t('OpenAI-compatible'), type: 'openai-completions', baseUrl: '', model: '' },
-  { id: 'ollama', label: t('Ollama on this machine'), type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', model: '', fixedKey: 'ollama' },
+  { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', model: 'MiniMax-M2.7', key: 'required' },
+  { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', model: 'claude-fable-5-2', key: 'required' },
+  { id: 'openai', label: t('OpenAI-compatible'), type: 'openai-completions', baseUrl: '', model: '', key: 'optional' },
+  { id: 'ollama', label: t('Ollama on this machine'), type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', model: '', key: 'none' },
 ];
 
 const EXAMPLES = [
@@ -122,7 +122,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
         provider_type: provider.type,
         upstream_model: modelName.trim(),
         base_url: baseUrl.trim().replace(/\/+$/, ''),
-        api_key: provider.fixedKey || apiKey.trim(),
+        ...(provider.key !== 'none' && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
       });
       setApiKey('');
       await load();
@@ -193,11 +193,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
                 </button>
               ))}
             </div>
-            {!provider.fixedKey && (
+            {provider.key !== 'none' && (
               <div className="field">
                 <label htmlFor="st-key">{t('API key')}</label>
                 <input id="st-key" data-testid="start-api-key" className="input mono" type="password" autoComplete="off"
-                  value={apiKey} onChange={(e) => setApiKey(e.target.value)} required />
+                  value={apiKey} onChange={(e) => setApiKey(e.target.value)} required={provider.key === 'required'} />
               </div>
             )}
             <div className="grid-2">

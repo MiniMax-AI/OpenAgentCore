@@ -183,7 +183,6 @@ export const ModelsPage: React.FC = () => {
                   className="input"
                   required
                   disabled={!!editingAlias}
-                  placeholder="default"
                   value={alias}
                   onChange={(e) => setAlias(e.target.value)}
                 />
@@ -246,7 +245,6 @@ export const ModelsPage: React.FC = () => {
                   data-testid="mc-apikey"
                   className="input"
                   type="password"
-                  required={!editingAlias}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                 />

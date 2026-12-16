@@ -42,7 +42,7 @@ var ops = []op{
 
 	{cmd: "environments list", method: "GET", path: "/environments", about: "List environments", query: onePage},
 	{cmd: "environments create", method: "POST", path: "/environments", about: "Create an environment", body: "json",
-		example: `-f name=default -f config:='{"type":"cloud"}'`},
+		example: `-f name=python -f config:='{"type":"cloud"}'`},
 	{cmd: "environments retrieve", method: "GET", path: "/environments/{environment_id}", about: "Get an environment"},
 	{cmd: "environments update", method: "POST", path: "/environments/{environment_id}", about: "Change an environment", body: "json",
 		example: `-f description='Python 3.12'`},

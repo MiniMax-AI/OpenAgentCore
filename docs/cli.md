@@ -126,7 +126,7 @@ arguments, in order; query parameters are flags.
 ```bash
 oac models list
 oac agents create -f name=helper -f model=fast -f system='You are terse.'
-oac environments create -f name=default -f config:='{"type":"cloud"}'
+oac environments create -f name=python -f config:='{"type":"cloud"}'
 oac agents update agent_7c1f04be92aa -d @agent.json
 oac sessions events list sess_6625f6cacf12 --types agent.message --all
 oac sessions events stream sess_6625f6cacf12         # follows; one JSON event per line

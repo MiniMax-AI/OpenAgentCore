@@ -132,8 +132,9 @@ function toOpenAITools(tools) {
 
 export function endpointLlm(cfg) {
   const baseUrl = normalizeBaseUrl(cfg?.baseUrl);
-  const apiKey = cfg?.apiKey || 'sk-oac-unset';
-  const model = cfg?.model || 'default';
+  const apiKey = cfg?.apiKey;
+  const model = cfg?.model;
+  if (!model) throw new Error('The model config names no model.');
   const api = cfg?.api || 'anthropic-messages';
   const maxTokens = Number(cfg?.maxTokens) > 0 ? Number(cfg.maxTokens) : 8192;
   const reasoning = cfg?.reasoning;
@@ -163,7 +164,7 @@ export function endpointLlm(cfg) {
         const headers = {
           'content-type': 'application/json',
           accept: 'text/event-stream',
-          authorization: `Bearer ${apiKey}`,
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
           ...customHeaders,
         };
         let res;
@@ -271,7 +272,7 @@ export function endpointLlm(cfg) {
         'content-type': 'application/json',
         accept: 'text/event-stream',
         'anthropic-version': '2023-06-01',
-        'x-api-key': apiKey,
+        ...(apiKey ? { 'x-api-key': apiKey } : {}),
         ...customHeaders,
       };
       let res;

@@ -98,8 +98,8 @@ func TestAgainstARealServer(t *testing.T) {
 		}
 		return out
 	}
-	must("POST", "/v1/model_configs", `{"model_alias":"default","provider_type":"anthropic-messages","upstream_model":"scripted","base_url":"http://`+addr(3)+`","api_key":"none"}`)
-	environment := must("POST", "/v1/environments", `{"name":"default","config":{"type":"cloud","networking":{"type":"unrestricted"}}}`)["id"]
+	must("POST", "/v1/model_configs", `{"model_alias":"scripted","provider_type":"anthropic-messages","upstream_model":"scripted","base_url":"http://`+addr(3)+`","api_key":"none"}`)
+	environment := must("POST", "/v1/environments", `{"name":"sandbox","config":{"type":"cloud","networking":{"type":"unrestricted"}}}`)["id"]
 
 	// The plugin, with Feishu faked behind its two interfaces and its registration endpoint.
 	feishu, reg := newFakeFeishu(), newFakeRegistration(t)
@@ -142,13 +142,20 @@ func TestAgainstARealServer(t *testing.T) {
 	if code, out := callAPI(t, "http://"+addr(4), "GET", "/bots", auth, ""); code != 401 {
 		t.Fatalf("the plugin called directly with an API key: %d %v", code, out)
 	}
-	// Scan-to-create in a workspace without an agent: the plugin makes one named Assistant.
+	// A space without an agent is told to create one; the plugin creates none for it.
+	if code, out := api("POST", "/v1/plugins/feishu/bots", `{}`); code != 400 || errorMessage(out) != "This space has no agent. Create one first." {
+		t.Fatalf("a bot for a space without an agent: %d %v", code, out)
+	}
+	if agents := must("GET", "/v1/agents", "")["data"].([]any); len(agents) != 0 {
+		t.Fatalf("the plugin created an agent: %v", agents)
+	}
+	agent := must("POST", "/v1/agents", `{"name":"Helper","model":{"id":"scripted"},"tools":[{"type":"agent_toolset_20260401"}]}`)["id"]
+	// Scan-to-create: the space's only agent and only environment.
 	pending := must("POST", "/v1/plugins/feishu/bots", `{}`)
 	bot := fmt.Sprint(pending["id"])
 	t.Logf("POST /v1/plugins/feishu/bots -> status=%v interval=%v verification_url=%.60s...", pending["status"], pending["interval"], pending["verification_url"])
-	agents := must("GET", "/v1/agents", "")["data"].([]any)
-	if len(agents) != 1 || agents[0].(map[string]any)["name"] != "Assistant" || pending["agent"] != agents[0].(map[string]any)["id"] || pending["environment_id"] != environment {
-		t.Fatalf("the bot's agent and environment: %v, agents %v", pending, agents)
+	if pending["agent"] != agent || pending["environment_id"] != environment {
+		t.Fatalf("the bot's agent and environment: %v", pending)
 	}
 	reg.answer(func(string) (int, string) {
 		return 200, `{"client_id":"` + testApp + `","client_secret":"app-secret-value"}`
@@ -259,7 +266,7 @@ func TestAgainstARealServer(t *testing.T) {
 
 	// The bot is given an Agent that asks before each tool; it applies from the next new
 	// conversation, and its turn ends in a card that says what to change.
-	asker := must("POST", "/v1/agents", `{"name":"Asker","model":{"id":"default"},"system":"x","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"always_ask"}}}]}`)
+	asker := must("POST", "/v1/agents", `{"name":"Asker","model":{"id":"scripted"},"system":"x","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"always_ask"}}}]}`)
 	if got := must("PATCH", "/v1/plugins/feishu/bots/"+bot, `{"agent":"Asker"}`); got["agent"] != asker["id"] {
 		t.Fatalf("patch: %v", got)
 	}

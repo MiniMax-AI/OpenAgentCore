@@ -189,8 +189,8 @@ func TestHTTPMemoryStoresMemoriesVersionsAndSessionAttach(t *testing.T) {
 	}
 	ver0 := vers[0].(map[string]any)
 	ver0ID := ver0["id"].(string)
-	if ver0["created_by"].(map[string]any)["type"] != "api_actor" {
-		t.Fatalf("expected api_actor in created_by, got %s", versRaw)
+	if by := ver0["created_by"].(map[string]any); by["type"] != "api_actor" || by["api_key_id"] != kA.KeyID {
+		t.Fatalf("created_by should name the key that wrote it (%s), got %s", kA.KeyID, versRaw)
 	}
 	code, redObj, redRaw := memJSONReq(t, "POST", srv.URL+"/v1/memory_stores/"+storeID+"/memory_versions/"+ver0ID+"/redact", rawKeyA, map[string]any{})
 	if code != http.StatusOK || redObj["redacted_at"] == nil || redObj["content"] != nil || redObj["path"] != nil {

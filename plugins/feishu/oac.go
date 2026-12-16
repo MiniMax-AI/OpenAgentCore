@@ -118,34 +118,6 @@ func (c *oacClient) list(ctx context.Context, group, kind string) ([]named, erro
 	return page.Data, err
 }
 
-// models lists the names of the models an agent of the space can use.
-func (c *oacClient) models(ctx context.Context, group string) ([]string, error) {
-	var page struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := c.call(ctx, group, http.MethodGet, "/v1/models", nil, &page); err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(page.Data))
-	for _, m := range page.Data {
-		names = append(names, m.ID)
-	}
-	return names, nil
-}
-
-func (c *oacClient) createAgent(ctx context.Context, group, name, model string) (named, error) {
-	var out named
-	err := c.call(ctx, group, http.MethodPost, "/v1/agents", map[string]any{
-		"name":   name,
-		"model":  map[string]string{"id": model},
-		"system": "You are a helpful assistant.",
-		"tools":  []map[string]string{{"type": "agent_toolset_20260401"}},
-	}, &out)
-	return out, err
-}
-
 func (c *oacClient) createSession(ctx context.Context, group, agentID, environmentID, title, chatType string) (string, error) {
 	var out struct {
 		ID string `json:"id"`

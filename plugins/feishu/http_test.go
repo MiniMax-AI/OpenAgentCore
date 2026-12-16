@@ -209,36 +209,33 @@ func TestAgentAndEnvironmentAreChosenAndChecked(t *testing.T) {
 	if code, out := add(testGroup, ""); code != 400 || !strings.Contains(errorMessage(out), "Assistant, Reviewer") {
 		t.Errorf("several agents, none named: %d %v", code, out)
 	}
-	if code, out := add(testGroup, `,"agent":"Reviewer"`); code != 200 || out["agent"] != "agent_2" || out["environment_id"] != "env_1" {
-		t.Errorf("agent by name, environment named default: %d %v", code, out)
+	// No name is special: with several environments the caller says which one.
+	if code, out := add(testGroup, `,"agent":"Reviewer"`); code != 400 || !strings.Contains(errorMessage(out), "default, gpu") {
+		t.Errorf("several environments, one of them named default: %d %v", code, out)
+	}
+	if code, out := add(testGroup, `,"agent":"Reviewer","environment_id":"env_1"`); code != 200 || out["agent"] != "agent_2" || out["environment_id"] != "env_1" {
+		t.Errorf("agent by name, environment by ID: %d %v", code, out)
 	}
 	if code, out := add(testGroup, `,"agent":"agent_1","environment_id":"gpu"`); code != 200 || out["agent"] != "agent_1" || out["environment_id"] != "env_2" {
 		t.Errorf("agent by ID, environment by name: %d %v", code, out)
 	}
-	if code, out := add(testGroup, `,"agent":"Nobody"`); code != 400 || !strings.Contains(errorMessage(out), `No agent "Nobody"`) || !strings.Contains(errorMessage(out), "Assistant, Reviewer") {
+	if code, out := add(testGroup, `,"agent":"Nobody","environment_id":"gpu"`); code != 400 || !strings.Contains(errorMessage(out), `No agent "Nobody"`) || !strings.Contains(errorMessage(out), "Assistant, Reviewer") {
 		t.Errorf("unknown agent: %d %v", code, out)
 	}
 	// An agent of another workspace is as unknown as one that does not exist.
-	if code, _ := add(testGroup, `,"agent":"agent_b"`); code != 400 {
+	if code, _ := add(testGroup, `,"agent":"agent_b","environment_id":"gpu"`); code != 400 {
 		t.Errorf("an agent of another workspace was accepted: %d", code)
 	}
 	if code, out := add("grp_b", ""); code != 400 || !strings.Contains(errorMessage(out), "one, two") {
-		t.Errorf("several environments, none named default: %d %v", code, out)
+		t.Errorf("several environments, none named: %d %v", code, out)
 	}
 	if code, out := add("grp_b", `,"environment_id":"env_c"`); code != 200 || out["agent"] != "agent_b" {
 		t.Errorf("the only agent: %d %v", code, out)
 	}
 
-	// A space with no agent gets one named Assistant when it has exactly one model to give it.
-	for _, models := range [][]string{nil, {"fast", "smart"}} {
-		w.server.edit(func() { w.server.models["grp_c"] = models })
-		if code, out := add("grp_c", ""); code != 400 || !strings.Contains(errorMessage(out), "no agent") {
-			t.Errorf("no agent, models %v: %d %v", models, code, out)
-		}
-	}
-	w.server.edit(func() { w.server.models["grp_c"] = []string{"qwen4"} })
-	if code, out := add("grp_c", ""); code != 200 || out["agent"] != "agent_created_qwen4" || w.server.agents["grp_c"][0].Name != "Assistant" {
-		t.Errorf("no agent, one model: %d %v", code, out)
+	// A space with no agent is told so; nothing is created for it.
+	if code, out := add("grp_c", ""); code != 400 || errorMessage(out) != "This space has no agent. Create one first." || len(w.server.agents["grp_c"]) != 0 {
+		t.Errorf("no agent: %d %v, agents %v", code, out, w.server.agents["grp_c"])
 	}
 	if code, out := add("grp_d", `,"agent":"agent_1"`); code != 400 {
 		t.Errorf("no environment at all: %d %v", code, out)

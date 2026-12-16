@@ -609,14 +609,5 @@ func resolveHostNode() (string, error) {
 	if p, err := exec.LookPath("node"); err == nil {
 		return p, nil
 	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		for _, v := range []string{"v24", "v22"} {
-			matches, _ := filepath.Glob(filepath.Join(home, ".local/share/fnm/node-versions", v+"*", "installation/bin/node"))
-			if len(matches) > 0 {
-				return matches[len(matches)-1], nil
-			}
-		}
-	}
 	return "", errors.New("node binary not found")
 }
