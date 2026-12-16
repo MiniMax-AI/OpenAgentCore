@@ -19,13 +19,13 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
 
   const [credType, setCredType] = useState<'environment_variable' | 'static_bearer' | 'mcp_oauth'>('environment_variable');
   const [credDisplayName, setCredDisplayName] = useState('');
-  const [secretName, setSecretName] = useState('MY_SECRET');
+  const [secretName, setSecretName] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [netType, setNetType] = useState<'unrestricted' | 'limited'>('limited');
-  const [allowedHosts, setAllowedHosts] = useState('api.example.com');
+  const [allowedHosts, setAllowedHosts] = useState('');
   const [injHeader, setInjHeader] = useState(true);
   const [injBody, setInjBody] = useState(false);
-  const [mcpUrl, setMcpUrl] = useState('https://mcp.example.com/sse');
+  const [mcpUrl, setMcpUrl] = useState('');
   const [bearerToken, setBearerToken] = useState('');
   const [savingCred, setSavingCred] = useState(false);
   const [credFormErr, setCredFormErr] = useState('');
@@ -185,7 +185,7 @@ export const OAuthConnectPage: React.FC<{ vaultId: string; fromCredId?: string; 
   useLeaveOnSpaceChange(navigate, '/vaults');
   const back = `/vaults/${encodeURIComponent(vaultId)}`;
 
-  const [oauthUrl, setOauthUrl] = useState('https://mcp.example.com/sse');
+  const [oauthUrl, setOauthUrl] = useState('');
   const [oauthDisplayName, setOauthDisplayName] = useState('');
   const [oauthClientId, setOauthClientId] = useState('');
   const [oauthRedirectUri, setOauthRedirectUri] = useState('');
@@ -205,7 +205,7 @@ export const OAuthConnectPage: React.FC<{ vaultId: string; fromCredId?: string; 
   useEffect(() => {
     const cred = data?.cred;
     if (!cred) return;
-    setOauthUrl(cred.auth.mcp_server_url || 'https://mcp.example.com/sse');
+    setOauthUrl(cred.auth.mcp_server_url || '');
     setOauthDisplayName(cred.display_name || '');
     setOauthClientId(cred.auth.refresh?.client_id || '');
     setOauthScopes(cred.auth.scopes || '');

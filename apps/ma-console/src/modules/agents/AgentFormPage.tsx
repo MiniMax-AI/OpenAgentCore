@@ -101,7 +101,6 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
     } else {
       setModelId(loaded.models[0]?.model_alias || '');
       setHarnessId(defaultHarness);
-      setSystemPrompt('You are a helpful coding assistant.');
     }
   }, [loaded]);
 

@@ -13,9 +13,9 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
   const [error, setError] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [slug, setSlug] = useState('repo-check');
+  const [slug, setSlug] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [skillMd, setSkillMd] = useState('---\nname: repo-check\ndescription: Inspect repository checks\n---\nRun diagnostics carefully.');
+  const [skillMd, setSkillMd] = useState('');
   const [pickedFiles, setPickedFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
@@ -190,6 +190,8 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
                   id="sk-md"
                   data-testid="skill-md"
                   className="textarea mono"
+                  placeholder={'---\nname: \ndescription: \n---\n'}
+                  required={pickedFiles.length === 0}
                   value={skillMd}
                   onChange={(e) => setSkillMd(e.target.value)}
                 />
