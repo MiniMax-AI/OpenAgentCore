@@ -1,7 +1,8 @@
 # Who can do what
 
-One Console serves two kinds of people: the administrators who run the installation, and
-the users who build and use agents on it.
+Administrators run the installation; users build and use agents on it. A space holds what
+one person or one team creates: agents, sessions and the rest. The API calls a space a
+group.
 
 ## Administrators
 
@@ -13,8 +14,9 @@ An administrator sees the whole installation: the cluster, edge dispatchers, mod
 spaces. Only an administrator can connect a model, create, rename or delete a
 space, add or remove a member or change their role, or create and revoke API keys.
 
-Models are connected once, under **Model Configs**, with [what is known of each](contracts.md#model-info),
-and every space uses them by name.
+Models are connected under **Model Configs**: any endpoint that speaks the
+`anthropic-messages` or `openai-completions` protocol, with
+[what is known of the model](contracts.md#model-info).
 
 To add an administrator, set `OAC_ALLOW_SIGNUP=true` in `.env` and run `oac apply`, let
 them create an account, then add their email under **Account & Keys** while you are in the
@@ -26,8 +28,8 @@ admin space. Set `OAC_ALLOW_SIGNUP` back afterwards.
 2. Click **New space**. The page shows the space's API key once.
 3. Send them the Console address and the key.
 
-Everyone who holds a space's key shares what is in it. For another key, or to revoke one,
-switch into the space from **Spaces** and open **Account & Keys**.
+Everyone who holds a space's key shares what is in it. **Account & Keys** creates and
+revokes the keys of the space you are in; **Spaces** switches into another.
 
 ## Users
 
@@ -37,8 +39,8 @@ A user's identity is the API key of their space. The same key
 - [calls the API](contracts.md#authentication),
 - [signs `oac` in](cli.md#sign-in).
 
-A user creates and changes things, and sends messages, through the API, `oac` or a plugin.
-In the Console a user can
+A user creates and changes things, and sends messages, through the API, `oac` or a plugin;
+the Console gives them no form for it. In the Console a user can
 
 - look: the lists of agents, environments, skills, files, vaults, memory stores, sessions,
   webhook endpoints and automations, session timelines, traces, usage, memory contents,
@@ -50,12 +52,8 @@ In the Console a user can
   webhook endpoint, allow or deny a tool call that waits for confirmation;
 - remove: archive or delete.
 
-The Console gives a user no form to create or change anything. That is a rule of the
-Console only: the API accepts the same key for all of it.
-
 A user chooses a model by name and sees what is known of it, but neither its address nor
-its key. The cluster, edge dispatchers, model configs and other spaces are not in their
-Console.
+its key.
 
 ## What an administrator sees of a space
 

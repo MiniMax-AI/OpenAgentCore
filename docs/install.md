@@ -18,9 +18,8 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/
 
 The script downloads the `oac` command for your machine, checks it against the release
 checksum, and runs `oac install`, which prints the Console address when it finishes. Create
-the first account there right away: it is the [administrator](access.md#administrators).
-The Console is in English and Chinese; it follows the browser's language, and the sidebar
-has a switch.
+[the first account](access.md#administrators) there right away. The Console is in English
+and Chinese; it follows the browser's language, and the sidebar has a switch.
 
 Flags go after `bash -s --`, as in `bash -s -- --web-port 9000`:
 
@@ -36,8 +35,9 @@ Flags go after `bash -s --`, as in `bash -s -- --web-port 9000`:
 
 ## Manage
 
-The installation directory holds `.env` (settings and secrets), `compose.yaml` (written
-from `.env`) and the `oac` command.
+The installation directory holds `.env` (settings and the
+[secrets](deployment-modes.md#secrets)), `compose.yaml` (written from `.env`) and the `oac`
+command.
 
 ```bash
 ~/.oac/core/oac status       # containers and the Console address
@@ -47,9 +47,6 @@ from `.env`) and the `oac` command.
 ```
 
 To upgrade, run the install command again. Settings, secrets and data are kept.
-
-Back up `.env` together with the database: it holds the
-[secrets](deployment-modes.md#secrets).
 
 The server downloads a public [model catalog](contracts.md#model-info). To stop that,
 uncomment `OAC_MODEL_CATALOG_URL=` in `.env` and run `oac apply`.
@@ -66,31 +63,24 @@ install with `--sandbox`:
 |---|---|---|---|
 | A session runs in | a container on this host | a microVM on this host, with its own kernel | a sandbox in your [E2B](https://e2b.dev) account |
 | Needs | any Linux with Docker | Linux on amd64 with `/dev/kvm` | an E2B API key |
+| Starts from | the core image: Debian with Python 3, Node.js and npm, git and curl | the core image, pulled from its registry: the first session waits for the download | E2B's `base` template |
+| `OAC_SANDBOX_IMAGE` names | another image, with Node.js 22 | another image, with Node.js 22 | another template of your account, with Node.js, `sh` and `tar` |
 | Limited networking (`allowed_hosts`) | no | yes | yes |
-| When idle | removed after 30 minutes; `/workspace` kept | removed after 30 minutes; `/workspace` kept | paused after 5 minutes; the next command resumes it with its files and processes |
+| Keeps vault secrets out of the sandbox | no | yes | no |
+| When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
 
 An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
-and 443 and nothing else.
+and 443 and nothing else. Where the table says no, the Console says so where the setting
+is made, and a session that needs it gets an error on its first command.
 
 ### Docker on the same machine
 
-A sandbox starts from the core image: Debian with Python 3, Node.js and npm, git and curl.
-The agent is root inside it and can install more. `OAC_SANDBOX_IMAGE` names another image;
-it must contain Node.js 22.
-
-- Everything outside `/workspace` is reset when an idle sandbox is replaced; the agent is
-  told when that happens.
+- The agent is root in its container and can install more.
 - The server is given the Docker socket, which is full control of Docker on this host.
 - Sandboxes share the host kernel. They sit on their own Docker network, where they reach
   the server but not the database.
-- Docker cannot restrict a sandbox's network access or keep a vault secret out of the
-  sandbox. The Console says so where those are configured, and a session that needs either
-  gets an error on its first command.
 
 ### MicroSandbox on the same machine
-
-A microVM starts from the core image, or from `OAC_SANDBOX_IMAGE`. The runtime pulls that
-image from its registry, so the first session waits for the download.
 
 - The server container is given `/dev/kvm` and runs with `seccomp=unconfined`,
   `apparmor=unconfined` and `systempaths=unconfined`, which it needs to boot a microVM. It
@@ -103,46 +93,48 @@ image from its registry, so the first session waits for the download.
 The key goes in `.env` as `E2B_API_KEY`. To install with it, put `E2B_API_KEY=<your key>`
 in front of `bash -s -- --sandbox e2b`.
 
-The sandboxes do not connect to this server, so it can stay on a private network.
-
-- Sandboxes start from E2B's `base` template. `OAC_SANDBOX_IMAGE` names another template
-  of your account; it needs Node.js, `sh` and `tar`.
+- The sandboxes do not connect to this server, so it can stay on a private network.
 - Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
   install's sandboxes; other sandboxes in the account are never touched.
 - E2B ends a sandbox that has run without a pause for longer than your plan allows.
 
 ### Somewhere else
 
-`oac-dispatcher`, a separate process in the same image, runs sandboxes on another host:
+`oac-dispatcher`, in the same image, runs sandboxes on another host. This is
+[Mode B](deployment-modes.md#mode-b-server-and-a-separate-dispatcher) with an installed
+core:
 
 1. On the core, uncomment `OAC_RPC_PORT` and `OAC_WORKER_PORT` in `.env`, then run `oac apply`.
-2. On the host that should run the sandboxes, with `OAC_INTERNAL_RPC_KEY` and `OAC_IMAGE`
-   copied from the core's `.env`:
+2. On the other host, with `OAC_INTERNAL_RPC_KEY` and `OAC_IMAGE` copied from the core's
+   `.env`:
 
    ```bash
    docker run -d --name oac-dispatcher --restart unless-stopped \
      -e OAC_INTERNAL_RPC_KEY=<key> \
      -v /var/run/docker.sock:/var/run/docker.sock \
      --group-add "$(stat -c %g /var/run/docker.sock)" \
+     -v oac-dispatcher:/var/lib/oac-dispatcher \
      <image> oac-dispatcher \
        -rpc-url=http://<core host>:<OAC_RPC_PORT> \
        -worker-public-url=http://<core host>:<OAC_WORKER_PORT>/rpc \
+       -state-file=/var/lib/oac-dispatcher/sandboxes.json \
        -sandbox-provider=docker -docker-image=<image> \
-       -docker-scope=<a name for this dispatcher> -sandbox-idle=30m
+       -docker-scope=<a name no other deployment on that Docker host uses> -sandbox-idle=30m
    ```
 
 The dispatcher finds waiting sessions on its own, including ones that started before it
-connected, and Console > Cluster lists it. Run as many as you need.
+connected, and Console > Cluster lists it.
 
 `-sandbox-provider=microsandbox -msb-home=<a directory that persists>` runs each sandbox as
 a microVM instead; give the container the
-[device and security options](#microsandbox-on-the-same-machine) the server gets. For a dispatcher inside a private network that only makes outbound
-connections, see [Mode D](deployment-modes.md#mode-d-a-dispatcher-inside-a-private-network).
+[device and security options](#microsandbox-on-the-same-machine) the server gets. For a
+dispatcher inside a private network, see
+[Mode D](deployment-modes.md#mode-d-a-dispatcher-inside-a-private-network).
 
 ### Where a session's files live
 
-`/workspace` lasts as long as the session. The sandbox host keeps it: with Docker, in a
-volume on the machine whose dispatcher ran the session. It is not copied anywhere else.
+The sandbox host keeps `/workspace` until the session is deleted: with Docker, in a volume
+on the machine whose dispatcher ran the session. It is not copied anywhere else.
 
 - A session always goes back to the dispatcher that has its files, also after that
   dispatcher restarts or is upgraded.
@@ -150,9 +142,9 @@ volume on the machine whose dispatcher ran the session. It is not copied anywher
   session. It starts with an empty `/workspace`, and the session shows a notice that says
   so. The conversation is in the database and is not affected.
 - To retire a sandbox host, stop its dispatcher; its sessions move on as above.
-- Changing `OAC_SANDBOX` to another kind of sandbox is the same move, without the wait.
-  The files of the old kind are kept, so switching back before a session has run again
-  gives it its files back. `oac prune` deletes them.
+- Changing `OAC_SANDBOX` to another kind continues every session in the new kind with an
+  empty `/workspace`. The files of the old kind are kept, so switching back before a
+  session has run again gives it its files back. `oac prune` deletes them.
 - A session that moved and later returns to a host it once ran on starts empty there too:
   what it left behind is out of date and is removed.
 

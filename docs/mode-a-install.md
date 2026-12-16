@@ -8,7 +8,7 @@
 
 - Linux
 - Go 1.25 or newer, Node.js 22 or newer, and `pnpm`
-- MySQL 8.0. The build uses the one [the tests start](../AGENTS.md#before-you-finish-a-change)
+- MySQL 8.0. The server uses the one [the tests start](../AGENTS.md#before-you-finish-a-change)
   unless `OAC_MYSQL_DSN` names another.
 
 ## Build
@@ -31,13 +31,10 @@ The installation directory holds:
 | `bin/` | `oac-server`, `oac-dispatcher` and the control script `oac-ctl` |
 | `console/`, `harnesses/` | The Console and the `minimax-code` harness |
 | `config.env` | Settings, read by `oac-ctl` |
-| `data/` | `secrets.json`, uploaded files, the log and the PID file |
+| `data/` | `secrets.json` (the [secrets](./deployment-modes.md#secrets)), uploaded files, the log and the PID file |
 
 `config.env` is written once. Running the script again rebuilds everything else and keeps
 your settings; edit the file and restart to change them.
-
-Back up `data/secrets.json` with the database: it holds the
-[secrets](./deployment-modes.md#secrets).
 
 ## Run
 
@@ -49,8 +46,6 @@ Back up `data/secrets.json` with the database: it holds the
 ./dist/mode-a/bin/oac-ctl restart
 ./dist/mode-a/bin/oac-ctl stop
 ```
-
-The Console is at `http://127.0.0.1:8080/ma/`.
 
 ## MicroSandbox
 
@@ -73,7 +68,7 @@ OAC_MSB_ARCHIVE=~/.oac/cache/microsandbox-linux-x86_64.tar.gz \
 bash scripts/install-mode-a.sh
 ```
 
-The script checks the library's SHA-256, builds both binaries with the `microsandbox` tag,
+The script builds both binaries with the `microsandbox` tag,
 and unpacks the runtime into `msb-home/` in the installation directory. During the build it
 creates a `vendor/` directory and removes it again.
 

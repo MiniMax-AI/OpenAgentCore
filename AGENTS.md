@@ -1,35 +1,23 @@
 # AGENTS.md
 
-For contributors and coding agents working in this repository. Read
-[`docs/architecture.md`](./docs/architecture.md) for how the parts fit together.
+[`docs/architecture.md`](./docs/architecture.md) says how the parts fit together.
 
 ## Repository map
 
 | Path | Content |
 |---|---|
-| `cmd/oac-server` | The server |
-| `cmd/oac-dispatcher` | The dispatcher alone |
+| `internal/api`, `internal/policy`, `internal/webhooks`, `internal/runner`, `internal/harness`, `internal/dispatcher`, `internal/sandbox`, `internal/store`, `apps/ma-console`, `harnesses/minimax-code` | The [parts](./docs/architecture.md#parts) |
+| `cmd/oac-server`, `cmd/oac-dispatcher` | The two [binaries](./docs/deployment-modes.md) |
 | `cmd/oac` | The installer (`oac install`, `apply`, `status`, `logs`, `prune`, `uninstall`, `plugin`) and the client: one command per API operation, from the table in `ops.go` |
 | `cmd/fake-harness` | A minimal harness in Go, used in tests |
-| `cmd/oac-feishu` | The Feishu (Lark) plugin's process |
+| `cmd/oac-feishu`, `plugins/feishu` | The Feishu (Lark) plugin: bots, creating a bot by scanning a code, conversations and cards. Uses only the public `/v1` API and its own `plugin_feishu_` tables |
 | `internal/contracts` | Shared types, request validators, interfaces, and `schema.sql` |
-| `internal/store` | MySQL stores: event log, run queue, work queue, resources, outbox |
-| `internal/api` | HTTP API, Console routes, internal RPC, worker RPC |
-| `internal/runner` | Claims turns and drives harnesses |
-| `internal/harness` | Harness registry and the stdio client for harness drivers |
-| `internal/dispatcher` | The dispatcher, its sandbox table (MySQL or a file), its RPC client, repository cloning |
-| `internal/sandbox` | Sandbox providers: `docker`, `microsandbox` (build tag), `e2b`, `fake` |
 | `internal/modelinfo` | What is known of a model: the endpoint and catalog lookups |
-| `internal/policy` | Limits, guards and the safety reviewer |
-| `internal/webhooks` | Delivers outbox rows: webhooks and usage reports |
 | `internal/automation` | Scheduled and channel-triggered runs |
 | `internal/config` | The config file loaded with `-config` |
 | `internal/telemetry` | Metrics, traces and log redaction |
 | `internal/conformance`, `internal/integration` | Conformance and end-to-end tests |
 | `internal/testmysql` | Gives a test its own database |
-| `plugins/feishu` | The Feishu plugin: bots, scan-to-create, conversations and cards. Uses only the public `/v1` API and its own `plugin_feishu_` tables |
-| `apps/ma-console` | The Console: React, Vite, TypeScript |
-| `harnesses/minimax-code` | The Node harness: a driver, and a worker bundled for the sandbox |
 | `harnesses/minimax-code-cli` | A harness that wraps the `mcode` command |
 | `deploy/` | `install.sh`, files for each deployment mode, an observability stack, a config example |
 | `scripts/` | Release build, CI checks, the install smoke test and its scripted model, the from-source installer |
@@ -37,24 +25,18 @@ For contributors and coding agents working in this repository. Read
 
 ## Rules
 
-[`docs/contracts.md`](./docs/contracts.md) holds the rules that code in several packages
-relies on: the [lock order](./docs/contracts.md#lock-order), [leases](./docs/contracts.md#leases),
-[storage](./docs/contracts.md#storage), the [harness](./docs/contracts.md#harness) boundary and
-[edge tokens](./docs/contracts.md#rpc). A change must also keep these:
+A change keeps the rules in [`docs/contracts.md`](./docs/contracts.md), and these:
 
 1. **The event log is the only source of session state.** Do not keep session state
    anywhere but `events` and `sessions`.
-2. **Every write made for a runner or a worker goes through the lease check.** Do not add
-   a write path that skips it.
-3. **The dispatcher has no MySQL dependency.** `cmd/oac-dispatcher`, `internal/dispatcher`,
+2. **The dispatcher has no MySQL dependency.** `cmd/oac-dispatcher`, `internal/dispatcher`,
    `internal/sandbox` and `internal/telemetry` must not import `internal/store` or the MySQL
    driver. A dispatcher in its own process reaches the control plane only through the
    internal RPC.
-4. **Metric labels stay low-cardinality.** No group, session or sandbox IDs, error text or
+3. **Metric labels stay low-cardinality.** No group, session or sandbox IDs, error text or
    raw tool names. Pass paths through `telemetry.NormalizeRoute` and tool names through
    `telemetry.NormalizeToolBucket`.
-5. **No secrets in logs.** Do not log API keys, tokens or vault values. Server and
-   dispatcher logs go through `telemetry.NewScrubbingWriter`; keep it that way.
+4. **No secrets in logs.** Do not log API keys, tokens or vault values.
 
 ## Before you finish a change
 
@@ -62,7 +44,7 @@ relies on: the [lock order](./docs/contracts.md#lock-order), [leases](./docs/con
 bash scripts/ci-check.sh
 ```
 
-It checks rule 3, runs `go vet`, builds with and without the `microsandbox` tag, builds the
+It checks rule 2, runs `go vet`, builds with and without the `microsandbox` tag, builds the
 Console if its `node_modules` is installed, parses the Compose and workflow files, and scans
 tracked files for home-directory paths and credentials.
 

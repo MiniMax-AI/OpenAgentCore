@@ -6,7 +6,7 @@
 |---|---|---|
 | Control plane | `internal/api`, `internal/policy`, `internal/webhooks` | Serves the API, the Console and two RPC listeners; authenticates callers; appends their events to the log |
 | Runner | `internal/runner`, `internal/harness` | Claims a thread that has work and runs one turn of it through a harness |
-| Harness driver | `harnesses/minimax-code/driver.mjs` | The agent loop: calls the model and decides on tool calls. A separate process the runner talks to over stdio |
+| Harness driver | `harnesses/minimax-code/driver.mjs` | The agent loop: calls the model and decides on tool calls |
 | Dispatcher | `internal/dispatcher`, `internal/sandbox` | Creates a sandbox for a session with tool calls waiting, starts a worker in it, and removes sandboxes nobody owns |
 | Worker | `harnesses/minimax-code/worker.mjs` | Runs inside the sandbox, executes tool calls and reports the results |
 | Store | `internal/store`, `internal/contracts/schema.sql` | MySQL 8 tables and the queries on them |
@@ -16,10 +16,11 @@
 
 ## State
 
-Session state lives in MySQL. Four tables carry a session:
+Four MySQL tables carry a session:
 
-- `events` is an append-only log, one sequence per thread of a session. Event lists, SSE
-  streams and session status are all read from it.
+- `events` is an append-only log, one sequence per thread of a session: the main thread
+  and one for each sub-agent. Event lists, SSE streams and session status are all read
+  from it.
 - `sessions` has one row per thread: the end of its log, its status, and how many sandbox
   tool calls are waiting.
 - `run_leases` records which runner holds a thread's turn.
@@ -41,16 +42,8 @@ An event and the thread row it changes are written in one transaction.
 
 ## Leases
 
-A runner or a sandbox can stall and be replaced while it still believes it is in charge.
-Every write it makes is therefore checked against its [lease](./contracts.md#leases), and
-refused once the lease has passed to another holder.
-
-## API
-
-The same resources are served under two prefixes. `/cma/v1` follows the Managed Agents wire
-format, so existing SDKs work against it with `<server address>/cma` as their base URL.
-`/v1` adds this project's own fields and resources. The differences are listed in
-[`contracts.md`](./contracts.md#two-prefixes).
+A runner or a sandbox can stall and be replaced while it still believes it is in charge,
+which is why every claim is a [lease](./contracts.md#leases).
 
 ## Limits and policy
 

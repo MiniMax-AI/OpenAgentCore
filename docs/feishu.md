@@ -50,7 +50,7 @@ The bot answers with one card that it keeps up to date while the agent works, an
 as the reply with the steps folded under it. Each conversation is a session; it is in the
 Console under Sessions like any other.
 
-Limits for now:
+Limits:
 
 - Text only: no files or images in either direction.
 - An agent whose tools ask for permission cannot be answered from the chat; give such an

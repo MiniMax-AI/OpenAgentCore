@@ -2,8 +2,7 @@
 
 `docker-compose.yml` runs
 [Mode C](../../docs/deployment-modes.md#mode-c-control-plane-runners-and-dispatchers-apart)
-on one Docker host, built from this checkout: MySQL, a control plane, runners and a
-dispatcher as separate containers. On several hosts the same commands and settings apply,
+with MySQL on one Docker host, built from this checkout. On several hosts the same commands and settings apply,
 with real addresses in place of the service names.
 
 ```bash
@@ -17,8 +16,8 @@ sed -i "s/^DOCKER_GID=\$/DOCKER_GID=$(stat -c %g /var/run/docker.sock)/" .env
 docker compose up -d --build --scale runner=2
 ```
 
-The Console is at `http://localhost:8080/ma/`. Console > Cluster lists the control plane,
-both runners and the dispatcher.
+At `http://localhost:8080`, Console > Cluster lists the control plane, both runners and the
+dispatcher.
 
 - To change the number of runners, run the `up` command again with another `--scale`.
 - `docker compose down` stops everything and keeps the data. The

@@ -1,13 +1,32 @@
 # Contracts
 
-Rules that hold across packages. Code in several places relies on each of them, so a change
-to one needs a change everywhere it is assumed. The types and request validators are in
+Rules that code in several packages relies on; changing one means changing every place
+that assumes it. The types and request validators are in
 [`internal/contracts/contracts.go`](../internal/contracts/contracts.go); the tables are in
 [`internal/contracts/schema.sql`](../internal/contracts/schema.sql).
 
 ## API
 
+```bash
+OAC=http://localhost:8080
+KEY=<your API key>
+
+SESSION=$(curl -s "$OAC/v1/sessions" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "agent": "<agent id>",
+  "environment_id": "<environment id>",
+  "initial_events": [{"type": "user.message", "content": [{"type": "text", "text": "Write a haiku to /workspace/haiku.txt, then read it back."}]}]
+}' | jq -r .id)
+
+curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[] | "\(.type)  \(.content[0].text // "")"'
+```
+
+`oac <resource> <command> --help` prints the method and path of every operation.
+
 ### Two prefixes
+
+The same resources are served under two prefixes. `/cma/v1` follows the Managed Agents wire
+format: a Managed Agents client works against it with `<server address>/cma` as its base
+URL. `/v1` adds this project's own fields and resources.
 
 | | `/cma/v1` | `/v1` |
 |---|---|---|
@@ -301,8 +320,6 @@ Harness-specific logic stays inside them; `internal/runner` knows only the proto
   at once.
 - **Worker.** A script the dispatcher runs inside the sandbox. It talks to the server only
   through the worker RPC.
-
-`cmd/fake-harness` is a second implementation of the driver protocol, used in tests.
 
 ## Sandbox providers
 

@@ -1,5 +1,9 @@
 # The `oac` client commands
 
+`oac --help`, `oac <resource> --help` and `oac <resource> <command> --help` list every
+command with its arguments, its flags, the request it makes and an example. This page
+covers what they do not.
+
 ## Get it
 
 On the machine the server was installed on, `oac` is in the
@@ -9,10 +13,9 @@ On the machine the server was installed on, `oac` is in the
 curl -fsSL https://openagentcore.dev/cli.sh | bash
 ```
 
-It downloads the one file for this machine, checks it, and puts it in `/usr/local/bin`, or in
-`~/.local/bin` when that is not writable. `OAC_BIN_DIR` names another directory, and
-`bash -s -- --version v0.9.0` another release. Run it again to upgrade. The macOS build has
-not been tested yet.
+It puts `oac` in `/usr/local/bin`, or in `~/.local/bin` when that is not writable.
+`OAC_BIN_DIR` names another directory, and `bash -s -- --version <tag>` another release.
+Run it again to upgrade. The macOS build has not been tested yet.
 
 The examples below assume `oac` is on your `PATH`.
 
@@ -23,9 +26,8 @@ oac login --api-url http://localhost:8080 --with-api-key            # a space's 
 oac login --api-url http://localhost:8080 --email you@example.com   # an account: asks for the password
 ```
 
-`--password-stdin` reads the password from stdin. An account's sign-in lasts seven days.
-`oac logout` forgets the credential and signs an account out everywhere, the Console
-included.
+An account's sign-in lasts seven days. `oac logout` forgets the credential and signs an
+account out everywhere, the Console included.
 
 The credential goes to a profile in `~/.config/oac/config.json` (or under
 `$XDG_CONFIG_HOME`, or in `$OAC_CONFIG_DIR`), a file only you can read. A profile is one
@@ -33,28 +35,15 @@ server and one credential, and its credential is sent to that server only.
 
 ```bash
 oac login --api-url https://oac.example.com --with-api-key --profile work
-oac profile list          # the profiles; * marks the current one
 oac profile use work
-oac profile delete work
 ```
 
-Every command takes these flags, each with an environment variable. A flag wins over the
-variable, which wins over the profile; with `OAC_API_URL` and `OAC_API_KEY` set, no login
-is needed.
-
-| Flag | Variable | |
-|---|---|---|
-| `--profile <name>` | `OAC_PROFILE` | Profile to use (default: the current one) |
-| `--api-url <url>` | `OAC_API_URL` | Server address |
-| `--api-key <key>` | `OAC_API_KEY` | API key of a space |
-| `--group-id <id>` | `OAC_GROUP_ID` | Space to act in, for an account |
-
-### Spaces
+A connection flag wins over its environment variable, which wins over the profile; with
+`OAC_API_URL` and `OAC_API_KEY` set, no login is needed.
 
 An API key acts in its one [space](access.md). An account chooses:
 
 ```bash
-oac space                 # the server, who is signed in, and the current space
 oac space list
 oac space use 'Data team' # by name or id; kept in the profile
 ```
@@ -76,16 +65,6 @@ until Ctrl-D or `/exit`.
 The agent's messages go to stdout. The session id and one line per tool call
 (`  [tool] bash`) go to stderr.
 
-| Flag | |
-|---|---|
-| `--agent-version <n>` | A version of the agent (default: the latest) |
-| `--title <text>` | Title of the new session |
-| `--vault <id>` | Vault the new session may use. Repeatable. |
-| `--file <path\|file_id>[:<mount>]` | Mount a file, uploading a local one first. Repeatable. |
-| `--memory-store <id>[:<access>]` | Mount a memory store, `read_write` or `read_only`. Repeatable. |
-| `--verbose` | Also print thinking, tool arguments and results, and sub-agents |
-| `--json` | Print every event as one line of JSON |
-
 When a tool call waits for permission, or a custom tool for its result, `oac` asks in the
 terminal:
 
@@ -105,30 +84,27 @@ without waiting for the session to stop.
 ## One command per operation
 
 ```bash
-oac <resource> <command> [arguments] [flags]
-```
-
-The resources are `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
-`memory-stores`, `models`, `model-configs`, `model-catalog`, `usage`, `webhook-endpoints`,
-`automations` and `console`.
-`oac <resource> --help` lists a resource's commands, and `oac <resource> <command> --help`
-shows the arguments, the flags, the request it makes and an example. Ids in the path are
-arguments, in order; query parameters are flags.
-
-```bash
-oac models list
-oac agents create -f name=helper -f model=fast -f system='You are terse.'
-oac environments create -f name=python
 oac agents update agent_7c1f04be92aa -d @agent.json
 oac sessions events list sess_6625f6cacf12 --types agent.message --all
-oac sessions events stream sess_6625f6cacf12         # follows; one JSON event per line
-oac files upload report.pdf
 oac files download file_c2b7e9140a6f -o report.pdf
 oac skills create ./deploy-check                     # a directory with SKILL.md at its top
-oac automations pause auto_6d8f0a2c4e1b
 ```
 
-An administrator connects a model and sets [what is known of it](contracts.md#model-info):
+Ids in the path are arguments, in order; query parameters are flags.
+
+### The body of a write
+
+```bash
+oac agents create -f name=helper -f model=fast -f system='You are terse.'
+oac model-configs update fast -f info.limit.context:=262144 -f info.modalities.input:='["text","image"]'
+oac model-configs update fast -f info.cost:=null
+```
+
+`-f key=value` sets a field to a text, `key:=json` to any JSON value, and `a.b` reaches
+into a nested object. `-d` gives the whole body, and fields are applied on top of it.
+
+An administrator connects a model and sets [what is known of it](contracts.md#model-info)
+the same way:
 
 ```bash
 oac model-configs discover -f provider_type=openai-completions -f base_url=http://10.0.0.5:8000/v1
@@ -136,26 +112,8 @@ oac model-configs create -f model_alias=fast -f provider_type=openai-completions
   -f base_url=http://10.0.0.5:8000/v1 -f upstream_model=Qwen/Qwen4-35B-A3B
 oac model-catalog search --q 'qwen4 35b'
 oac model-configs update fast -f catalog_model=alibaba/qwen4-35b-a3b
-oac model-configs update fast -f info.limit.context:=262144 -f info.limit.output:=32768 \
-  -f info.tool_call:=true -f info.reasoning:=true -f info.modalities.input:='["text","image"]'
-oac model-configs update fast -f info.cost:='{"input":0.06,"output":0.36}'
-oac model-configs update fast -f info.cost:=null     # no price again
 oac model-configs refresh fast                       # ask the endpoint and the catalog again
 ```
-
-### The body of a write
-
-| Flag | |
-|---|---|
-| `-d, --data <json>` | The body as JSON; `@file` reads a file, `@-` stdin |
-| `-f, --field key=value` | Set one field to a text. Repeatable. |
-| `-f, --field key:=json` | Set one field to any JSON value: a number, `true`, a list, an object |
-| `-f a.b=value` | Set a field of a nested object |
-| `--idempotency-key <value>` | Sent again with the same key, the request is not done twice |
-
-Fields are applied on top of `--data`. `files upload`, `skills create` and
-`skills versions create` take paths in place of a body, and `--form name=value` for other
-form fields.
 
 ### What is printed
 
@@ -177,36 +135,12 @@ Commands under `console groups` and `console api-keys` need an account, not an A
 ## Any request
 
 ```bash
-oac api agents                                  # GET /v1/agents
 oac api POST model_configs -d @model.json       # the same as oac model-configs create
-oac api sessions -q limit=5 -H 'X-Trace: on'
-oac api GET /healthz --no-auth
 oac api GET sessions/sess_6625f6cacf12/events -o events.json
 ```
 
-The method defaults to `GET`, and a path without a leading slash is under `/v1`. `-q` adds
-a query parameter, `-H` a header, `-d` and `-f` build the body as above, and `-o` saves the
-answer to a file. The routes without a command of their own are reached this way: the
-cluster, edge dispatchers, channels and plugins.
-
-## Open the Console
-
-```bash
-oac open                              # the Console
-oac open agents                       # also sessions, environments, skills, files, vaults,
-                                      # memory-stores, webhooks, automations, models, usage
-oac open sessions sess_6625f6cacf12   # one session
-```
-
-`--print` prints the address and opens nothing. `--console-url` or `OAC_CONSOLE_URL` names
-the Console when it is not at the server's `/ma`.
-
-## Shell completion
-
-```bash
-eval "$(oac completion bash)"   # in ~/.bashrc
-eval "$(oac completion zsh)"    # in ~/.zshrc
-```
+The routes without a command of their own are reached this way: the cluster, edge
+dispatchers, channels and plugins.
 
 ## Exit status
 

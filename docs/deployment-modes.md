@@ -6,9 +6,8 @@ control plane and runner, and also a dispatcher when `-sandbox-provider` is not 
 `oac-dispatcher` is the dispatcher alone, built without the MySQL driver. A control plane
 or runner reads the MySQL DSN from `OAC_MYSQL_DSN` or `-dsn`.
 
-The four modes below split the roles across processes. The commands show the flags that
-define each mode; run a binary with `-h` to list all of them. `oac install`
-([`install.md`](./install.md)) sets up Mode A in a container.
+The commands below show the flags that define each mode; run a binary with `-h` to list
+all of them. `oac install` ([`install.md`](./install.md)) sets up Mode A in a container.
 
 ## Listeners
 
@@ -30,21 +29,20 @@ All `oac-server` processes of one deployment must share `OAC_MASTER_KEY`, `OAC_T
 `OAC_WORK_SECRET` and `OAC_INTERNAL_RPC_KEY`. A dispatcher needs `OAC_INTERNAL_RPC_KEY` only.
 
 A variable that is not set is read from `secrets.json` in `-data-dir`, which the server
-creates on first start. With neither, the server makes up new keys at every start and
-stored model keys become unreadable.
+creates on first start. With neither, the server makes up new keys at every start.
+
+Back the secrets up together with the database: stored model keys cannot be read without
+`OAC_MASTER_KEY`.
 
 ## Sandbox providers
 
-`-sandbox-provider` selects how a dispatcher runs sandboxes: `docker`, `microsandbox` or
-`e2b`, which need what [`install.md`](./install.md#attach-a-sandbox) lists, or:
+`-sandbox-provider` selects how a dispatcher runs sandboxes: `docker`, `microsandbox`,
+`e2b` ([what each needs](./install.md#attach-a-sandbox)), `fake` or `none`.
 
-| Value | |
-|---|---|
-| `fake` | A local process with no isolation, for tests. `oac-dispatcher` takes it from the flag only, not from `OAC_SANDBOX_PROVIDER` |
-| `none` | No dispatcher in this process. `oac-server` only, and its default |
-
-`oac-dispatcher` has no default and does not start without a provider.
-
+- `fake` is a local process with no isolation, for tests. `oac-dispatcher` takes it from
+  the flag only, not from `OAC_SANDBOX_PROVIDER`.
+- `none` is no dispatcher in this process, and the default of `oac-server`.
+  `oac-dispatcher` has no default and does not start without a provider.
 - `docker` takes `-docker-image` (default `node:22-bookworm-slim`), `-docker-network`,
   `-docker-runtime`, `-docker-socket`, and `-docker-scope`, a name that must differ between
   deployments sharing a Docker host.
@@ -65,8 +63,7 @@ oac-server -role=all -sandbox-provider=docker \
 
 ## Mode B: server and a separate dispatcher
 
-The server keeps the control plane and runner. The dispatcher runs on a host that has no
-database access.
+The dispatcher runs on a host that has no database access.
 
 ```bash
 # Server
@@ -80,9 +77,9 @@ oac-dispatcher -sandbox-provider=docker \
   -state-file=/var/lib/oac-dispatcher/sandboxes.json
 ```
 
-`-worker-public-url` is the address sandboxes use to reach the server's worker RPC. The
-dispatcher keeps its list of sandboxes in `-state-file`; put it on a disk that survives
-restarts.
+`-worker-public-url` is the address sandboxes use to reach the server's worker RPC. Put
+`-state-file`, the dispatcher's [record of its sandboxes](./contracts.md#sandbox-providers),
+on a disk that survives restarts.
 
 ## Mode C: control plane, runners and dispatchers apart
 
@@ -98,8 +95,7 @@ oac-dispatcher -sandbox-provider=docker \
   -worker-public-url=http://control-plane:8082/rpc -worker-port=8082
 ```
 
-Start as many runners and dispatchers as you need. A runner names itself at random unless
-`-runner-owner-id` is set.
+A runner names itself at random unless `-runner-owner-id` is set.
 
 ## Mode D: a dispatcher inside a private network
 
@@ -160,5 +156,4 @@ sandbox.
 turns and dispatcher RPCs. To export spans as OTLP/HTTP JSON, set
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). `OTEL_TRACES_SAMPLER_ARG`
 sets the sampling ratio, `0.1` by default. Nothing is sent when no endpoint is set.
-[`deploy/observability/`](../deploy/observability/) has a collector, Jaeger, Prometheus and
-Grafana to try this with.
+[`deploy/observability/`](../deploy/observability/) has a stack to try this with.

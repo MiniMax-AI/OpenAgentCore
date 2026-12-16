@@ -22,7 +22,7 @@ Open the Console address it prints, create the account, and follow the three ste
 
 ## Command line
 
-From any machine, with an [API key](docs/access.md):
+From any machine, with an [API key](docs/access.md#give-someone-access):
 
 ```bash
 curl -fsSL https://openagentcore.dev/cli.sh | bash
@@ -50,4 +50,4 @@ oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --a
 
 ## License
 
-Released under the [MIT License](LICENSE). Report bugs and ask questions in [GitHub Issues](https://github.com/MiniMax-AI/OpenAgentCore/issues).
+[MIT](LICENSE)
