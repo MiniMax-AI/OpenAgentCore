@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { APIRequestError, type EnvironmentBuild, type EnvironmentBuildLogs, type EnvironmentPackages } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
+import { SaveTemplateDialog } from '../templates/SaveTemplateDialog';
 import { IdChip, ListBody, PageHead, Pair, Pairs, Panel, RowActions, Tabs } from '../ui/controls';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
+import { MANAGERS, SoftwarePanel } from './SoftwarePanel';
 
 const BUILD_STATUS_LABEL: Record<string, string> = {
   waiting: t('waiting'),
@@ -12,7 +14,6 @@ const BUILD_STATUS_LABEL: Record<string, string> = {
   ready: t('ready'),
   error: t('error'),
 };
-const MANAGERS = ['apt', 'cargo', 'gem', 'go', 'npm', 'pip'] as const;
 
 /** One environment: what it is set to, its builds, and the object as the API returns it. */
 export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; navigate: (subpath: string, replace?: boolean) => void }> = ({ envId, builds: openOnBuilds, navigate }) => {
@@ -20,6 +21,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
   const [tab, setTab] = useState<'overview' | 'builds' | 'json'>(openOnBuilds ? 'builds' : 'overview');
   const [actionError, setActionError] = useState('');
   const [buildBusy, setBuildBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   // The build whose log is open; none chosen means the newest.
   const [chosen, setChosen] = useState('');
   const [log, setLog] = useState<EnvironmentBuildLogs | null>(null);
@@ -76,7 +78,6 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
   const pkgs = (env.config?.packages || {}) as EnvironmentPackages;
   const managers = MANAGERS.filter((m) => (pkgs[m] || []).length > 0);
   const baseImage = env.config?.from_image || '';
-  const setup = env.config?.setup || '';
   const hasSoftware = managers.length > 0 || baseImage !== '' || (env.config?.steps || []).length > 0;
   const shownLog = log && log.id === shownId ? log : null;
 
@@ -144,6 +145,12 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
                 {t('Edit')}
               </button>
             )}
+            {canEdit && (
+              <button type="button" className="btn" data-testid="btn-save-template" onClick={() => setSaving(true)}>
+                <Icon name="layers" />
+                {t('Save as template')}
+              </button>
+            )}
             <button type="button" className="btn" data-testid="btn-archive-env" onClick={() => void archive()}>
               <Icon name="archive" />
               {t('Archive')}
@@ -157,6 +164,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
       </PageHead>
 
       {actionError && <div className="alert alert-error" data-testid="env-detail-error">{actionError}</div>}
+      {saving && <SaveTemplateDialog environmentId={env.id} onClose={() => setSaving(false)} onSaved={(tpl) => navigate(`/templates/${tpl.id}`)} />}
 
       <div className="detail-tabs">
         <Tabs
@@ -184,21 +192,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
             </Pairs>
           </Panel>
 
-          {(managers.length > 0 || baseImage || setup) && (
-            <Panel title={t('Software')} testId="env-detail-packages">
-              <Pairs>
-                {baseImage && <Pair label={t('Base image')} testId="env-detail-image" wide><span className="mono">{baseImage}</span></Pair>}
-                {managers.map((m) => (
-                  <Pair key={m} label={<span className="mono">{m}</span>} wide>
-                    <span className="chip-row">
-                      {(pkgs[m] || []).map((name) => <span key={name} className="badge is-mono">{name}</span>)}
-                    </span>
-                  </Pair>
-                ))}
-                {setup && <Pair label={t('Run in each new sandbox')} testId="env-detail-setup" wide><pre className="text-block">{setup}</pre></Pair>}
-              </Pairs>
-            </Panel>
-          )}
+          <SoftwarePanel config={env.config} />
 
           <Panel title={t('Networking')} testId="env-detail-networking">
             <Pairs>

@@ -321,6 +321,39 @@ export interface AgentConnect {
   path?: string;
 }
 
+/** A working setup saved as one document. The fields after updated_at are the document. */
+export interface Template {
+  type: 'template';
+  id: string;
+  version: number;
+  /** Published to the installation: every space lists, reads and uses it. */
+  published: boolean;
+  created_at: string;
+  updated_at: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  tags?: string[];
+  examples?: string[];
+  author?: string;
+  agent?: {
+    name: string;
+    model: string | { id: string };
+    credentials?: AgentCredentialNeed[];
+  };
+  environment?: { name: string; config?: Environment['config'] };
+  skills?: Array<{ name: string; display_name?: string }>;
+}
+
+/** What using a template made in this space. */
+export interface TemplateUsed {
+  type: 'template_use';
+  skills: Array<{ id: string; name: string; version: string; action: 'created' | 'reused' | 'new_version' }>;
+  agent?: Agent;
+  environment?: Environment;
+  build: { id: string; status: string } | null;
+}
+
 export interface BudgetLimit {
   type: 'limit';
   max_list_cost?: { amount: string | number; currency: 'USD' };

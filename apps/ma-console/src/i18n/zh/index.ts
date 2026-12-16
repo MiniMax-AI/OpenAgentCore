@@ -7,6 +7,7 @@ import models from './models';
 import vaults from './vaults';
 import memory from './memory';
 import skills from './skills';
+import templates from './templates';
 import files from './files';
 import automations from './automations';
 import webhooks from './webhooks';
@@ -33,6 +34,7 @@ export const parts: Record<string, Record<string, string>> = {
   vaults,
   memory,
   skills,
+  templates,
   files,
   automations,
   webhooks,

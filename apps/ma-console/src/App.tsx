@@ -19,6 +19,8 @@ import { SessionDetailPage } from './modules/sessions/SessionDetailPage';
 import { FilesPage } from './modules/files/FilesPage';
 import { SessionFormPage } from './modules/sessions/SessionFormPage';
 import { SessionsPage } from './modules/sessions/SessionsPage';
+import { TemplateDetailPage } from './modules/templates/TemplateDetailPage';
+import { TemplatesPage } from './modules/templates/TemplatesPage';
 import { GetStartedPage } from './modules/start/GetStartedPage';
 import { TracesPage } from './modules/traces/TracesPage';
 import { ClusterPage } from './modules/cluster/ClusterPage';
@@ -40,7 +42,7 @@ const BASE_PATH = '/ma';
 // Pages about the installation. A user who follows a link to one is told why it is not theirs.
 const ADMIN_ROUTES = ['/cluster', '/edge', '/models', '/spaces', '/account'];
 // A user's pages: what their workspace holds, and what its sessions did.
-const USER_ROUTES = ['/agents', '/automations', '/skills', '/files', '/vaults', '/memory-stores', '/environments', '/webhooks', '/sessions', '/traces', '/usage'];
+const USER_ROUTES = ['/templates', '/agents', '/automations', '/skills', '/files', '/vaults', '/memory-stores', '/environments', '/webhooks', '/sessions', '/traces', '/usage'];
 // Lists whose objects have a form of their own page.
 const FORM_ROUTES = ['/agents', '/environments', '/sessions', '/vaults', '/automations'];
 
@@ -150,6 +152,8 @@ const AppRouter: React.FC<{
       : rest[0] === 'new' ? <AgentFormPage navigate={navigate} />
       : rest[1] === 'edit' ? <AgentFormPage key={rest[0]} agentId={rest[0]} navigate={navigate} />
       : <AgentDetailPage key={rest[0]} agentId={rest[0]} navigate={navigate} />;
+  } else if (base === '/templates') {
+    content = rest.length === 0 ? <TemplatesPage navigate={navigate} /> : <TemplateDetailPage key={rest[0]} templateId={rest[0]} navigate={navigate} />;
   } else if (base === '/skills') {
     content = rest.length === 0 ? <SkillsPage navigate={navigate} /> : <SkillDetailPage key={rest[0]} skillId={rest[0]} navigate={navigate} />;
   } else if (routePath === '/files') {
