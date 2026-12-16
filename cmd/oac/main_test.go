@@ -235,6 +235,58 @@ func TestInstallTwiceKeepsSecretsAndPurgeKeepsOtherFiles(t *testing.T) {
 	}
 }
 
+// The images built for environments go with the install on --purge, and stay without it.
+// After the sandbox is switched off they count as what `oac prune` deletes.
+func TestEnvironmentImagesAreRemovedWithTheInstall(t *testing.T) {
+	tmp := t.TempDir()
+	log, left := filepath.Join(tmp, "docker.log"), filepath.Join(tmp, "images")
+	// A docker with images: two under one build's last layer, uncovered one at a time.
+	fakeDocker(t, `echo "$*" >> `+log+`
+if [ "$1 $2" = "image ls" ]; then head -n 2 `+left+`; fi
+if [ "$1 $2" = "image rm" ]; then sed -i 1,2d `+left+`; fi
+exit 0`)
+	calls := func() string {
+		raw, _ := os.ReadFile(log)
+		os.Remove(log)
+		os.WriteFile(left, []byte("sha256:aa\nsha256:aa\nsha256:bb\n"), 0o644)
+		return string(raw)
+	}
+	calls()
+	dir := filepath.Join(t.TempDir(), "core")
+	if err := install([]string{"--install-dir", dir, "--image", "example/core:1", "--host", "127.0.0.1", "--web-port", freePort(t)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); !strings.Contains(got, "image ls -q --filter label=oac.scope=oac-core\n") || strings.Contains(got, "image rm") {
+		t.Errorf("apply without the Docker sandbox: it looks for images an earlier setting left and removes none:\n%s", got)
+	}
+	if err := run([]string{"prune", "--install-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); !strings.Contains(got, "image rm -f sha256:aa\n") || !strings.Contains(got, "image rm -f sha256:bb\n") {
+		t.Errorf("prune left images:\n%s", got)
+	}
+	if err := run([]string{"uninstall", "--install-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); strings.Contains(got, "image rm") {
+		t.Errorf("uninstall without --purge removed images:\n%s", got)
+	}
+	if err := run([]string{"uninstall", "--purge", "--install-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); !strings.Contains(got, "image ls -q --filter label=oac.scope=oac-core\nimage rm -f sha256:aa\nimage ls -q --filter label=oac.scope=oac-core\nimage rm -f sha256:bb\nimage ls -q --filter label=oac.scope=oac-core\n") {
+		t.Errorf("uninstall --purge left images:\n%s", got)
+	}
+}
+
+// A docker that lists what it was told to remove is an error, not an endless loop.
+func TestRemovingSandboxesStopsWhenDockerRemovesNothing(t *testing.T) {
+	fakeDocker(t, `[ "$1" = ps ] && echo abc123; exit 0`)
+	if err := removeSandboxes(false); err == nil || !strings.Contains(err.Error(), "abc123 and still lists them") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestCommandsRefuseADirectoryOacDidNotInstall(t *testing.T) {
 	fakeDocker(t, "exit 0")
 	dir := t.TempDir()

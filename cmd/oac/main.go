@@ -378,12 +378,14 @@ func apply(home string) error {
 // oldWorkspaces names the sandbox kinds whose session files are on this host although the
 // install no longer runs them.
 func oldWorkspaces(env *envSet) []string {
-	has := func(filter string) bool {
-		out, _ := exec.Command("docker", "volume", "ls", "-q", "--filter", filter).Output()
+	list := func(what, filter string) bool {
+		out, _ := exec.Command("docker", what, "ls", "-q", "--filter", filter).Output()
 		return len(bytes.TrimSpace(out)) > 0
 	}
+	has := func(filter string) bool { return list("volume", filter) }
 	var kinds []string
-	if env.get("OAC_SANDBOX") != "docker" && has("label=oac.scope="+project) {
+	// An environment's image is the other thing Docker sandboxes leave on the host.
+	if env.get("OAC_SANDBOX") != "docker" && (has("label=oac.scope="+project) || list("image", "label=oac.scope="+project)) {
 		kinds = append(kinds, "Docker")
 	}
 	if env.get("OAC_SANDBOX") != "microsandbox" && has("name=^"+project+"_msb$") {
@@ -463,22 +465,31 @@ func removeMicroVMFiles() error {
 }
 
 // removeSandboxes deletes this install's sandbox containers and their network, and with
-// workspaces also the files of every session. The server must not be running the Docker
-// provider while this runs, or it would start them again.
+// workspaces also the files of every session and the images built for environments. The
+// server must not be running the Docker provider while this runs, or it would start them
+// again.
 func removeSandboxes(workspaces bool) error {
 	remove := func(kind string, list, rm []string) error {
-		out, err := exec.Command("docker", append(list, "-q", "--filter", "label=oac.scope="+project)...).Output()
-		if err != nil {
-			return fmt.Errorf("list sandbox %ss: %w", kind, err)
+		// Removing the last image of a build that failed can uncover the one before it,
+		// so the list is read again until it is empty.
+		for last := ""; ; {
+			out, err := exec.Command("docker", append(list, "-q", "--filter", "label=oac.scope="+project)...).Output()
+			if err != nil {
+				return fmt.Errorf("list sandbox %ss: %w", kind, err)
+			}
+			// An image with two tags is listed twice.
+			ids := slices.Compact(strings.Fields(string(out)))
+			if len(ids) == 0 {
+				return nil
+			}
+			if strings.Join(ids, " ") == last {
+				return fmt.Errorf("remove sandbox %ss: docker removed %s and still lists them", kind, last)
+			}
+			last = strings.Join(ids, " ")
+			if out, err := exec.Command("docker", append(rm, ids...)...).CombinedOutput(); err != nil {
+				return fmt.Errorf("remove sandbox %ss: %s", kind, strings.TrimSpace(string(out)))
+			}
 		}
-		ids := strings.Fields(string(out))
-		if len(ids) == 0 {
-			return nil
-		}
-		if out, err := exec.Command("docker", append(rm, ids...)...).CombinedOutput(); err != nil {
-			return fmt.Errorf("remove sandbox %ss: %s", kind, strings.TrimSpace(string(out)))
-		}
-		return nil
 	}
 	if err := remove("container", []string{"ps", "-a"}, []string{"rm", "-f"}); err != nil {
 		return err
@@ -488,7 +499,10 @@ func removeSandboxes(workspaces bool) error {
 	if !workspaces {
 		return nil
 	}
-	return remove("volume", []string{"volume", "ls"}, []string{"volume", "rm"})
+	if err := remove("volume", []string{"volume", "ls"}, []string{"volume", "rm"}); err != nil {
+		return err
+	}
+	return remove("image", []string{"image", "ls"}, []string{"image", "rm", "-f"})
 }
 
 func uninstall(home string, purge bool) error {
