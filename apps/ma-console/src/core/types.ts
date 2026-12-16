@@ -244,6 +244,7 @@ export interface Environment {
     from_image?: string;
     packages?: EnvironmentPackages;
     steps?: Array<{ type: string; args: string[] }>;
+    setup?: string;
     networking?: EnvironmentNetworking;
   };
   networking: EnvironmentNetworking;

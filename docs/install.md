@@ -175,6 +175,26 @@ shows each step and the versions found.
 - `oac uninstall --purge` deletes the images, and so does `oac prune` once the install no
   longer runs Docker sandboxes.
 
+### An environment's setup script
+
+`setup` in an environment's config is a shell script that every new sandbox runs once,
+before the agent's first command and the way that command runs: as the same user, in
+`/workspace`, with the same variables, the session's
+[credentials](credentials.md#what-reaches-the-sandbox) among them. It signs a tool in:
+
+```bash
+oac environments create -f name=reports -f config.setup='printf %s "$REPORTS_TOKEN" |
+  reports config init --app-id "$REPORTS_APP_ID" --token-stdin'
+```
+
+- A secret's variable holds its placeholder, so a config file the script writes holds the
+  placeholder too.
+- The script is no part of a build: a change applies to the next new sandbox. An E2B
+  sandbox that is resumed runs the script only if it has changed.
+- What the script prints is dropped. If it fails, or runs longer than 60 seconds, the
+  sandbox does not start and the agent's command is answered with the exit status and the
+  last lines printed.
+
 ## Scale out
 
 Control planes behind a load balancer, runners and dispatchers can each run as more

@@ -424,6 +424,13 @@ func (f *FakeSandboxProvider) ExecStream(ctx context.Context, instanceRef string
 	}
 	env = append(env, "HOME="+homeDir, "TMPDIR="+filepath.Join(instDir, "tmp"), "OAC_FAKE_ROOTFS="+instDir)
 	for k, v := range spec.Env {
+		// The sandbox's own directories are this session's on the host, as in args.
+		switch v {
+		case "/workspace":
+			v = volDir
+		case "/root":
+			v = homeDir
+		}
 		env = append(env, k+"="+v)
 	}
 	cmd.Env = env
@@ -473,6 +480,10 @@ func (f *FakeSandboxProvider) ExecStream(ctx context.Context, instanceRef string
 		h.waitErr = cmd.Wait()
 		if cmd.ProcessState != nil {
 			h.exitCode = cmd.ProcessState.ExitCode()
+			// As with the other providers, the status a command exits with is no error.
+			if cmd.ProcessState.Exited() {
+				h.waitErr = nil
+			}
 		}
 		close(h.done)
 	}()

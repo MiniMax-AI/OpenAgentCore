@@ -76,6 +76,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
   const pkgs = (env.config?.packages || {}) as EnvironmentPackages;
   const managers = MANAGERS.filter((m) => (pkgs[m] || []).length > 0);
   const baseImage = env.config?.from_image || '';
+  const setup = env.config?.setup || '';
   const hasSoftware = managers.length > 0 || baseImage !== '' || (env.config?.steps || []).length > 0;
   const shownLog = log && log.id === shownId ? log : null;
 
@@ -183,7 +184,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
             </Pairs>
           </Panel>
 
-          {(managers.length > 0 || baseImage) && (
+          {(managers.length > 0 || baseImage || setup) && (
             <Panel title={t('Software')} testId="env-detail-packages">
               <Pairs>
                 {baseImage && <Pair label={t('Base image')} testId="env-detail-image" wide><span className="mono">{baseImage}</span></Pair>}
@@ -194,6 +195,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
                     </span>
                   </Pair>
                 ))}
+                {setup && <Pair label={t('Run in each new sandbox')} testId="env-detail-setup" wide><pre className="text-block">{setup}</pre></Pair>}
               </Pairs>
             </Panel>
           )}

@@ -407,6 +407,26 @@ func (s EnvironmentBuildSpec) SameSoftware(o EnvironmentBuildSpec) bool {
 	return bytes.Equal(a, b)
 }
 
+// EnvironmentSetupMaxBytes bounds an environment's setup script, which is passed to the
+// sandbox's shell as one argument.
+const EnvironmentSetupMaxBytes = 16 << 10
+
+// EnvironmentSetupFromConfig reads the setup script out of an environment's config: what
+// every new sandbox of the environment runs before the agent's first command. It is no
+// part of the software, so a change to it changes no build.
+func EnvironmentSetupFromConfig(config RawJSON) string {
+	var c struct {
+		Setup string `json:"setup"`
+	}
+	if len(config) > 0 {
+		_ = json.Unmarshal(config, &c)
+	}
+	if strings.TrimSpace(c.Setup) == "" {
+		return ""
+	}
+	return c.Setup
+}
+
 // EnvironmentBuildJob is a build a dispatcher has taken to run.
 type EnvironmentBuildJob struct {
 	BuildID        string               `json:"buildId"`
@@ -446,6 +466,7 @@ type envConfigCheck struct {
 	Packages     *EnvironmentPackagesSpec   `json:"packages"`
 	FromImage    string                     `json:"from_image"`
 	Steps        []EnvironmentBuildStepSpec `json:"steps"`
+	Setup        string                     `json:"setup"`
 	Networking   *struct {
 		Type                 string   `json:"type"`
 		AllowedHosts         []string `json:"allowed_hosts"`
@@ -611,6 +632,9 @@ func validateEnvironmentRequest(raw []byte, requireName bool) error {
 		Steps:     req.Config.Steps,
 	}); err != nil {
 		return err
+	}
+	if len(req.Config.Setup) > EnvironmentSetupMaxBytes || strings.ContainsRune(req.Config.Setup, 0) {
+		return err400(fmt.Sprintf("config.setup must be a shell script of at most %d bytes without NUL characters", EnvironmentSetupMaxBytes))
 	}
 	if nw := req.Config.Networking; nw != nil {
 		if nw.Type != "" && nw.Type != "unrestricted" && nw.Type != "limited" {
@@ -1460,6 +1484,8 @@ type SandboxSpec struct {
 	Secrets            []SandboxSecretSpec   `json:"secrets,omitempty"`
 	// Env holds the vaults' plain values: ordinary environment variables of the sandbox.
 	Env map[string]string `json:"env,omitempty"`
+	// Setup is the environment's setup script as it is saved now.
+	Setup string `json:"setup,omitempty"`
 }
 
 // SandboxSecretReader gives the secrets of a running work item as they are now, so that a

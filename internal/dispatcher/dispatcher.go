@@ -472,7 +472,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	// A start that has software to put in place can take minutes. The queue would take a
 	// start that long for a dead one and hand the session to another dispatcher.
 	stopKeep := func() {}
-	if work.Spec.EnvironmentBuildSpec != nil {
+	if work.Spec.EnvironmentBuildSpec != nil || work.Spec.Setup != "" {
 		stopKeep = d.keepClaim(slotCtx, work)
 		defer stopKeep()
 	}
@@ -523,6 +523,9 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	startWait := handoffWait
 	if sw.script != "" {
 		startWait += envInstallTimeout
+	}
+	if work.Spec.Setup != "" {
+		startWait += sandbox.SetupTimeout
 	}
 	handoffCtx, handoffCancel := context.WithTimeout(slotCtx, startWait)
 	if work.Spec.Traceparent != "" {
@@ -583,6 +586,72 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			return
 		}
 	}
+	// What the environment's ENV steps set reaches the agent's commands through the worker.
+	workerEnv := maps.Clone(sw.env)
+	// And the vaults' plain values, which win over the environment's.
+	if len(work.Spec.Env) > 0 {
+		if workerEnv == nil {
+			workerEnv = make(map[string]string, len(work.Spec.Env))
+		}
+		maps.Copy(workerEnv, work.Spec.Env)
+	}
+	tp := telemetry.TraceparentFromContext(handoffCtx)
+	if tp == "" {
+		tp = work.Spec.Traceparent
+	}
+	if tp != "" {
+		if workerEnv == nil {
+			workerEnv = make(map[string]string)
+		}
+		workerEnv["OAC_TRACEPARENT"] = tp
+	}
+	var secNames []string
+	if len(work.Spec.Secrets) > 0 {
+		seenSec := make(map[string]struct{}, len(work.Spec.Secrets))
+		for _, sec := range work.Spec.Secrets {
+			name := strings.TrimSpace(sec.EnvVar)
+			if name == "" {
+				continue
+			}
+			if _, ok := seenSec[name]; ok {
+				continue
+			}
+			seenSec[name] = struct{}{}
+			secNames = append(secNames, name)
+		}
+		if len(secNames) > 0 {
+			if workerEnv == nil {
+				workerEnv = make(map[string]string)
+			}
+			workerEnv["OAC_SECRET_ENV_NAMES"] = strings.Join(secNames, ",")
+		}
+	}
+
+	// The setup script gets what the worker gives the agent's commands.
+	if work.Spec.Setup != "" {
+		env := maps.Clone(workerEnv)
+		if env == nil {
+			env = make(map[string]string, 2)
+		}
+		delete(env, "OAC_SECRET_ENV_NAMES")
+		env["HOME"], env["WORKSPACE"] = "/root", "/workspace"
+		sErr := sandbox.RunSetup(handoffCtx, d.provider, inst.InstanceRef, sandbox.Setup{
+			Script: work.Spec.Setup, Cwd: "/workspace", Env: env, SecretNames: secNames,
+		})
+		if sErr != nil {
+			handoffCancel()
+			logged := sErr
+			var se *sandbox.SetupError
+			if errors.As(sErr, &se) {
+				// What the script printed is for the session, not for this log.
+				logged = errors.New("the environment's setup script " + se.Reason)
+			}
+			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, logged))
+			d.startFailed(work, sErr, se != nil)
+			cleanupVM(inst.InstanceRef, "failed", logged.Error())
+			return
+		}
+	}
 	stopKeep()
 
 	// Say so, to the agent and to whoever reads the session, whatever the provider. The
@@ -634,47 +703,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	}
 	if d.cfg.WorkerHeartbeatMs > 0 {
 		args = append(args, "--heartbeat-ms", strconv.FormatInt(d.cfg.WorkerHeartbeatMs, 10))
-	}
-
-	// What the environment's ENV steps set reaches the agent's commands through the worker.
-	workerEnv := maps.Clone(sw.env)
-	// And the vaults' plain values, which win over the environment's.
-	if len(work.Spec.Env) > 0 {
-		if workerEnv == nil {
-			workerEnv = make(map[string]string, len(work.Spec.Env))
-		}
-		maps.Copy(workerEnv, work.Spec.Env)
-	}
-	tp := telemetry.TraceparentFromContext(handoffCtx)
-	if tp == "" {
-		tp = work.Spec.Traceparent
-	}
-	if tp != "" {
-		if workerEnv == nil {
-			workerEnv = make(map[string]string)
-		}
-		workerEnv["OAC_TRACEPARENT"] = tp
-	}
-	if len(work.Spec.Secrets) > 0 {
-		seenSec := make(map[string]struct{}, len(work.Spec.Secrets))
-		var secNames []string
-		for _, sec := range work.Spec.Secrets {
-			name := strings.TrimSpace(sec.EnvVar)
-			if name == "" {
-				continue
-			}
-			if _, ok := seenSec[name]; ok {
-				continue
-			}
-			seenSec[name] = struct{}{}
-			secNames = append(secNames, name)
-		}
-		if len(secNames) > 0 {
-			if workerEnv == nil {
-				workerEnv = make(map[string]string)
-			}
-			workerEnv["OAC_SECRET_ENV_NAMES"] = strings.Join(secNames, ",")
-		}
 	}
 
 	handle, err := d.provider.ExecStream(handoffCtx, inst.InstanceRef, contracts.ExecStreamSpec{

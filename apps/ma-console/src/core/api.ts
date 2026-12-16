@@ -166,6 +166,7 @@ export class ConsoleAPI {
     networking: EnvironmentNetworking;
     from_image?: string;
     packages?: EnvironmentPackages;
+    setup?: string;
   }): Promise<Environment> {
     const resolvedType = input.envType || 'cloud';
     const trimmedPool = input.edge_pool?.trim();
@@ -178,6 +179,7 @@ export class ConsoleAPI {
         networking: input.networking,
         ...(input.from_image ? { from_image: input.from_image } : {}),
         ...(input.packages ? { packages: input.packages } : {}),
+        ...(input.setup?.trim() ? { setup: input.setup } : {}),
       },
     });
   }
@@ -192,6 +194,7 @@ export class ConsoleAPI {
       networking?: EnvironmentNetworking;
       from_image?: string;
       packages?: EnvironmentPackages | null;
+      setup?: string;
       baseConfig?: Record<string, unknown>;
     }
   ): Promise<Environment> {
@@ -199,6 +202,7 @@ export class ConsoleAPI {
       input.networking !== undefined ||
       input.from_image !== undefined ||
       input.packages !== undefined ||
+      input.setup !== undefined ||
       input.envType !== undefined ||
       input.edge_pool !== undefined;
     const resolvedType =
@@ -220,6 +224,13 @@ export class ConsoleAPI {
           mergedConfig.from_image = input.from_image;
         } else {
           delete mergedConfig.from_image;
+        }
+      }
+      if (input.setup !== undefined) {
+        if (input.setup.trim()) {
+          mergedConfig.setup = input.setup;
+        } else {
+          delete mergedConfig.setup;
         }
       }
       if (resolvedType === 'self_hosted') {
