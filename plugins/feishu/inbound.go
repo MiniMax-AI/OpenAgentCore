@@ -24,7 +24,8 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	if m.TenantKey != "" && m.SenderTenant != "" && m.SenderTenant != m.TenantKey {
 		return nil
 	}
-	text, mentioned, others, all := readContent(m, rt.botOpenID())
+	c := readContent(m, rt.botOpenID())
+	mentioned, others, all := c.MentionedBot, c.MentionsOthers, c.MentionsAll
 	// A bot that may read all group messages gets every one of them. Most are not for it,
 	// and that is decided here, before the database is asked anything: without a mention,
 	// only a reply inside a topic can be.
@@ -65,16 +66,24 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 		}
 	}
 
-	kind := kindText
-	switch {
-	case m.Kind != "text" && m.Kind != "post":
-		kind, text = kindUnsupported, ""
-	case text == "":
+	// What the message carries is fetched when its turn starts, after the event has been
+	// acknowledged; until then it is kept as Feishu sent it.
+	kind, body := kindMessage, ""
+	switch written := m.Kind == "text" || m.Kind == "post"; {
+	// Nothing was said. A reply may still be the point: "look at this". In a topic that
+	// exists, though, every message is a reply to the topic's first one.
+	case written && c.Text == "" && len(c.Files) == 0 && (m.ParentID == "" || (!private && conv != nil)):
 		return nil
-	case len([]rune(text)) > maxMessageChars:
-		kind, text = kindUnsupported, "long"
-	case command(text) != "":
-		kind, text = kindCommand, command(text)
+	case len([]rune(c.Text)) > maxMessageChars:
+		kind, body = kindUnsupported, "long"
+	case written && command(c.Text) != "":
+		kind, body = kindCommand, command(c.Text)
+	default:
+		b, err := json.Marshal(stored{Kind: m.Kind, Content: m.Content, Mentions: m.Mentions, ParentID: m.ParentID})
+		if err != nil {
+			return err
+		}
+		body = string(b)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -100,7 +109,7 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	// The unique key on (bot, message) is what makes a redelivered event harmless, also
 	// when it reaches another instance of the plugin.
 	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO plugin_feishu_messages (bot_id, conversation_id, message_id, sender_id, kind, body, state, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.ID, convID, m.MessageID, m.SenderID, kind, text, stateNew, now()); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.ID, convID, m.MessageID, m.SenderID, kind, body, stateNew, now()); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -110,67 +119,144 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	return nil
 }
 
+// stored is an inbound message as it is kept until its turn starts.
+type stored struct {
+	Kind     string    `json:"kind"`
+	Content  string    `json:"content"`
+	Mentions []Mention `json:"mentions,omitempty"`
+	ParentID string    `json:"parent_id,omitempty"`
+}
+
+// content is a message read: its text, and what it carries besides text.
+type content struct {
+	Text  string
+	Files []attachment
+	// Refused is set, to Feishu's name of the message type, for a type that is not passed on.
+	Refused string
+
+	MentionedBot, MentionsOthers, MentionsAll bool
+}
+
+// attachment is an image, a file, a recording or a video of a message.
+type attachment struct {
+	Key   string // what Feishu serves it under
+	Image bool   // an image; everything else is served as a file
+	Name  string // the file name the sender gave it; without one it is called by Word and N
+	Word  string // image | file | video | audio
+	N     int    // 1 for the message's first attachment of this kind that has no name
+}
+
 var mentionKey = regexp.MustCompile(`@_user_\d+|@_all`)
 
-// readContent flattens a text or rich-text message to plain text. The bot's own mention is
-// dropped and other people's become @Name.
-func readContent(m Message, botOpenID string) (text string, mentionedBot, mentionsOthers, mentionsAll bool) {
-	names := map[string]string{}
+// readContent reads a message of any type. Text and rich text become plain text that keeps
+// the structure as Markdown: links keep their URLs, other people's mentions become @Name
+// and the bot's own is dropped (pass no botOpenID to keep it). An image inside rich text
+// leaves [image 1] where it stood.
+func readContent(m Message, botOpenID string) (c content) {
+	names := map[string]string{"@_all": "@all"}
 	for _, mention := range m.Mentions {
 		if mention.OpenID == botOpenID && botOpenID != "" {
-			mentionedBot = true
+			c.MentionedBot = true
 			names[mention.Key] = ""
 		} else {
-			mentionsOthers = true
+			c.MentionsOthers = true
 			names[mention.Key] = "@" + mention.Name
 		}
+	}
+	counts := map[string]int{}
+	carry := func(key, word, name string, image bool) string {
+		name = strings.Join(strings.Fields(name), " ") // a name is one line
+		f := attachment{Key: key, Image: image, Name: name, Word: word}
+		if name == "" {
+			counts[word]++
+			f.N = counts[word]
+		}
+		c.Files = append(c.Files, f)
+		return "[" + f.label(true) + "]"
+	}
+	var body struct {
+		Text     string `json:"text"`
+		ImageKey string `json:"image_key"`
+		FileKey  string `json:"file_key"`
+		FileName string `json:"file_name"`
+		Title    string `json:"title"`
+		Content  [][]struct {
+			Tag       string   `json:"tag"`
+			Text      string   `json:"text"`
+			Href      string   `json:"href"`
+			UserID    string   `json:"user_id"`
+			Language  string   `json:"language"`
+			ImageKey  string   `json:"image_key"`
+			FileKey   string   `json:"file_key"`
+			EmojiType string   `json:"emoji_type"`
+			Style     []string `json:"style"`
+		} `json:"content"`
 	}
 	var raw string
 	switch m.Kind {
 	case "text":
-		var c struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal([]byte(m.Content), &c)
-		raw = c.Text
+		_ = json.Unmarshal([]byte(m.Content), &body)
+		raw = body.Text
 	case "post":
-		var c struct {
-			Title   string `json:"title"`
-			Content [][]struct {
-				Tag      string `json:"tag"`
-				Text     string `json:"text"`
-				Href     string `json:"href"`
-				UserID   string `json:"user_id"`
-				Language string `json:"language"`
-			} `json:"content"`
+		_ = json.Unmarshal([]byte(m.Content), &body)
+		var lines []string
+		if body.Title != "" {
+			lines = append(lines, "# "+body.Title)
 		}
-		_ = json.Unmarshal([]byte(m.Content), &c)
-		lines := []string{c.Title}
-		for _, paragraph := range c.Content {
+		for _, paragraph := range body.Content {
 			var line strings.Builder
 			for _, el := range paragraph {
+				text := el.Text
+				for _, style := range el.Style {
+					if mark := map[string]string{"bold": "**", "italic": "*", "lineThrough": "~~"}[style]; mark != "" && text != "" {
+						text = mark + text + mark
+					}
+				}
 				switch el.Tag {
 				case "at":
 					line.WriteString(el.UserID)
 				case "a":
-					line.WriteString(el.Text + " (" + el.Href + ")")
+					if el.Text == "" || el.Text == el.Href {
+						line.WriteString(el.Href)
+					} else {
+						line.WriteString("[" + text + "](" + el.Href + ")")
+					}
+				case "img":
+					line.WriteString(carry(el.ImageKey, "image", "", true))
+				case "media":
+					line.WriteString(carry(el.FileKey, "video", "", false))
+				case "emotion":
+					line.WriteString(":" + el.EmojiType + ":")
+				case "hr":
+					line.WriteString("---")
 				case "code_block":
-					line.WriteString("```" + el.Language + "\n" + el.Text + "\n```")
+					line.WriteString("```" + strings.ToLower(el.Language) + "\n" + el.Text + "\n```")
 				default:
-					line.WriteString(el.Text)
+					if text == "" {
+						text = "[" + el.Tag + "]" // an element this version does not know
+					}
+					line.WriteString(text)
 				}
 			}
 			lines = append(lines, line.String())
 		}
 		raw = strings.Join(lines, "\n")
+	case "image":
+		_ = json.Unmarshal([]byte(m.Content), &body)
+		carry(body.ImageKey, "image", "", true)
+	case "file", "media", "audio":
+		_ = json.Unmarshal([]byte(m.Content), &body)
+		carry(body.FileKey, map[string]string{"file": "file", "media": "video", "audio": "audio"}[m.Kind], body.FileName, false)
+	default:
+		c.Refused = m.Kind
 	}
-	text = mentionKey.ReplaceAllStringFunc(raw, func(key string) string {
+	c.Text = strings.TrimSpace(mentionKey.ReplaceAllStringFunc(raw, func(key string) string {
 		if key == "@_all" {
-			mentionsAll = true
+			c.MentionsAll = true
 		}
 		return names[key]
-	})
-	return strings.TrimSpace(text), mentionedBot, mentionsOthers, mentionsAll
+	}))
+	return c
 }
 
 // command returns the command a message is, or "". Feishu's rich-text box can bold or

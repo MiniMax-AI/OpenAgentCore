@@ -2,9 +2,11 @@ package feishu
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,22 +15,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
 
-// fakeFeishu stands in for Feishu behind the two interfaces: it keeps the cards bots send
-// and lets a test deliver message events to a connected bot.
+// fakeFeishu stands in for Feishu behind the two interfaces: it keeps the cards bots send,
+// lets a test deliver message events to a connected bot, and serves the messages and the
+// message resources a test gives it.
 type fakeFeishu struct {
-	mu       sync.Mutex
-	apps     map[string]string // app ID -> the secret Feishu knows
-	handlers map[string]func(context.Context, Message) error
-	replies  []fakeReply
-	byUUID   map[string]string
-	cards    map[string][]string    // card message ID -> every version, oldest first
-	failSend error                  // makes ReplyCard and UpdateCard fail
-	refuse   func(card string) bool // cards Feishu will not take as an update
-	recalled map[string]bool        // messages that can no longer be replied to
+	mu        sync.Mutex
+	apps      map[string]string // app ID -> the secret Feishu knows
+	handlers  map[string]func(context.Context, Message) error
+	replies   []fakeReply
+	byUUID    map[string]string
+	cards     map[string][]string    // card message ID -> every version, oldest first
+	failSend  error                  // makes ReplyCard and UpdateCard fail
+	refuse    func(card string) bool // cards Feishu will not take as an update
+	recalled  map[string]bool        // messages that can no longer be replied to
+	messages  map[string]Message     // what Fetch returns, by message ID
+	resources map[string][]byte      // what Resource returns, by "message ID/key/kind"
+	failures  map[string]error       // what Fetch (by message ID) or Resource (by key) fails with
+	asked     map[string]int         // how often each resource or message was asked for
 }
 
 type fakeReply struct {
@@ -38,7 +46,22 @@ type fakeReply struct {
 }
 
 func newFakeFeishu() *fakeFeishu {
-	return &fakeFeishu{apps: map[string]string{}, handlers: map[string]func(context.Context, Message) error{}, byUUID: map[string]string{}, cards: map[string][]string{}, recalled: map[string]bool{}}
+	return &fakeFeishu{apps: map[string]string{}, handlers: map[string]func(context.Context, Message) error{}, byUUID: map[string]string{}, cards: map[string][]string{}, recalled: map[string]bool{},
+		messages: map[string]Message{}, resources: map[string][]byte{}, failures: map[string]error{}, asked: map[string]int{}}
+}
+
+// has gives a message an image or a file to serve; kind is "image" or "file".
+func (f *fakeFeishu) has(messageID, key, kind string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resources[messageID+"/"+key+"/"+kind] = data
+}
+
+// fails makes Fetch of a message, or Resource of a key, fail with err; nil ends that.
+func (f *fakeFeishu) fails(id string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failures[id] = err
 }
 
 func (f *fakeFeishu) connect(appID, appSecret, brand string) (Operations, Transport) {
@@ -89,6 +112,35 @@ func (b *fakeBot) UpdateCard(_ context.Context, messageID, card string) error {
 	}
 	b.f.cards[messageID] = append(b.f.cards[messageID], card)
 	return nil
+}
+
+func (b *fakeBot) Fetch(_ context.Context, messageID string) (Message, error) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	b.f.asked[messageID]++
+	if err := b.f.failures[messageID]; err != nil {
+		return Message{}, err
+	}
+	m, ok := b.f.messages[messageID]
+	if !ok {
+		return Message{}, fmt.Errorf("%w: code 230110", ErrRefused)
+	}
+	return m, nil
+}
+
+func (b *fakeBot) Resource(_ context.Context, messageID, key, kind string) ([]byte, error) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	b.f.asked[key]++
+	if err := b.f.failures[key]; err != nil {
+		return nil, err
+	}
+	data, ok := b.f.resources[messageID+"/"+key+"/"+kind]
+	if !ok {
+		// As Feishu: a key that is not of this message, or asked for as the wrong kind.
+		return nil, fmt.Errorf("%w: code 234003", ErrRefused)
+	}
+	return data, nil
 }
 
 func (b *fakeBot) Run(ctx context.Context, handle func(context.Context, Message) error, state func(bool, error)) error {
@@ -144,15 +196,31 @@ type fakeServer struct {
 	envs     map[string][]named
 	sessions map[string]*fakeSession
 	order    []string // session IDs as created
+	files    map[string]fakeFile
+	uploads  int    // files ever uploaded
+	images   *bool  // whether the one model reads images; nil: its record does not say
+	sandbox  bool   // whether the installation has a sandbox online
+	full     string // set: uploads are refused with this message
+	down     int    // not 0: user messages are not taken, the server answers 503 and counts here
+}
+
+type fakeFile struct {
+	group, session, name string
+	data                 []byte
 }
 
 type fakeSession struct {
 	group, agent, environment, title string
 	metadata                         map[string]string
 	events                           []fakeEvent
-	posts                            []string // the text of each user message
+	posts                            []string           // the text of each user message
+	contents                         [][]map[string]any // and all of its blocks
+	mounted                          map[string]string  // sandbox path -> file ID
 	gone                             bool
 }
+
+// The one model of the fake server, which every agent uses.
+const testModel = "model_1"
 
 type fakeEvent struct {
 	id   string
@@ -162,7 +230,7 @@ type fakeEvent struct {
 const testToken = "plugin-secret"
 
 func newFakeServer(t *testing.T) *fakeServer {
-	s := &fakeServer{agents: map[string][]named{}, envs: map[string][]named{}, sessions: map[string]*fakeSession{}}
+	s := &fakeServer{agents: map[string][]named{}, envs: map[string][]named{}, sessions: map[string]*fakeSession{}, files: map[string]fakeFile{}, sandbox: true}
 	mux := http.NewServeMux()
 	list := func(from map[string][]named) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -184,9 +252,90 @@ func newFakeServer(t *testing.T) *fakeServer {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		id := fmt.Sprintf("sess_%d", len(s.order)+1)
-		s.sessions[id] = &fakeSession{group: r.Header.Get("X-OAC-Group-Id"), agent: req.Agent, environment: req.Environment, title: req.Title, metadata: req.Metadata}
+		s.sessions[id] = &fakeSession{group: r.Header.Get("X-OAC-Group-Id"), agent: req.Agent, environment: req.Environment, title: req.Title, metadata: req.Metadata, mounted: map[string]string{}}
 		s.order = append(s.order, id)
 		writeJSON(w, 200, map[string]string{"id": id})
+	})
+	mux.HandleFunc("GET /v1/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		sess := s.session(w, r)
+		if sess == nil {
+			return
+		}
+		resources := []map[string]string{}
+		for path, file := range sess.mounted {
+			resources = append(resources, map[string]string{"type": "file", "file_id": file, "mount_path": path})
+		}
+		writeJSON(w, 200, map[string]any{"id": r.PathValue("id"), "agent": map[string]any{"id": sess.agent, "model": map[string]string{"id": testModel}}, "resources": resources})
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/resources", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Type      string `json:"type"`
+			FileID    string `json:"file_id"`
+			MountPath string `json:"mount_path"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		sess := s.session(w, r)
+		if sess == nil {
+			return
+		}
+		// The real server's rules for a file's place in the sandbox.
+		path, err := contracts.ValidateSessionFileMountPath(req.MountPath)
+		file, ok := s.files[req.FileID]
+		switch {
+		case err != nil || path == "" || req.Type != "file" || !ok || file.group != sess.group:
+			writeError(w, &apiError{Status: 400, Message: fmt.Sprintf("bad resource %+v: %v", req, err)})
+		case sess.mounted[path] != "":
+			writeError(w, &apiError{Status: 409, Message: "mount_path conflicts"})
+		default:
+			sess.mounted[path] = req.FileID
+			writeJSON(w, 200, map[string]string{"id": "sesrsc_1"})
+		}
+	})
+	mux.HandleFunc("GET /v1/models/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r.PathValue("id") != testModel {
+			writeError(w, &apiError{Status: 404, Message: "Model not found."})
+			return
+		}
+		var capabilities any
+		if s.images != nil {
+			capabilities = map[string]any{"image_input": map[string]bool{"supported": *s.images}, "thinking": nil}
+		}
+		writeJSON(w, 200, map[string]any{"id": testModel, "capabilities": capabilities})
+	})
+	mux.HandleFunc("GET /v1/console/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"online": s.sandbox, "provider": "fake"})
+	})
+	mux.HandleFunc("POST /v1/files", func(w http.ResponseWriter, r *http.Request) {
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, &apiError{Status: 400, Message: "multipart 'file' field is required"})
+			return
+		}
+		data, _ := io.ReadAll(file)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.full != "" || len(data) > store.MaxFileUploadBytes {
+			writeError(w, &apiError{Status: 400, Message: s.full})
+			return
+		}
+		s.uploads++
+		id := fmt.Sprintf("file_%d", s.uploads)
+		s.files[id] = fakeFile{group: r.Header.Get("X-OAC-Group-Id"), session: r.FormValue("scope_id"), name: header.Filename, data: data}
+		writeJSON(w, 200, map[string]string{"id": id})
+	})
+	mux.HandleFunc("DELETE /v1/files/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.files, r.PathValue("id"))
+		writeJSON(w, 200, map[string]string{"id": r.PathValue("id")})
 	})
 	mux.HandleFunc("POST /v1/sessions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -201,10 +350,19 @@ func newFakeServer(t *testing.T) *fakeServer {
 		}
 		var ev sessionEvent
 		_ = json.Unmarshal(req.Events[0], &ev)
+		if s.down > 0 && ev.Type == "user.message" {
+			s.down++
+			writeError(w, &apiError{Status: 503, Message: "try again"})
+			return
+		}
 		running := sess.running()
 		id := s.append(sess, req.Events[0])
 		if ev.Type == "user.message" {
-			sess.posts = append(sess.posts, ev.text())
+			var blocks struct {
+				Content []map[string]any `json:"content"`
+			}
+			_ = json.Unmarshal(req.Events[0], &blocks)
+			sess.posts, sess.contents = append(sess.posts, ev.text()), append(sess.contents, blocks.Content)
 		}
 		// The real server stops a running turn on an interrupt and reports it as such.
 		if ev.Type == "user.interrupt" && running {
@@ -348,6 +506,39 @@ func (s *fakeServer) posts(n int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), sess.posts...)
+}
+
+// shown returns the blocks after the text of the nth session's latest user message: what
+// the model is shown directly.
+func (s *fakeServer) shown(n int) []string {
+	sess := s.sessionN(n)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	if sess == nil || len(sess.contents) == 0 {
+		return nil
+	}
+	for _, block := range sess.contents[len(sess.contents)-1][1:] {
+		source, _ := block["source"].(map[string]any)
+		data, _ := base64.StdEncoding.DecodeString(fmt.Sprint(source["data"]))
+		out = append(out, fmt.Sprintf("%v %v %v: %s", block["type"], source["type"], source["media_type"], data))
+	}
+	return out
+}
+
+// mounted returns the nth session's files: where each is in the sandbox and what is in it.
+func (s *fakeServer) mounted(n int) map[string]string {
+	sess := s.sessionN(n)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]string{}
+	if sess == nil {
+		return out
+	}
+	for path, id := range sess.mounted {
+		out[path] = string(s.files[id].data)
+	}
+	return out
 }
 
 func (s *fakeServer) sessionCount() int {

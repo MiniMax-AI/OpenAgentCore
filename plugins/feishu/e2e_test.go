@@ -98,7 +98,7 @@ func TestAgainstARealServer(t *testing.T) {
 		}
 		return out
 	}
-	must("POST", "/v1/model_configs", `{"model_alias":"scripted","provider_type":"anthropic-messages","upstream_model":"scripted","base_url":"http://`+addr(3)+`","api_key":"none"}`)
+	must("POST", "/v1/model_configs", `{"model_alias":"scripted","provider_type":"anthropic-messages","upstream_model":"scripted","base_url":"http://`+addr(3)+`","api_key":"none","info":{"modalities":{"input":["text","image"]}}}`)
 	environment := must("POST", "/v1/environments", `{"name":"sandbox","config":{"type":"cloud","networking":{"type":"unrestricted"}}}`)["id"]
 
 	// The plugin, with Feishu faked behind its two interfaces and its registration endpoint.
@@ -264,6 +264,37 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Errorf("%d sessions after the archived one was replaced", n)
 	}
 
+	// An image and a file, sent to a session whose sandbox is already running: the model is
+	// shown the image, and a command of the Agent's reads both from the sandbox. The fake
+	// sandbox keeps a sandbox's root in a directory and names it in OAC_FAKE_ROOTFS.
+	current = fmt.Sprint(sessions()[0].(map[string]any)["id"])
+	feishu.has("om_image", "img_1", "image", pngBytes)
+	feishu.deliver(t, testApp, private("om_image", "image", `{"image_key":"img_1"}`))
+	answered(11, fmt.Sprintf("I was shown image/png of %d bytes.", len(pngBytes)))
+	feishu.has("om_file", "file_1", "file", []byte("the report says forty-two\n"))
+	feishu.deliver(t, testApp, private("om_file", "file", `{"file_key":"file_1","file_name":"Q3 report.txt"}`))
+	answered(12, "The command printed: This message was sent to you in a Feishu private chat (message om_file")
+	say("om_read", "Run `cd \"$OAC_FAKE_ROOTFS/mnt/session/uploads\" && cat om_file/Q3_report.txt && wc -c < om_image/image-1.png`")
+	answered(13, "the report says forty-two")
+	if card := feishu.card(13); !strings.Contains(card, fmt.Sprintf("\\n%d", len(pngBytes))) {
+		t.Errorf("the image in the sandbox is not the image sent: %s", card)
+	}
+	if n := len(feishu.sent()); n != 13 {
+		t.Errorf("%d cards after an image and a file that were passed on", n)
+	}
+	mounted := map[string]bool{}
+	for _, res := range must("GET", "/v1/sessions/"+current+"/resources", "")["data"].([]any) {
+		mounted[fmt.Sprint(res.(map[string]any)["mount_path"])] = true
+	}
+	if len(mounted) != 2 || !mounted["/mnt/session/uploads/om_image/image-1.png"] || !mounted["/mnt/session/uploads/om_file/Q3_report.txt"] {
+		t.Errorf("the session's files: %v", mounted)
+	}
+	latest := must("GET", "/v1/sessions/"+current+"/events?types=user.message&order=desc&limit=3", "")["data"].([]any)
+	raw, _ = json.Marshal(latest[2].(map[string]any)["content"])
+	if !strings.Contains(string(raw), `"media_type":"image/png"`) || !strings.Contains(string(raw), "/mnt/session/uploads/om_image/image-1.png, also attached here as an image") {
+		t.Errorf("the image's user message: %.600s", raw)
+	}
+
 	// The bot is given an Agent that asks before each tool; it applies from the next new
 	// conversation, and its turn ends in a card that says what to change.
 	asker := must("POST", "/v1/agents", `{"name":"Asker","model":{"id":"scripted"},"system":"x","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"always_ask"}}}]}`)
@@ -271,12 +302,12 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Fatalf("patch: %v", got)
 	}
 	say("om_11", "Run `echo same-$((8+8))`")
-	answered(11, "The command printed: same-16")
+	answered(14, "The command printed: same-16")
 	say("om_12", "/clear")
-	answered(12, "已清空上下文")
+	answered(15, "已清空上下文")
 	say("om_13", "Run `echo asked-$((9+9))`")
-	answered(13, "始终允许")
-	if card := feishu.card(13); !strings.Contains(card, "需要处理") || !strings.Contains(card, "echo asked-") {
+	answered(16, "始终允许")
+	if card := feishu.card(16); !strings.Contains(card, "需要处理") || !strings.Contains(card, "echo asked-") {
 		t.Errorf("waiting card: %s", card)
 	}
 
