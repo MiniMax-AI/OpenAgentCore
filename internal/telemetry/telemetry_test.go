@@ -50,6 +50,10 @@ func TestRegistryRejectsHighCardinalityLabelsAndRendersPrometheus(t *testing.T) 
 		{"/v1/vaults/vlt_1/credentials/vcrd_1/archive", "/v1/vaults/:id/credentials/:id/archive"},
 		{"/v1/vaults/vlt_1/credentials/vcrd_1/mcp_oauth_validate", "/v1/vaults/:id/credentials/:id/mcp_oauth_validate"},
 		{"/v1/oauth/callback", "/v1/oauth/callback"},
+		// A connect link's token never becomes a metric label or a span name.
+		{"/v1/connect/tok-en_123", "/v1/connect/:token"},
+		{"/v1/agents/agent_1/connect", "/v1/agents/:id/connect"},
+		{"/v1/agents/agent_1/connect/acon_1", "/v1/agents/:id/connect/:id"},
 		{"/v1/vaults/vlt_1/credentials:connect", "/v1/vaults/:id/credentials:connect"},
 		{"/v1/vaults/vlt_1/audit", "/v1/vaults/:id/audit"},
 		{"/v1/vaults/vlt_1/oauth/clients", "/v1/vaults/:id/oauth/clients"},

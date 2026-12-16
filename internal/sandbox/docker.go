@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/egress"
 )
 
 const (
@@ -65,6 +66,18 @@ type DockerConfig struct {
 	// whole host, and reconciliation removes sandboxes it does not recognise, so two
 	// deployments on one host must not see each other's.
 	Scope string
+	// Egress keeps vault secrets out of the containers: a sandbox with secrets holds
+	// placeholders and sends its requests through this proxy, which it reaches at
+	// EgressAddr (host:port). NoProxy lists the hosts such a sandbox still reaches
+	// directly, the worker RPC's among them. Without Egress, a sandbox with secrets is
+	// refused.
+	Egress     *egress.Proxy
+	EgressAddr string
+	NoProxy    []string
+	// Secrets reads a session's secrets as they are now, so that a rotated or revoked
+	// secret applies to the sandbox's next request. Without it a sandbox keeps the secrets
+	// it was created with.
+	Secrets contracts.SandboxSecretReader
 	// Dial replaces the unix-socket dialer so tests can point at an httptest server.
 	Dial func(ctx context.Context) (net.Conn, error)
 }
@@ -121,6 +134,9 @@ func NewDockerProvider(cfg DockerConfig) (*DockerProvider, error) {
 	defer cancel()
 	if err := p.call(ctx, http.MethodGet, "/_ping", nil, nil); err != nil {
 		return nil, fmt.Errorf("reach docker daemon: %w", err)
+	}
+	if cfg.Egress != nil {
+		cfg.Egress.SetLookup(p.lookupSandbox)
 	}
 	return p, nil
 }
@@ -252,10 +268,111 @@ type dockerHostConfig struct {
 type dockerCreateBody struct {
 	Image      string
 	Entrypoint []string
+	Env        []string `json:",omitempty"`
 	User       string
 	WorkingDir string
 	Labels     map[string]string
 	HostConfig dockerHostConfig
+}
+
+const (
+	// dockerCAPath is the proxy's certificate inside a sandbox with secrets.
+	dockerCAPath = "/opt/oac/egress-ca.pem"
+	// dockerCABundle links to the image's bundle of trusted roots, wherever that is, so
+	// the variables can be set before the image has been looked at.
+	dockerCABundle = "/opt/oac/ca-bundle.crt"
+	// dockerCABundleFallback is created when the image has no bundle.
+	dockerCABundleFallback = "/etc/ssl/certs/ca-certificates.crt"
+)
+
+// dockerCABundles are where images keep their trusted roots, in the order tried; the same
+// list, and the same variables below, as the microsandbox runtime uses for its own CA.
+var dockerCABundles = []string{dockerCABundleFallback, "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}
+
+// secretEnv is the environment of a sandbox with secrets: a placeholder for each secret,
+// the proxy for outbound requests, and the files that make its tools trust the proxy.
+func (p *DockerProvider) secretEnv(name string, secrets []contracts.SandboxSecretSpec) []string {
+	proxyURL := (&url.URL{Scheme: "http", User: url.UserPassword(name, p.cfg.Egress.Password(name)), Host: p.cfg.EgressAddr}).String()
+	noProxy := strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, p.cfg.NoProxy...), ",")
+	env := []string{
+		"HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL,
+		"NO_PROXY=" + noProxy, "no_proxy=" + noProxy,
+		// Node reads the proxy variables only when told to, and adds to its own roots.
+		"NODE_USE_ENV_PROXY=1", "NODE_EXTRA_CA_CERTS=" + dockerCAPath,
+		"SSL_CERT_FILE=" + dockerCABundle, "REQUESTS_CA_BUNDLE=" + dockerCABundle, "CURL_CA_BUNDLE=" + dockerCABundle, "GIT_SSL_CAINFO=" + dockerCABundle,
+	}
+	for _, sec := range secrets {
+		if envVar := strings.TrimSpace(sec.EnvVar); envVar != "" {
+			env = append(env, envVar+"="+p.cfg.Egress.Placeholder(name, envVar))
+		}
+	}
+	return env
+}
+
+// readFile reads a regular file of a container that need not be running, following links
+// as an image's certificate bundle may be one. It returns where the file is; nil content
+// means there is none.
+func (p *DockerProvider) readFile(ctx context.Context, name, guest string) ([]byte, string, error) {
+	for range 8 {
+		resp, err := p.send(ctx, http.MethodGet, "/containers/"+name+"/archive?path="+url.QueryEscape(guest), nil)
+		if dockerStatus(err) == http.StatusNotFound {
+			return nil, "", nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		tr := tar.NewReader(resp.Body)
+		hdr, err := tr.Next()
+		if err == nil && hdr.Typeflag == tar.TypeReg {
+			content, err := io.ReadAll(io.LimitReader(tr, 16<<20))
+			resp.Body.Close()
+			return content, guest, err
+		}
+		resp.Body.Close()
+		if err != nil || hdr.Typeflag != tar.TypeSymlink {
+			return nil, "", nil
+		}
+		if path.IsAbs(hdr.Linkname) {
+			guest = path.Clean(hdr.Linkname)
+		} else {
+			guest = path.Join(path.Dir(guest), hdr.Linkname)
+		}
+	}
+	return nil, "", nil
+}
+
+// trustPatches puts the proxy's certificate where the image's tools look for trusted
+// roots: appended to the image's bundle, and in the directories a later
+// update-ca-certificates or update-ca-trust reads.
+func (p *DockerProvider) trustPatches(ctx context.Context, name string) ([]contracts.RootfsPatch, error) {
+	ca := p.cfg.Egress.CACertPEM()
+	bundle, roots := dockerCABundleFallback, []byte(nil)
+	for _, candidate := range dockerCABundles {
+		found, at, err := p.readFile(ctx, name, candidate)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", candidate, err)
+		}
+		if found != nil {
+			bundle, roots = at, found
+			break
+		}
+	}
+	if !bytes.Contains(roots, ca) {
+		if len(roots) > 0 && roots[len(roots)-1] != '\n' {
+			roots = append(roots, '\n')
+		}
+		roots = append(roots, ca...)
+	}
+	patches := []contracts.RootfsPatch{
+		{Kind: contracts.PatchText, Path: dockerCAPath, RawBytes: ca, Replace: true},
+		{Kind: contracts.PatchText, Path: bundle, RawBytes: roots, Replace: true},
+		{Kind: contracts.PatchSymlink, Target: bundle, Link: dockerCABundle, Replace: true},
+		{Kind: contracts.PatchText, Path: "/usr/local/share/ca-certificates/oac-egress-ca.crt", RawBytes: ca, Replace: true},
+	}
+	if err := p.call(ctx, http.MethodHead, "/containers/"+name+"/archive?path="+url.QueryEscape("/etc/pki/ca-trust/source/anchors"), nil, nil); err == nil {
+		patches = append(patches, contracts.RootfsPatch{Kind: contracts.PatchText, Path: "/etc/pki/ca-trust/source/anchors/oac-egress-ca.crt", RawBytes: ca, Replace: true})
+	}
+	return patches, nil
 }
 
 func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
@@ -269,10 +386,11 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	if opts.OutboundProxyAddr != "" {
 		return nil, unsupportedError("the docker provider cannot route sandbox traffic through an outbound proxy; use the microsandbox provider")
 	}
-	// microsandbox keeps secret values on the host and substitutes them on the network
-	// path; a container would have to hold the real value, so refuse instead.
-	if len(opts.Secrets) > 0 {
-		return nil, unsupportedError("the docker provider cannot keep vault secrets out of the sandbox; use the microsandbox provider")
+	// Secret values stay with the egress proxy, which substitutes them on the network
+	// path. Without it a container would have to hold the real value, so refuse instead.
+	withSecrets := len(opts.Secrets) > 0
+	if withSecrets && (p.cfg.Egress == nil || p.cfg.EgressAddr == "") {
+		return nil, unsupportedError("the docker provider cannot keep vault secrets out of the sandbox without its egress proxy; start it with -egress-addr")
 	}
 
 	volName := opts.VolumeName
@@ -331,6 +449,9 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 			NetworkMode: p.cfg.Network,
 		},
 	}
+	if withSecrets {
+		body.Env = p.secretEnv(name, opts.Secrets)
+	}
 	createPath := "/containers/create?name=" + url.QueryEscape(name)
 	err = p.call(ctx, http.MethodPost, createPath, body, nil)
 	if dockerStatus(err) == http.StatusNotFound {
@@ -357,7 +478,24 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	// Patches go in before start: the Engine writes them from the host side, which
 	// also works for runtimes (gVisor) that do not see later host-side rootfs writes.
 	if !patched {
-		err = p.uploadRootfs(ctx, name, opts)
+		if withSecrets {
+			var trust []contracts.RootfsPatch
+			if trust, err = p.trustPatches(ctx, name); err == nil {
+				opts.Patches = append(append([]contracts.RootfsPatch(nil), opts.Patches...), trust...)
+			}
+		}
+		if err == nil {
+			err = p.uploadRootfs(ctx, name, opts)
+		}
+	}
+	if err == nil && withSecrets {
+		// Before the first process starts.
+		source := p.secretSource(opts.SessionID, opts.Generation)
+		if source == nil {
+			static := opts.Secrets
+			source = func(context.Context) ([]contracts.SandboxSecretSpec, error) { return static, nil }
+		}
+		p.cfg.Egress.Register(name, source)
 	}
 	if err == nil {
 		err = p.call(ctx, http.MethodPost, "/containers/"+name+"/start", nil, nil)
@@ -369,6 +507,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 			_ = p.Remove(rmCtx, name)
 			cancel()
 		}
+		p.forget(name)
 		return nil, fmt.Errorf("initialise container %s: %w", name, err)
 	}
 	return &contracts.SandboxInstance{InstanceRef: name, VolumeRef: volName, State: "running"}, nil
@@ -752,8 +891,61 @@ func (p *DockerProvider) ExecStream(ctx context.Context, instanceRef string, spe
 	return h, nil
 }
 
+// secretSource reads a session's secrets through cfg.Secrets, asking at most every two
+// seconds: a sandbox opens many connections at once.
+func (p *DockerProvider) secretSource(sessionID string, generation int64) egress.Source {
+	if p.cfg.Secrets == nil {
+		return nil
+	}
+	var (
+		mu   sync.Mutex
+		at   time.Time
+		last []contracts.SandboxSecretSpec
+	)
+	return func(ctx context.Context) ([]contracts.SandboxSecretSpec, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !at.IsZero() && time.Since(at) < 2*time.Second {
+			return last, nil
+		}
+		secrets, err := p.cfg.Secrets.SandboxSecrets(ctx, sessionID, generation)
+		if err != nil {
+			return nil, err
+		}
+		at, last = time.Now(), secrets
+		return secrets, nil
+	}
+}
+
+// lookupSandbox finds a running sandbox of this deployment that the proxy does not know,
+// which is one created before this process started.
+func (p *DockerProvider) lookupSandbox(ctx context.Context, name string) (egress.Source, bool) {
+	var info struct {
+		State  struct{ Running bool }
+		Config struct{ Labels map[string]string }
+	}
+	if sanitizeSandboxName(name) != name || p.call(ctx, http.MethodGet, "/containers/"+name+"/json", nil, &info) != nil {
+		return nil, false
+	}
+	labels := info.Config.Labels
+	gen, err := strconv.ParseInt(labels["oac.generation"], 10, 64)
+	if !info.State.Running || labels[dockerManagedLabel] != "true" || labels[dockerScopeLabel] != p.cfg.Scope || labels["oac.session_id"] == "" || err != nil {
+		return nil, false
+	}
+	source := p.secretSource(labels["oac.session_id"], gen)
+	return source, source != nil
+}
+
+// forget ends a sandbox's use of the egress proxy.
+func (p *DockerProvider) forget(name string) {
+	if p.cfg.Egress != nil {
+		p.cfg.Egress.Unregister(name)
+	}
+}
+
 func (p *DockerProvider) Stop(ctx context.Context, instanceRef string) error {
 	name := sanitizeSandboxName(instanceRef)
+	p.forget(name)
 	err := p.call(ctx, http.MethodPost, "/containers/"+name+"/stop?t="+strconv.Itoa(dockerStopTimeoutSec), nil, nil)
 	if dockerStatus(err) == http.StatusNotFound {
 		return nil
@@ -762,6 +954,7 @@ func (p *DockerProvider) Stop(ctx context.Context, instanceRef string) error {
 }
 
 func (p *DockerProvider) Remove(ctx context.Context, instanceRef string) error {
+	p.forget(sanitizeSandboxName(instanceRef))
 	// v=true also drops anonymous volumes an image may declare; the named /workspace volume stays.
 	err := p.call(ctx, http.MethodDelete, "/containers/"+sanitizeSandboxName(instanceRef)+"?force=true&v=true", nil, nil)
 	if dockerStatus(err) == http.StatusNotFound {

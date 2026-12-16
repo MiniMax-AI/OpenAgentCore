@@ -7,7 +7,7 @@ import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 import { CRED_TYPE_LABEL, NET_LABEL, credName } from './credentials';
 
-/** One credential of a vault. What it holds is write-only and is never shown. */
+/** One credential of a vault. A secret it holds is write-only and is never shown. */
 export const CredentialDetailPage: React.FC<{ vaultId: string; credId: string; navigate: (subpath: string, replace?: boolean) => void }> = ({ vaultId, credId, navigate }) => {
   const { api, canEdit } = useAuth();
   const [actionError, setActionError] = useState('');
@@ -95,7 +95,11 @@ export const CredentialDetailPage: React.FC<{ vaultId: string; credId: string; n
           <Pair label={t('Type')} testId="cred-detail-type">{CRED_TYPE_LABEL[auth.type] ?? auth.type}</Pair>
           {auth.type === 'environment_variable' ? (
             <>
-              <Pair label={t('Secret Name (env var)')} testId="cred-detail-secret-name"><span className="mono">{auth.secret_name}</span></Pair>
+              <Pair label={t('Variable name')} testId="cred-detail-secret-name"><span className="mono">{auth.secret_name}</span></Pair>
+              {auth.value != null ? (
+                <Pair label={t('Value')} testId="cred-detail-value"><span className="mono">{auth.value}</span></Pair>
+              ) : (
+              <>
               <Pair label={t('Networking')} testId="cred-detail-net">{NET_LABEL[auth.networking?.type || 'limited'] ?? auth.networking?.type}</Pair>
               {(auth.networking?.type || 'limited') === 'limited' && (
                 <Pair label={t('Allowed Hosts')} testId="cred-detail-hosts">
@@ -110,6 +114,8 @@ export const CredentialDetailPage: React.FC<{ vaultId: string; credId: string; n
               )}
               <Pair label={t('Inject in header')}>{auth.injection_location?.header ? t('Yes') : t('No')}</Pair>
               <Pair label={t('Inject in body')}>{auth.injection_location?.body ? t('Yes') : t('No')}</Pair>
+              </>
+              )}
             </>
           ) : (
             <>

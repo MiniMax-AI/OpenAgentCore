@@ -11,7 +11,7 @@ export interface SandboxInfo {
 }
 
 const KINDS: Record<string, Omit<SandboxInfo, 'provider'>> = {
-  docker: { label: 'Docker', limitedNetworking: false, secretsStayOutside: false },
+  docker: { label: 'Docker', limitedNetworking: false, secretsStayOutside: true },
   microsandbox: { label: 'MicroSandbox', limitedNetworking: true, secretsStayOutside: true },
   e2b: { label: 'E2B', limitedNetworking: true, secretsStayOutside: false },
 };

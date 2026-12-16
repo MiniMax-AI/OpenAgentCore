@@ -66,12 +66,13 @@ install with `--sandbox`:
 | Starts from | the core image: Debian with Python 3, Node.js and npm, git and curl | the core image, pulled from its registry: the first session waits for the download | E2B's `base` template |
 | `OAC_SANDBOX_IMAGE` names | another image, with Node.js 22 | another image, with Node.js 22 | another template of your account, with Node.js, `sh` and `tar` |
 | Limited networking (`allowed_hosts`) | no | yes | yes |
-| Keeps vault secrets out of the sandbox | no | yes | no |
+| [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | no |
 | When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
 
 An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
 and 443 and nothing else. Where the table says no, the Console says so where the setting
-is made, and a session that needs it gets an error on its first command.
+is made, and a session that needs it gets an error: for a vault secret when it is created,
+for limited networking on its first command.
 
 ### Docker on the same machine
 

@@ -729,12 +729,29 @@ CREATE TABLE IF NOT EXISTS `vault_oauth_client_regs` (
   UNIQUE KEY `uk_vocr_origin_group` (`server_origin`(191), `group_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+CREATE TABLE IF NOT EXISTS `agent_connects` (
+  `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `connect_id`  VARCHAR(64) NOT NULL DEFAULT '',
+  `group_id`    VARCHAR(128) NOT NULL DEFAULT '',
+  `agent_id`    VARCHAR(64) NOT NULL DEFAULT '',
+  `vault_id`    VARCHAR(64) NOT NULL DEFAULT '',
+  `token_hash`  CHAR(64) NOT NULL DEFAULT '',
+  `expires_at`  BIGINT NOT NULL DEFAULT 0,
+  `used_at`     BIGINT NULL DEFAULT NULL,
+  `created_at`  BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ac_connect_id` (`connect_id`),
+  UNIQUE KEY `uk_ac_token_hash` (`token_hash`),
+  KEY `idx_ac_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS `vault_audit` (
   `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `audit_id`      VARCHAR(64) NOT NULL DEFAULT '',
   `group_id`      VARCHAR(128) NOT NULL DEFAULT '',
   `vault_id`      VARCHAR(64) NOT NULL DEFAULT '',
   `credential_id` VARCHAR(64) NOT NULL DEFAULT '',
+  `session_id`    VARCHAR(64) NOT NULL DEFAULT '',
   `action`        VARCHAR(48) NOT NULL DEFAULT '',
   `status`        VARCHAR(24) NOT NULL DEFAULT 'ok',
   `detail`        VARCHAR(1024) NOT NULL DEFAULT '',

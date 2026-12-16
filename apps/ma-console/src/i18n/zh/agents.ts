@@ -9,6 +9,18 @@ const agents: Record<string, string> = {
   'Failed to load agents': '加载智能体失败',
   'Failed to save agent': '保存智能体失败',
   'Failed to archive agent': '归档智能体失败',
+  // credentials
+  'Failed to make the link': '生成链接失败',
+  'Whoever opens this link can enter the missing values, once, within 30 minutes:': '打开这个链接就能填入缺少的值，只能用一次，30 分钟内有效：',
+  'The link expired unused.': '链接过期了，没有被用过。',
+  'set##credential': '已填',
+  missing: '缺少',
+  vault: '凭据库',
+  // the page a connect link opens
+  'This link has been used or has expired. Ask for a new one.': '这个链接已经用过或者过期了，请重新要一个。',
+  'Too many attempts. Try again in a minute.': '尝试次数太多，请一分钟后再试。',
+  'Saved. You can close this page.': '已保存，可以关掉这个页面了。',
+  'Sent only to {hosts}': '只会发给 {hosts}',
   // form
   'Edit {name} (v{version})': '编辑 {name}（v{version}）',
   'System Prompt': '系统提示词',

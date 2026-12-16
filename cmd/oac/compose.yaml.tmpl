@@ -29,8 +29,10 @@ services:
     # Sandboxes are containers on this host, started from this same image unless
     # OAC_SANDBOX_IMAGE names another. They join a network of their own, where they reach
     # the server but not the database. One that has run nothing for 30 minutes is removed;
-    # its /workspace stays, and the session's next command starts a new one.
-    command: ["oac-server", "-role=all", "-sandbox-provider=docker", "-docker-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-docker-network={{.Project}}_sandbox", "-docker-scope={{.Project}}", "-sandbox-idle=30m", "-worker-public-url=http://server:8082/rpc", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"]
+    # its /workspace stays, and the session's next command starts a new one. A sandbox with
+    # vault secrets sends its requests through the server's egress proxy on 8083, which,
+    # like the worker RPC on 8082, only that network reaches.
+    command: ["oac-server", "-role=all", "-sandbox-provider=docker", "-docker-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-docker-network={{.Project}}_sandbox", "-docker-scope={{.Project}}", "-sandbox-idle=30m", "-worker-public-url=http://server:8082/rpc", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082", "-egress-addr=:8083"]
     group_add: ["{{.DockerGID}}"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

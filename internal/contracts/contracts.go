@@ -1458,6 +1458,14 @@ type SandboxSpec struct {
 	SkillMounts        []SandboxSkillMount   `json:"skillMounts,omitempty"`
 	GitRepos           []SandboxGitRepoMount `json:"gitRepos,omitempty"`
 	Secrets            []SandboxSecretSpec   `json:"secrets,omitempty"`
+	// Env holds the vaults' plain values: ordinary environment variables of the sandbox.
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// SandboxSecretReader gives the secrets of a running work item as they are now, so that a
+// provider that substitutes them on the network path follows a rotation or a revocation.
+type SandboxSecretReader interface {
+	SandboxSecrets(ctx context.Context, sessionID string, generation int64) ([]SandboxSecretSpec, error)
 }
 
 // SandboxGitRepoMount carries a github_repository checkout specification into the sandbox.
