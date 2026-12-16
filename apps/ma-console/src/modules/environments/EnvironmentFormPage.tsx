@@ -25,6 +25,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
   const [allowMcpServers, setAllowMcpServers] = useState(true);
   const [allowedHostsText, setAllowedHostsText] = useState('');
   const [allowPkgManagers, setAllowPkgManagers] = useState(false);
+  const [baseImage, setBaseImage] = useState('');
   const [aptText, setAptText] = useState('');
   const [npmText, setNpmText] = useState('');
   const [pipText, setPipText] = useState('');
@@ -51,6 +52,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
     setAllowMcpServers(isUnr ? nw.allow_mcp_servers !== false : nw.allow_mcp_servers === true);
     setAllowedHostsText((nw.allowed_hosts || []).join('\n'));
     setAllowPkgManagers(nw.allow_package_managers === true);
+    setBaseImage(env.config?.from_image || '');
     const pkgs = env.config?.packages || {};
     setAptText((pkgs.apt || []).join(', '));
     setNpmText((pkgs.npm || []).join(', '));
@@ -94,6 +96,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
           envType,
           edge_pool: envType === 'self_hosted' ? edgePool.trim() : '',
           networking,
+          from_image: baseImage.trim(),
           packages: pkgs ?? null,
           baseConfig: editing.config as unknown as Record<string, unknown>,
         });
@@ -104,6 +107,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
           envType,
           edge_pool: envType === 'self_hosted' ? edgePool.trim() : undefined,
           networking,
+          from_image: baseImage.trim(),
           packages: pkgs,
         });
       }
@@ -159,7 +163,14 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
         )}
       </FormCard>
 
-      <FormCard n={2} title={t('Packages')}>
+      <FormCard n={2} title={t('Software')}>
+        {/* An E2B sandbox starts from a template of the account, not from an image. */}
+        {(sandbox?.provider !== 'e2b' || envType !== 'cloud' || baseImage) && (
+          <FormRow label={t('Base image')} htmlFor="env-base-image">
+            <input id="env-base-image" data-testid="env-base-image" className="input mono" placeholder="python:3.12" value={baseImage} onChange={(e) => setBaseImage(e.target.value)} />
+            <p className="field-note">{t('Needs Node.js 22 or later. Empty: the image of this installation.')}</p>
+          </FormRow>
+        )}
         {(['apt', 'npm', 'pip'] as const).map((mgr) => (
           <FormRow key={mgr} label={<span className="mono">{mgr}</span>} htmlFor={`env-pkg-${mgr}`}>
             <input
@@ -170,7 +181,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
               value={mgr === 'apt' ? aptText : mgr === 'npm' ? npmText : pipText}
               onChange={(e) => (mgr === 'apt' ? setAptText : mgr === 'npm' ? setNpmText : setPipText)(e.target.value)}
             />
-            {mgr === 'pip' && <p className="field-note">{t('Saving with packages starts a build in the background.')}</p>}
+            {mgr === 'pip' && <p className="field-note">{t('Saving a change to the software starts a build.')}</p>}
           </FormRow>
         ))}
       </FormCard>

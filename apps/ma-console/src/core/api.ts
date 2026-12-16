@@ -163,6 +163,7 @@ export class ConsoleAPI {
     envType?: 'cloud' | 'self_hosted';
     edge_pool?: string;
     networking: EnvironmentNetworking;
+    from_image?: string;
     packages?: EnvironmentPackages;
   }): Promise<Environment> {
     const resolvedType = input.envType || 'cloud';
@@ -174,6 +175,7 @@ export class ConsoleAPI {
         type: resolvedType,
         ...(resolvedType === 'self_hosted' && trimmedPool ? { edge_pool: trimmedPool } : {}),
         networking: input.networking,
+        ...(input.from_image ? { from_image: input.from_image } : {}),
         ...(input.packages ? { packages: input.packages } : {}),
       },
     });
@@ -187,12 +189,14 @@ export class ConsoleAPI {
       envType?: 'cloud' | 'self_hosted';
       edge_pool?: string;
       networking?: EnvironmentNetworking;
+      from_image?: string;
       packages?: EnvironmentPackages | null;
       baseConfig?: Record<string, unknown>;
     }
   ): Promise<Environment> {
     const hasConfigEdit =
       input.networking !== undefined ||
+      input.from_image !== undefined ||
       input.packages !== undefined ||
       input.envType !== undefined ||
       input.edge_pool !== undefined;
@@ -209,6 +213,13 @@ export class ConsoleAPI {
     if (mergedConfig) {
       if (input.packages === null) {
         delete mergedConfig.packages;
+      }
+      if (input.from_image !== undefined) {
+        if (input.from_image) {
+          mergedConfig.from_image = input.from_image;
+        } else {
+          delete mergedConfig.from_image;
+        }
       }
       if (resolvedType === 'self_hosted') {
         if (input.edge_pool !== undefined) {
@@ -234,20 +245,16 @@ export class ConsoleAPI {
     return this.http.request('GET', `${this.aBase}/environments/${encodeURIComponent(envId)}/builds?limit=${limit}`);
   }
 
-  triggerEnvironmentBuild(
-    envId: string,
-    spec: {
-      packages?: EnvironmentPackages;
-      from_image?: string;
-      from_template?: string;
-      dockerfile?: string;
-      steps?: unknown[];
-      start_cmd?: string;
-      ready_cmd?: string;
-      force?: boolean;
-    }
-  ): Promise<EnvironmentBuild> {
-    return this.http.request('POST', `${this.aBase}/environments/${encodeURIComponent(envId)}/builds`, spec);
+  // A build is of the environment as it is saved, so it sends nothing.
+  buildEnvironment(envId: string): Promise<EnvironmentBuild> {
+    return this.http.request('POST', `${this.aBase}/environments/${encodeURIComponent(envId)}/builds`);
+  }
+
+  activateEnvironmentBuild(envId: string, buildId: string): Promise<Environment> {
+    return this.http.request(
+      'POST',
+      `${this.aBase}/environments/${encodeURIComponent(envId)}/builds/${encodeURIComponent(buildId)}/activate`
+    );
   }
 
   getEnvironmentBuildLogs(envId: string, buildId: string): Promise<EnvironmentBuildLogs> {
