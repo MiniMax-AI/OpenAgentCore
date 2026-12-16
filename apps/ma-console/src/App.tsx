@@ -22,6 +22,7 @@ import { SessionsPage } from './modules/sessions/SessionsPage';
 import { GetStartedPage } from './modules/start/GetStartedPage';
 import { TracesPage } from './modules/traces/TracesPage';
 import { ClusterPage } from './modules/cluster/ClusterPage';
+import { ConnectPage } from './modules/connect/ConnectPage';
 import { SkillDetailPage } from './modules/skills/SkillDetailPage';
 import { SkillsPage } from './modules/skills/SkillsPage';
 import { MemoryStoreDetailPage } from './modules/memory/MemoryStoreDetailPage';
@@ -214,6 +215,11 @@ export const App: React.FC = () => {
     }
     setRoute(norm);
   }, []);
+
+  // A connect link is for whoever holds it: it opens without the Console and its sign-in.
+  if (route.startsWith('/connect/')) {
+    return <ConnectPage token={route.split('?')[0].slice('/connect/'.length)} />;
+  }
 
   return (
     <AuthProvider onNavigate={(sub) => navigate(sub, true)}>

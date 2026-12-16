@@ -10,8 +10,10 @@ export const NET_LABEL: Record<string, string> = { limited: t('limited'), unrest
 
 export const credName = (c: VaultCredential): string => c.display_name || c.auth.secret_name || c.id;
 
-/** What a credential is for: the variable it fills and how far it may travel, or the server it signs in to. */
+/** What a credential is for: the variable it fills, with its value or how far its secret may travel, or the server it signs in to. */
 export const credTarget = (c: VaultCredential): string =>
-  c.auth.type === 'environment_variable'
-    ? `${c.auth.secret_name} (${NET_LABEL[c.auth.networking?.type || 'limited'] ?? c.auth.networking?.type})`
-    : c.auth.mcp_server_url || '—';
+  c.auth.type !== 'environment_variable'
+    ? c.auth.mcp_server_url || '—'
+    : c.auth.value != null
+      ? `${c.auth.secret_name}=${c.auth.value}`
+      : `${c.auth.secret_name} (${NET_LABEL[c.auth.networking?.type || 'limited'] ?? c.auth.networking?.type})`;

@@ -294,9 +294,28 @@ export interface Agent {
   mcp_servers?: AgentMCPServerDef[];
   tools?: AgentToolDef[];
   skills?: AgentSkillRef[];
+  /** The vaults every session of the agent gets. */
+  vault_ids?: string[];
+  /** What the agent needs from them. */
+  credentials?: AgentCredentialNeed[];
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+}
+
+export interface AgentCredentialNeed {
+  name: string;
+  secret?: boolean;
+  allowed_hosts?: string[];
+}
+
+/** A link for entering the credentials an agent still needs. path is given once, when it is made. */
+export interface AgentConnect {
+  id: string;
+  agent_id: string;
+  vault_id: string;
+  status: 'pending' | 'used' | 'expired';
+  path?: string;
 }
 
 export interface BudgetLimit {
@@ -491,6 +510,8 @@ export interface VaultCredential {
     type: 'static_bearer' | 'environment_variable' | 'mcp_oauth';
     mcp_server_url?: string;
     secret_name?: string;
+    /** Set on a value that is no secret, which is shown as it is. */
+    value?: string;
     networking?: { type: 'unrestricted' | 'limited'; allowed_hosts?: string[] };
     injection_location?: { header: boolean; body: boolean };
     expires_at?: string | null;
