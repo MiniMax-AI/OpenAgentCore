@@ -25,6 +25,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: t('Resources'),
     items: [
       { path: '/quick-start', label: t('Quick Start'), testId: 'nav-quick-start', only: 'admin' },
+      { path: '/templates', label: t('Templates'), testId: 'nav-templates' },
       { path: '/agents', label: t('Agents'), testId: 'nav-agents' },
       { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
       { path: '/skills', label: t('Skills'), testId: 'nav-skills' },
@@ -139,6 +140,12 @@ const NavIcon: React.FC<{ path: string }> = ({ path }) => {
       return (
         <svg {...props}>
           <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />
+        </svg>
+      );
+    case '/templates':
+      return (
+        <svg {...props}>
+          <rect width="18" height="7" x="3" y="3" rx="1" /><rect width="9" height="7" x="3" y="14" rx="1" /><rect width="5" height="7" x="16" y="14" rx="1" />
         </svg>
       );
     case '/agents':

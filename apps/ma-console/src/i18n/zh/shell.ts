@@ -1,6 +1,6 @@
 // Glossary, so every part of the Console says the same thing:
 //   Agent 智能体 · Session 会话 · Environment 环境 · Sandbox 沙箱 · Vault 凭据库 ·
-//   Credential 凭据 · Skill 技能 · Memory store 记忆库 · Memory 记忆 · Automation 触发器 ·
+//   Credential 凭据 · Skill 技能 · Template 模板 · Memory store 记忆库 · Memory 记忆 · Automation 触发器 ·
 //   Trace 轨迹 · Usage 用量 · Model config 模型配置 · Webhook endpoint Webhook 端点 · Space 空间 ·
 //   API key API 密钥 · Cluster 集群 · Control plane 控制面 · Runner 保持 Runner ·
 //   Dispatcher 调度器 · Edge dispatcher 边缘调度器 · Tool 工具 · Event 事件 · Thread 线程
@@ -12,6 +12,7 @@ const shell: Record<string, string> = {
   Usage: '用量',
   Resources: '智能体与资源',
   'Space Management': '空间管理',
+  Templates: '模板',
   Agents: '智能体',
   Automations: '触发器',
   Skills: '技能',

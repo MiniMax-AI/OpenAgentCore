@@ -2107,3 +2107,110 @@ tbody tr.is-selected td {
   line-height: 1.45;
   color: var(--ink-muted);
 }
+
+/* Templates ------------------------------------------------------------------ */
+
+/* A card each, as many to a row as fit. */
+.tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms var(--ease-out-strong), background-color 150ms var(--ease-out-strong);
+}
+
+.tpl-card:hover {
+  border-color: color-mix(in oklch, var(--accent) 50%, var(--line-strong));
+  background: var(--row-hover);
+}
+
+.tpl-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tpl-card-head,
+.tpl-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* The icon a template was given: a character or two on a tile. */
+.tpl-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  background: var(--hover);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.tpl-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.tpl-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* What a template needs or installs: a label, then the names. */
+.tpl-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.tpl-label {
+  flex-shrink: 0;
+  width: 76px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.tpl-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.field > .field-note {
+  margin: 0;
+}

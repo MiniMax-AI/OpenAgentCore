@@ -131,6 +131,16 @@ var routes = []Route{
 	{Method: "POST", Path: "/model_configs/{model_config_id}/refresh"},
 	{Method: "GET", Path: "/model_catalog"},
 
+	{Method: "GET", Path: "/templates"},
+	{Method: "POST", Path: "/templates"},
+	{Method: "GET", Path: "/templates/{template_id}"},
+	{Method: "POST", Path: "/templates/{template_id}", Also: updateAlso},
+	{Method: "DELETE", Path: "/templates/{template_id}"},
+	{Method: "GET", Path: "/templates/{template_id}/versions"},
+	{Method: "POST", Path: "/templates/{template_id}/use"},
+	{Method: "POST", Path: "/templates/{template_id}/publish"},
+	{Method: "POST", Path: "/templates/{template_id}/unpublish"},
+
 	{Method: "GET", Path: "/usage/segments"},
 
 	{Method: "GET", Path: "/webhook_endpoints"},

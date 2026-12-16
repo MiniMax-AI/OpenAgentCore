@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { APIRequestError, type Agent, type AgentConnect, type SkillHead, type Vault } from '../../core/types';
+import React, { useState } from 'react';
+import { APIRequestError, type Agent, type SkillHead } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
-import { IdChip, PageHead, Pair, Pairs, Panel, Tabs, copyText } from '../ui/controls';
+import { SaveTemplateDialog } from '../templates/SaveTemplateDialog';
+import { IdChip, PageHead, Pair, Pairs, Panel, Tabs } from '../ui/controls';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
+import { AgentCredentials } from './AgentCredentials';
 
 const POLICY_LABEL: Record<string, string> = { always_allow: t('always_allow'), always_ask: t('always_ask') };
 
@@ -16,8 +18,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
   const { api, canEdit } = useAuth();
   const [tab, setTab] = useState<'overview' | 'versions' | 'json'>('overview');
   const [actionError, setActionError] = useState('');
-  const [link, setLink] = useState<AgentConnect | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
   useLeaveOnSpaceChange(navigate, '/agents');
 
   const { data, setData, error, reload } = useLoad(
@@ -27,33 +28,11 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
         api.listAgentVersions(agentId),
         api.listSkills().catch(() => ({ data: [] as SkillHead[] })),
       ]);
-      // The agent's vaults and the variables they fill, to say which of its credentials are there.
-      const vaults: Vault[] = [];
-      const held = new Set<string>();
-      for (const id of agent.vault_ids || []) {
-        const [vault, creds] = await Promise.all([api.getVault(id), api.listVaultCredentials(id)]).catch(() => [null, null]);
-        if (!vault || !creds) continue;
-        vaults.push(vault);
-        for (const c of creds.data || []) if (c.auth.type === 'environment_variable' && c.auth.secret_name) held.add(c.auth.secret_name);
-      }
-      return { agent, versions: versions.data || [], skills: skills.data || [], vaults, held };
+      return { agent, versions: versions.data || [], skills: skills.data || [] };
     },
     t('Failed to load agents'),
     [api, agentId],
   );
-
-  // A link that waits to be used is asked about until it is, and then the page is read again.
-  useEffect(() => {
-    if (link?.status !== 'pending') return;
-    const timer = window.setInterval(() => {
-      api.getAgentConnect(agentId, link.id).then((now) => {
-        if (now.status === 'pending') return;
-        setLink(now.status === 'used' ? null : { ...link, status: now.status });
-        void reload();
-      }, () => undefined);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [api, agentId, link, reload]);
 
   if (!data) {
     return (
@@ -63,19 +42,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
       </div>
     );
   }
-  const { agent, versions, skills, vaults, held } = data;
-  const needs = agent.credentials || [];
-
-  const connect = async () => {
-    setActionError('');
-    try {
-      setCopied(false);
-      setLink(await api.createAgentConnect(agent.id));
-      void reload();
-    } catch (err) {
-      setActionError(err instanceof APIRequestError ? err.message : t('Failed to make the link'));
-    }
-  };
+  const { agent, versions, skills } = data;
 
   const archive = async () => {
     setActionError('');
@@ -115,6 +82,12 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
                 {t('Edit')}
               </button>
             )}
+            {canEdit && (
+              <button type="button" className="btn" data-testid="btn-save-template" onClick={() => setSaving(true)}>
+                <Icon name="layers" />
+                {t('Save as template')}
+              </button>
+            )}
             <button type="button" className="btn" data-testid="btn-archive-agent" onClick={() => void archive()}>
               <Icon name="archive" />
               {t('Archive')}
@@ -124,6 +97,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
       </PageHead>
 
       {actionError && <div className="alert alert-error">{actionError}</div>}
+      {saving && <SaveTemplateDialog agentId={agent.id} onClose={() => setSaving(false)} onSaved={(tpl) => navigate(`/templates/${tpl.id}`)} />}
 
       <div className="detail-tabs">
         <Tabs
@@ -210,55 +184,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
             </Panel>
           )}
 
-          {(needs.length > 0 || vaults.length > 0) && (
-            <Panel
-              title={t('Credentials')}
-              testId="agent-detail-credentials"
-              right={
-                canEdit && !agent.archived_at && needs.some((c) => !held.has(c.name)) && (
-                  <button type="button" className="btn" data-testid="btn-connect-agent" onClick={() => void connect()}>
-                    <Icon name="key" />
-                    {t('Connect')}
-                  </button>
-                )
-              }
-            >
-              {link?.path && (
-                link.status === 'pending' ? (
-                  <div className="alert alert-success reveal" data-testid="agent-connect-link">
-                    <div className="reveal-head">
-                      <span>{t('Whoever opens this link can enter the missing values, once, within 30 minutes:')}</span>
-                      <button type="button" className="btn btn-sm" onClick={() => void copyText(window.location.origin + link.path).then(setCopied)}>
-                        {copied ? t('Copied') : t('Copy')}
-                      </button>
-                    </div>
-                    <div className="mono reveal-value" data-testid="agent-connect-url">{window.location.origin + link.path}</div>
-                  </div>
-                ) : (
-                  <div className="alert alert-error" data-testid="agent-connect-link">{t('The link expired unused.')}</div>
-                )
-              )}
-              <ul className="fact-list">
-                {needs.map((c) => (
-                  <li key={c.name} data-testid={`agent-credential-${c.name}`}>
-                    <span className="fact-main">
-                      <span className="mono">{c.name}</span>
-                      {c.secret && <span className="mono cell-sub">{(c.allowed_hosts || []).join(', ')}</span>}
-                    </span>
-                    <span className={`pill ${held.has(c.name) ? 'pill-success' : 'pill-warn'}`}>{held.has(c.name) ? t('set##credential') : t('missing')}</span>
-                  </li>
-                ))}
-                {vaults.map((v) => (
-                  <li key={v.id}>
-                    <span className="fact-main">
-                      <button type="button" className="text-link" onClick={() => navigate(`/vaults/${v.id}`)}>{v.display_name}</button>
-                    </span>
-                    <span className="badge">{t('vault')}</span>
-                  </li>
-                ))}
-              </ul>
-            </Panel>
-          )}
+          <AgentCredentials agent={agent} onChange={reload} navigate={navigate} />
 
           {attached.length > 0 && (
             <Panel title={t('Skills')} testId="agent-detail-skills">

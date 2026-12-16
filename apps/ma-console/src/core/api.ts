@@ -36,6 +36,8 @@ import type {
   SessionThread,
   SkillHead,
   SkillVersion,
+  Template,
+  TemplateUsed,
   UserInfo,
   Vault,
   WebhookDelivery,
@@ -349,6 +351,32 @@ export class ConsoleAPI {
 
   getAgentConnect(id: string, connectId: string): Promise<AgentConnect> {
     return this.http.request('GET', `${this.aBase}/agents/${encodeURIComponent(id)}/connect/${encodeURIComponent(connectId)}`);
+  }
+
+  // Templates: this space's own and the published ones.
+  listTemplates(limit = 100): Promise<{ data: Template[] }> {
+    return this.http.request('GET', `${this.aBase}/templates?limit=${limit}`);
+  }
+
+  getTemplate(id: string): Promise<Template> {
+    return this.http.request('GET', `${this.aBase}/templates/${encodeURIComponent(id)}`);
+  }
+
+  // A whole document, or agent_id and environment_id to save what the space has.
+  createTemplate(input: Record<string, unknown>): Promise<Template> {
+    return this.http.request('POST', `${this.aBase}/templates`, input);
+  }
+
+  deleteTemplate(id: string): Promise<unknown> {
+    return this.http.request('DELETE', `${this.aBase}/templates/${encodeURIComponent(id)}`);
+  }
+
+  useTemplate(id: string, input: { name?: string; model?: string }): Promise<TemplateUsed> {
+    return this.http.request('POST', `${this.aBase}/templates/${encodeURIComponent(id)}/use`, input);
+  }
+
+  publishTemplate(id: string, published: boolean): Promise<Template> {
+    return this.http.request('POST', `${this.aBase}/templates/${encodeURIComponent(id)}/${published ? 'publish' : 'unpublish'}`);
   }
 
   // Sessions & Events

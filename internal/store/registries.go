@@ -98,6 +98,16 @@ func (o *OrderedObject) Set(key string, val json.RawMessage) {
 	o.Fields[key] = val
 }
 
+// Delete removes a key, and reports whether it was there.
+func (o *OrderedObject) Delete(key string) bool {
+	if _, exists := o.Fields[key]; !exists {
+		return false
+	}
+	delete(o.Fields, key)
+	o.Keys = slices.DeleteFunc(o.Keys, func(k string) bool { return k == key })
+	return true
+}
+
 func (o *OrderedObject) MarshalRaw() (contracts.RawJSON, error) {
 	var buf bytes.Buffer
 	buf.WriteByte('{')
@@ -1333,18 +1343,27 @@ func (r *MySQLAgentRegistry) CreateOrUpdateAgent(ctx context.Context, groupID, a
 	if err != nil {
 		return nil, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
+	defer func() { _ = tx.Rollback() }()
 
 	now, err := r.nowMs(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var outIDs []int64
+	rec, err := r.createOrUpdateAgentTx(ctx, tx, groupID, agentID, expectedVersion, buildSnapshot, now, &outIDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if r.outbox != nil && len(outIDs) > 0 {
+		r.outbox.Notify(outIDs...)
+	}
+	return rec, nil
+}
 
+func (r *MySQLAgentRegistry) createOrUpdateAgentTx(ctx context.Context, tx *sql.Tx, groupID, agentID string, expectedVersion *int64, buildSnapshot func(agentID string, version int64) (contracts.RawJSON, error), now int64, outIDs *[]int64) (*AgentHeadRecord, error) {
 	var head AgentHeadRecord
 	var version int64 = 1
 	if expectedVersion != nil || agentID != "" {
@@ -1412,20 +1431,12 @@ func (r *MySQLAgentRegistry) CreateOrUpdateAgent(ctx context.Context, groupID, a
 	); err != nil {
 		return nil, err
 	}
-	var outIDs []int64
 	evType := "agent.created"
 	if version > 1 {
 		evType = "agent.updated"
 	}
-	if err := enqueueAndCollectOutboxTx(ctx, tx, r.outbox, &outIDs, groupID, evType, "agent", agentID, map[string]any{"version": version}, now); err != nil {
+	if err := enqueueAndCollectOutboxTx(ctx, tx, r.outbox, outIDs, groupID, evType, "agent", agentID, map[string]any{"version": version}, now); err != nil {
 		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	committed = true
-	if r.outbox != nil && len(outIDs) > 0 {
-		r.outbox.Notify(outIDs...)
 	}
 	return &AgentHeadRecord{
 		AgentID:       agentID,
@@ -1788,6 +1799,26 @@ func (s *EnvironmentStore) nowMs(ctx context.Context) (int64, error) {
 
 func (s *EnvironmentStore) Create(ctx context.Context, groupID, name, description, kind string, configJSON, networkingJSON, metadataJSON contracts.RawJSON) (*EnvironmentRecord, error) {
 	groupID = normGroup(groupID)
+	now, err := s.nowMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var id string
+	var outIDs []int64
+	if err := withTx(ctx, s.db, func(tx *sql.Tx) error {
+		id, err = s.createTx(ctx, tx, groupID, name, description, kind, configJSON, networkingJSON, metadataJSON, now, &outIDs)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if s.outbox != nil && len(outIDs) > 0 {
+		s.outbox.Notify(outIDs...)
+	}
+	return s.Get(ctx, groupID, id)
+}
+
+// createTx writes a new environment and returns its id.
+func (s *EnvironmentStore) createTx(ctx context.Context, tx *sql.Tx, groupID, name, description, kind string, configJSON, networkingJSON, metadataJSON contracts.RawJSON, now int64, outIDs *[]int64) (string, error) {
 	if kind == "" {
 		kind = "cloud"
 	}
@@ -1801,28 +1832,15 @@ func (s *EnvironmentStore) Create(ctx context.Context, groupID, name, descriptio
 	if len(metadataJSON) == 0 {
 		metadataJSON = contracts.RawJSON(`{}`)
 	}
-	now, err := s.nowMs(ctx)
-	if err != nil {
-		return nil, err
-	}
 	id := newRandomID("env")
-	var outIDs []int64
-	if err := withTx(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO environments (env_id, group_id, name, description, kind, config_json, networking_json, revision, metadata_json, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-			id, groupID, name, description, kind, string(configJSON), string(networkingJSON), string(metadataJSON), now, now,
-		); err != nil {
-			return err
-		}
-		return enqueueAndCollectOutboxTx(ctx, tx, s.outbox, &outIDs, groupID, "environment.created", "environment", id, nil, now)
-	}); err != nil {
-		return nil, err
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO environments (env_id, group_id, name, description, kind, config_json, networking_json, revision, metadata_json, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+		id, groupID, name, description, kind, string(configJSON), string(networkingJSON), string(metadataJSON), now, now,
+	); err != nil {
+		return "", err
 	}
-	if s.outbox != nil && len(outIDs) > 0 {
-		s.outbox.Notify(outIDs...)
-	}
-	return s.Get(ctx, groupID, id)
+	return id, enqueueAndCollectOutboxTx(ctx, tx, s.outbox, outIDs, groupID, "environment.created", "environment", id, nil, now)
 }
 
 func scanEnvironmentRow(scanner interface{ Scan(...any) error }) (*EnvironmentRecord, error) {

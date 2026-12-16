@@ -80,7 +80,7 @@ func apiCommand(argv []string) error {
 		}
 		header.Set(strings.TrimSpace(name), strings.TrimSpace(value))
 	}
-	body, err := buildBody(in)
+	body, err := buildBody(in, nil)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func apiCommand(argv []string) error {
 }
 
 // consolePages are the Console's pages by the name `oac open` takes.
-var consolePages = []string{"sessions", "agents", "environments", "skills", "files", "vaults", "memory-stores", "webhooks", "automations", "models", "usage"}
+var consolePages = []string{"sessions", "agents", "environments", "templates", "skills", "files", "vaults", "memory-stores", "webhooks", "automations", "models", "usage"}
 
 const openHelp = `Usage: oac open [page] [session_id] [flags]
 

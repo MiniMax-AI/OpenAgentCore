@@ -203,58 +203,15 @@ func ParseUploadedSkillFiles(displayName string, files []SkillUploadFile) (slug,
 
 func (r *MySQLSkillRegistry) CreateCustomSkill(ctx context.Context, groupID, displayName string, files []SkillUploadFile) (*SkillHeadRecord, *SkillVersionRecord, error) {
 	groupID = normGroup(groupID)
-	slug, resolvedDisplay, desc, skillMd, normFiles, err := ParseUploadedSkillFiles(displayName, files)
-	if err != nil {
-		return nil, nil, err
-	}
 	now, err := r.nowMs(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	skillID := newRandomID("skill")
-	version := "1"
-
+	var skillID string
 	var outIDs []int64
 	err = withTx(ctx, r.db, func(tx *sql.Tx) error {
-		var existingID string
-		err := tx.QueryRowContext(ctx,
-			`SELECT skill_id FROM skill_heads WHERE group_id = ? AND name = ? AND active_guard = '' FOR UPDATE`,
-			groupID, slug,
-		).Scan(&existingID)
-		if err == nil {
-			return &ConflictError{Message: fmt.Sprintf("Skill with name %q already exists (%s). Add a new version instead.", slug, existingID)}
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO skill_heads (skill_id, group_id, name, display_name, source_type, latest_version, active_guard, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, 'custom', ?, '', ?, ?)`,
-			skillID, groupID, slug, resolvedDisplay, version, now, now,
-		); err != nil {
-			if isMySQLDuplicateKey(err) {
-				return &ConflictError{Message: fmt.Sprintf("Skill with name %q already exists.", slug)}
-			}
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO skills (skill_id, group_id, name, version, description, skill_md, active_guard, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
-			skillID, groupID, slug, version, desc, skillMd, now,
-		); err != nil {
-			return err
-		}
-		for _, f := range normFiles {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO skill_files (skill_id, group_id, version, rel_path, content, size_bytes, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				skillID, groupID, version, f.RelPath, f.Content, int64(len(f.Content)), now,
-			); err != nil {
-				return err
-			}
-		}
-		return enqueueAndCollectOutboxTx(ctx, tx, r.outbox, &outIDs, groupID, "skill.created", "skill", skillID, map[string]any{"version": version}, now)
+		skillID, err = r.createCustomSkillTx(ctx, tx, groupID, displayName, files, now, &outIDs)
+		return err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -266,19 +223,71 @@ func (r *MySQLSkillRegistry) CreateCustomSkill(ctx context.Context, groupID, dis
 	if err != nil {
 		return nil, nil, err
 	}
-	ver, err := r.GetSkillVersion(ctx, groupID, skillID, version)
+	ver, err := r.GetSkillVersion(ctx, groupID, skillID, head.LatestVersionID)
 	if err != nil {
 		return nil, nil, err
 	}
 	return head, ver, nil
 }
 
+// createCustomSkillTx writes a new skill at version 1 and returns its id.
+func (r *MySQLSkillRegistry) createCustomSkillTx(ctx context.Context, tx *sql.Tx, groupID, displayName string, files []SkillUploadFile, now int64, outIDs *[]int64) (string, error) {
+	slug, resolvedDisplay, desc, skillMd, normFiles, err := ParseUploadedSkillFiles(displayName, files)
+	if err != nil {
+		return "", err
+	}
+	skillID := newRandomID("skill")
+	version := "1"
+	var existingID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT skill_id FROM skill_heads WHERE group_id = ? AND name = ? AND active_guard = '' FOR UPDATE`,
+		groupID, slug,
+	).Scan(&existingID)
+	if err == nil {
+		return "", &ConflictError{Message: fmt.Sprintf("Skill with name %q already exists (%s). Add a new version instead.", slug, existingID)}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO skill_heads (skill_id, group_id, name, display_name, source_type, latest_version, active_guard, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, 'custom', ?, '', ?, ?)`,
+		skillID, groupID, slug, resolvedDisplay, version, now, now,
+	); err != nil {
+		if isMySQLDuplicateKey(err) {
+			return "", &ConflictError{Message: fmt.Sprintf("Skill with name %q already exists.", slug)}
+		}
+		return "", err
+	}
+	if err := insertSkillVersionTx(ctx, tx, groupID, skillID, slug, version, desc, skillMd, normFiles, now); err != nil {
+		return "", err
+	}
+	return skillID, enqueueAndCollectOutboxTx(ctx, tx, r.outbox, outIDs, groupID, "skill.created", "skill", skillID, map[string]any{"version": version}, now)
+}
+
+func insertSkillVersionTx(ctx context.Context, tx *sql.Tx, groupID, skillID, slug, version, desc, skillMd string, files []SkillUploadFile, now int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO skills (skill_id, group_id, name, version, description, skill_md, active_guard, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
+		skillID, groupID, slug, version, desc, skillMd, now,
+	); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO skill_files (skill_id, group_id, version, rel_path, content, size_bytes, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			skillID, groupID, version, f.RelPath, f.Content, int64(len(f.Content)), now,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *MySQLSkillRegistry) CreateSkillVersion(ctx context.Context, groupID, skillID string, files []SkillUploadFile) (*SkillVersionRecord, error) {
 	groupID = normGroup(groupID)
-	slug, _, desc, skillMd, normFiles, err := ParseUploadedSkillFiles("", files)
-	if err != nil {
-		return nil, err
-	}
 	now, err := r.nowMs(ctx)
 	if err != nil {
 		return nil, err
@@ -286,68 +295,8 @@ func (r *MySQLSkillRegistry) CreateSkillVersion(ctx context.Context, groupID, sk
 	var newVer string
 	var outIDs []int64
 	err = withTx(ctx, r.db, func(tx *sql.Tx) error {
-		var headName, latestVer string
-		var delAt sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			`SELECT name, latest_version, deleted_at FROM skill_heads
-			 WHERE group_id = ? AND skill_id = ? FOR UPDATE`,
-			groupID, skillID,
-		).Scan(&headName, &latestVer, &delAt)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && delAt.Valid) {
-			return &ResourceNotFoundError{Kind: "skill", ID: skillID}
-		}
-		if err != nil {
-			return err
-		}
-		if slug != headName {
-			return &InvalidInputError{Message: fmt.Sprintf("skill version slug %q must match skill slug %q", slug, headName)}
-		}
-		maxNum := 0
-		rows, err := tx.QueryContext(ctx,
-			`SELECT version FROM skills WHERE group_id = ? AND skill_id = ?`,
-			groupID, skillID,
-		)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var v string
-			if err := rows.Scan(&v); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if n, perr := strconv.Atoi(v); perr == nil && n > maxNum {
-				maxNum = n
-			}
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		newVer = strconv.Itoa(maxNum + 1)
-
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO skills (skill_id, group_id, name, version, description, skill_md, active_guard, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
-			skillID, groupID, headName, newVer, desc, skillMd, now,
-		); err != nil {
-			return err
-		}
-		for _, f := range normFiles {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO skill_files (skill_id, group_id, version, rel_path, content, size_bytes, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				skillID, groupID, newVer, f.RelPath, f.Content, int64(len(f.Content)), now,
-			); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE skill_heads SET latest_version = ?, updated_at = ? WHERE group_id = ? AND skill_id = ?`,
-			newVer, now, groupID, skillID,
-		); err != nil {
-			return err
-		}
-		return enqueueAndCollectOutboxTx(ctx, tx, r.outbox, &outIDs, groupID, "skill.updated", "skill", skillID, map[string]any{"version": newVer}, now)
+		newVer, err = r.createSkillVersionTx(ctx, tx, groupID, skillID, files, now, &outIDs)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -356,6 +305,62 @@ func (r *MySQLSkillRegistry) CreateSkillVersion(ctx context.Context, groupID, sk
 		r.outbox.Notify(outIDs...)
 	}
 	return r.GetSkillVersion(ctx, groupID, skillID, newVer)
+}
+
+// createSkillVersionTx writes the next version of a skill and returns its number.
+func (r *MySQLSkillRegistry) createSkillVersionTx(ctx context.Context, tx *sql.Tx, groupID, skillID string, files []SkillUploadFile, now int64, outIDs *[]int64) (string, error) {
+	slug, _, desc, skillMd, normFiles, err := ParseUploadedSkillFiles("", files)
+	if err != nil {
+		return "", err
+	}
+	var headName, latestVer string
+	var delAt sql.NullInt64
+	err = tx.QueryRowContext(ctx,
+		`SELECT name, latest_version, deleted_at FROM skill_heads
+		 WHERE group_id = ? AND skill_id = ? FOR UPDATE`,
+		groupID, skillID,
+	).Scan(&headName, &latestVer, &delAt)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && delAt.Valid) {
+		return "", &ResourceNotFoundError{Kind: "skill", ID: skillID}
+	}
+	if err != nil {
+		return "", err
+	}
+	if slug != headName {
+		return "", &InvalidInputError{Message: fmt.Sprintf("skill version slug %q must match skill slug %q", slug, headName)}
+	}
+	maxNum := 0
+	rows, err := tx.QueryContext(ctx,
+		`SELECT version FROM skills WHERE group_id = ? AND skill_id = ?`,
+		groupID, skillID,
+	)
+	if err != nil {
+		return "", err
+	}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			_ = rows.Close()
+			return "", err
+		}
+		if n, perr := strconv.Atoi(v); perr == nil && n > maxNum {
+			maxNum = n
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	newVer := strconv.Itoa(maxNum + 1)
+	if err := insertSkillVersionTx(ctx, tx, groupID, skillID, headName, newVer, desc, skillMd, normFiles, now); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE skill_heads SET latest_version = ?, updated_at = ? WHERE group_id = ? AND skill_id = ?`,
+		newVer, now, groupID, skillID,
+	); err != nil {
+		return "", err
+	}
+	return newVer, enqueueAndCollectOutboxTx(ctx, tx, r.outbox, outIDs, groupID, "skill.updated", "skill", skillID, map[string]any{"version": newVer}, now)
 }
 
 func (r *MySQLSkillRegistry) GetSkill(ctx context.Context, groupID, skillID string) (*SkillHeadRecord, error) {

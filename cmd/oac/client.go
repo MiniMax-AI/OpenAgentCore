@@ -308,8 +308,9 @@ func (c *client) call(method, path string, in, out any) error {
 	return json.NewDecoder(res.Body).Decode(out)
 }
 
-// idOf returns the id of the agent, environment or vault that ref is the id or the name
-// of. A ref that is neither among those listed is left for the server to judge as an id.
+// idOf returns the id of the agent, environment, vault or template that ref is the id or
+// the name of. A ref that is neither among those listed is left for the server to judge as
+// an id.
 func (c *client) idOf(kind, ref string) (string, error) {
 	var named []string
 	query := url.Values{"limit": {"100"}}
@@ -334,7 +335,7 @@ func (c *client) idOf(kind, ref string) (string, error) {
 		}
 		if res.NextPage == nil {
 			// Agents and environments come as one page of at most 100, with no cursor for more.
-			if kind != "vault" && len(named) > 0 && len(res.Data) == 100 {
+			if (kind == "agent" || kind == "environment") && len(named) > 0 && len(res.Data) == 100 {
 				return "", fmt.Errorf("%q may not be the only %s of that name: this space has 100 or more, and only 100 can be listed. Pass the id", ref, kind)
 			}
 			break

@@ -760,3 +760,24 @@ CREATE TABLE IF NOT EXISTS `vault_audit` (
   UNIQUE KEY `uk_va_audit_id` (`audit_id`),
   KEY `idx_va_group_vault` (`group_id`, `vault_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS `templates` (
+  `template_id`    VARCHAR(64) NOT NULL,
+  `group_id`       VARCHAR(128) NOT NULL,
+  `name`           VARCHAR(128) NOT NULL,
+  `latest_version` BIGINT NOT NULL DEFAULT 1,
+  `published_at`   BIGINT NULL,
+  `created_at`     BIGINT NOT NULL,
+  `updated_at`     BIGINT NOT NULL,
+  PRIMARY KEY (`template_id`),
+  KEY `idx_templates_group` (`group_id`, `updated_at`),
+  KEY `idx_templates_published` (`published_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS `template_versions` (
+  `template_id` VARCHAR(64) NOT NULL,
+  `version`     BIGINT NOT NULL,
+  `body`        LONGTEXT NOT NULL,
+  `created_at`  BIGINT NOT NULL,
+  PRIMARY KEY (`template_id`, `version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
