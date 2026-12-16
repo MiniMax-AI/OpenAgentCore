@@ -1252,6 +1252,14 @@ input.switch:disabled {
   background: var(--accent-tint);
 }
 
+.msg-image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin-top: 8px;
+  border-radius: var(--radius-control);
+}
+
 .msg-agent {
   align-self: flex-start;
   background: var(--inset);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -728,5 +729,17 @@ func TestModelConfigPartialUpdateAndAddressValidation(t *testing.T) {
 	}
 	if view, err := mc.Put(ctx, grp, ModelConfigInput{ModelAlias: "m", Enabled: &off}); err != nil || view.Enabled {
 		t.Errorf("disabling a config with an old empty address: %+v, %v", view, err)
+	}
+}
+
+// A user message is listed with the blocks it was posted with: an image stays an image.
+func TestAPostedImageIsListedAsAnImage(t *testing.T) {
+	posted := []any{
+		map[string]any{"type": "text", "text": "what is this?"},
+		map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "aGk="}},
+	}
+	got, _ := json.Marshal(cmaContentFromMessage(posted))
+	if want := `[{"text":"what is this?","type":"text"},{"source":{"data":"aGk=","media_type":"image/png","type":"base64"},"type":"image"}]`; string(got) != want {
+		t.Errorf("listed as %s, want %s", got, want)
 	}
 }
