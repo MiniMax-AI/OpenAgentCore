@@ -128,10 +128,15 @@ func TestMiniMaxCodeCLIDeclarationAndDriveStreamJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	argsLog := filepath.Join(tmpDir, "mcode_args.log")
 	stdinLog := filepath.Join(tmpDir, "mcode_stdin.log")
+	configLog := filepath.Join(tmpDir, "mcode_config.log")
 	mockMcode := filepath.Join(tmpDir, "mcode")
 	script := `#!/usr/bin/env node
 const fs = require("fs");
 fs.appendFileSync(process.env.TEST_ARGS_LOG, process.argv.slice(2).join(" ") + "\n");
+// The config file is gone once the turn ends, so keep what it said, and any key in the environment.
+const configFlag = process.argv.find((a) => a.startsWith("--config=")) || "";
+fs.appendFileSync(process.env.TEST_CONFIG_LOG, (configFlag ? fs.readFileSync(configFlag.slice(9), "utf8") : "no --config") + "\n");
+fs.appendFileSync(process.env.TEST_CONFIG_LOG, "env keys: " + [process.env.ANTHROPIC_API_KEY, process.env.OPENAI_API_KEY, process.env.OPENAI_BASE_URL].join(",") + "\n");
 let stdin = "";
 process.stdin.on("data", (d) => { stdin += d; });
 process.stdin.on("end", () => {
@@ -206,6 +211,7 @@ process.stdin.on("end", () => {
 		"HOME=" + tmpDir,
 		"TEST_ARGS_LOG=" + argsLog,
 		"TEST_STDIN_LOG=" + stdinLog,
+		"TEST_CONFIG_LOG=" + configLog,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -251,7 +257,7 @@ process.stdin.on("end", () => {
 		ScopeID:   "sc_2",
 		SessionID: "sess_cli_1",
 		ThreadID:  "main",
-		LLM:       contracts.DriverLLMConfig{Model: "MiniMax-Text-01"},
+		LLM:       contracts.DriverLLMConfig{Model: "MiniMax-Text-01", API: contracts.ModelProtocolOpenAICompletions, BaseURL: "https://llm.example.com/", APIKey: "sk-other"},
 	})
 	if err != nil || !res2.Closed || res2.Error != "" {
 		t.Fatalf("turn 2 Drive: res=%+v err=%v", res2, err)
@@ -262,8 +268,23 @@ process.stdin.on("end", () => {
 	if !strings.Contains(argsTxt, "exec --output-format=stream-json --input=- --input-format=json") {
 		t.Fatalf("unexpected mcode args: %q", argsTxt)
 	}
-	if !strings.Contains(argsTxt, "--model=anthropic/MiniMax-Text-01") {
-		t.Fatalf("expected provider/model formatting, got: %q", argsTxt)
+	if !strings.Contains(argsTxt, "--model=custom_provider:oac/MiniMax-Text-01") {
+		t.Fatalf("expected the model of the turn's own provider, got: %q", argsTxt)
+	}
+	// Each turn's address, key and protocol reach the CLI in the provider it is started
+	// with, and nowhere else: a key in the environment would go to the CLI's own endpoint.
+	configBytes, _ := os.ReadFile(configLog)
+	configTxt := string(configBytes)
+	for _, want := range []string{
+		`{"custom_provider":{"oac":{"api":"anthropic-messages","options":{"baseURL":"http://127.0.0.1:9999","apiKey":"sk-test"},"models":{"MiniMax-Text-01":{}}}}}`,
+		`{"custom_provider":{"oac":{"api":"openai-completions","options":{"baseURL":"https://llm.example.com/v1","apiKey":"sk-other"},"models":{"MiniMax-Text-01":{}}}}}`,
+	} {
+		if !strings.Contains(configTxt, want) {
+			t.Fatalf("the CLI's config lacks %s, got: %s", want, configTxt)
+		}
+	}
+	if strings.Count(configTxt, "env keys: ,,\n") != 2 {
+		t.Fatalf("the model config leaked into the CLI's environment: %s", configTxt)
 	}
 	if !strings.Contains(argsTxt, "--session=cli_sess_1") {
 		t.Fatalf("expected turn 2 to pass --session=cli_sess_1, got: %q", argsTxt)
@@ -286,8 +307,8 @@ process.stdin.on("end", () => {
 		}
 		if ev.Type == "span.model_request_end" {
 			sawSpanEnd = true
-			if !strings.Contains(string(ev.Body), `"inputTokens":10`) {
-				t.Fatalf("expected model_usage in span.model_request_end, got: %s", string(ev.Body))
+			if !strings.Contains(string(ev.Body), `"inputTokens":10`) || !strings.Contains(string(ev.Body), `"model":"MiniMax-Text-01"`) {
+				t.Fatalf("expected the model and model_usage in span.model_request_end, got: %s", string(ev.Body))
 			}
 		}
 		if ev.Type == "agent.message" && strings.Contains(string(ev.Body), "resumed ok") {
@@ -349,7 +370,8 @@ process.stdin.on("end", () => {
 			ScopeID:   "sc_cancel",
 			Ref:       contracts.ThreadRef{SessionID: "sess_cli_2", ThreadID: "main"},
 			Ownership: contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1},
-		}, contracts.DriveParams{ScopeID: "sc_cancel", SessionID: "sess_cli_2", ThreadID: "main"})
+		}, contracts.DriveParams{ScopeID: "sc_cancel", SessionID: "sess_cli_2", ThreadID: "main",
+			LLM: contracts.DriverLLMConfig{Model: "MiniMax-Text-01", API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999"}})
 		driveErrCh <- r
 	}()
 	time.Sleep(150 * time.Millisecond)
@@ -363,5 +385,55 @@ process.stdin.on("end", () => {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for cancelled cli drive to exit")
+	}
+}
+
+// A turn that comes without a model address is refused before the CLI starts: the CLI
+// would send it, with whatever key it has, to the endpoint of its own profile.
+func TestMiniMaxCodeCLIRefusesATurnWithoutAnAddress(t *testing.T) {
+	tmpDir := t.TempDir()
+	ran := filepath.Join(tmpDir, "ran")
+	mockMcode := filepath.Join(tmpDir, "mcode")
+	if err := os.WriteFile(mockMcode, []byte("#!/bin/sh\ntouch \"$TEST_RAN\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	decl, err := MiniMaxCodeCLIDeclaration(MiniMaxCodeCLIOptions{McodeBin: mockMcode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, llm := range []contracts.DriverLLMConfig{
+		{Model: "MiniMax-Text-01", API: contracts.ModelProtocolAnthropicMessages, APIKey: "sk-test"},
+		{API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999", APIKey: "sk-test"},
+	} {
+		logMock := &cliMockSessionLog{
+			unconsumed: []contracts.StoredEvent{{SessionID: "sess_cli_3", ThreadID: "main", Seq: 1, EventID: "sevt_1", Type: "user.message", Body: contracts.RawJSON(`{"content":[{"type":"text","text":"hi"}]}`)}},
+			nextSeq:    1,
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{Log: logMock, Agents: &cliMockAgents{}, Previews: &cliMockPreviews{}},
+			[]string{"PATH=/bin:/usr/bin", "TMPDIR=" + tmpDir, "HOME=" + tmpDir, "TEST_RAN=" + ran})
+		if err != nil {
+			t.Fatalf("SpawnDriverProcess: %v", err)
+		}
+		res, err := dp.Drive(ctx, ScopeBinding{ScopeID: "sc_3", Ref: contracts.ThreadRef{SessionID: "sess_cli_3", ThreadID: "main"}, Ownership: contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1}},
+			contracts.DriveParams{ScopeID: "sc_3", SessionID: "sess_cli_3", ThreadID: "main", LLM: llm})
+		dp.Close()
+		cancel()
+		if err != nil || !res.Closed {
+			t.Fatalf("Drive with %+v: res=%+v err=%v", llm, res, err)
+		}
+		var types, refusal string
+		for _, ev := range logMock.events {
+			types += ev.Type + " "
+			if ev.Type == "session.error" {
+				refusal = string(ev.Body)
+			}
+		}
+		if !strings.Contains(refusal, "needs a model config with an address and a model name") || !strings.HasSuffix(types, "session.error session.status_idle ") {
+			t.Errorf("a turn with %+v: want it refused, got %s%s", llm, types, refusal)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatalf("the CLI was started for a turn with %+v", llm)
+		}
 	}
 }
