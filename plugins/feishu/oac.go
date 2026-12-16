@@ -118,21 +118,21 @@ func (c *oacClient) list(ctx context.Context, group, kind string) ([]named, erro
 	return page.Data, err
 }
 
-func (c *oacClient) hasModel(ctx context.Context, group, alias string) (bool, error) {
+// models lists the names of the models an agent of the space can use.
+func (c *oacClient) models(ctx context.Context, group string) ([]string, error) {
 	var page struct {
 		Data []struct {
-			Alias string `json:"model_alias"`
+			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err := c.call(ctx, group, http.MethodGet, "/v1/model_configs", nil, &page); err != nil {
-		return false, err
+	if err := c.call(ctx, group, http.MethodGet, "/v1/models", nil, &page); err != nil {
+		return nil, err
 	}
+	names := make([]string, 0, len(page.Data))
 	for _, m := range page.Data {
-		if m.Alias == alias {
-			return true, nil
-		}
+		names = append(names, m.ID)
 	}
-	return false, nil
+	return names, nil
 }
 
 func (c *oacClient) createAgent(ctx context.Context, group, name, model string) (named, error) {

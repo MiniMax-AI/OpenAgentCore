@@ -318,7 +318,7 @@ func (s *Service) updateBot(r *http.Request, group string) (any, error) {
 
 // resolveAgent turns the caller's choice (an ID, a name, or nothing) into an Agent ID of the
 // workspace. With nothing given the workspace's only Agent is used; an empty workspace gets
-// an Agent named Assistant when the model config "default" exists.
+// an Agent named Assistant on its only model.
 func (s *Service) resolveAgent(ctx context.Context, group string, ref *string) (string, error) {
 	agents, err := s.oac.list(ctx, group, "agents")
 	if err != nil {
@@ -331,14 +331,14 @@ func (s *Service) resolveAgent(ctx context.Context, group string, ref *string) (
 	case 1:
 		return agents[0].ID, nil
 	case 0:
-		ok, err := s.oac.hasModel(ctx, group, "default")
+		models, err := s.oac.models(ctx, group)
 		if err != nil {
 			return "", err
 		}
-		if !ok {
-			return "", invalid(`This workspace has no agent, and no model config with the alias "default" to create one from. Create an agent first, then name it with "agent".`)
+		if len(models) != 1 {
+			return "", invalid(`This space has no agent. Create one first, then name it with "agent".`)
 		}
-		a, err := s.oac.createAgent(ctx, group, "Assistant", "default")
+		a, err := s.oac.createAgent(ctx, group, "Assistant", models[0])
 		return a.ID, err
 	}
 	return "", invalid(`This workspace has several agents; say which one with "agent": %s.`, names(agents))

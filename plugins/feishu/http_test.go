@@ -229,13 +229,16 @@ func TestAgentAndEnvironmentAreChosenAndChecked(t *testing.T) {
 		t.Errorf("the only agent: %d %v", code, out)
 	}
 
-	// A workspace with no agent gets one named Assistant, if the model "default" is there.
-	if code, out := add("grp_c", ""); code != 400 || !strings.Contains(errorMessage(out), `alias "default"`) {
-		t.Errorf("no agent and no default model: %d %v", code, out)
+	// A space with no agent gets one named Assistant when it has exactly one model to give it.
+	for _, models := range [][]string{nil, {"fast", "smart"}} {
+		w.server.edit(func() { w.server.models["grp_c"] = models })
+		if code, out := add("grp_c", ""); code != 400 || !strings.Contains(errorMessage(out), "no agent") {
+			t.Errorf("no agent, models %v: %d %v", models, code, out)
+		}
 	}
-	w.server.edit(func() { w.server.models["grp_c"] = []string{"default"} })
-	if code, out := add("grp_c", ""); code != 200 || out["agent"] != "agent_created_default" || w.server.agents["grp_c"][0].Name != "Assistant" {
-		t.Errorf("no agent, default model: %d %v", code, out)
+	w.server.edit(func() { w.server.models["grp_c"] = []string{"qwen4"} })
+	if code, out := add("grp_c", ""); code != 200 || out["agent"] != "agent_created_qwen4" || w.server.agents["grp_c"][0].Name != "Assistant" {
+		t.Errorf("no agent, one model: %d %v", code, out)
 	}
 	if code, out := add("grp_d", `,"agent":"agent_1"`); code != 400 {
 		t.Errorf("no environment at all: %d %v", code, out)

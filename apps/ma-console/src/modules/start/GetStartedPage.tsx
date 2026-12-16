@@ -117,7 +117,8 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     ev.preventDefault();
     void act(async () => {
       await api.createModel({
-        model_alias: 'default',
+        // Agents name the model by what it is called; a path in front of the name is dropped.
+        model_alias: modelName.trim().split('/').pop() || '',
         provider_type: provider.type,
         upstream_model: modelName.trim(),
         base_url: baseUrl.trim().replace(/\/+$/, ''),

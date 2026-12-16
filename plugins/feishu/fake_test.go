@@ -174,12 +174,12 @@ func newFakeServer(t *testing.T) *fakeServer {
 	}
 	mux.HandleFunc("GET /v1/agents", list(s.agents))
 	mux.HandleFunc("GET /v1/environments", list(s.envs))
-	mux.HandleFunc("GET /v1/model_configs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		out := []map[string]string{}
 		for _, alias := range s.models[r.Header.Get("X-OAC-Group-Id")] {
-			out = append(out, map[string]string{"model_alias": alias})
+			out = append(out, map[string]string{"id": alias})
 		}
 		writeJSON(w, 200, map[string]any{"data": out})
 	})
