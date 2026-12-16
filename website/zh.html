@@ -93,40 +93,24 @@
     <h2>从安装到第一条回复</h2>
     <ol class="steps">
       <li><strong>接入模型</strong><span>填一个地址和密钥，或者指向本机的 Ollama。</span></li>
-      <li><strong>创建 Agent</strong><span>选模型、写指令，决定它能不能执行命令和改文件。</span></li>
+      <li><strong>创建 Agent</strong><span>起名字、选模型、写指令，决定它能不能执行命令和改文件。</span></li>
       <li><strong>发第一条消息</strong><span>在 Console 里一步步看会话怎么干活。</span></li>
     </ol>
   </section>
 
   <section class="wrap code">
     <div>
-      <h2>用代码调用同一个 Agent</h2>
-      <p>会话可以回读，也可以按事件流式订阅。完整示例见<a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/README.zh-CN.md#快速开始">快速开始</a>，用 <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md"><code>oac</code> 命令</a>一行就能做到。</p>
+      <h2>命令行</h2>
+      <p>在任意一台机器上，用一个 <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/access.md">API key</a>。<code>oac models list</code> 列出可用的模型，两条 <code>create</code> 命令各自打印最后一条命令要用的 id。</p>
     </div>
-    <pre><code>curl -s "$OAC/v1/sessions" \
-  -H "x-api-key: $KEY" \
-  -H 'content-type: application/json' -d '{
-  "agent": "agent_…",
-  "environment_id": "env_…",
-  "initial_events": [{
-    "type": "user.message",
-    "content": [{
-      "type": "text",
-      "text": "写一首俳句到 /workspace/haiku.txt，然后读出来。"
-    }]
-  }]
-}'</code></pre>
-  </section>
-
-  <section class="wrap">
-    <h2>四个部分</h2>
-    <table class="parts">
-      <tr><th>控制面</th><td>提供 API 和 Console，把每个事件写进 MySQL。</td></tr>
-      <tr><th>Runner</th><td>驱动每个运行中会话的 Agent 循环，调用模型。</td></tr>
-      <tr><th>调度器</th><td>会话需要沙箱时启动一个，用完后清理。</td></tr>
-      <tr><th>沙箱</th><td>执行会话的命令，把结果报回去。</td></tr>
-    </table>
-    <p class="note">安装器把前三个放在一个容器里。机器多了以后可以分开部署，见<a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md">部署模式</a>。</p>
+    <pre><code>curl -fsSL https://openagentcore.dev/cli.sh | bash
+oac login --api-url http://&lt;server&gt;:8080 --with-api-key
+oac agents create -f name=helper -f model=&lt;model&gt; \
+  -f system='You are terse.'
+oac environments create -f name=helper
+oac sessions run \
+  '写一首俳句到 /workspace/haiku.txt，然后读出来。' \
+  --agent &lt;agent id&gt; --environment &lt;environment id&gt;</code></pre>
   </section>
 
   <section class="wrap">
