@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenAgentCore：开源的 Managed Agents 实现</title>
-<meta name="description" content="Managed Agents 的开源实现。让 Agent 在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。">
+<title>OpenAgentCore：Managed Agents 的开源实现</title>
+<meta name="description" content="Managed Agents 的开源实现。让智能体在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。">
 <link rel="canonical" href="https://openagentcore.dev/zh.html">
 <link rel="alternate" hreflang="en" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="zh-CN" href="https://openagentcore.dev/zh.html">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenAgentCore">
-<meta property="og:description" content="Managed Agents 的开源实现。让 Agent 在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。">
+<meta property="og:description" content="Managed Agents 的开源实现。让智能体在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。">
 <meta property="og:url" content="https://openagentcore.dev/zh.html">
 <meta property="og:image" content="https://openagentcore.dev/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -43,8 +43,8 @@
     </nav>
   </div>
   <div class="hero-copy">
-    <h1><span>一个核心</span><span>众多 Agent</span></h1>
-    <p class="lede">OpenAgentCore 是 Managed Agents 的开源实现。定义一次 Agent，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。</p>
+    <h1><span>一个核心</span><span>众多智能体</span></h1>
+    <p class="lede">OpenAgentCore 是 Managed Agents 的开源实现。定义一次智能体，就能让它在长会话里调用工具、在自己的沙箱里干活，跑在你自己的机器上，用你自己的模型。</p>
     <div class="install">
       <span><span class="prompt">$ </span>curl -fsSL https://openagentcore.dev/install.sh |</span>
       <span>bash -s -- --sandbox docker</span>
@@ -63,7 +63,7 @@
 <main>
   <div class="wrap">
     <figure class="shot">
-      <img src="console-session.png" width="2560" height="1920" alt="Console 里的一个会话：Agent 写了 fib.py，在沙箱里运行，并报告输出。">
+      <img src="console-session.png" width="2560" height="1920" alt="Console 里的一个会话：智能体写了 fib.py，在沙箱里运行，并报告输出。">
     </figure>
   </div>
 
@@ -92,9 +92,9 @@
   <section class="wrap">
     <h2>从安装到第一条回复</h2>
     <ol class="steps">
-      <li><strong>接入模型</strong><span>填一个地址和密钥，或者指向本机的 Ollama。</span></li>
-      <li><strong>创建 Agent</strong><span>起名字、选模型、写指令，决定它能不能执行命令和改文件。</span></li>
-      <li><strong>发第一条消息</strong><span>在 Console 里一步步看会话怎么干活。</span></li>
+      <li><strong>连接模型</strong><span>填一个地址和密钥，或者指向本机的 Ollama。</span></li>
+      <li><strong>创建智能体</strong><span>起名字、选模型、写指令，决定它能不能执行命令和改文件。</span></li>
+      <li><strong>发送第一条消息</strong><span>在 Console 里看会话干活。</span></li>
     </ol>
   </section>
 
@@ -118,8 +118,8 @@ oac sessions run \
     <ul class="docs">
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md">安装</a><span>安装、升级、接沙箱、扩容</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/access.md">谁能做什么</a><span>让别人也能用</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md">oac 客户端命令</a><span>在脚本和其他 Agent 里使用</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/feishu.md">飞书</a><span>在飞书里和 Agent 对话</span></li>
+      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md">oac 客户端命令</a><span>在终端、脚本和其他智能体里使用</span></li>
+      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/feishu.md">飞书</a><span>在飞书或 Lark 里和智能体对话</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md">部署模式</a><span>把各部分分到不同机器上</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/architecture.md">架构</a><span>了解设计</span></li>
     </ul>
