@@ -149,7 +149,11 @@ func TestAgainstARealServer(t *testing.T) {
 	if agents := must("GET", "/v1/agents", "")["data"].([]any); len(agents) != 0 {
 		t.Fatalf("the plugin created an agent: %v", agents)
 	}
-	agent := must("POST", "/v1/agents", `{"name":"Helper","model":{"id":"scripted"},"tools":[{"type":"agent_toolset_20260401"}]}`)["id"]
+	// The agent names its vault, so a session the bot starts gets it: the bot names none.
+	vault := fmt.Sprint(must("POST", "/v1/vaults", `{"display_name":"Helper"}`)["id"])
+	must("POST", "/v1/vaults/"+vault+"/credentials", `{"auth":{"type":"environment_variable","secret_name":"REGION","value":"cn-north"}}`)
+	must("POST", "/v1/vaults/"+vault+"/credentials", `{"auth":{"type":"environment_variable","secret_name":"TOKEN","secret_value":"real-token-value","networking":{"type":"unrestricted"}}}`)
+	agent := must("POST", "/v1/agents", `{"name":"Helper","model":{"id":"scripted"},"tools":[{"type":"agent_toolset_20260401"}],"vault_ids":["`+vault+`"]}`)["id"]
 	// Scan-to-create: the space's only agent and only environment.
 	pending := must("POST", "/v1/plugins/feishu/bots", `{}`)
 	bot := fmt.Sprint(pending["id"])
@@ -191,8 +195,8 @@ func TestAgainstARealServer(t *testing.T) {
 	}
 
 	// A private message makes a session and ends as one card with the scripted reply.
-	say("om_1", "Run `echo feishu-$((6*7))` and tell me what it printed.")
-	answered(1, "The command printed: feishu-42")
+	say("om_1", "Run `echo feishu-$((6*7)) $REGION $TOKEN` and tell me what it printed.")
+	answered(1, "The command printed: feishu-42 cn-north [REDACTED_SECRET:TOKEN]")
 	if card := feishu.card(1); !strings.Contains(card, "已完成") || !strings.Contains(card, "处理过程（1 步）") || !strings.Contains(card, "echo feishu-") {
 		t.Errorf("final card: %s", card)
 	}

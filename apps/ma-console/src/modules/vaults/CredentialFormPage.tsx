@@ -21,6 +21,7 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
   const [credDisplayName, setCredDisplayName] = useState('');
   const [secretName, setSecretName] = useState('');
   const [secretValue, setSecretValue] = useState('');
+  const [isSecret, setIsSecret] = useState(true);
   const [netType, setNetType] = useState<'unrestricted' | 'limited'>('limited');
   const [allowedHosts, setAllowedHosts] = useState('');
   const [injHeader, setInjHeader] = useState(true);
@@ -46,13 +47,15 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
                 type: 'limited',
                 allowed_hosts: allowedHosts.split(',').map((s) => s.trim()).filter(Boolean),
               };
-        auth = {
-          type: 'environment_variable',
-          secret_name: secretName.trim(),
-          secret_value: secretValue,
-          networking,
-          injection_location: { header: injHeader, body: injBody },
-        };
+        auth = isSecret
+          ? {
+              type: 'environment_variable',
+              secret_name: secretName.trim(),
+              secret_value: secretValue,
+              networking,
+              injection_location: { header: injHeader, body: injBody },
+            }
+          : { type: 'environment_variable', secret_name: secretName.trim(), value: secretValue };
       } else if (credType === 'static_bearer') {
         auth = {
           type: 'static_bearer',
@@ -115,26 +118,33 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
 
       {credType === 'environment_variable' ? (
         <>
-          <FormCard n={2} title={t('Secret')}>
-            {sandbox != null && !sandbox.secretsStayOutside && (
+          <FormCard n={2} title={CRED_TYPE_LABEL.environment_variable}>
+            {isSecret && sandbox != null && !sandbox.secretsStayOutside && (
               <FormAlert testId="cred-type-note">
-                {t('Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs MicroSandbox.', { sandbox: sandbox.label })}
+                {t('Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs Docker or MicroSandbox.', { sandbox: sandbox.label })}
               </FormAlert>
             )}
-            <FormRow label={t('Secret Name (env var)')} htmlFor="c-sname" required>
+            <FormRow label={t('Variable name')} htmlFor="c-sname" required>
               <input id="c-sname" data-testid="cred-secret-name" className="input mono" required value={secretName} onChange={(e) => setSecretName(e.target.value)} />
             </FormRow>
-            <FormRow label={t('Secret Value (write-only)')} htmlFor="c-sval" required>
-              <input id="c-sval" data-testid="cred-secret-value" className="input" type="password" autoComplete="new-password" required value={secretValue} onChange={(e) => setSecretValue(e.target.value)} />
+            <FormRow label={t('Secret')} htmlFor="c-secret">
+              <Switch id="c-secret" testId="cred-is-secret" checked={isSecret} onChange={setIsSecret} />
             </FormRow>
-            <FormRow label={t('Inject in header')} htmlFor="c-inj-header">
-              <Switch id="c-inj-header" testId="cred-inject-header" checked={injHeader} onChange={setInjHeader} />
+            <FormRow label={isSecret ? t('Secret Value (write-only)') : t('Value')} htmlFor="c-sval" required>
+              <input id="c-sval" data-testid="cred-secret-value" className="input" type={isSecret ? 'password' : 'text'} autoComplete={isSecret ? 'new-password' : 'off'} required value={secretValue} onChange={(e) => setSecretValue(e.target.value)} />
             </FormRow>
-            <FormRow label={t('Inject in body')} htmlFor="c-inj-body">
-              <Switch id="c-inj-body" testId="cred-inject-body" checked={injBody} onChange={setInjBody} />
-            </FormRow>
+            {isSecret && (
+              <>
+                <FormRow label={t('Inject in header')} htmlFor="c-inj-header">
+                  <Switch id="c-inj-header" testId="cred-inject-header" checked={injHeader} onChange={setInjHeader} />
+                </FormRow>
+                <FormRow label={t('Inject in body')} htmlFor="c-inj-body">
+                  <Switch id="c-inj-body" testId="cred-inject-body" checked={injBody} onChange={setInjBody} />
+                </FormRow>
+              </>
+            )}
           </FormCard>
-          <FormCard n={3} title={t('Networking')}>
+          {isSecret && <FormCard n={3} title={t('Networking')}>
             <Choice
               label={t('Networking')}
               value={netType}
@@ -149,7 +159,7 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
                 <input id="c-hosts" data-testid="cred-hosts" className="input mono" value={allowedHosts} onChange={(e) => setAllowedHosts(e.target.value)} />
               </FormRow>
             )}
-          </FormCard>
+          </FormCard>}
         </>
       ) : (
         <FormCard n={2} title={t('MCP server')}>

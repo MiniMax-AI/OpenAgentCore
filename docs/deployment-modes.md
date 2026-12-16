@@ -23,6 +23,23 @@ Bind the last two to a reachable address when dispatchers or sandboxes run elsew
 example `-rpc-addr=:8081 -worker-addr=:8082`, and keep them off the public internet. A core
 set up by `oac install` opens them [from `.env`](./install.md#somewhere-else).
 
+A process that runs Docker sandboxes opens one more, for those that hold
+[vault secrets](./credentials.md#what-reaches-the-sandbox):
+
+| Flag | Default | Who connects |
+|---|---|---|
+| `-egress-addr` | port 8083 on the host of `-worker-addr`; `:8083` in a dispatcher | Programs inside sandboxes, through `HTTPS_PROXY` |
+
+Only sandboxes need to reach it, and it answers only a sandbox that is running, by a
+password of its own. `-egress-public-addr` is the host and port the sandboxes are told:
+by default the host they reach the worker RPC at, and `host.docker.internal` from a
+dispatcher. `-egress-addr=off` closes it; a session with a vault secret then fails on its
+first command.
+
+It connects to public addresses only. `OAC_EGRESS_ALLOW_PRIVATE=true` lets it reach
+private ones too, for a secret whose host is inside your network; sandboxes then reach,
+through it, whatever this process can reach.
+
 ## Secrets
 
 All `oac-server` processes of one deployment must share `OAC_MASTER_KEY`, `OAC_TOKEN_SECRET`,

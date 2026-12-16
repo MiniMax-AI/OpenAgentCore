@@ -316,10 +316,12 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	if opts.OutboundProxyAddr != "" {
 		return nil, unsupportedError("the e2b provider cannot route sandbox traffic through an outbound proxy; use the microsandbox provider")
 	}
-	// microsandbox keeps secret values on the host and substitutes them on the network
-	// path; an E2B sandbox would have to hold the real value, so refuse instead.
+	// The other providers keep secret values on this side and substitute them on the
+	// network path. An E2B sandbox's traffic does not pass here, so it would have to hold
+	// the real value: refuse instead. Session creation refuses first; this is for a
+	// credential added to a vault afterwards.
 	if len(opts.Secrets) > 0 {
-		return nil, unsupportedError("the e2b provider cannot keep vault secrets out of the sandbox; use the microsandbox provider")
+		return nil, unsupportedError("the e2b provider cannot keep vault secrets out of the sandbox; use the docker or microsandbox provider")
 	}
 
 	volName := opts.VolumeName

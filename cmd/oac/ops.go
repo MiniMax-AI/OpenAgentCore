@@ -17,6 +17,7 @@ type op struct {
 	example string // the flags of the example in the help
 	account bool   // needs an account signed in, not an API key
 	follow  bool   // answers with a build: --follow stays until the build ends
+	link    bool   // answers with a connect link: prints its address and waits until it is used
 	columns string // the columns of the table when the usual ones do not fit
 }
 
@@ -40,6 +41,8 @@ var ops = []op{
 		example: `-f system='You are thorough.'`},
 	{cmd: "agents archive", method: "POST", path: "/agents/{agent_id}/archive", about: "Archive an agent: no new sessions, running ones go on"},
 	{cmd: "agents versions list", method: "GET", path: "/agents/{agent_id}/versions", about: "List the versions of an agent, newest first", query: paged},
+	{cmd: "agents connect", method: "POST", path: "/agents/{agent_id}/connect", about: "Make a link for entering the credentials an agent still needs, and wait until it is used", link: true},
+	{cmd: "agents connect retrieve", method: "GET", path: "/agents/{agent_id}/connect/{connect_id}", about: "See whether a connect link has been used", columns: "id,status,expires_at,used_at"},
 
 	{cmd: "environments list", method: "GET", path: "/environments", about: "List environments", query: onePage},
 	{cmd: "environments create", method: "POST", path: "/environments", about: "Create an environment", body: "json",
@@ -114,7 +117,8 @@ var ops = []op{
 		example: `-f display_name='Team secrets'`},
 	{cmd: "vaults delete", method: "DELETE", path: "/vaults/{vault_id}", about: "Delete a vault and its credentials"},
 	{cmd: "vaults archive", method: "POST", path: "/vaults/{vault_id}/archive", about: "Archive a vault"},
-	{cmd: "vaults audit", method: "GET", path: "/vaults/{vault_id}/audit", about: "List who used or changed a vault's credentials", query: []string{"limit"}},
+	{cmd: "vaults audit", method: "GET", path: "/vaults/{vault_id}/audit", about: "List who used or changed a vault's credentials", query: []string{"limit"},
+		columns: "action,status,credential_id,session_id,detail,created_at"},
 	{cmd: "vaults credentials list", method: "GET", path: "/vaults/{vault_id}/credentials", about: "List a vault's credentials, without their secrets", query: archived},
 	{cmd: "vaults credentials create", method: "POST", path: "/vaults/{vault_id}/credentials", about: "Add a credential to a vault", body: "json",
 		example: `-f auth.type=static_bearer -f auth.mcp_server_url=https://mcp.example.com/mcp -f auth.token="$TOKEN"`},

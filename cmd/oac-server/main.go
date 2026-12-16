@@ -57,6 +57,8 @@ func main() {
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
 	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
 	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
+	egressAddr := flag.String("egress-addr", os.Getenv("OAC_EGRESS_ADDR"), "docker provider: listen address of the proxy that puts vault secrets into sandbox requests, for sandboxes only like -worker-addr (default: the host of -worker-addr, port 8083; off disables it)")
+	egressPublicAddr := flag.String("egress-public-addr", os.Getenv("OAC_EGRESS_PUBLIC_ADDR"), "docker provider: host:port at which sandboxes reach -egress-addr (default: the host sandboxes reach the worker RPC at, or host.docker.internal with -role=dispatcher)")
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
@@ -130,6 +132,8 @@ func main() {
 			MSBImage:         *msbImage,
 			MSBProxy:         *msbProxy,
 			Docker:           dockerCfg,
+			EgressAddr:       strings.TrimSpace(*egressAddr),
+			EgressPublicAddr: strings.TrimSpace(*egressPublicAddr),
 			E2B:              e2bCfg,
 			SandboxIdle:      *sandboxIdle,
 			NodeBin:          *nodeBin,
@@ -367,6 +371,7 @@ func main() {
 	_ = sessions.SetMasterKey(masterKey)
 	rq.SetOutbox(outbox)
 	clusterReg := store.NewClusterRegistry(db)
+	sessions.SetSandboxKinds(clusterReg.SandboxKinds)
 	rq.SetCluster(clusterReg)
 	wq.SetCluster(clusterReg)
 	usageSegs := store.NewUsageSegmentStore(db)
@@ -548,6 +553,27 @@ func main() {
 	dispDone := make(chan struct{})
 	closeDispDone := true
 	if provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider)); rMode == "all" && provMode != "" && provMode != "none" {
+		wHost, portStr, splitErr := net.SplitHostPort(*workerAddr)
+		wPort, portErr := strconv.Atoi(portStr)
+		pubURL := strings.TrimSpace(*workerPublicURL)
+		if pubURL == "" {
+			if splitErr != nil || portErr != nil || wPort <= 0 {
+				log.Fatalf("-worker-public-url is required when -worker-addr %q lacks a valid port", *workerAddr)
+			}
+			if provMode == "microsandbox" || provMode == "docker" {
+				if wHost == "127.0.0.1" || wHost == "localhost" || wHost == "::1" {
+					log.Fatalf("-worker-addr=%s is loopback-only and unreachable from %s sandboxes; use :%d or specify -worker-public-url", *workerAddr, provMode, wPort)
+				}
+				pubURL = fmt.Sprintf("http://%s:%d/rpc", sandboxHostAlias(provMode), wPort)
+			} else {
+				hostPort := *workerAddr
+				if strings.HasPrefix(hostPort, ":") {
+					hostPort = "127.0.0.1" + hostPort
+				}
+				pubURL = "http://" + hostPort + "/rpc"
+			}
+		}
+
 		var prov contracts.SandboxProvider
 		imageRef := *msbImage
 		switch provMode {
@@ -575,6 +601,11 @@ func main() {
 			}
 			prov = mp
 		case "docker":
+			listen := strings.TrimSpace(*egressAddr)
+			if listen == "" {
+				listen = net.JoinHostPort(wHost, "8083")
+			}
+			defer startEgress(&dockerCfg, listen, strings.TrimSpace(*egressPublicAddr), workerURLInSandbox(provMode, pubURL), masterKey, wq)()
 			dp, dErr := sandbox.NewDockerProvider(dockerCfg)
 			if dErr != nil {
 				log.Fatalf("init docker sandbox provider: %v", dErr)
@@ -599,27 +630,6 @@ func main() {
 			prov = ep
 		default:
 			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox|docker|e2b)", *sandboxProvider)
-		}
-
-		wHost, portStr, splitErr := net.SplitHostPort(*workerAddr)
-		wPort, portErr := strconv.Atoi(portStr)
-		pubURL := strings.TrimSpace(*workerPublicURL)
-		if pubURL == "" {
-			if splitErr != nil || portErr != nil || wPort <= 0 {
-				log.Fatalf("-worker-public-url is required when -worker-addr %q lacks a valid port", *workerAddr)
-			}
-			if provMode == "microsandbox" || provMode == "docker" {
-				if wHost == "127.0.0.1" || wHost == "localhost" || wHost == "::1" {
-					log.Fatalf("-worker-addr=%s is loopback-only and unreachable from %s sandboxes; use :%d or specify -worker-public-url", *workerAddr, provMode, wPort)
-				}
-				pubURL = fmt.Sprintf("http://%s:%d/rpc", sandboxHostAlias(provMode), wPort)
-			} else {
-				hostPort := *workerAddr
-				if strings.HasPrefix(hostPort, ":") {
-					hostPort = "127.0.0.1" + hostPort
-				}
-				pubURL = "http://" + hostPort + "/rpc"
-			}
 		}
 
 		dispCtx, dCancel := context.WithCancel(context.Background())
@@ -972,6 +982,25 @@ func resolveConsoleDir(explicit string) (string, error) {
 }
 
 
+// startEgress starts the proxy that keeps vault secrets out of Docker sandboxes and makes
+// cfg use it. A proxy that cannot start is logged and left out: sandboxes without secrets
+// work as before, and one with secrets is refused with the reason. listen "off" means none.
+func startEgress(cfg *sandbox.DockerConfig, listen, public, workerURL string, seed []byte, secrets contracts.SandboxSecretReader) func() {
+	if listen == "off" {
+		return func() {}
+	}
+	stop, err := sandbox.ServeEgress(cfg, sandbox.EgressConfig{
+		Listen: listen, PublicAddr: public, WorkerURL: workerURL, Seed: seed, Secrets: secrets,
+		AllowPrivate: strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
+	})
+	if err != nil {
+		log.Printf("the sandbox egress proxy did not start on %s, so Docker sandboxes cannot be given vault secrets: %v", listen, err)
+		return func() {}
+	}
+	log.Printf("sandbox egress proxy on %s, reached by sandboxes at %s", listen, cfg.EgressAddr)
+	return stop
+}
+
 // sandboxHostAlias is the name a sandbox uses to reach this host. Docker gets
 // host.docker.internal (the provider maps it to the host gateway) because on
 // Docker Desktop the default gateway the worker would resolve is not the host.
@@ -1004,6 +1033,8 @@ type dispatcherRoleConfig struct {
 	MSBImage         string
 	MSBProxy         string
 	Docker           sandbox.DockerConfig
+	EgressAddr       string
+	EgressPublicAddr string
 	E2B              sandbox.E2BConfig
 	SandboxIdle      time.Duration
 	NodeBin          string
@@ -1048,6 +1079,17 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		}
 		prov = mp
 	case "docker":
+		listen := cfg.EgressAddr
+		if listen == "" {
+			listen = ":8083"
+		}
+		public := cfg.EgressPublicAddr
+		if _, port, err := net.SplitHostPort(listen); public == "" && err == nil {
+			// A dispatcher runs on the Docker host, which its containers know by this name.
+			public = net.JoinHostPort("host.docker.internal", port)
+		}
+		rwq := dispatcher.NewRemoteWorkQueue(cfg.RPCURL, cfg.InternalKey, nil)
+		defer startEgress(&cfg.Docker, listen, public, cfg.WorkerPublicURL, []byte(cfg.InternalKey), rwq)()
 		dp, err := sandbox.NewDockerProvider(cfg.Docker)
 		if err != nil {
 			log.Fatalf("init docker sandbox provider: %v", err)

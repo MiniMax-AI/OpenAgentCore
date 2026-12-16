@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,6 +45,8 @@ func main() {
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
 	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
 	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
+	egressAddr := flag.String("egress-addr", envOr("OAC_EGRESS_ADDR", ":8083"), "docker provider: listen address of the proxy that puts vault secrets into sandbox requests; it is for sandboxes only (off disables it)")
+	egressPublicAddr := flag.String("egress-public-addr", os.Getenv("OAC_EGRESS_PUBLIC_ADDR"), "docker provider: host:port at which sandboxes reach -egress-addr (default host.docker.internal and its port)")
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
@@ -107,13 +110,34 @@ func main() {
 		}
 		prov = mp
 	case "docker":
-		dp, err := sandbox.NewDockerProvider(sandbox.DockerConfig{
+		dockerCfg := sandbox.DockerConfig{
 			Socket:       *dockerSocket,
 			DefaultImage: *dockerImage,
 			Network:      *dockerNetwork,
 			Runtime:      *dockerRuntime,
 			Scope:        *dockerScope,
-		})
+		}
+		// The proxy that keeps vault secrets out of the sandboxes. If it cannot start,
+		// sandboxes without secrets work as before and one with secrets is refused.
+		if listen := strings.TrimSpace(*egressAddr); listen != "off" {
+			public := strings.TrimSpace(*egressPublicAddr)
+			if _, port, err := net.SplitHostPort(listen); public == "" && err == nil {
+				// A dispatcher runs on the Docker host, which its containers know by this name.
+				public = net.JoinHostPort("host.docker.internal", port)
+			}
+			stop, err := sandbox.ServeEgress(&dockerCfg, sandbox.EgressConfig{
+				Listen: listen, PublicAddr: public, WorkerURL: pubURL, Seed: []byte(strings.TrimSpace(*internalKey)),
+				Secrets:      dispatcher.NewRemoteWorkQueue(*rpcURL, *internalKey, nil),
+				AllowPrivate: strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
+			})
+			if err != nil {
+				log.Printf("the sandbox egress proxy did not start on %s, so sandboxes cannot be given vault secrets: %v", listen, err)
+			} else {
+				defer stop()
+				log.Printf("sandbox egress proxy on %s, reached by sandboxes at %s", listen, dockerCfg.EgressAddr)
+			}
+		}
+		dp, err := sandbox.NewDockerProvider(dockerCfg)
 		if err != nil {
 			log.Fatalf("init docker sandbox provider: %v", err)
 		}

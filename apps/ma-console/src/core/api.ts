@@ -1,6 +1,7 @@
 import { ConsoleHTTPClient } from './http';
 import type {
   Agent,
+  AgentConnect,
   Automation,
   AutomationRun,
   CreateAutomationInput,
@@ -329,6 +330,14 @@ export class ConsoleAPI {
 
   archiveAgent(id: string): Promise<Agent> {
     return this.http.request('POST', `${this.aBase}/agents/${encodeURIComponent(id)}/archive`);
+  }
+
+  createAgentConnect(id: string): Promise<AgentConnect> {
+    return this.http.request('POST', `${this.aBase}/agents/${encodeURIComponent(id)}/connect`);
+  }
+
+  getAgentConnect(id: string, connectId: string): Promise<AgentConnect> {
+    return this.http.request('GET', `${this.aBase}/agents/${encodeURIComponent(id)}/connect/${encodeURIComponent(connectId)}`);
   }
 
   // Sessions & Events

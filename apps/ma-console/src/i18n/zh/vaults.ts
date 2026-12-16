@@ -22,9 +22,10 @@ const vaults: Record<string, string> = {
   'Metadata must be a JSON object of string values.': '元数据必须是 JSON 对象，且值都是字符串。',
   'Metadata key "{k}" must have a string value.': '元数据中“{k}”的值必须是字符串。',
   // add credential
-  'Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs MicroSandbox.': '用了这条凭据的会话启动不了：这类凭据要留在沙箱外面，{sandbox} 沙箱做不到。需要 MicroSandbox。',
+  'Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs Docker or MicroSandbox.': '用了这条凭据的会话启动不了：这类凭据要留在沙箱外面，{sandbox} 沙箱做不到。需要 Docker 或 MicroSandbox。',
   'Name (optional)': '名称（可选）',
-  'Secret Name (env var)': '密钥名称（环境变量名）',
+  'Variable name': '变量名',
+  Value: '值',
   'Secret Value (write-only)': '密钥值（保存后不可查看）',
   'Allowed Hosts (comma separated)': '允许访问的主机（用逗号分隔）',
   'Inject in header': '注入请求头',
@@ -56,7 +57,7 @@ const vaults: Record<string, string> = {
   'Client ID': 'Client ID',
   Scopes: '权限范围',
   Expires: '过期时间',
-  Secret: '密钥',
+  Secret: '保密',
   'MCP server': 'MCP 服务器',
   Metadata: '元数据',
 };

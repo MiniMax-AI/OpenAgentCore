@@ -28,6 +28,7 @@ import (
 const ssePollIntervalMs = 200
 
 type ControlPlane struct {
+	linkGuesses connectGuesses
 	Events         *store.EventStore
 	Log            *store.MySQLSessionLog
 	Doorbell       contracts.Doorbell
@@ -108,6 +109,7 @@ func (cp *ControlPlane) Handler() http.Handler {
 	mux.HandleFunc("/v1/hooks/triggers/", cp.handleHookTriggers)
 	mux.HandleFunc("/v1/hooks/channels/", cp.handleHookChannels)
 	mux.HandleFunc("/v1/oauth/callback", cp.handleOAuthCallback)
+	mux.HandleFunc("/v1/connect/", cp.handleConnectLink)
 
 	if cp.ConsoleHandler != nil {
 		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -941,6 +943,20 @@ func presentAgent(rec *store.AgentHeadRecord, dialect contracts.Dialect) map[str
 	return parsed
 }
 
+// checkAgentCredentials checks an agent's vault_ids and credentials: well formed, and the
+// vaults exist in the workspace and are not archived.
+func (cp *ControlPlane) checkAgentCredentials(ctx context.Context, groupID string, obj *store.OrderedObject) error {
+	raw, err := obj.MarshalRaw()
+	if err != nil {
+		return err
+	}
+	vaultIDs, _, err := store.AgentCredentials(raw)
+	if err != nil || len(vaultIDs) == 0 || cp.Vaults == nil {
+		return err
+	}
+	return cp.Vaults.VerifyActiveVaults(ctx, groupID, vaultIDs)
+}
+
 func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dialect contracts.Dialect, rest []string) {
 	p, _ := PrincipalFromContext(r.Context())
 	switch len(rest) {
@@ -990,6 +1006,9 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 					return nil, err
 				}
 				if err := cp.normalizeAndPinAgentSkills(r.Context(), p.GroupID, obj); err != nil {
+					return nil, err
+				}
+				if err := cp.checkAgentCredentials(r.Context(), p.GroupID, obj); err != nil {
 					return nil, err
 				}
 				idB, _ := json.Marshal(agentID)
@@ -1083,6 +1102,9 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 			if err := cp.normalizeAndPinAgentSkills(r.Context(), p.GroupID, baseObj); err != nil {
 				return nil, err
 			}
+			if err := cp.checkAgentCredentials(r.Context(), p.GroupID, baseObj); err != nil {
+				return nil, err
+			}
 			idB, _ := json.Marshal(id)
 			verB, _ := json.Marshal(version)
 			baseObj.Set("id", idB)
@@ -1109,6 +1131,10 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 			writeJSON(w, http.StatusOK, presentAgent(rec, dialect))
 			return
 		}
+		if rest[1] == "connect" && r.Method == http.MethodPost {
+			cp.createAgentConnect(w, r, dialect, p.GroupID, rest[0])
+			return
+		}
 		if rest[1] == "versions" && r.Method == http.MethodGet {
 			if err := checkQueryParams(r, dialect, "limit", "page"); err != nil {
 				writeStoreError(w, err)
@@ -1125,6 +1151,13 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				out = append(out, presentAgent(&list[i], dialect))
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"data": out, "next_page": nextPageValue(next)})
+			return
+		}
+		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown agent endpoint"))
+
+	case 3:
+		if rest[1] == "connect" && r.Method == http.MethodGet {
+			cp.getAgentConnect(w, r, dialect, p.GroupID, rest[0], rest[2])
 			return
 		}
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown agent endpoint"))

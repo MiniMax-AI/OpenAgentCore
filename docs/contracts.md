@@ -264,11 +264,14 @@ edge token on the internal RPC, a work token on the worker RPC.
 
 A dispatcher in another process uses these internal RPC methods and no others:
 `queue.poll`, `queue.beat`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
-`queue.pendingDeletes`, `queue.confirmDeleted`, `build.claim`, `build.report`,
-`work.reportDegradedRebuild` and `memory.syncFromSession`. An edge token is checked on
+`queue.pendingDeletes`, `queue.confirmDeleted`, `queue.secrets`, `build.claim`,
+`build.report`, `work.reportDegradedRebuild` and `memory.syncFromSession`. An edge token is checked on
 every request. It may call only these, only for sessions and builds of its group that use a
 `self_hosted` environment, and only for memory stores mounted read-write on the session. A
 session that does not exist and one the token may not see get the same `403`.
+
+`queue.secrets` returns the vault secrets of a session whose work item is running, as they
+are now, for the proxy of a [Docker sandbox](./credentials.md#what-reaches-the-sandbox).
 
 `queue.fail` is for a sandbox that cannot be created: it answers the session's open sandbox
 tool calls with an error and stops the work, so the turn ends.
