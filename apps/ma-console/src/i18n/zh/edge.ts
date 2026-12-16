@@ -15,6 +15,10 @@ const edge: Record<string, string> = {
   'Copy Token': '复制令牌',
   'Clipboard unavailable. Select the token and copy it.': '剪贴板用不了，请选中令牌手动复制。',
   'Launch command:': '启动命令：',
+  '<server host>': '<服务器地址>',
+  'The internal RPC listens on {addr} only.': '内部 RPC 只监听 {addr}。',
+  'The worker RPC listens on {addr} only.': 'Worker RPC 只监听 {addr}。',
+  'Open them to dispatchers': '向调度器开放',
   // register
   'Labels (optional, one key=value per line)': '标签（可选，每行一个 key=value）',
   'Registering...': '注册中…',

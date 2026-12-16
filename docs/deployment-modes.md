@@ -27,7 +27,9 @@ A control plane opens three ports:
 | `-worker-addr` | `127.0.0.1:8082` | Workers inside sandboxes |
 
 The last two default to loopback. Bind them to a reachable address when dispatchers or
-sandboxes run elsewhere, and keep them off the public internet.
+sandboxes run elsewhere, for example `-rpc-addr=:8081 -worker-addr=:8082`, and keep them off
+the public internet. A core set up by `oac install` opens them with `OAC_RPC_PORT` and
+`OAC_WORKER_PORT` in `.env`; see [`install.md`](./install.md#somewhere-else).
 
 ## Secrets
 
@@ -56,10 +58,10 @@ cannot reach it works the same, with those values left for the administrator to 
 | `docker` | One container per session | Needs the Docker socket. Limits are listed in [`install.md`](./install.md#docker-on-the-same-machine) |
 | `microsandbox` | One microVM per session | Linux amd64 with `/dev/kvm`. The amd64 image has it; a build from source needs the `microsandbox` tag, see [`mode-a-install.md`](./mode-a-install.md) |
 | `e2b` | One sandbox per session in an E2B account | `E2B_API_KEY`. The sandboxes need no route to the control plane; the dispatcher carries the worker's calls |
-| `fake` | A local process, no isolation | For tests |
+| `fake` | A local process, no isolation | For tests. `oac-dispatcher` takes it from the flag only, not from `OAC_SANDBOX_PROVIDER` |
 | `none` | No dispatcher in this process | `oac-server` only, and its default |
 
-`oac-dispatcher` defaults to `microsandbox`, so pass the provider explicitly.
+`oac-dispatcher` has no default and does not start without a provider.
 
 Docker flags: `-docker-image` (default `node:22-bookworm-slim`), `-docker-network`,
 `-docker-runtime`, `-docker-socket`, and `-docker-scope`, a name that must differ between
@@ -138,7 +140,9 @@ makes outbound connections and sees only the sessions of one group. Files:
 
 3. Start `oac-dispatcher` in the private network with `OAC_EDGE_TOKEN` set to the token,
    and `-rpc-url` and `-worker-public-url` pointing at the control plane's internal RPC and
-   worker RPC listeners. Both must be reachable from that network; put TLS in front of them.
+   worker RPC [listeners](#listeners). Both must be reachable from that network; put TLS in
+   front of them. Console > Edge Dispatchers shows the command with the ports this server
+   listens on when it registers a dispatcher, unless a listener is bound to loopback.
 
 4. To revoke the credential, call `DELETE /v1/edge_dispatchers/{id}`. It stops working at
    once.

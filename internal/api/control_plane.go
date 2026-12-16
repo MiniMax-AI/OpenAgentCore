@@ -47,6 +47,9 @@ type ControlPlane struct {
 	Automations      *automation.Store
 	AutomationEngine *automation.Engine
 	EdgeDispatchers  *store.EdgeDispatcherStore
+	// RPCAddr and WorkerAddr are the addresses the internal RPC and the worker RPC listen
+	// on. An administrator is shown them to start a dispatcher in another network.
+	RPCAddr, WorkerAddr string
 	Cluster          *store.ClusterRegistry
 	Telemetry        *telemetry.Telemetry
 	InternalKey      []byte

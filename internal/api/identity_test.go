@@ -55,6 +55,8 @@ func newIdentityStack(t *testing.T) *identityStack {
 		UsageSegments:   store.NewUsageSegmentStore(db),
 		Models:          models,
 		EdgeDispatchers: store.NewEdgeDispatcherStore(db),
+		RPCAddr:         "127.0.0.1:8081",
+		WorkerAddr:      ":8082",
 		Cluster:         cluster,
 		BuiltinAuth:     auth,
 		Auth:            auth,
@@ -236,6 +238,19 @@ func TestAdministratorOnlyRoutes(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, "administrator account") {
 			t.Errorf("an administrator key on %s %s: want 403 asking for an account, got %d %s", rt.method, rt.path, resp.StatusCode, raw)
 		}
+	}
+}
+
+// The list of edge dispatchers carries the addresses this server's two RPC listeners are
+// bound to, which is what the Console builds a dispatcher's command from.
+func TestEdgeDispatcherListNamesTheListeners(t *testing.T) {
+	st := newIdentityStack(t)
+	resp, body, raw := doReq(t, http.DefaultClient, "GET", st.url+"/v1/edge_dispatchers", "", "", st.admin, nil)
+	if resp.StatusCode != 200 || body["rpc_addr"] != "127.0.0.1:8081" || body["worker_addr"] != ":8082" {
+		t.Fatalf("the administrator's list: %d %s", resp.StatusCode, raw)
+	}
+	if _, _, raw := doReq(t, http.DefaultClient, "GET", st.url+"/v1/edge_dispatchers", st.userKey, "", nil, nil); strings.Contains(raw, "8081") {
+		t.Fatalf("a user is told where the internal RPC listens: %s", raw)
 	}
 }
 

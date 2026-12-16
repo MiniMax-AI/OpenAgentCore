@@ -13,14 +13,12 @@ Mode A of [`deployment-modes.md`](./deployment-modes.md): one process on this ma
 - Go 1.25 or newer, Node.js 22 or newer, and `pnpm`
 - MySQL 8.0
 
-If you have no MySQL, this starts one on port 33306:
+If you have no MySQL, this starts one on `127.0.0.1:33306` with a root password of your own:
 
 ```bash
+echo "OAC_MYSQL_ROOT_PASSWORD=$(openssl rand -hex 16)" > deploy/mode-a/.env
 docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
 ```
-
-It listens on all interfaces with the root password `oac_dev_password`. Set
-`OAC_MYSQL_ROOT_PASSWORD` first on a machine others can reach.
 
 ## Build
 
@@ -32,7 +30,7 @@ OAC_SANDBOX_PROVIDER=docker bash scripts/install-mode-a.sh
 |---|---|---|
 | `OAC_SANDBOX_PROVIDER` | `microsandbox` | `docker`, `microsandbox`, `fake` or `none` |
 | `OAC_INSTALL_DIR` | `dist/mode-a` in the repository | Where the build goes |
-| `OAC_MYSQL_DSN` | `root:oac_dev_password@tcp(127.0.0.1:33306)/oac` | Matches the Compose file above |
+| `OAC_MYSQL_DSN` | The MySQL of the Compose file above, with the password in `deploy/mode-a/.env` | Any other MySQL, as `user:password@tcp(host:port)/database` |
 | `OAC_ADDR` | `127.0.0.1:8080` | Address of the Console and API |
 
 - `docker` runs each session's commands in a container. Your account must be able to use

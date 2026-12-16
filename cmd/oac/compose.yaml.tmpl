@@ -30,7 +30,7 @@ services:
     # OAC_SANDBOX_IMAGE names another. They join a network of their own, where they reach
     # the server but not the database. One that has run nothing for 30 minutes is removed;
     # its /workspace stays, and the session's next command starts a new one.
-    command: ["oac-server", "-role=all", "-sandbox-provider=docker", "-docker-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-docker-network={{.Project}}_sandbox", "-docker-scope={{.Project}}", "-sandbox-idle=30m", "-worker-public-url=http://server:8082/rpc", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    command: ["oac-server", "-role=all", "-sandbox-provider=docker", "-docker-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-docker-network={{.Project}}_sandbox", "-docker-scope={{.Project}}", "-sandbox-idle=30m", "-worker-public-url=http://server:8082/rpc", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"]
     group_add: ["{{.DockerGID}}"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -40,7 +40,7 @@ services:
     # OAC_SANDBOX_IMAGE names another. The server needs /dev/kvm and has to run without
     # Docker's default confinement to boot them. Their volumes are in the msb volume. One
     # that has run nothing for 30 minutes is removed; its /workspace stays.
-    command: ["oac-server", "-role=all", "-sandbox-provider=microsandbox", "-msb-home=/var/lib/oac-msb", "-msb-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-sandbox-idle=30m", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    command: ["oac-server", "-role=all", "-sandbox-provider=microsandbox", "-msb-home=/var/lib/oac-msb", "-msb-image=${OAC_SANDBOX_IMAGE:-${OAC_IMAGE}}", "-sandbox-idle=30m", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"]
     devices: ["/dev/kvm"]
     group_add: ["{{.KVMGID}}"]
     security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]
@@ -51,9 +51,9 @@ services:
     # OAC_SANDBOX_IMAGE names, or E2B's base template. They need no route to this server.
     # One that has run nothing for 5 minutes is paused; its files and processes stay, and
     # the session's next command resumes it.
-    command: ["oac-server", "-role=all", "-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope={{.E2BScope}}", "-sandbox-idle=5m", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    command: ["oac-server", "-role=all", "-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope={{.E2BScope}}", "-sandbox-idle=5m", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"]
 {{- else}}
-    command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr=:8081", "-worker-addr=:8082"]
+    command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"]
 {{- end}}
     environment:
 {{- if .ManagedMySQL}}
@@ -79,7 +79,7 @@ services:
     ports:
       - "${OAC_HOST}:${OAC_WEB_PORT}:8080"
 {{- if .RPCPort}}
-      - "${OAC_HOST}:${OAC_RPC_PORT}:8081"
+      - "${OAC_HOST}:${OAC_RPC_PORT}:${OAC_RPC_PORT}"
 {{- end}}
 {{- if .WorkerPort}}
       - "${OAC_HOST}:${OAC_WORKER_PORT}:8082"

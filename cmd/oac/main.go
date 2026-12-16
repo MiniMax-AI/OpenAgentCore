@@ -546,6 +546,12 @@ func renderCompose(env *envSet) (string, error) {
 	if !validSandbox(env.get("OAC_SANDBOX")) {
 		return "", fmt.Errorf("OAC_SANDBOX must be docker, microsandbox, e2b or empty, got %q", env.get("OAC_SANDBOX"))
 	}
+	// The server tells administrators where its internal RPC listens. Inside the container
+	// that is the port it is published on, or loopback while it is not published.
+	rpcAddr := "127.0.0.1:8081"
+	if env.get("OAC_RPC_PORT") != "" {
+		rpcAddr = ":${OAC_RPC_PORT}"
+	}
 	err = tmpl.Execute(&out, map[string]any{
 		"Project":       project,
 		"DockerSandbox": env.get("OAC_SANDBOX") == "docker",
@@ -556,6 +562,7 @@ func renderCompose(env *envSet) (string, error) {
 		"KVMGID":        groupOf(kvmDevice),
 		"ManagedMySQL":  env.get("OAC_MYSQL_DSN") == "",
 		"RPCPort":       env.get("OAC_RPC_PORT") != "",
+		"RPCAddr":       rpcAddr,
 		"WorkerPort":    env.get("OAC_WORKER_PORT") != "",
 		"Feishu":        enabled(env, "feishu"),
 	})

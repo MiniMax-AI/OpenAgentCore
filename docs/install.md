@@ -152,8 +152,8 @@ It ships in the same image:
      -v /var/run/docker.sock:/var/run/docker.sock \
      --group-add "$(stat -c %g /var/run/docker.sock)" \
      <image> oac-dispatcher \
-       -rpc-url=http://<core host>:8081 \
-       -worker-public-url=http://<core host>:8082/rpc -worker-port=8082 \
+       -rpc-url=http://<core host>:<OAC_RPC_PORT> \
+       -worker-public-url=http://<core host>:<OAC_WORKER_PORT>/rpc \
        -sandbox-provider=docker -docker-image=<image> \
        -docker-scope=<a name for this dispatcher> -sandbox-idle=30m
    ```

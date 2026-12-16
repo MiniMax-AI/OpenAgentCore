@@ -25,7 +25,7 @@ func (cp *ControlPlane) handleEdgeDispatchers(w http.ResponseWriter, r *http.Req
 				writeStoreError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": list})
+			writeJSON(w, http.StatusOK, map[string]any{"data": list, "rpc_addr": cp.RPCAddr, "worker_addr": cp.WorkerAddr})
 		case http.MethodPost:
 			raw, err := readBodyLimited(r)
 			if err != nil {

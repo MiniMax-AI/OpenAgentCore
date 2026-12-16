@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t, tn } from '../../core/i18n';
+import { useSandbox } from '../../core/sandbox';
 import { APIRequestError, type EdgeDispatcher } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
@@ -8,6 +9,20 @@ const RESERVED_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 // Server values shown as labels; a value not listed here is shown as it is.
 const STATUS_LABEL: Record<string, string> = { active: t('active##valid'), revoked: t('revoked') };
+
+const LISTENER_DOCS = 'https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md#listeners';
+
+// The URL of a listener for a dispatcher in another network: none when it is bound to
+// this machine only, and with the host left to fill in when it is bound to every address,
+// because the server cannot tell by which one that network reaches it.
+function listenerURL(addr: string): string | null {
+  const colon = addr.lastIndexOf(':');
+  const host = addr.slice(0, colon);
+  const bare = host.replace(/^\[|\]$/g, '');
+  if (bare === 'localhost' || bare === '::1' || bare.startsWith('127.')) return null;
+  const any = bare === '' || bare === '0.0.0.0' || bare === '::';
+  return `http://${any ? t('<server host>') : host}${addr.slice(colon)}`;
+}
 
 function parseLabelsText(text: string): { labels?: Record<string, string>; error?: string } {
   const lines = text
@@ -46,7 +61,9 @@ function parseLabelsText(text: string): { labels?: Record<string, string>; error
 
 export const EdgeDispatchersPage: React.FC = () => {
   const { api, workspaceEpoch } = useAuth();
+  const sandbox = useSandbox();
   const [items, setItems] = useState<EdgeDispatcher[]>([]);
+  const [listeners, setListeners] = useState<{ rpc: string; worker: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -86,6 +103,7 @@ export const EdgeDispatchersPage: React.FC = () => {
       const res = await api.listEdgeDispatchers();
       if (epochRef.current !== startEpoch) return;
       setItems(res.data || []);
+      setListeners({ rpc: res.rpc_addr, worker: res.worker_addr });
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
       setError(err instanceof APIRequestError ? err.message : t('Failed to load edge dispatchers'));
@@ -208,6 +226,9 @@ export const EdgeDispatchersPage: React.FC = () => {
     />
   );
 
+  const rpcURL = listeners && listenerURL(listeners.rpc);
+  const workerURL = listeners && listenerURL(listeners.worker);
+
   return (
     <div>
       <PageHead title={t('Edge Dispatchers')} />
@@ -250,12 +271,27 @@ export const EdgeDispatchersPage: React.FC = () => {
             {revealedToken.token}
           </code>
           {copyError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
-          <div className="cell-sub">
-            {t('Launch command:')}
-          </div>
-          <code className="mono" style={{ wordBreak: 'break-all' }}>
-            {`OAC_EDGE_TOKEN="${revealedToken.token}" oac-dispatcher -rpc-url http://<CONTROL_PLANE_HOST>:8081 -worker-public-url http://<CONTROL_PLANE_HOST>:8082/rpc -poll-scope-env-type self_hosted -sandbox-provider microsandbox`}
-          </code>
+          {listeners && (rpcURL && workerURL ? (
+            <>
+              <div className="cell-sub">
+                {t('Launch command:')}
+              </div>
+              <pre className="mono" style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }} data-testid="edge-launch-command">
+                {[
+                  `OAC_EDGE_TOKEN="${revealedToken.token}" oac-dispatcher`,
+                  `-rpc-url ${rpcURL}`,
+                  `-worker-public-url ${workerURL}/rpc`,
+                  `-sandbox-provider ${sandbox?.provider || '<docker|microsandbox|e2b>'}`,
+                ].join(' \\\n  ')}
+              </pre>
+            </>
+          ) : (
+            <div className="cell-sub row-gap" style={{ flexWrap: 'wrap' }} data-testid="edge-listeners-closed">
+              {!rpcURL && <span>{t('The internal RPC listens on {addr} only.', { addr: listeners.rpc })}</span>}
+              {!workerURL && <span>{t('The worker RPC listens on {addr} only.', { addr: listeners.worker })}</span>}
+              <a className="text-link" href={LISTENER_DOCS} target="_blank" rel="noreferrer">{t('Open them to dispatchers')}</a>
+            </div>
+          ))}
         </div>
       )}
 
