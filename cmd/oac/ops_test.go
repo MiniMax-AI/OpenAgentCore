@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 // Every route the server serves has a command, or a line in notExposed that says why not;
@@ -42,6 +44,20 @@ func TestEveryRouteHasACommand(t *testing.T) {
 		}
 		if n.why == "" {
 			t.Errorf("notExposed lists %s %s without a reason", n.method, n.path)
+		}
+	}
+}
+
+// A column of the usage table is a field the server gives a segment: one it never gives
+// would stay empty in every row.
+func TestUsageColumnsAreFieldsOfASegment(t *testing.T) {
+	raw, _ := json.Marshal(store.RuntimeSegment{})
+	var segment map[string]any
+	json.Unmarshal(raw, &segment)
+	at := slices.IndexFunc(ops, func(o op) bool { return o.cmd == "usage segments list" })
+	for _, column := range strings.Split(ops[at].columns, ",") {
+		if _, given := segment[column]; !given {
+			t.Errorf("usage segments list has a column %q, and a segment has no such field", column)
 		}
 	}
 }
