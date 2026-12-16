@@ -2097,6 +2097,14 @@ type SessionMetadataStore struct {
 	doorbell       contracts.Doorbell
 	clock          func() int64
 	resolveHarness func(id, version string) (string, string, error)
+	sandboxKinds   func(ctx context.Context) []string
+}
+
+// SetSandboxKinds tells the store which kinds of sandbox the installation runs now
+// ("docker", "e2b", ...), so that a session with secrets is refused when it is created if
+// none of them can keep a secret out of the sandbox.
+func (s *SessionMetadataStore) SetSandboxKinds(fn func(ctx context.Context) []string) {
+	s.sandboxKinds = fn
 }
 
 func NewSessionMetadataStore(db *sql.DB, events *EventStore, agents *MySQLAgentRegistry, envs *EnvironmentStore, doorbell contracts.Doorbell, clock func() int64) *SessionMetadataStore {
@@ -2383,16 +2391,12 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 	if err != nil {
 		return nil, err
 	}
-	cleanVaultIDs := make([]string, 0, len(in.VaultIDs))
-	for _, vid := range in.VaultIDs {
-		if trimmed := strings.TrimSpace(vid); trimmed != "" {
-			cleanVaultIDs = append(cleanVaultIDs, trimmed)
-		}
+	cleanVaultIDs, err := s.sessionVaults(ctx, groupID, agentRaw, summary, in.VaultIDs)
+	if err != nil {
+		return nil, err
 	}
-	if len(cleanVaultIDs) > 0 && s.vaults != nil {
-		if err := s.vaults.VerifyActiveVaults(ctx, groupID, cleanVaultIDs); err != nil {
-			return nil, err
-		}
+	if cleanVaultIDs == nil {
+		cleanVaultIDs = []string{}
 	}
 	vaultIDsBytes, err := json.Marshal(cleanVaultIDs)
 	if err != nil {

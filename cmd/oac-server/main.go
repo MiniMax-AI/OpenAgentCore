@@ -371,6 +371,7 @@ func main() {
 	_ = sessions.SetMasterKey(masterKey)
 	rq.SetOutbox(outbox)
 	clusterReg := store.NewClusterRegistry(db)
+	sessions.SetSandboxKinds(clusterReg.SandboxKinds)
 	rq.SetCluster(clusterReg)
 	wq.SetCluster(clusterReg)
 	usageSegs := store.NewUsageSegmentStore(db)
