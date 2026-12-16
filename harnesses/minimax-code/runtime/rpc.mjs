@@ -54,6 +54,7 @@ export const SANDBOX_METHODS = defineMethods({
   'work.heartbeat': {},
   'work.stop': { write: true },
   'resources.resolve': {},
+  'resources.read': {},
 });
 
 export function fetchSend({ url, token, headers: extraHeaders, timeoutMs = 30_000 } = {}) {

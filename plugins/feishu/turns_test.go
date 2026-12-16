@@ -177,33 +177,6 @@ func TestMessagesThatAreNotForTheBot(t *testing.T) {
 	}
 }
 
-func TestRichTextIsFlattenedAndOtherKindsAreDeclined(t *testing.T) {
-	w := newWorld(t)
-	w.addBot()
-	post := privateText("om_post", "ou_a", "")
-	post.Kind = "post"
-	post.Content = `{"title":"Plan","content":[[{"tag":"text","text":"Read "},{"tag":"a","text":"the doc","href":"https://example.com/d"},{"tag":"at","user_id":"@_user_1"},{"tag":"at","user_id":"@_user_2"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"code_block","language":"go","text":"x := 1"}]]}`
-	post.Mentions = []Mention{atBot, atJelly}
-	w.feishu.deliver(t, testApp, post)
-	waitFor(t, "the rich text", func() bool { return len(w.server.posts(1)) == 1 })
-	if got, want := w.server.posts(1)[0], ".\nPlan\nRead the doc (https://example.com/d)@Jelly\n\n```go\nx := 1\n```"; !strings.HasSuffix(got, want) {
-		t.Errorf("flattened: %q", got)
-	}
-	w.finish(1, 1, "Read.")
-
-	image := privateText("om_image", "ou_a", "")
-	image.Kind, image.Content = "image", `{"image_key":"img_1"}`
-	w.feishu.deliver(t, testApp, image)
-	waitFor(t, "the note that only text is supported", func() bool { return strings.Contains(w.feishu.card(2), "目前只支持文字消息") })
-	settle()
-	if len(w.server.posts(1)) != 1 || w.server.sessionCount() != 1 {
-		t.Error("an image reached the Agent")
-	}
-	if sent := w.feishu.sent(); sent[1].To != "om_image" {
-		t.Errorf("the note answers %s", sent[1].To)
-	}
-}
-
 func TestADeliveryRepeatedIsAnsweredOnce(t *testing.T) {
 	w := newWorld(t)
 	w.addBot()
@@ -456,7 +429,7 @@ func TestFeishuOrTheServerNotAnsweringIsRetried(t *testing.T) {
 	// on the message: it is waited out like the server being away.
 	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
 	defer denied.Close()
-	if _, err := newOACClient(denied.URL, "old-token").postMessage(context.Background(), testGroup, "sess_1", "x"); err == nil || refused(err) != nil || !strings.Contains(err.Error(), "OAC_PLUGIN_TOKEN") {
+	if _, err := newOACClient(denied.URL, "old-token").postMessage(context.Background(), testGroup, "sess_1", []map[string]any{textBlock("x")}); err == nil || refused(err) != nil || !strings.Contains(err.Error(), "OAC_PLUGIN_TOKEN") {
 		t.Errorf("a refused plugin token: %v", err)
 	}
 

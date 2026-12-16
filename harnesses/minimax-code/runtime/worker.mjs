@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -226,10 +226,48 @@ export function createToolExecutor({ workspaceRoot = '/workspace', home = '/root
   };
 }
 
+// A sandbox is given the session's files when it is created. One attached after that is
+// fetched here before the next tool call runs: once, and only while nothing is at its path,
+// so a file the agent has changed stays as it is.
+function sessionFileFetcher(ports, root, onError) {
+  const done = new Set();
+  return async () => {
+    let files;
+    try {
+      files = await ports.resources.resolve();
+    } catch (err) {
+      onError?.(err);
+      return;
+    }
+    for (const f of Array.isArray(files) ? files : []) {
+      const target = join(root, String(f.mount_path));
+      if (done.has(target)) continue;
+      try {
+        if (!statSync(target, { throwIfNoEntry: false })) {
+          mkdirSync(dirname(target), { recursive: true });
+          const part = `${target}.part`;
+          writeFileSync(part, '');
+          for (let offset = 0; offset < f.size_bytes;) {
+            const piece = Buffer.from((await ports.resources.read(f.file_id, offset)).data, 'base64');
+            if (piece.length === 0) throw new Error(`file ${f.file_id} ends at byte ${offset} of ${f.size_bytes}`);
+            appendFileSync(part, piece);
+            offset += piece.length;
+          }
+          renameSync(part, target);
+        }
+        done.add(target);
+      } catch (err) {
+        onError?.(err);
+      }
+    }
+  };
+}
+
 export async function runSandboxWorker(options) {
   const {
     ports,
     executor,
+    filesRoot = '/',
     eventsDir = DEFAULT_EVENTS_DIR,
     waitMs = 20_000,
     busyWaitMs = 500,
@@ -239,6 +277,7 @@ export async function runSandboxWorker(options) {
     onError,
   } = options;
 
+  const fetchSessionFiles = sessionFileFetcher(ports, filesRoot, onError);
   let cursors = {};
   const inFlight = new Map();
   const completed = new Set();
@@ -385,6 +424,9 @@ export async function runSandboxWorker(options) {
         if (!openIds.has(id)) {
           entry.ac.abort(new Error('tool call closed externally'));
         }
+      }
+      if (openList.some((item) => !inFlight.has(item.tool_use_id) && !completed.has(item.tool_use_id))) {
+        await fetchSessionFiles();
       }
       for (const item of openList) {
         lastActiveAt = Date.now();

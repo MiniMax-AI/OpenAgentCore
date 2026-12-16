@@ -12,6 +12,13 @@ function textOf(content) {
     .join("");
 }
 
+// An image block of either protocol as its media type and size, or "".
+function imageOf(block) {
+  const url = /^data:([^;]+);base64,(.*)$/su.exec(block?.type === "image_url" ? String(block.image_url?.url ?? "") : "");
+  const [mediaType, data] = url ? [url[1], url[2]] : block?.type === "image" ? [block.source?.media_type, block.source?.data] : [];
+  return mediaType ? `${mediaType} of ${Buffer.from(String(data ?? ""), "base64").length} bytes` : "";
+}
+
 function isReminderOnly(content) {
   const blocks = blocksOf(content);
   return (
@@ -62,6 +69,10 @@ export function startScriptedLLM(options = {}) {
         text: `The command printed: ${textOf(lastToolResult.content).trim()}`,
       };
     }
+
+    // An image is answered with what it is, which shows that it reached the model.
+    const images = lastNonReminder.map(imageOf).filter(Boolean);
+    if (images.length > 0) return { type: "text", text: `I was shown ${images.join(" and ")}.` };
 
     const userText = textOf(lastNonReminder).trim();
     if (userText.includes("[g4:plain]") || userText.includes("[g4:bench-plain:")) {

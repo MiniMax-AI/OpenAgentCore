@@ -17,7 +17,8 @@ import (
 //
 //   - a caller's /v1/plugins/<name>/... is forwarded to the plugin once the caller is
 //     authenticated, with the caller's workspace in X-OAC-Group-Id;
-//   - the plugin calls the ordinary /v1 API for a workspace by naming it in X-OAC-Group-Id.
+//   - the plugin calls the ordinary /v1 API for a workspace by naming it in X-OAC-Group-Id,
+//     and /v1/console/sandbox to learn whether the installation has a sandbox.
 //
 // So a plugin needs no key of its own per workspace, and the server knows nothing about what
 // a plugin does.

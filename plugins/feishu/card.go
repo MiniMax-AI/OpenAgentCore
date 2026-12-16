@@ -317,6 +317,16 @@ func noteCard(text string) string {
 	})
 }
 
+// plainNote is a note that names things in Feishu's own words, such as files: nothing in it
+// is read as Markdown.
+func plainNote(text string) string {
+	return toJSON(map[string]any{
+		"schema": "2.0",
+		"config": map[string]any{"update_multi": true},
+		"body":   map[string]any{"elements": []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}}},
+	})
+}
+
 // waitingReason says what a turn stopped for and what to change, since this version cannot
 // answer from the chat.
 func waitingReason(english bool, v view, eventIDs []string) string {

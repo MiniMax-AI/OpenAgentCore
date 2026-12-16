@@ -44,6 +44,12 @@ function renderTextBlocks(content: SessionEvent['content'] | string): string {
     .join('\n');
 }
 
+// An image in a message as something an <img> shows, or '' for any other block.
+function imageSource(blk: { type: string; [k: string]: unknown }): string {
+  const src = blk.source as { type?: string; media_type?: string; data?: string } | undefined;
+  return blk.type === 'image' && src?.type === 'base64' && src.media_type && src.data ? `data:${src.media_type};base64,${src.data}` : '';
+}
+
 // What a tool call shows: a shell command as the command, a file tool as its path and
 // the text it carries, anything else as JSON.
 // The call a result answers. An MCP tool's result names it in mcp_tool_use_id.
@@ -794,10 +800,14 @@ export const SessionDetailPage: React.FC<{
           events.map((ev, idx) => {
             const key = ev.id || `${ev.type}-${idx}`;
             if (ev.type === 'user.message') {
+              const blocks = Array.isArray(ev.content) ? ev.content : [];
               return (
                 <div key={key} className="msg msg-user" data-testid="event-user-message">
                   <div className="msg-who">{t('You')}</div>
-                  <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(ev.content)}</div>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(blocks.filter((blk) => !imageSource(blk)))}</div>
+                  {blocks.map(imageSource).filter(Boolean).map((src, i) => (
+                    <img key={i} className="msg-image" src={src} alt="" />
+                  ))}
                 </div>
               );
             }

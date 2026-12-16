@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -195,6 +196,98 @@ console.log(JSON.stringify(res.usage));`
 				t.Fatalf("usage %s, want %s (%v)", got, tc.want, err)
 			}
 		})
+	}
+}
+
+// An image in a user message reaches the model in the way its protocol takes images.
+func TestHarnessPassesAUsersImageInBothProtocols(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ api, path, want string }{
+		{"openai-completions", "/v1/chat/completions", `[{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]`},
+		{"anthropic-messages", "/v1/messages", `[{"type":"text","text":"what is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			var got string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Messages []struct {
+						Content json.RawMessage `json:"content"`
+					} `json:"messages"`
+				}
+				if r.URL.Path == tc.path && json.NewDecoder(r.Body).Decode(&body) == nil && len(body.Messages) > 0 {
+					got = string(body.Messages[len(body.Messages)-1].Content)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+			}))
+			defer srv.Close()
+			script := `import { endpointLlm } from ` + strconv.Quote(filepath.Join(dir, "runtime", "llm.mjs")) + `;
+await endpointLlm({ baseUrl: ` + strconv.Quote(srv.URL) + `, model: 'm', api: ` + strconv.Quote(tc.api) + ` }).request({ messages: [{ role: 'user', content: [
+  { type: 'text', text: 'what is this?' },
+  { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } },
+] }] });`
+			if out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if got != tc.want {
+				t.Errorf("the model was sent %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// A file attached to the session after the sandbox started is in place before the next tool
+// call runs, and a file the agent has changed since is not fetched over.
+func TestWorkerFetchesAFileAttachedAfterItStarted(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runSandboxWorker } from ` + strconv.Quote(filepath.Join(dir, "runtime", "worker.mjs")) + `;
+const root = ` + strconv.Quote(t.TempDir()) + `;
+const path = join(root, 'mnt/session/uploads/om_1/note.txt');
+const stop = new AbortController();
+const seen = [];
+let reads = 0;
+await runSandboxWorker({
+  filesRoot: root, eventsDir: '', signal: stop.signal, onError: (err) => seen.push('error: ' + err.message),
+  ports: {
+    work: { heartbeat: async () => ({}), stop: async () => {} },
+    resources: {
+      resolve: async () => [{ file_id: 'file_1', mount_path: '/mnt/session/uploads/om_1/note.txt', size_bytes: 11 }],
+      read: async (id, offset) => ({ data: Buffer.from('hello world').subarray(offset, offset + 4).toString('base64') }),
+    },
+    sandbox: {
+      read: async () => {
+        reads += 1;
+        if (seen.length === 2) stop.abort();
+        return { current: true, open: reads > 2 ? [] : [{ tool_use_id: 'tu_' + reads, name: 'read', input: {} }] };
+      },
+      submitResult: async (id, res) => { seen.push(res.content[0].text); },
+    },
+  },
+  executor: { execute: async () => {
+    const text = readFileSync(path, 'utf8');
+    writeFileSync(path, 'changed by the agent');
+    return { content: [{ type: 'text', text }] };
+  } },
+});
+console.log(JSON.stringify(seen));`
+	out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
+	if got, want := strings.TrimSpace(string(out)), `["hello world","changed by the agent"]`; err != nil || got != want {
+		t.Fatalf("the tool calls read %s, want %s (%v)", got, want, err)
 	}
 }
 
