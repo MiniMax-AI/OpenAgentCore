@@ -28,6 +28,9 @@ type op struct {
 	// <flag>_id; set are body fields with a flag of their own.
 	refs, set []string
 	next      bool // answers with what a template made: says what to run next
+	// merge is for an update whose server replaces a nested object whole: a --field that
+	// reaches into one (config.setup=...) is applied to the object as it is saved.
+	merge bool
 }
 
 // Lists of agents, environments, sessions, threads, automations, runs and builds are one
@@ -46,7 +49,7 @@ var ops = []op{
 	{cmd: "agents create", method: "POST", path: "/agents", about: "Create an agent", body: "json",
 		example: `-f name=helper -f model=fast -f system='You are terse.'`},
 	{cmd: "agents retrieve", method: "GET", path: "/agents/{agent_id}", about: "Get an agent", query: []string{"version"}},
-	{cmd: "agents update", method: "POST", path: "/agents/{agent_id}", about: "Change an agent, which makes a new version", body: "json",
+	{cmd: "agents update", method: "POST", path: "/agents/{agent_id}", about: "Change an agent, which makes a new version", body: "json", merge: true,
 		example: `-f system='You are thorough.'`},
 	{cmd: "agents archive", method: "POST", path: "/agents/{agent_id}/archive", about: "Archive an agent: no new sessions, running ones go on"},
 	{cmd: "agents versions list", method: "GET", path: "/agents/{agent_id}/versions", about: "List the versions of an agent, newest first", query: paged},
@@ -57,7 +60,7 @@ var ops = []op{
 	{cmd: "environments create", method: "POST", path: "/environments", about: "Create an environment", body: "json",
 		example: `-f name=python -f config:='{"type":"cloud"}'`},
 	{cmd: "environments retrieve", method: "GET", path: "/environments/{environment_id}", about: "Get an environment"},
-	{cmd: "environments update", method: "POST", path: "/environments/{environment_id}", about: "Change an environment", body: "json",
+	{cmd: "environments update", method: "POST", path: "/environments/{environment_id}", about: "Change an environment", body: "json", merge: true,
 		example: `-f description='Python 3.12'`},
 	{cmd: "environments delete", method: "DELETE", path: "/environments/{environment_id}", about: "Delete an environment that no session uses"},
 	{cmd: "environments archive", method: "POST", path: "/environments/{environment_id}/archive", about: "Archive an environment"},

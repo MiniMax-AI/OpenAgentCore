@@ -180,8 +180,10 @@ func setField(body map[string]any, assignment string) error {
 }
 
 // buildBody makes the JSON body from --data and --field; nil when neither is given.
-// --data alone is sent as written.
-func buildBody(in *parsed) ([]byte, error) {
+// --data alone is sent as written. saved, when the command has one, is the thing as it
+// is now: a field that reaches into an object the body does not state starts from the
+// saved object, because the server replaces such an object whole.
+func buildBody(in *parsed, saved func() (map[string]any, error)) ([]byte, error) {
 	var base []byte
 	if in.has("data") {
 		var err error
@@ -201,7 +203,20 @@ func buildBody(in *parsed) ([]byte, error) {
 			return nil, errors.New("--field needs --data to be a JSON object")
 		}
 	}
+	var now map[string]any
 	for _, f := range fields {
+		top, _, nested := strings.Cut(f[:max(strings.Index(f, "="), 0)], ".")
+		if _, stated := body[top]; nested && !stated && saved != nil {
+			if now == nil {
+				var err error
+				if now, err = saved(); err != nil {
+					return nil, err
+				}
+			}
+			if object, ok := now[top].(map[string]any); ok {
+				body[top] = object
+			}
+		}
 		if err := setField(body, f); err != nil {
 			return nil, err
 		}
@@ -608,7 +623,19 @@ func runOp(o *op, argv []string) error {
 	var body []byte
 	switch o.body {
 	case "json":
-		if body, err = buildBody(in); err != nil {
+		var saved func() (map[string]any, error)
+		if o.merge {
+			saved = func() (now map[string]any, err error) {
+				raw, err := c.fetch("GET", path, nil, nil)
+				if err != nil {
+					return nil, err
+				}
+				dec := json.NewDecoder(bytes.NewReader(raw))
+				dec.UseNumber()
+				return now, dec.Decode(&now)
+			}
+		}
+		if body, err = buildBody(in, saved); err != nil {
 			return err
 		}
 		if body, err = withFlagFields(c, o, in, body); err != nil {

@@ -80,7 +80,7 @@ func apiCommand(argv []string) error {
 		}
 		header.Set(strings.TrimSpace(name), strings.TrimSpace(value))
 	}
-	body, err := buildBody(in)
+	body, err := buildBody(in, nil)
 	if err != nil {
 		return err
 	}

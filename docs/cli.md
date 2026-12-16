@@ -103,6 +103,10 @@ oac model-configs update fast -f info.cost:=null
 `-f key=value` sets a field to a text, `key:=json` to any JSON value, and `a.b` reaches
 into a nested object. `-d` gives the whole body, and fields are applied on top of it.
 
+An update of an agent or an environment replaces a nested object whole, so there `a.b`
+is applied to the object as it is saved: `-f config.setup=…` on an environment keeps its
+packages. An object given whole (`-f config:=…`, or in `-d`) is sent as given.
+
 An administrator connects a model and sets [what is known of it](contracts.md#model-info)
 the same way:
 

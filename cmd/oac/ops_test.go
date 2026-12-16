@@ -168,7 +168,7 @@ func TestCommandTable(t *testing.T) {
 			t.Errorf("%s: the example %q does not fit the command: %v %v", o.cmd, o.sample(), in.args, err)
 		}
 		if o.body == "json" {
-			if _, err := buildBody(in); err != nil && !strings.Contains(err.Error(), "no such file") {
+			if _, err := buildBody(in, nil); err != nil && !strings.Contains(err.Error(), "no such file") {
 				t.Errorf("%s: the example's body: %v", o.cmd, err)
 			}
 		}

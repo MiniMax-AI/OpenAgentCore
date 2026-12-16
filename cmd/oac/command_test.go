@@ -55,7 +55,7 @@ func TestBuildBody(t *testing.T) {
 		if c.data != "" {
 			in.values["data"] = []string{c.data}
 		}
-		if got, err := buildBody(in); err != nil || string(got) != c.want {
+		if got, err := buildBody(in, nil); err != nil || string(got) != c.want {
 			t.Errorf("%s: %s %v", c.name, got, err)
 		}
 	}
@@ -77,7 +77,7 @@ func TestBuildBody(t *testing.T) {
 		if c.data != "" {
 			in.values["data"] = []string{c.data}
 		}
-		if _, err := buildBody(in); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := buildBody(in, nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s %v: %v", c.data, c.fields, err)
 		}
 	}
@@ -381,6 +381,47 @@ func TestCompletion(t *testing.T) {
 		got, err := exec.Command(bash, "-c", probe, "bash", script).CombinedOutput()
 		if err != nil || strings.TrimSpace(string(got)) != want {
 			t.Errorf("%q completes to %q, want %q (%v)", line, strings.TrimSpace(string(got)), want, err)
+		}
+	}
+}
+
+// An update replaces a nested object whole on the server. A --field that reaches into
+// one is applied to the object as it is saved, so setting config.setup keeps the packages;
+// an object stated whole, by --field or --data, is sent as stated and nothing is read.
+func TestUpdateFieldInsideAnObjectKeepsTheRest(t *testing.T) {
+	f := &fakeServer{answers: map[string]string{
+		"GET /v1/environments/env_1":  `{"id":"env_1","name":"python","config":{"type":"cloud","packages":{"pip":["requests"],"apt":["jq"]},"setup":"old","big":12345678901234567890},"metadata":{"team":"blue"}}`,
+		"POST /v1/environments/env_1": `{"id":"env_1"}`,
+		"GET /v1/agents/agent_1":      `{"id":"agent_1","version":3,"model":{"id":"fast","speed":"standard"},"metadata":{"team":"blue"},"system":"Be brief."}`,
+		"POST /v1/agents/agent_1":     `{"id":"agent_1"}`,
+	}}
+	f.start(t)
+	t.Setenv("OAC_CONFIG_DIR", t.TempDir())
+	t.Setenv("OAC_API_URL", f.url)
+	t.Setenv("OAC_API_KEY", "good-key-1")
+	for _, c := range []struct {
+		args     string
+		requests []string
+		body     string
+	}{
+		{"environments update env_1 -f config.setup=new", []string{"GET /v1/environments/env_1", "POST /v1/environments/env_1"},
+			`{"config":{"big":12345678901234567890,"packages":{"apt":["jq"],"pip":["requests"]},"setup":"new","type":"cloud"}}`},
+		{`environments update env_1 -f config.packages.pip:=["httpx"] -f metadata.owner=me -f description=Python`, []string{"GET /v1/environments/env_1", "POST /v1/environments/env_1"},
+			`{"config":{"big":12345678901234567890,"packages":{"apt":["jq"],"pip":["httpx"]},"setup":"old","type":"cloud"},"description":"Python","metadata":{"owner":"me","team":"blue"}}`},
+		{`environments update env_1 -f config:={"type":"cloud"} -f config.setup=only`, []string{"POST /v1/environments/env_1"}, `{"config":{"setup":"only","type":"cloud"}}`},
+		{`environments update env_1 -d {"config":{"type":"cloud"}} -f config.setup=only`, []string{"POST /v1/environments/env_1"}, `{"config":{"setup":"only","type":"cloud"}}`},
+		{"environments update env_1 -f description=Python", []string{"POST /v1/environments/env_1"}, `{"description":"Python"}`},
+		{"environments update env_1 -f networking.type=limited", []string{"GET /v1/environments/env_1", "POST /v1/environments/env_1"}, `{"networking":{"type":"limited"}}`},
+		{"agents update agent_1 -f model.speed=fast -f metadata.owner=me", []string{"GET /v1/agents/agent_1", "POST /v1/agents/agent_1"},
+			`{"metadata":{"owner":"me","team":"blue"},"model":{"id":"fast","speed":"fast"}}`},
+	} {
+		f.requests, f.bodies = nil, nil
+		if _, _, err := output(t, strings.Fields(c.args)...); err != nil {
+			t.Errorf("oac %s: %v", c.args, err)
+			continue
+		}
+		if !slices.Equal(f.requests, c.requests) || f.bodies[len(f.bodies)-1] != c.body {
+			t.Errorf("oac %s:\nrequests %v, want %v\nbody %s\nwant %s", c.args, f.requests, c.requests, f.bodies[len(f.bodies)-1], c.body)
 		}
 	}
 }
