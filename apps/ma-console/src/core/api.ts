@@ -616,7 +616,8 @@ export class ConsoleAPI {
     );
   }
 
-  listEdgeDispatchers(): Promise<{ data: EdgeDispatcher[] }> {
+  // rpc_addr and worker_addr are where the server's two RPC listeners are bound.
+  listEdgeDispatchers(): Promise<{ data: EdgeDispatcher[]; rpc_addr: string; worker_addr: string }> {
     return this.http.request('GET', `${this.aBase}/edge_dispatchers`);
   }
 

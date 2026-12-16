@@ -17,7 +17,8 @@ func TestNewInstallIsCoreAndMySQLOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"name: oac-core", "  mysql:", "  server:", "-sandbox-provider=none", `"${OAC_HOST}:${OAC_WEB_PORT}:8080"`} {
+	// Unpublished, the internal RPC listens on loopback, so the server can say it is closed.
+	for _, want := range []string{"name: oac-core", "  mysql:", "  server:", "-sandbox-provider=none", `"${OAC_HOST}:${OAC_WEB_PORT}:8080"`, `"-rpc-addr=127.0.0.1:8081"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compose file lacks %q:\n%s", want, text)
 		}
@@ -47,7 +48,8 @@ func TestExternalMySQLAndPublishedRPC(t *testing.T) {
 	if got := env.get("OAC_MYSQL_DSN"); got != "oac:pw@tcp(db.internal:3306)/oac?parseTime=true&multiStatements=true" {
 		t.Errorf("DSN = %q", got)
 	}
-	if !strings.Contains(text, `"${OAC_HOST}:${OAC_RPC_PORT}:8081"`) || strings.Contains(text, "OAC_WORKER_PORT") {
+	// Published, it listens on the number it is published under, which is the one the server reports.
+	if !strings.Contains(text, `"${OAC_HOST}:${OAC_RPC_PORT}:${OAC_RPC_PORT}"`) || !strings.Contains(text, `"-rpc-addr=:${OAC_RPC_PORT}"`) || strings.Contains(text, "OAC_WORKER_PORT") {
 		t.Errorf("only the RPC port should be published:\n%s", text)
 	}
 	if _, err := newEnv("example/core:1", "0.0.0.0", "8080", "not-a-dsn"); err == nil {

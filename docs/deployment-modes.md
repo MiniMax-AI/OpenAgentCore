@@ -27,7 +27,9 @@ A control plane opens three ports:
 | `-worker-addr` | `127.0.0.1:8082` | Workers inside sandboxes |
 
 The last two default to loopback. Bind them to a reachable address when dispatchers or
-sandboxes run elsewhere, and keep them off the public internet.
+sandboxes run elsewhere, for example `-rpc-addr=:8081 -worker-addr=:8082`, and keep them off
+the public internet. A core set up by `oac install` opens them with `OAC_RPC_PORT` and
+`OAC_WORKER_PORT` in `.env`; see [`install.md`](./install.md#somewhere-else).
 
 ## Secrets
 
@@ -129,7 +131,9 @@ makes outbound connections and sees only the sessions of one group. Files:
 
 3. Start `oac-dispatcher` in the private network with `OAC_EDGE_TOKEN` set to the token,
    and `-rpc-url` and `-worker-public-url` pointing at the control plane's internal RPC and
-   worker RPC listeners. Both must be reachable from that network; put TLS in front of them.
+   worker RPC [listeners](#listeners). Both must be reachable from that network; put TLS in
+   front of them. Console > Edge Dispatchers shows the command with the ports this server
+   listens on when it registers a dispatcher, unless a listener is bound to loopback.
 
 4. To revoke the credential, call `DELETE /v1/edge_dispatchers/{id}`. It stops working at
    once.
