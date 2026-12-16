@@ -126,7 +126,7 @@ func (l *Limiter) CheckQPS(groupID string, quota *QuotaOverride) *PolicyError {
 			Error: contracts.APIErrorDetail{
 				Type:    contracts.ErrorTypeRateLimit,
 				Code:    "rate_limit_exceeded",
-				Message: fmt.Sprintf("Request rate limit exceeded for workspace %s.", groupID),
+				Message: fmt.Sprintf("Request rate limit exceeded for space %s.", groupID),
 			},
 		},
 	}
@@ -167,7 +167,7 @@ func (l *Limiter) CheckRunningSessions(ctx context.Context, groupID string, quot
 				Error: contracts.APIErrorDetail{
 					Type:    contracts.ErrorTypeRateLimit,
 					Code:    "max_running_sessions_exceeded",
-					Message: fmt.Sprintf("Workspace %s reached maximum concurrent running sessions limit (%d).", groupID, limit),
+					Message: fmt.Sprintf("Space %s reached maximum concurrent running sessions limit (%d).", groupID, limit),
 				},
 			},
 		}
@@ -242,7 +242,7 @@ func (l *Limiter) CheckStorageUpload(ctx context.Context, groupID string, incomi
 					Error: contracts.APIErrorDetail{
 						Type:    contracts.ErrorTypeAPI,
 						Code:    "storage_quota_unavailable",
-						Message: "Failed to verify workspace storage quota.",
+						Message: "Failed to verify space storage quota.",
 					},
 				},
 			}
@@ -256,7 +256,7 @@ func (l *Limiter) CheckStorageUpload(ctx context.Context, groupID string, incomi
 					Error: contracts.APIErrorDetail{
 						Type:    contracts.ErrorTypeRateLimit,
 						Code:    "storage_quota_exceeded",
-						Message: fmt.Sprintf("Workspace %s storage quota (%d bytes) exceeded.", groupID, l.cfg.MaxStorageBytesPerGroup),
+						Message: fmt.Sprintf("Space %s storage quota (%d bytes) exceeded.", groupID, l.cfg.MaxStorageBytesPerGroup),
 					},
 				},
 			}

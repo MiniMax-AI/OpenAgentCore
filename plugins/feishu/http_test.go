@@ -181,7 +181,7 @@ func TestBotsBelongToTheirWorkspace(t *testing.T) {
 		t.Errorf("another workspace lists the bot: %v", out)
 	}
 	for _, req := range [][2]string{{"GET", ""}, {"PATCH", `{"direct":false}`}, {"DELETE", ""}} {
-		if code, out := w.call(req[0], "/bots/"+id, "grp_b", req[1]); code != 404 || !strings.Contains(errorMessage(out), "No Feishu bot") {
+		if code, out := w.call(req[0], "/bots/"+id, "grp_b", req[1]); code != 404 || errorMessage(out) != fmt.Sprintf("No Feishu bot %q in this space.", id) {
 			t.Errorf("%s from another workspace: %d %v", req[0], code, out)
 		}
 	}
@@ -206,11 +206,12 @@ func TestAgentAndEnvironmentAreChosenAndChecked(t *testing.T) {
 		w.server.envs["grp_c"] = []named{{ID: "env_d", Name: "x"}}
 	})
 
-	if code, out := add(testGroup, ""); code != 400 || !strings.Contains(errorMessage(out), "Assistant, Reviewer") {
+	// The message serves the API and `oac feishu`: it names the thing, not a field or a flag.
+	if code, out := add(testGroup, ""); code != 400 || errorMessage(out) != "This space has several agents; say which one: Assistant, Reviewer." {
 		t.Errorf("several agents, none named: %d %v", code, out)
 	}
 	// No name is special: with several environments the caller says which one.
-	if code, out := add(testGroup, `,"agent":"Reviewer"`); code != 400 || !strings.Contains(errorMessage(out), "default, gpu") {
+	if code, out := add(testGroup, `,"agent":"Reviewer"`); code != 400 || errorMessage(out) != "This space has several environments; say which one: default, gpu." {
 		t.Errorf("several environments, one of them named default: %d %v", code, out)
 	}
 	if code, out := add(testGroup, `,"agent":"Reviewer","environment_id":"env_1"`); code != 200 || out["agent"] != "agent_2" || out["environment_id"] != "env_1" {
@@ -219,7 +220,7 @@ func TestAgentAndEnvironmentAreChosenAndChecked(t *testing.T) {
 	if code, out := add(testGroup, `,"agent":"agent_1","environment_id":"gpu"`); code != 200 || out["agent"] != "agent_1" || out["environment_id"] != "env_2" {
 		t.Errorf("agent by ID, environment by name: %d %v", code, out)
 	}
-	if code, out := add(testGroup, `,"agent":"Nobody","environment_id":"gpu"`); code != 400 || !strings.Contains(errorMessage(out), `No agent "Nobody"`) || !strings.Contains(errorMessage(out), "Assistant, Reviewer") {
+	if code, out := add(testGroup, `,"agent":"Nobody","environment_id":"gpu"`); code != 400 || errorMessage(out) != `No agent "Nobody" in this space. It has: Assistant, Reviewer.` {
 		t.Errorf("unknown agent: %d %v", code, out)
 	}
 	// An agent of another workspace is as unknown as one that does not exist.
