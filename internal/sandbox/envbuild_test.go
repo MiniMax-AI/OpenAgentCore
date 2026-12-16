@@ -152,13 +152,18 @@ func TestEnvScriptRunsStepsAndNamesTheFailure(t *testing.T) {
 		{Name: "steps[0]", Show: "ENV GREETING=it's here", Env: [2]string{"GREETING", "it's here"}},
 		{Name: "steps[1]", Show: "WORKDIR", Workdir: filepath.Join(dir, "work dir")},
 		{Name: "steps[2]", Show: "RUN write", Run: `printf '%s' "$GREETING" > out.txt; printf '%s' "$HOME" > home.txt; touch "$HOME/cache"; cd /; OTHER=1`},
-		{Name: "steps[3]", Show: "RUN fail", Run: `echo "cwd=$(pwd) other=${OTHER:-unset}"; echo "No such thing" >&2; exit 3`},
+		// It also draws progress over itself and writes in colour, as a terminal program does.
+		{Name: "steps[3]", Show: "RUN fail", Run: `echo "cwd=$(pwd) other=${OTHER:-unset}"; printf '10%%\r50%%\rfetched\r\n'; printf '\033[1;31mNo such thing\033[0m\n\033[K' >&2; exit 3`},
 		{Name: "steps[4]", Show: "RUN never", Run: `echo never > never.txt`},
 	}
 	log, err := runHostScript(t, plan, EnvScript(plan, ""))
 	var be *EnvBuildError
-	if !errors.As(err, &be) || be.Step != "steps[3]" || be.Message != "cwd="+filepath.Join(dir, "work dir")+" other=unset\nNo such thing" {
+	if !errors.As(err, &be) || be.Step != "steps[3]" || be.Message != "cwd="+filepath.Join(dir, "work dir")+" other=unset\nfetched\nNo such thing" {
 		t.Fatalf("err = %#v", err)
+	}
+	// The log is plain text: the last redraw of a line, and no escape sequences.
+	if !strings.HasSuffix(log, "==> [4/5] RUN fail\ncwd="+filepath.Join(dir, "work dir")+" other=unset\nfetched\nNo such thing\n") {
+		t.Fatalf("log:\n%q", log)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "work dir", "out.txt")); string(got) != "it's here" {
 		t.Fatalf("out.txt = %q", got)

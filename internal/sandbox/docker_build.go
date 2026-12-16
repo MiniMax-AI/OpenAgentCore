@@ -126,30 +126,45 @@ func (p *DockerProvider) BuildEnvironmentImage(ctx context.Context, req EnvImage
 
 var dockerBuildStepPattern = regexp.MustCompile(`^Step (\d+)/\d+ : `)
 
+// dockerBuilderLine reports whether a line is the builder's own account of what it does,
+// not something a step printed.
+func dockerBuilderLine(s string) bool {
+	s = strings.TrimSpace(s)
+	for _, prefix := range []string{"---> ", "Removing intermediate container ", "Removed intermediate container ", "Successfully built ", "Successfully tagged "} {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // readDockerBuild turns the Engine's build stream into the log a person reads: a marker
-// per step of the plan, what the step printed, and nothing of the builder's bookkeeping.
-// A failed instruction ends the stream with an error message, not with an HTTP status.
+// per step of the plan, what the step printed as plain text, and nothing of the builder's
+// bookkeeping. A failed instruction ends the stream with an error message, not with an
+// HTTP status.
 func readDockerBuild(body io.Reader, plan []EnvStep, log io.Writer) error {
 	steps := newEnvStepLog(plan)
 	var pending string
+	// The instructions before the plan's own print nothing a person needs.
+	inPlan := false
 	line := func(s string) {
+		s = envLogLine(s)
 		if m := dockerBuildStepPattern.FindStringSubmatch(s); m != nil {
 			n, _ := strconv.Atoi(m[1])
-			if i := n - 1 - envDockerfilePreamble; i >= 0 && i < len(plan) {
+			i := n - 1 - envDockerfilePreamble
+			if inPlan = i >= 0 && i < len(plan); inPlan {
 				steps.start(i)
 				fmt.Fprintln(log, envMarker(i, len(plan), plan[i]))
 			}
 			return
 		}
-		switch trimmed := strings.TrimSpace(s); {
-		case trimmed == "":
-		case trimmed == "---> Using cache":
-			fmt.Fprintln(log, "(cached)")
-		case strings.HasPrefix(trimmed, "---> "),
-			strings.HasPrefix(trimmed, "Removing intermediate container "),
-			strings.HasPrefix(trimmed, "Removed intermediate container "),
-			strings.HasPrefix(trimmed, "Successfully built "),
-			strings.HasPrefix(trimmed, "Successfully tagged "):
+		switch {
+		case strings.TrimSpace(s) == "":
+		case strings.TrimSpace(s) == "---> Using cache":
+			if inPlan {
+				fmt.Fprintln(log, "(cached)")
+			}
+		case dockerBuilderLine(s):
 		default:
 			steps.line(s)
 			fmt.Fprintln(log, s)
@@ -179,6 +194,12 @@ func readDockerBuild(body io.Reader, plan []EnvStep, log io.Writer) error {
 		// layer say what happened.
 		if msg.Status != "" && msg.ID == "" {
 			fmt.Fprintln(log, msg.Status)
+		}
+		// The builder's own lines are messages of their own. One that follows output
+		// without a line end starts a new line all the same.
+		if pending != "" && (dockerBuilderLine(envLogLine(msg.Stream)) || dockerBuildStepPattern.MatchString(msg.Stream)) {
+			line(pending)
+			pending = ""
 		}
 		pending += msg.Stream
 		for {

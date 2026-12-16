@@ -345,6 +345,17 @@ func envDockerfile(base, scope string, plan []EnvStep, buildID string) string {
 	return b.String()
 }
 
+// envEscapePattern matches a terminal escape sequence: colours, cursor moves, titles.
+var envEscapePattern = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+
+// envLogLine is one line of a build's output as plain text. Docker's builder colours what
+// a command writes to stderr, and package managers redraw a progress line with carriage
+// returns; a log is not a terminal, so it keeps the colourless text and the last redraw.
+func envLogLine(s string) string {
+	s = strings.TrimRight(envEscapePattern.ReplaceAllString(s, ""), "\r")
+	return s[strings.LastIndexByte(s, '\r')+1:]
+}
+
 // envStepLog follows a build's output: it remembers which step is running and the end of
 // what that step printed, which is the reason when the step fails.
 type envStepLog struct {
@@ -383,7 +394,7 @@ func (l *envStepLog) fail(fallback string) *EnvBuildError {
 	return e
 }
 
-// envScriptLog copies a script's output to w and follows its steps.
+// envScriptLog copies a script's output to w, a line at a time, and follows its steps.
 type envScriptLog struct {
 	*envStepLog
 	w   io.Writer
@@ -391,7 +402,6 @@ type envScriptLog struct {
 }
 
 func (l *envScriptLog) Write(p []byte) (int, error) {
-	_, _ = l.w.Write(p)
 	l.buf.Write(p)
 	for {
 		line, err := l.buf.ReadString('\n')
@@ -401,15 +411,20 @@ func (l *envScriptLog) Write(p []byte) (int, error) {
 			l.buf.WriteString(line)
 			return len(p), nil
 		}
-		line = strings.TrimSuffix(line, "\n")
-		if m := envMarkerPattern.FindStringSubmatch(line); m != nil {
-			var n int
-			_, _ = fmt.Sscanf(m[1], "%d", &n)
-			l.start(n - 1)
-			continue
-		}
-		l.line(line)
+		l.take(line)
 	}
+}
+
+func (l *envScriptLog) take(line string) {
+	line = envLogLine(strings.TrimSuffix(line, "\n"))
+	fmt.Fprintln(l.w, line)
+	if m := envMarkerPattern.FindStringSubmatch(line); m != nil {
+		var n int
+		_, _ = fmt.Sscanf(m[1], "%d", &n)
+		l.start(n - 1)
+		return
+	}
+	l.line(line)
 }
 
 // RunEnvScript runs script through exec, which starts `sh -c script` in a sandbox and
@@ -421,8 +436,8 @@ func RunEnvScript(plan []EnvStep, script string, log io.Writer, exec func(script
 	if err != nil {
 		return err
 	}
-	if rest := sl.buf.String(); rest != "" {
-		sl.line(rest)
+	if rest := envLogLine(sl.buf.String()); rest != "" {
+		sl.take(rest)
 	}
 	if code != 0 {
 		return sl.fail(fmt.Sprintf("the step exited with status %d", code))

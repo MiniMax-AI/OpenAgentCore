@@ -39,20 +39,40 @@ func streamLine(w io.Writer, s string) {
 	_, _ = w.Write(append(b, '\n'))
 }
 
+// stderrChunk is what the classic builder sends for something a command wrote to stderr:
+// one message, coloured red, with the colour switched off after the text's own line end.
+func stderrChunk(text string) string { return "\x1b[91m" + text + "\x1b[0m" }
+
 // streamSteps writes what the classic builder writes for each instruction: its header,
-// then output[n] for instruction n, or a cache hit for the instructions in cached.
-func streamSteps(w io.Writer, dockerfile string, output map[int]string, cached map[int]bool) {
+// then the messages in output[n] for instruction n, or a cache hit for the instructions
+// in cached. The instruction failAt, when not 0, ends the build after its output with
+// failure, the way the Engine reports a command that exits non-zero or an image it cannot
+// get.
+func streamSteps(w io.Writer, dockerfile string, output map[int][]string, cached map[int]bool, failAt int, failure string) {
 	lines := strings.Split(strings.TrimSpace(dockerfile), "\n")
 	for i, l := range lines {
 		n := i + 1
 		streamLine(w, fmt.Sprintf("Step %d/%d : %s", n, len(lines), l))
 		streamLine(w, "\n")
-		if cached[n] {
+		run := strings.HasPrefix(l, "RUN")
+		switch {
+		case cached[n]:
 			streamLine(w, " ---> Using cache\n")
-		} else if strings.HasPrefix(l, "RUN") {
+		case run:
 			streamLine(w, " ---> Running in 0123456789ab\n")
-			streamLine(w, output[n])
+			for _, msg := range output[n] {
+				streamLine(w, msg)
+			}
 			streamLine(w, " ---> Removed intermediate container 0123456789ab\n")
+		}
+		if n == failAt {
+			detail := map[string]any{"message": failure}
+			if run {
+				detail["code"] = 1
+			}
+			b, _ := json.Marshal(map[string]any{"errorDetail": detail, "error": failure})
+			_, _ = w.Write(append(b, '\n'))
+			return
 		}
 		streamLine(w, " ---> ba5eba11\n")
 	}
@@ -89,7 +109,7 @@ func (e *buildEngine) handler() http.Handler {
 		if e.reply != nil {
 			e.reply(&out, call.dockerfile)
 		} else {
-			streamSteps(&out, call.dockerfile, nil, nil)
+			streamSteps(&out, call.dockerfile, nil, nil, 0, "")
 		}
 		e.mu.Lock()
 		e.builds = append(e.builds, call)
@@ -116,12 +136,19 @@ var semverSpec = contracts.EnvironmentBuildSpec{
 func TestDockerBuildsAnEnvironmentImage(t *testing.T) {
 	eng := &buildEngine{}
 	eng.reply = func(w io.Writer, dockerfile string) {
-		_, _ = w.Write([]byte(`{"status":"Pulling from library/node","id":"22"}` + "\n" + `{"status":"Downloading","progressDetail":{"current":1,"total":2},"id":"aaa"}` + "\n" + `{"status":"Status: Downloaded newer image for node:22"}` + "\n"))
-		streamSteps(w, dockerfile, map[int]string{
-			5:  "Node.js 22.11.0\n",
-			6:  "Get:1 http://deb.debian.org/debian bookworm InRelease\nSetting up jq (1.6-2.1) ...\n",
-			10: "  apt   jq 1.6-2.1\n  npm   semver 7.6.3\n",
-		}, map[int]bool{7: true})
+		_, _ = w.Write([]byte(`{"status":"Pulling from library/node","id":"22"}` + "\n" + `{"status":"Downloading","progressDetail":{"current":1,"total":2},"id":"aaa"}` + "\n" +
+			`{"status":"Digest: sha256:bb1b"}` + "\n" + `{"status":"Status: Downloaded newer image for node:22"}` + "\n"))
+		// As a real daemon sent it: stderr in red, dpkg redrawing its progress line, and
+		// the first instructions already cached from another environment's build.
+		streamSteps(w, dockerfile, map[int][]string{
+			5: {"Node.js 22.11.0\n"},
+			6: {"Get:1 http://deb.debian.org/debian bookworm InRelease\n",
+				stderrChunk("debconf: delaying package configuration, since apt-utils is not installed\n"),
+				"Fetched 13.4 MB in 0s (119 MB/s)\n",
+				"(Reading database ... \r(Reading database ... 5%\r(Reading database ... 100%\r(Reading database ... 6096 files and directories currently installed.)\r\n",
+				"Setting up jq (1.6-2.1) ...\r\n"},
+			10: {"  apt   jq 1.6-2.1\n  npm   semver 7.6.3\n"},
+		}, map[int]bool{2: true, 3: true, 4: true, 7: true}, 0, "")
 		_, _ = w.Write([]byte(`{"aux":{"ID":"sha256:feed"}}` + "\n"))
 		streamLine(w, "Successfully built feed\n")
 		streamLine(w, "Successfully tagged x\n")
@@ -154,11 +181,15 @@ func TestDockerBuildsAnEnvironmentImage(t *testing.T) {
 		t.Fatalf("Dockerfile:\n%s", call.dockerfile)
 	}
 	want := `==> image node:22
+Digest: sha256:bb1b
 Status: Downloaded newer image for node:22
 ==> [1/6] check the image
 Node.js 22.11.0
 ==> [2/6] apt-get install jq
 Get:1 http://deb.debian.org/debian bookworm InRelease
+debconf: delaying package configuration, since apt-utils is not installed
+Fetched 13.4 MB in 0s (119 MB/s)
+(Reading database ... 6096 files and directories currently installed.)
 Setting up jq (1.6-2.1) ...
 ==> [3/6] npm install -g semver
 (cached)
@@ -219,36 +250,38 @@ func TestDockerBuildIsKeyedByTheSoftware(t *testing.T) {
 }
 
 // A step that fails ends the build with that step's name and the end of what it printed,
-// and no image.
+// and no image. The reason is what the step printed, as plain text: not the red the
+// builder paints stderr with, and not the builder's line about the container it removed.
 func TestDockerBuildFailureNamesTheStep(t *testing.T) {
 	cases := []struct {
 		name        string
 		failAt      int // instruction number
-		output      string
+		output      []string
 		engineError string
 		step, msg   string
 	}{
-		{"a package that does not exist", 6, "Reading package lists...\nE: Unable to locate package jqq\n",
+		{"a package that does not exist", 6, []string{"Reading package lists...\n", stderrChunk("E: Unable to locate package jqq\n")},
 			"The command '/bin/sh -c apt-get ...' returned a non-zero code: 100", "packages.apt", "Reading package lists...\nE: Unable to locate package jqq"},
-		{"the check after the steps", 10, "  apt   jq 1.6\n  npm   semver is not installed\nNot installed after the steps: npm semver\n",
+		{"a version that does not exist", 7, []string{stderrChunk("npm error code ETARGET\n"), stderrChunk("npm error notarget No matching version found for semver@999.999.999.\n")},
+			"The command '/bin/sh -c npm ...' returned a non-zero code: 1", "packages.npm", "npm error code ETARGET\nnpm error notarget No matching version found for semver@999.999.999."},
+		{"the check after the steps", 10, []string{"  apt   jq 1.6\n  npm   semver is not installed\nNot installed after the steps: npm semver\n"},
 			"The command '/bin/sh -c ...' returned a non-zero code: 1", "verify", "  apt   jq 1.6\n  npm   semver is not installed\nNot installed after the steps: npm semver"},
-		{"a base image without Node.js", 5, "The image has no Node.js. A sandbox needs Node.js 22 or later.\n",
+		{"a base image without Node.js", 5, []string{"The image has no Node.js. A sandbox needs Node.js 22 or later.\n"},
 			"The command '/bin/sh -c ...' returned a non-zero code: 1", "base", "The image has no Node.js. A sandbox needs Node.js 22 or later."},
-		{"a base image that cannot be pulled", 1, "", "pull access denied for nope, repository does not exist", "base", "pull access denied for nope, repository does not exist"},
-		{"a step that prints nothing", 9, "", "The command '/bin/sh -c echo done' returned a non-zero code: 2", "steps[1]", "The command '/bin/sh -c echo done' returned a non-zero code: 2"},
+		{"a base image that cannot be pulled", 1, nil, "pull access denied for nope, repository does not exist", "base", "pull access denied for nope, repository does not exist"},
+		{"a step that writes to stderr", 9, []string{stderrChunk("This step fails.\n")},
+			"The command '/bin/sh -c echo done' returned a non-zero code: 7", "steps[1]", "This step fails."},
+		{"a step whose last output has no line end", 9, []string{"half a line", stderrChunk("and no end")},
+			"The command '/bin/sh -c echo done' returned a non-zero code: 7", "steps[1]", "half a lineand no end"},
+		{"a step that prints nothing", 9, nil, "The command '/bin/sh -c echo done' returned a non-zero code: 2", "steps[1]", "The command '/bin/sh -c echo done' returned a non-zero code: 2"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			eng := &buildEngine{}
 			eng.reply = func(w io.Writer, dockerfile string) {
-				lines := strings.Split(strings.TrimSpace(dockerfile), "\n")
-				streamSteps(w, strings.Join(lines[:c.failAt-1], "\n"), nil, nil)
-				// The classic builder numbers every step out of the whole file.
-				streamLine(w, fmt.Sprintf("Step %d/%d : %s", c.failAt, len(lines), lines[c.failAt-1]))
-				streamLine(w, "\n")
-				streamLine(w, c.output)
-				b, _ := json.Marshal(map[string]any{"error": c.engineError, "errorDetail": map[string]string{"message": c.engineError}})
-				_, _ = w.Write(append(b, '\n'))
+				// What an earlier build made is cached, the first instructions always.
+				cached := map[int]bool{2: true, 3: true, 4: true, 5: c.failAt > 5}
+				streamSteps(w, dockerfile, map[int][]string{c.failAt: c.output}, cached, c.failAt, c.engineError)
 			}
 			p := newTestDocker(t, DockerConfig{DefaultImage: "installation:1"}, eng.handler())
 			var log bytes.Buffer
@@ -257,8 +290,23 @@ func TestDockerBuildFailureNamesTheStep(t *testing.T) {
 			if img != nil || !errors.As(err, &be) || be.Step != c.step || be.Message != c.msg {
 				t.Fatalf("image=%v err=%#v\nwant step %q message %q\nlog:\n%s", img, err, c.step, c.msg, log.String())
 			}
-			if c.output != "" && !strings.Contains(log.String(), strings.TrimSpace(c.output)) {
-				t.Fatalf("the log lacks what the failed step printed:\n%s", log.String())
+			// The log is what the steps printed and nothing of the builder's.
+			want := "==> image installation:1\n"
+			for i, st := range EnvPlan(semverSpec) {
+				n := i + 1 + envDockerfilePreamble
+				if n > c.failAt {
+					break
+				}
+				want += envMarker(i, 6, st) + "\n"
+				if n == 5 && c.failAt > 5 {
+					want += "(cached)\n"
+				}
+				if n == c.failAt && len(c.output) > 0 {
+					want += c.msg + "\n"
+				}
+			}
+			if log.String() != want {
+				t.Fatalf("log:\n%q\nwant:\n%q", log.String(), want)
 			}
 		})
 	}
@@ -341,6 +389,14 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	})
 	// Images this test builds are made after this moment; the ones it pulls are older.
 	started := time.Now().Unix()
+	var version struct{ Version string }
+	var daemon struct {
+		Driver       string
+		DriverStatus [][2]string
+	}
+	_ = p.call(ctx, http.MethodGet, "/version", nil, &version)
+	_ = p.call(ctx, http.MethodGet, "/info", nil, &daemon)
+	t.Logf("Docker %s, storage %s %v", version.Version, daemon.Driver, daemon.DriverStatus)
 
 	// apt brings Python and pip to an image that has neither; pip then installs into the
 	// system Python, which Debian marks as managed by apt.
@@ -359,6 +415,10 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, log.String())
 	}
 	t.Logf("build log:\n%s", log.String())
+	// Plain text: the builder paints stderr red and dpkg redraws its progress line.
+	if strings.ContainsAny(log.String(), "\x1b\r") || strings.Contains(log.String(), "(Reading database ... 5%") {
+		t.Errorf("the log has escape sequences or redrawn lines in it: %q", log.String())
+	}
 	for _, want := range []string{"==> [1/8] check the image\n", "Node.js 22.", "==> [2/8] apt-get install python3-pip\n", "==> [8/8] check the installed packages\n", "pip   cowsay 6.1\n", "npm   semver 7.6.3\n", "apt   python3-pip "} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the log lacks %q", want)
@@ -404,7 +464,7 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	log.Reset()
 	bad := contracts.EnvironmentBuildSpec{Packages: &contracts.EnvironmentPackagesSpec{Npm: []string{"semver@999.999.999"}}}
 	var be *EnvBuildError
-	if _, err := p.BuildEnvironmentImage(ctx, EnvImageRequest{EnvironmentID: "env_bad", BuildID: "envb_bad", Spec: bad}, &log); !errors.As(err, &be) || be.Step != "packages.npm" || !strings.Contains(be.Message, "semver@999.999.999") {
+	if _, err := p.BuildEnvironmentImage(ctx, EnvImageRequest{EnvironmentID: "env_bad", BuildID: "envb_bad", Spec: bad}, &log); !errors.As(err, &be) || be.Step != "packages.npm" || !strings.Contains(be.Message, "semver@999.999.999") || strings.ContainsAny(be.Message, "\x1b\r") || strings.Contains(be.Message, "intermediate container") {
 		t.Fatalf("missing package: err = %#v\n%s", err, log.String())
 	}
 	if id, _ := p.imageID(ctx, p.envImageRef("env_bad", EnvDigest(p.cfg.DefaultImage, EnvPlan(bad)))); id != "" {
@@ -429,13 +489,6 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 
 	// What all of this left on the daemon, and that removing by label takes all of it:
 	// the image, and the layers of the builds that failed.
-	var version struct{ Version string }
-	var daemon struct {
-		Driver       string
-		DriverStatus [][2]string
-	}
-	_ = p.call(ctx, http.MethodGet, "/version", nil, &version)
-	_ = p.call(ctx, http.MethodGet, "/info", nil, &daemon)
 	listed, withLayers := images(ctx, false, mine), images(ctx, true, mine)
 	untagged := 0
 	for _, img := range listed {
@@ -443,8 +496,7 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 			untagged++
 		}
 	}
-	t.Logf("Docker %s, storage %s %v: the label finds %d images, %d of them under no tag, and %d with the layers under them",
-		version.Version, daemon.Driver, daemon.DriverStatus, len(listed), untagged, len(withLayers))
+	t.Logf("the label finds %d images, %d of them under no tag, and %d with the layers under them", len(listed), untagged, len(withLayers))
 	if len(listed) == 0 {
 		t.Fatal("the label finds no image, not even the one that was built")
 	}
