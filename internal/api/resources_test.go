@@ -219,6 +219,9 @@ func TestHTTPResourcesSkillsFilesVaultsAndIsolation(t *testing.T) {
 	}
 
 	// Bind skill onto Agent via {type:"custom", skill_id} -> projected wire DTO + internal SkillRegistry name.
+	if _, err := models.Put(ctx, "grp_a", store.ModelConfigInput{ModelAlias: "default", ProviderType: "anthropic-messages", UpstreamModel: "default", BaseURL: "http://127.0.0.1:1"}); err != nil {
+		t.Fatal(err)
+	}
 	agCode, agBody, agRaw := jsonReq(t, http.MethodPost, srv.URL+"/v1/agents", kA.PlainKey, map[string]any{
 		"name":   "audit-agent",
 		"model":  "default",

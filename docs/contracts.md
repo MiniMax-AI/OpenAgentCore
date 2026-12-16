@@ -72,6 +72,8 @@ caller who is not an administrator gets only `model_alias`, `provider_type`,
   `invalid_request_error`.
 - `plugins` on an agent, and `ptc` or `ptc_enabled` set to true, return `400`. They are not
   implemented.
+- Creating or updating an agent whose `model` is not one of [`/models`](#models) returns
+  `400`.
 
 ### Response headers
 

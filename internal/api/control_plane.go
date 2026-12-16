@@ -754,7 +754,9 @@ func isoPtr(ms *int64) any {
 // Agents
 // -----------------------------------------------------------------------------
 
-func normalizeAgentModelField(obj *store.OrderedObject) error {
+// normalizeAgentModelField puts the agent's model in its object form, and refuses a model
+// no turn could run on: one that is not connected, or is switched off.
+func (cp *ControlPlane) normalizeAgentModelField(ctx context.Context, groupID string, obj *store.OrderedObject) error {
 	rawModel, ok := obj.Fields["model"]
 	if !ok || len(rawModel) == 0 || string(rawModel) == "null" {
 		return nil
@@ -772,6 +774,17 @@ func normalizeAgentModelField(obj *store.OrderedObject) error {
 			return err
 		}
 		obj.Set("model", b)
+	}
+	var model struct{ ID string }
+	if json.Unmarshal(obj.Fields["model"], &model) != nil || model.ID == "" || cp.Models == nil {
+		return nil
+	}
+	v, err := cp.Models.Get(ctx, groupID, model.ID)
+	if status, _ := store.ToAPIError(err); err != nil && status != http.StatusNotFound {
+		return err
+	}
+	if err != nil || !v.Enabled {
+		return &store.InvalidInputError{Message: fmt.Sprintf("model %q is not connected, or is switched off", model.ID)}
 	}
 	return nil
 }
@@ -966,7 +979,7 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				if err != nil {
 					return nil, &store.InvalidInputError{Message: "invalid JSON object"}
 				}
-				if err := normalizeAgentModelField(obj); err != nil {
+				if err := cp.normalizeAgentModelField(r.Context(), p.GroupID, obj); err != nil {
 					return nil, err
 				}
 				if err := cp.validateAndPinAgentHarness(obj); err != nil {
@@ -1057,7 +1070,7 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				}
 				baseObj.Set(k, updObj.Fields[k])
 			}
-			if err := normalizeAgentModelField(baseObj); err != nil {
+			if err := cp.normalizeAgentModelField(r.Context(), p.GroupID, baseObj); err != nil {
 				return nil, err
 			}
 			if err := cp.validateAndPinAgentHarness(baseObj); err != nil {

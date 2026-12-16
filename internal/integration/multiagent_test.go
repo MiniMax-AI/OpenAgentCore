@@ -28,6 +28,7 @@ func TestMultiagentThreadsOutcomesBudgetsAndSegmentsHTTP(t *testing.T) {
 	apiKey := k.PlainKey
 
 	// Create worker + coordinator agents and environment.
+	connectModel(t, st, "grp_g6_ma", "claude-sonnet-4-5")
 	code, _, workerAg, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", apiKey, nil, map[string]any{
 		"name":  "ma-worker",
 		"model": "claude-sonnet-4-5",
@@ -49,6 +50,11 @@ func TestMultiagentThreadsOutcomesBudgetsAndSegmentsHTTP(t *testing.T) {
 		t.Fatalf("create coordinator agent: %d %s", code, raw)
 	}
 	coordID := coordAg["id"].(string)
+	// This test writes the session's events itself. With the model disconnected again, no
+	// turn runs beside it.
+	if err := st.models.Delete(ctx, "grp_g6_ma", "claude-sonnet-4-5"); err != nil {
+		t.Fatal(err)
+	}
 
 	code, _, envObj, raw := httpJSON(t, "POST", st.srv.URL+"/v1/environments", apiKey, nil, map[string]any{
 		"name":        "ma-env",

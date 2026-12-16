@@ -36,6 +36,7 @@ func TestMemoryBidirectionalSandboxSyncAndPromptInjection(t *testing.T) {
 	apiKey := k.PlainKey
 
 	// Create agent and environment via HTTP.
+	connectModel(t, st, "grp_mem_int", "claude-sonnet-4-6")
 	code, _, _, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", apiKey, nil, map[string]any{
 		"name":   "mem-int-agent",
 		"system": "Base agent prompt.",
