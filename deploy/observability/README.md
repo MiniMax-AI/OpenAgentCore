@@ -1,14 +1,12 @@
 # Observability stack
 
-An optional Compose file with an OpenTelemetry Collector, Jaeger, Prometheus and Grafana,
-for looking at traces and metrics on one machine.
+An OpenTelemetry Collector, Jaeger, Prometheus and Grafana on one machine, for looking at
+[traces and metrics](../../docs/deployment-modes.md#health-metrics-and-traces).
 
 ```bash
 echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)" > deploy/observability/.env
 docker compose -f deploy/observability/docker-compose.yml up -d
 ```
-
-Every port is published on `127.0.0.1` only.
 
 Then start `oac-server` and any dispatchers with:
 
@@ -36,9 +34,9 @@ UI.
 
 | Service | Address |
 |---|---|
-| Jaeger UI | `http://localhost:16686` |
+| Jaeger UI | `http://127.0.0.1:16686` |
 | Collector, OTLP/HTTP | `http://127.0.0.1:4318` |
 | Collector, OTLP/gRPC | `127.0.0.1:4317` |
 | Collector's own metrics | `http://127.0.0.1:8888/metrics` |
-| Prometheus | `http://localhost:9090` |
-| Grafana | `http://localhost:3000`, user `admin`, the password in `.env` |
+| Prometheus | `http://127.0.0.1:9090` |
+| Grafana | `http://127.0.0.1:3000`, user `admin`, the password in `.env` |
