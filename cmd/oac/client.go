@@ -412,7 +412,6 @@ func login(argv []string) error {
 			return fmt.Errorf("%s did not accept the key: %w", c.URL, err)
 		}
 		next.APIKey = c.Key
-		fmt.Fprintf(stdout, "Signed in to %s with an API key (profile %s).\n", c.URL, name)
 	default:
 		password, err := readSecret("Password: ", in.has("password-stdin"))
 		if err != nil {
@@ -431,7 +430,6 @@ func login(argv []string) error {
 		if c.group == "" && c.URL == old.APIURL {
 			c.group = old.GroupID
 		}
-		fmt.Fprintf(stdout, "Signed in to %s as %s (profile %s).\n", c.URL, next.Email, name)
 	}
 	// Who the server takes the credential for. Without built-in accounts it has no such route.
 	me, err := c.whoami()
@@ -445,6 +443,18 @@ func login(argv []string) error {
 	}
 	if me != nil {
 		next.GroupID = me.CurrentGroupID
+	}
+	// Stored before anything is said: whoever reads the first line may stop reading there.
+	cfg.Profiles[name], cfg.Current = next, name
+	if err := cfg.save(); err != nil {
+		return err
+	}
+	if next.APIKey != "" {
+		fmt.Fprintf(stdout, "Signed in to %s with an API key (profile %s).\n", c.URL, name)
+	} else {
+		fmt.Fprintf(stdout, "Signed in to %s as %s (profile %s).\n", c.URL, next.Email, name)
+	}
+	if me != nil {
 		for _, s := range me.Groups {
 			if s.ID == me.CurrentGroupID {
 				fmt.Fprintf(stdout, "Space: %s (%s).\n", s.Name, s.ID)
@@ -454,8 +464,7 @@ func login(argv []string) error {
 			fmt.Fprintln(stdout, "`oac space list` shows the other spaces, `oac space use <space>` switches.")
 		}
 	}
-	cfg.Profiles[name], cfg.Current = next, name
-	return cfg.save()
+	return nil
 }
 
 const logoutHelp = `Usage: oac logout [--profile <name>]

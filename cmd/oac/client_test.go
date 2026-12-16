@@ -306,6 +306,41 @@ func TestLoginWithAKey(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// What login prints is already true: a reader that leaves at the first line, as head
+// does, still finds the profile stored.
+func TestLoginStoresTheProfileBeforeItSaysSo(t *testing.T) {
+	f := &fakeServer{}
+	f.start(t)
+	t.Setenv("OAC_API_KEY", "")
+	path, _ := configPath()
+	said := ""
+	for _, c := range []struct{ profile, flags, typed string }{
+		{"key", "--with-api-key", "good-key-1\n"},
+		{"account", "--email you@example.com --password-stdin", "secret-pass\n"},
+	} {
+		stdin = strings.NewReader(c.typed)
+		stdout = writerFunc(func(p []byte) (int, error) {
+			if cfg, _ := loadConfig(); cfg == nil || cfg.Profiles[c.profile] == nil {
+				t.Errorf("profile %s: printed %q with nothing stored in %s", c.profile, p, path)
+			}
+			said += string(p)
+			return len(p), nil
+		})
+		err := run(append([]string{"login", "--profile", c.profile}, strings.Fields(c.flags)...))
+		stdin, stdout = os.Stdin, os.Stdout
+		if err != nil {
+			t.Fatalf("profile %s: %v", c.profile, err)
+		}
+	}
+	if strings.Count(said, "Signed in to ") != 2 {
+		t.Errorf("said %q", said)
+	}
+}
+
 func TestLoginWithAnAccountAndSpaces(t *testing.T) {
 	f := &fakeServer{answers: map[string]string{}}
 	f.start(t)
