@@ -172,6 +172,21 @@ func (q *RemoteWorkQueue) Fail(ctx context.Context, workID, token, reason string
 	return err
 }
 
+// SandboxSecrets implements contracts.SandboxSecretReader.
+func (q *RemoteWorkQueue) SandboxSecrets(ctx context.Context, sessionID string, generation int64) ([]contracts.SandboxSecretSpec, error) {
+	raw, err := q.callRPC(ctx, "queue.secrets", "", sessionID, generation)
+	if err != nil {
+		return nil, err
+	}
+	var out []contracts.SandboxSecretSpec
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (q *RemoteWorkQueue) Sweep(ctx context.Context, nowMs int64) ([]string, error) {
 	return nil, errors.New("RemoteWorkQueue does not expose Sweep")
 }

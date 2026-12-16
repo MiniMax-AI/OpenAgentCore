@@ -214,8 +214,14 @@ func TestRPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
 	if ins, err := edgeRWQ.Inspect(ctx, []string{sessASelf, "sess_nonexistent_orphan"}); err != nil || len(ins) != 1 {
 		t.Fatalf("edge Inspect: ins=%+v err=%v", ins, err)
 	}
+	if secs, err := edgeRWQ.SandboxSecrets(ctx, sessASelf, item.Generation); err != nil || len(secs) != 0 {
+		t.Fatalf("edge SandboxSecrets: secs=%+v err=%v", secs, err)
+	}
 	if _, err := edgeRWQ.Stop(ctx, item.WorkID, item.Secret); err != nil {
 		t.Fatalf("edge Stop: %v", err)
+	}
+	if _, err := edgeRWQ.SandboxSecrets(ctx, sessASelf, item.Generation); err == nil {
+		t.Fatal("edge SandboxSecrets after Stop: a stopped work item was given secrets")
 	}
 
 	// 4. Cross-tenant & cloud session operations MUST be denied for edge token A.
@@ -234,6 +240,8 @@ func TestRPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
 		{"sync-readonly-same-group", "memory.syncFromSession", []any{map[string]any{"group_id": "grp_a", "session_id": sessASelf, "store_id": roStoreID, "observed": map[string]string{"/p.md": "x"}}}},
 		{"stop-cloud", "queue.stop", []any{store.WorkID(sessACloud, 1), "tok"}},
 		{"stop-other-group", "queue.stop", []any{store.WorkID(sessBSelf, 1), "tok"}},
+		{"secrets-cloud", "queue.secrets", []any{sessACloud, 1}},
+		{"secrets-other-group", "queue.secrets", []any{sessBSelf, 1}},
 		{"confirm-del-cloud", "queue.confirmDeleted", []any{sessACloud}},
 		{"confirm-del-other-group", "queue.confirmDeleted", []any{sessBSelf}},
 	} {

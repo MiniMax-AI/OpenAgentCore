@@ -58,6 +58,7 @@ var edgeAllowedRPCMethods = map[string]bool{
 	"queue.ack":                  true,
 	"queue.stop":                 true,
 	"queue.fail":                 true,
+	"queue.secrets":              true,
 	"queue.inspect":              true,
 	"queue.pendingDeletes":       true,
 	"queue.confirmDeleted":       true,
@@ -1003,6 +1004,23 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 			return nil, err
 		}
 		return nil, s.WorkFailer.Fail(ctx, workID, tok, reason)
+
+	case "queue.secrets":
+		if s.WorkQueue == nil {
+			return nil, &rpcMethodNotFoundError{Method: method}
+		}
+		sid, err := decodeArg[string](params, 0, true)
+		if err != nil {
+			return nil, err
+		}
+		gen, err := decodeArg[int64](params, 1, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.assertEdgeSessionScope(ctx, edge, sid); err != nil {
+			return nil, err
+		}
+		return s.WorkQueue.SandboxSecrets(ctx, sid, gen)
 
 	case "queue.inspect":
 		if s.WorkQueue == nil {
