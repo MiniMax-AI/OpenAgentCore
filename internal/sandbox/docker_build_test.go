@@ -264,8 +264,9 @@ func TestDockerBuildFailureNamesTheStep(t *testing.T) {
 	}
 }
 
-// TestDockerRealDaemonEnvironmentImage builds real images with apt, pip and npm packages
-// and starts a sandbox from the result. It removes what it built.
+// TestDockerRealDaemonEnvironmentImage builds real images with apt, pip and npm packages,
+// starts a sandbox from the result, and makes builds fail. At the end it removes the
+// images the way `oac uninstall --purge` does, and nothing it built may be left.
 func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	if os.Getenv("OAC_DOCKER_TEST") != "1" {
 		t.Skip("set OAC_DOCKER_TEST=1 to run against a real Docker daemon")
@@ -278,20 +279,68 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	sid := "envimg" + scope[len(scope)-8:]
+
+	type image struct {
+		Id       string
+		RepoTags []string
+		Created  int64
+		Labels   map[string]string
+	}
+	// images lists what `docker image ls` does, with all what `docker image ls -a` does:
+	// the layers under the images as well.
+	images := func(ctx context.Context, all bool, filters map[string][]string) []image {
+		t.Helper()
+		q := url.Values{}
+		if all {
+			q.Set("all", "1")
+		}
+		if filters != nil {
+			f, _ := json.Marshal(filters)
+			q.Set("filters", string(f))
+		}
+		var list []image
+		if err := p.call(ctx, http.MethodGet, "/images/json?"+q.Encode(), nil, &list); err != nil {
+			t.Fatalf("list images: %v", err)
+		}
+		return list
+	}
+	mine := map[string][]string{"label": {dockerScopeLabel + "=" + scope}}
+	// removeMine removes every image with this test's label, as removeSandboxes in cmd/oac
+	// does with the installation's: a layer another one is built on is refused until that
+	// one is gone, so it goes round until nothing is listed.
+	removeMine := func(ctx context.Context) error {
+		var refused error
+		for last := ""; ; {
+			var ids []string
+			for _, img := range images(ctx, true, mine) {
+				ids = append(ids, img.Id)
+			}
+			if len(ids) == 0 {
+				return nil
+			}
+			if strings.Join(ids, " ") == last {
+				return fmt.Errorf("docker will not remove %s: %v", last, refused)
+			}
+			last = strings.Join(ids, " ")
+			for _, id := range ids {
+				if err := p.call(ctx, http.MethodDelete, "/images/"+id+"?force=true", nil, nil); err != nil {
+					refused = err
+				}
+			}
+		}
+	}
+	removeSandbox := func(ctx context.Context) {
+		_ = p.Remove(ctx, "oac-"+sid+"-g1-a1")
+		_ = p.RemoveVolume(ctx, "vol-"+sid)
+	}
 	t.Cleanup(func() {
 		cctx, ccancel := context.WithTimeout(context.Background(), time.Minute)
 		defer ccancel()
-		_ = p.Remove(cctx, "oac-"+sid+"-g1-a1")
-		_ = p.RemoveVolume(cctx, "vol-"+sid)
-		var images []struct{ Id string }
-		filters, _ := json.Marshal(map[string][]string{"label": {dockerScopeLabel + "=" + scope}})
-		if err := p.call(cctx, http.MethodGet, "/images/json?filters="+url.QueryEscape(string(filters)), nil, &images); err != nil {
-			t.Errorf("list the test's images: %v", err)
-		}
-		for _, img := range images {
-			_ = p.call(cctx, http.MethodDelete, "/images/"+img.Id+"?force=true", nil, nil)
-		}
+		removeSandbox(cctx)
+		_ = removeMine(cctx)
 	})
+	// Images this test builds are made after this moment; the ones it pulls are older.
+	started := time.Now().Unix()
 
 	// apt brings Python and pip to an image that has neither; pip then installs into the
 	// system Python, which Debian marks as managed by apt.
@@ -361,12 +410,14 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	if id, _ := p.imageID(ctx, p.envImageRef("env_bad", EnvDigest(p.cfg.DefaultImage, EnvPlan(bad)))); id != "" {
 		t.Fatal("a failed build left an image under the environment's tag")
 	}
-	// The layers it did build carry the installation's label, so that they are found and
-	// removed with it.
-	var left []struct{ Id string }
-	filters, _ := json.Marshal(map[string][]string{"label": {dockerScopeLabel + "=" + scope}, "dangling": {"true"}})
-	if err := p.call(ctx, http.MethodGet, "/images/json?filters="+url.QueryEscape(string(filters)), nil, &left); err != nil || len(left) == 0 {
-		t.Fatalf("what the failed build left is not labelled: %v, err %v", left, err)
+	// A step that fails after one that worked leaves that one's layer, under no tag.
+	log.Reset()
+	half := contracts.EnvironmentBuildSpec{Steps: []contracts.EnvironmentBuildStepSpec{
+		{Type: "RUN", Args: []string{"echo " + scope + " > /left.txt"}},
+		{Type: "RUN", Args: []string{"echo 'This step fails.' >&2; exit 7"}},
+	}}
+	if _, err := p.BuildEnvironmentImage(ctx, EnvImageRequest{EnvironmentID: "env_half", BuildID: "envb_half", Spec: half}, &log); !errors.As(err, &be) || be.Step != "steps[1]" || be.Message != "This step fails." {
+		t.Fatalf("a step that fails: err = %#v\n%s", err, log.String())
 	}
 
 	// An image without Node.js cannot run a sandbox, and the build says so.
@@ -374,5 +425,36 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	noNode := contracts.EnvironmentBuildSpec{FromImage: "debian:bookworm-slim"}
 	if _, err := p.BuildEnvironmentImage(ctx, EnvImageRequest{EnvironmentID: "env_nonode", BuildID: "envb_nonode", Spec: noNode}, &log); !errors.As(err, &be) || be.Step != "base" || be.Message != "The image has no Node.js. A sandbox needs Node.js 22 or later." {
 		t.Fatalf("image without Node.js: err = %#v\n%s", err, log.String())
+	}
+
+	// What all of this left on the daemon, and that removing by label takes all of it:
+	// the image, and the layers of the builds that failed.
+	var version struct{ Version string }
+	var daemon struct {
+		Driver       string
+		DriverStatus [][2]string
+	}
+	_ = p.call(ctx, http.MethodGet, "/version", nil, &version)
+	_ = p.call(ctx, http.MethodGet, "/info", nil, &daemon)
+	listed, withLayers := images(ctx, false, mine), images(ctx, true, mine)
+	untagged := 0
+	for _, img := range listed {
+		if len(img.RepoTags) == 0 || img.RepoTags[0] == "<none>:<none>" {
+			untagged++
+		}
+	}
+	t.Logf("Docker %s, storage %s %v: the label finds %d images, %d of them under no tag, and %d with the layers under them",
+		version.Version, daemon.Driver, daemon.DriverStatus, len(listed), untagged, len(withLayers))
+	if len(listed) == 0 {
+		t.Fatal("the label finds no image, not even the one that was built")
+	}
+	removeSandbox(ctx)
+	if err := removeMine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, img := range images(ctx, true, nil) {
+		if img.Created >= started {
+			t.Errorf("left after removing by label: image %s made during this test, tags %v, labels %v", img.Id, img.RepoTags, img.Labels)
+		}
 	}
 }

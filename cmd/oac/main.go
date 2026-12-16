@@ -470,25 +470,26 @@ func removeMicroVMFiles() error {
 // again.
 func removeSandboxes(workspaces bool) error {
 	remove := func(kind string, list, rm []string) error {
-		// Removing the last image of a build that failed can uncover the one before it,
-		// so the list is read again until it is empty.
-		for last := ""; ; {
+		// The layers of an image are images too, and one that another is built on cannot
+		// be removed before it. So what is listed is removed, and the list read again,
+		// until it is empty or stops changing.
+		for last, refused := "", ""; ; {
 			out, err := exec.Command("docker", append(list, "-q", "--filter", "label=oac.scope="+project)...).Output()
 			if err != nil {
 				return fmt.Errorf("list sandbox %ss: %w", kind, err)
 			}
-			// An image with two tags is listed twice.
-			ids := slices.Compact(strings.Fields(string(out)))
+			ids := strings.Fields(string(out))
+			slices.Sort(ids)
+			ids = slices.Compact(ids)
 			if len(ids) == 0 {
 				return nil
 			}
 			if strings.Join(ids, " ") == last {
-				return fmt.Errorf("remove sandbox %ss: docker removed %s and still lists them", kind, last)
+				return fmt.Errorf("remove sandbox %ss: %s", kind, firstOf(refused, "docker removed "+last+" and still lists them"))
 			}
 			last = strings.Join(ids, " ")
-			if out, err := exec.Command("docker", append(rm, ids...)...).CombinedOutput(); err != nil {
-				return fmt.Errorf("remove sandbox %ss: %s", kind, strings.TrimSpace(string(out)))
-			}
+			out, _ = exec.Command("docker", append(rm, ids...)...).CombinedOutput()
+			refused = strings.TrimSpace(string(out))
 		}
 	}
 	if err := remove("container", []string{"ps", "-a"}, []string{"rm", "-f"}); err != nil {
@@ -502,7 +503,7 @@ func removeSandboxes(workspaces bool) error {
 	if err := remove("volume", []string{"volume", "ls"}, []string{"volume", "rm"}); err != nil {
 		return err
 	}
-	return remove("image", []string{"image", "ls"}, []string{"image", "rm", "-f"})
+	return remove("image", []string{"image", "ls", "-a"}, []string{"image", "rm", "-f"})
 }
 
 func uninstall(home string, purge bool) error {

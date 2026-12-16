@@ -86,15 +86,15 @@ fi
 
 echo "An environment's software is installed by a build, and its sessions have it"
 cli() { OAC_API_URL=$base OAC_API_KEY=$key "$home/oac" "$@"; }
-# Creates an environment with one npm package and leaves its id in $env_id and its build in $build.
-with_npm() {
+# Creates an environment with the packages in $2 and leaves its id in $env_id and its build in $build.
+with_packages() {
   local made
-  made=$(api /v1/environments "${json[@]}" -d '{"name":"'"$1"'","config":{"type":"cloud","networking":{"type":"unrestricted"},"packages":{"npm":["'"$2"'"]}}}')
+  made=$(api /v1/environments "${json[@]}" -d '{"name":"'"$1"'","config":{"type":"cloud","networking":{"type":"unrestricted"},"packages":'"$2"'}}')
   env_id=$(jq -er .id <<<"$made") build=$(jq -er .latest_build_id <<<"$made")
 }
 # Starts a session in $env_id whose first message is $1 and leaves its id in $asked.
 ask() { asked=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$env_id"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"'"$1"'"}]}]}' | jq -er .id); }
-with_npm tools semver@7.6.3
+with_packages tools '{"npm":["semver@7.6.3"]}'
 built=$(cli environments builds logs "$env_id" "$build" --follow)
 echo "$built"
 grep -Eq 'npm +semver +7\.6\.3' <<<"$built"
@@ -117,7 +117,9 @@ if [[ "$sandbox" == docker ]]; then
 fi
 
 echo "A package that cannot be installed fails the build with the reason, and a session is told"
-with_npm broken semver@999.999.999
+# pip is installed before npm, so this build gets one step further than the one above and
+# leaves that step behind: on Docker, a layer no image is tagged with.
+with_packages broken '{"pip":["cowsay==6.1"],"npm":["semver@999.999.999"]}'
 if cli environments builds logs "$env_id" "$build" --follow; then exit 1; fi
 api "/v1/environments/$env_id/builds/$build" | jq -e '.status == "error" and .status_reason.step == "packages.npm" and (.status_reason.message | contains("semver@999.999.999"))' >/dev/null
 api "/v1/environments/$env_id" | jq -e '.active_build_id == null' >/dev/null
@@ -177,6 +179,6 @@ OAC_API_URL=$base OAC_API_KEY=$key "$home/oac" feishu ls
 
 echo "Uninstall with --purge leaves nothing"
 "$home/oac" uninstall --purge >/dev/null
-[[ -z "$(docker ps -aq --filter label=com.docker.compose.project=oac-core)$(docker ps -aq --filter label=oac.scope=oac-core)$(docker volume ls -q --filter name='^oac-core_')$(docker volume ls -q --filter label=oac.scope=oac-core)$(docker image ls -q --filter label=oac.scope=oac-core)" ]]
+[[ -z "$(docker ps -aq --filter label=com.docker.compose.project=oac-core)$(docker ps -aq --filter label=oac.scope=oac-core)$(docker volume ls -q --filter name='^oac-core_')$(docker volume ls -q --filter label=oac.scope=oac-core)$(docker image ls -a -q --filter label=oac.scope=oac-core)" ]]
 [[ ! -e "$home" ]]
 echo "install smoke passed"
