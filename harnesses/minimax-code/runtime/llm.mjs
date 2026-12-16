@@ -130,6 +130,33 @@ function toOpenAITools(tools) {
   }));
 }
 
+// What one request used, in the four counts the server sums and prices: input tokens that
+// were neither read from a cache nor written to it, output tokens, and the tokens read
+// from and written to a cache. Reasoning tokens are output tokens on both protocols, so
+// they are inside output_tokens and never added to it.
+const noUsage = () => ({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+
+// Chat Completions counts the tokens read from a cache inside prompt_tokens, and has no
+// count of tokens written to one.
+function completionsUsage(u) {
+  const cached = u.prompt_tokens_details?.cached_tokens ?? 0;
+  return {
+    input_tokens: Math.max(0, (u.prompt_tokens ?? 0) - cached),
+    output_tokens: u.completion_tokens ?? 0,
+    cache_read_input_tokens: cached,
+    cache_creation_input_tokens: 0,
+  };
+}
+
+// The Messages protocol sends these counts under the same names, as totals so far: the
+// input side in message_start and the output count in message_delta, where some endpoints
+// send the input side instead. A total never goes down, so the larger one is kept.
+function takeMessagesUsage(usage, u) {
+  for (const k of Object.keys(usage)) {
+    if (typeof u?.[k] === 'number') usage[k] = Math.max(usage[k], u[k]);
+  }
+}
+
 export function endpointLlm(cfg) {
   const baseUrl = normalizeBaseUrl(cfg?.baseUrl);
   const apiKey = cfg?.apiKey;
@@ -188,7 +215,7 @@ export function endpointLlm(cfg) {
         const thinkings = [];
         const toolCalls = new Map();
         let stopReason = 'end_turn';
-        const usage = { input_tokens: 0, output_tokens: 0 };
+        let usage = noUsage();
         let respModel = model;
 
         for await (const frame of iterSSE(res.body)) {
@@ -200,10 +227,7 @@ export function endpointLlm(cfg) {
             continue;
           }
           if (obj.model) respModel = obj.model;
-          if (obj.usage) {
-            usage.input_tokens = obj.usage.prompt_tokens ?? usage.input_tokens;
-            usage.output_tokens = obj.usage.completion_tokens ?? usage.output_tokens;
-          }
+          if (obj.usage) usage = completionsUsage(obj.usage);
           const choice = obj.choices?.[0];
           if (!choice) continue;
           const delta = choice.delta || {};
@@ -294,7 +318,7 @@ export function endpointLlm(cfg) {
 
       const blocksByIndex = new Map();
       let stopReason = 'end_turn';
-      const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+      const usage = noUsage();
       let respModel = model;
 
       for await (const frame of iterSSE(res.body)) {
@@ -313,12 +337,7 @@ export function endpointLlm(cfg) {
         }
         if (evType === 'message_start' && obj.message) {
           if (obj.message.model) respModel = obj.message.model;
-          if (obj.message.usage) {
-            usage.input_tokens = obj.message.usage.input_tokens ?? usage.input_tokens;
-            usage.output_tokens = obj.message.usage.output_tokens ?? usage.output_tokens;
-            usage.cache_read_input_tokens = obj.message.usage.cache_read_input_tokens ?? 0;
-            usage.cache_creation_input_tokens = obj.message.usage.cache_creation_input_tokens ?? 0;
-          }
+          takeMessagesUsage(usage, obj.message.usage);
         } else if (evType === 'content_block_start') {
           const idx = obj.index ?? 0;
           const blk = obj.content_block || { type: 'text', text: '' };
@@ -349,7 +368,7 @@ export function endpointLlm(cfg) {
           }
         } else if (evType === 'message_delta') {
           if (obj.delta?.stop_reason) stopReason = obj.delta.stop_reason;
-          if (obj.usage?.output_tokens !== undefined) usage.output_tokens = obj.usage.output_tokens;
+          takeMessagesUsage(usage, obj.usage);
         }
       }
 

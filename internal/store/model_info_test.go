@@ -266,16 +266,17 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	use := func(sess *SessionMetadataRecord, id, usage string) {
+	// What a harness reports for one model request.
+	use := func(sess *SessionMetadataRecord, usage string) {
 		t.Helper()
 		if _, err := sl.PostEvent(ctx, contracts.ThreadRef{SessionID: sess.SessionID, ThreadID: contracts.MainThreadID}, contracts.NewEvent{
-			Type: "agent.message",
-			Body: contracts.RawJSON(`{"record":{"message_id":"` + id + `","message":{"role":"assistant","usage":` + usage + `}}}`),
+			Type: "span.model_request_end",
+			Body: contracts.RawJSON(`{"model_request_id":"mr_1","model":"` + model + `","model_usage":` + usage + `,"stop_reason":"end_turn"}`),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	use(unpriced, "m1", `{"input":700,"output":400}`)
+	use(unpriced, `{"input_tokens":700,"output_tokens":400}`)
 	eval, err := segs.EvaluateSessionBudget(ctx, sessions, grp, unpriced.SessionID, 0)
 	if err != nil || eval.ConsumedListCostUSD != nil || !eval.Exceeded || eval.Reason != "max_tokens" || sessions.ListCost(ctx, unpriced) != nil {
 		t.Fatalf("unpriced: %+v, %v", eval, err)
@@ -292,7 +293,7 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	use(priced, "m1", `{"input":1000,"output":200,"cacheRead":2000,"cacheWrite":400}`)
+	use(priced, `{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":2000,"cache_creation_input_tokens":400}`)
 	near := func(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) < 1e-12 }
 	eval, err = segs.EvaluateSessionBudget(ctx, sessions, grp, priced.SessionID, 0)
 	if err != nil || !near(eval.ConsumedListCostUSD, (1000*3+200*15+2000*3+400*3)/1e6) || !eval.Exceeded || eval.Reason != "max_list_cost" {

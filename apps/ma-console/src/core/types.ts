@@ -17,6 +17,8 @@ export interface BootstrapConfig {
   authenticated?: boolean;
   brand: string;
   harnesses?: HarnessSummary[];
+  // The harness of an agent that names none.
+  default_harness?: string;
   automations_enabled?: boolean;
   trace_ui_url?: string;
 }
@@ -421,6 +423,7 @@ export interface SessionEvent {
   name?: string;
   input?: Record<string, unknown>;
   tool_use_id?: string;
+  mcp_tool_use_id?: string;
   custom_tool_use_id?: string;
   is_error?: boolean;
   evaluated_permission?: string;

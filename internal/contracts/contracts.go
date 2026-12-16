@@ -166,16 +166,31 @@ func err404(msg string) *ValidationError {
 	}
 }
 
+// permissionPolicy says what a call to a tool does: "always_allow" runs it at once,
+// "always_ask" holds it until the user confirms it.
+type permissionPolicy struct {
+	Type string `json:"type"`
+}
+
+func (p *permissionPolicy) check(at string) error {
+	if p != nil && p.Type != "always_allow" && p.Type != "always_ask" {
+		return err400(at + ".permission_policy.type must be one of always_allow, always_ask")
+	}
+	return nil
+}
+
 type agentToolSpec struct {
 	Type          string `json:"type"`
 	MCPServerName string `json:"mcp_server_name"`
 	DefaultConfig *struct {
-		Enabled *bool `json:"enabled"`
+		Enabled          *bool             `json:"enabled"`
+		PermissionPolicy *permissionPolicy `json:"permission_policy"`
 	} `json:"default_config"`
 	Configs []struct {
-		Name           string   `json:"name"`
-		Enabled        *bool    `json:"enabled"`
-		AllowedDomains []string `json:"allowed_domains"`
+		Name             string            `json:"name"`
+		Enabled          *bool             `json:"enabled"`
+		AllowedDomains   []string          `json:"allowed_domains"`
+		PermissionPolicy *permissionPolicy `json:"permission_policy"`
 	} `json:"configs"`
 }
 
@@ -299,7 +314,15 @@ func validateAgentRequest(dialect Dialect, raw []byte, requireName bool) error {
 			}
 		case "multiagent_20261001":
 		}
-		for _, cfg := range t.Configs {
+		if t.DefaultConfig != nil {
+			if err := t.DefaultConfig.PermissionPolicy.check(fmt.Sprintf("tools[%d].default_config", i)); err != nil {
+				return err
+			}
+		}
+		for j, cfg := range t.Configs {
+			if err := cfg.PermissionPolicy.check(fmt.Sprintf("tools[%d].configs[%d]", i, j)); err != nil {
+				return err
+			}
 			for _, d := range cfg.AllowedDomains {
 				if strings.TrimSpace(d) == "" {
 					return err400(fmt.Sprintf("tool %s allowed_domains entries must be non-empty", cfg.Name))

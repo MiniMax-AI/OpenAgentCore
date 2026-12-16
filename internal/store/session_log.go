@@ -1846,34 +1846,10 @@ func deliverTerminalReportOnChildStopTx(
 		if startEv, sErr := mainTx.ByDedupe(ctx, ref.SessionID, fmt.Sprintf("oes:%s:%d", outcomeID, iter)); sErr == nil && startEv != nil {
 			startID = EventIDOf(startEv.Seq)
 		}
-		var inTok, outTok, cwTok, crTok int64
-		if gRows, gErr := childTx.Read(ctx, ref, contracts.EventQuery{Order: "asc"}); gErr == nil {
+		var used SessionUsageSnapshot
+		if gRows, gErr := childTx.Read(ctx, ref, contracts.EventQuery{Types: []string{"span.model_request_end"}}); gErr == nil {
 			for _, gev := range gRows {
-				var rw struct {
-					Record *struct {
-						Message *struct {
-							Role  string `json:"role"`
-							Usage *struct {
-								Input                    int64 `json:"input"`
-								InputTokens              int64 `json:"input_tokens"`
-								Output                   int64 `json:"output"`
-								OutputTokens             int64 `json:"output_tokens"`
-								CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-								CacheWrite               int64 `json:"cacheWrite"`
-								CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-								CacheRead                int64 `json:"cacheRead"`
-							} `json:"usage"`
-						} `json:"message"`
-					} `json:"record"`
-				}
-				if json.Unmarshal(gev.Body, &rw) == nil && rw.Record != nil && rw.Record.Message != nil &&
-					rw.Record.Message.Role == "assistant" && rw.Record.Message.Usage != nil {
-					u := rw.Record.Message.Usage
-					inTok += firstNonZeroInt64(u.InputTokens, u.Input)
-					outTok += firstNonZeroInt64(u.OutputTokens, u.Output)
-					cwTok += firstNonZeroInt64(u.CacheCreationInputTokens, u.CacheWrite)
-					crTok += firstNonZeroInt64(u.CacheReadInputTokens, u.CacheRead)
-				}
+				used.addEvent(gev)
 			}
 		}
 		expl := errMessage
@@ -1886,12 +1862,7 @@ func deliverTerminalReportOnChildStopTx(
 			"iteration":                   iter,
 			"result":                      "failed",
 			"explanation":                 expl,
-			"usage": map[string]int64{
-				"input_tokens":                inTok,
-				"output_tokens":               outTok,
-				"cache_creation_input_tokens": cwTok,
-				"cache_read_input_tokens":     crTok,
-			},
+			"usage":                       used.TokenUsage,
 		})
 		appended, err := AppendAndAdvanceTx(ctx, mainTx, []contracts.NewEvent{{
 			Type:      "span.outcome_evaluation_end",

@@ -107,12 +107,21 @@ An agent has the tools its definition lists, and no others:
 - `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
   `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
   a host.
+- `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
+  entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
 - Each `custom` entry in `tools` is a tool the caller runs.
-- Its `mcp_servers` bring their tools; with `mcp_toolset` entries in `tools`, only the
-  servers those name.
 
 An agent that lists none of these can only answer in text. When the model calls a tool the
 agent does not have, the call gets an error result and nothing runs.
+
+Both toolsets take a `default_config` for all their tools and `configs` for one tool each,
+by `name`. `"enabled": false` takes a tool away from the agent. `"permission_policy":
+{"type": "..."}` is `always_allow` or `always_ask`; any other type is a `400`. With
+`always_allow` a call runs at once. `always_ask` holds each call: the session goes idle
+with the stop reason `requires_action`, and the call runs, or gets an error result, once a
+`user.tool_confirmation` event with that `tool_use_id` answers `allow` or `deny`. Where no
+policy is stated, the built-in tools are `always_allow` and an MCP server's tools are
+`always_ask`.
 
 ### Models
 
@@ -180,9 +189,20 @@ A turn's request carries `info.limit.output` as `max_tokens` (8192 without one).
 A model whose `thinking_level` is `off` or `none`, or whose `info.reasoning` is `false`, is
 not asked to think.
 
+### Usage
+
+A session's `usage` adds up what the model's endpoint said each of its requests used, in
+four counts: `input_tokens` that were neither read from a cache nor written to one,
+`cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`. Reasoning
+tokens are output tokens and are counted there, once. An `openai-completions` endpoint
+does not report cache writes, so that count stays 0 for its models. A thread's `usage` and
+the tokens of a usage segment are the same counts. `web_fetch_requests` counts the
+`web_fetch` calls that ran.
+
 ### Budgets
 
-A session's `budget.max_list_cost` is counted at its model's `info.cost`: input and output
+A session's `budget.max_tokens` is held against the four counts of its `usage` together,
+and `budget.max_list_cost` is counted at its model's `info.cost`: input and output
 tokens at `input` and `output`, cache reads and writes at `cache_read` and `cache_write`,
 or at `input` where the model has no price for them. Other prices the catalog may list
 (per tier, per modality) are not used. A model without `cost` cannot have a cost budget:
@@ -344,6 +364,15 @@ Harness-specific logic stays inside them; `internal/runner` knows only the proto
   at once.
 - **Worker.** A script the dispatcher runs inside the sandbox. It talks to the server only
   through the worker RPC.
+
+A server has one default harness, `minimax-code`: the harness of an agent that names none,
+or names `default`. A server that cannot load it does not start. Another harness runs only
+the agents that name it. `minimax-code-cli` is one, registered when the server is started
+with `OAC_ENABLE_MINIMAX_CODE_CLI=1`.
+
+A driver reports each model request with a `span.model_request_end` event whose
+`model_usage` holds the four counts of [usage](#usage) under those names. That event is
+the only place the server reads tokens from.
 
 ## Sandbox providers
 

@@ -127,6 +127,7 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 	if err != nil {
 		t.Fatal(err)
 	}
+	sessions.SetModelStore(models)
 	idem := store.NewIdempotencyStore(db, nil)
 	builtin, err := store.NewBuiltinAuthProvider(db, []byte("integration-auth-secret-32bytes!"), nil)
 	if err != nil {
@@ -134,7 +135,7 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 	}
 
 	reg, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                              "default",
+		ID:                              "fake-harness",
 		Version:                         "1",
 		DriverCommand:                   []string{fakeHarnessBinPath},
 		WorkerArtifactPath:              fakeHarnessBinPath,

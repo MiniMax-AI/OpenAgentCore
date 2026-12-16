@@ -153,6 +153,10 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	if rBoot.StatusCode != 200 || bootBody["auth_mode"] != "builtin" || bootBody["allow_signup"] != true {
 		t.Fatalf("unexpected bootstrap response: status=%d raw=%s", rBoot.StatusCode, bootRaw)
 	}
+	// The Console's agent form starts from the harness the server says is its default.
+	if bootBody["default_harness"] != "minimax-code" {
+		t.Fatalf("bootstrap names the default harness %v", bootBody["default_harness"])
+	}
 	if bootBody["first_run"] != true {
 		t.Fatalf("an install with no account should report first_run: %s", bootRaw)
 	}

@@ -260,34 +260,43 @@ function getAgentWebFetchAllowedDomains(agent) {
   return undefined;
 }
 
-function evaluateToolPermission(agent, name) {
-  const tools = Array.isArray(agent?.tools) ? agent.tools : [];
-  let defaultPerm = 'allow';
-  let defaultEnabled = true;
-  for (const t of tools) {
-    if (t?.type === 'agent_toolset_20260401') {
-      if (t.default_config?.enabled === false) defaultEnabled = false;
-      const pType = t.default_config?.permission_policy?.type;
-      if (pType === 'always_ask') defaultPerm = 'ask';
-      else if (pType === 'never') defaultPerm = 'deny';
-      else if (pType === 'always_allow') defaultPerm = 'allow';
+// What a toolset entry says of one of its tools: whether the agent has it, and whether a
+// call to it runs at once, waits for the user to confirm it, or is refused. unstated is
+// what a call does where the entry states no permission policy for the tool.
+function toolsetPermission(toolset, name, unstated) {
+  // Without the entry the agent has none of the toolset's tools.
+  if (!toolset) return { enabled: false, perm: 'deny' };
+  let defaultPerm = unstated;
+  const defaultEnabled = toolset.default_config?.enabled !== false;
+  const pType = toolset.default_config?.permission_policy?.type;
+  if (pType === 'always_ask') defaultPerm = 'ask';
+  else if (pType === 'always_allow') defaultPerm = 'allow';
 
-      if (Array.isArray(t.configs)) {
-        const cfg = t.configs.find((c) => c?.name === name);
-        if (cfg) {
-          if (cfg.enabled === false) return { enabled: false, perm: 'deny' };
-          const cPerm = cfg.permission_policy?.type;
-          if (cPerm === 'always_ask') return { enabled: true, perm: 'ask' };
-          if (cPerm === 'never') return { enabled: true, perm: 'deny' };
-          if (cPerm === 'always_allow') return { enabled: true, perm: 'allow' };
-          return { enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : defaultEnabled, perm: defaultPerm };
-        }
-      }
-      return { enabled: defaultEnabled, perm: defaultPerm };
-    }
+  const cfg = Array.isArray(toolset.configs) ? toolset.configs.find((c) => c?.name === name) : undefined;
+  if (cfg) {
+    if (cfg.enabled === false) return { enabled: false, perm: 'deny' };
+    const cPerm = cfg.permission_policy?.type;
+    if (cPerm === 'always_ask') return { enabled: true, perm: 'ask' };
+    if (cPerm === 'always_allow') return { enabled: true, perm: 'allow' };
+    return { enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : defaultEnabled, perm: defaultPerm };
   }
-  // Without the toolset the agent has none of its tools.
-  return { enabled: false, perm: 'deny' };
+  return { enabled: defaultEnabled, perm: defaultPerm };
+}
+
+function agentTools(agent) {
+  return Array.isArray(agent?.tools) ? agent.tools : [];
+}
+
+// The built-in tools come with the agent_toolset_20260401 entry, and run at once unless
+// it says to ask.
+function evaluateToolPermission(agent, name) {
+  return toolsetPermission(agentTools(agent).find((t) => t?.type === 'agent_toolset_20260401'), name, 'allow');
+}
+
+// An MCP server's tools come with the mcp_toolset entry that names the server, and wait
+// for the user unless it says to allow them.
+function evaluateMcpToolPermission(agent, serverName, name) {
+  return toolsetPermission(agentTools(agent).find((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === serverName), name, 'ask');
 }
 
 function buildToolSet(agent, { hasWebFetch, mcpTools, subagents }) {
@@ -407,21 +416,37 @@ export async function driveSession(options) {
     systemPrompt += skillBlock;
   }
 
-  // Discover enabled MCP tools when mcp host is active.
+  // The MCP tools the agent has: those of the servers an mcp_toolset entry names, less the
+  // ones that entry turns off.
   const mcpTools = [];
   if (host?.mcp?.pool && Array.isArray(agent?.mcp_servers)) {
-    const mcpToolsets = (Array.isArray(agent?.tools) ? agent.tools : []).filter((t) => t?.type === 'mcp_toolset');
     for (const srv of agent.mcp_servers) {
-      if (mcpToolsets.length > 0 && !mcpToolsets.some((ts) => ts.mcp_server_name === srv.name)) {
+      if (!agentTools(agent).some((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === srv.name)) {
         continue;
       }
       const creds = await host.mcp.credentials?.(srv).catch(() => undefined);
       const list = await host.mcp.pool.listTools(srv, creds?.headers, signal).catch(() => []);
       for (const tool of list) {
-        mcpTools.push({ server: srv, tool });
+        if (evaluateMcpToolPermission(agent, srv.name, tool.name).enabled) {
+          mcpTools.push({ server: srv, tool });
+        }
       }
     }
   }
+  const callMcpTool = async (server, name, input) => {
+    try {
+      const creds = await host.mcp.credentials?.(server).catch(() => undefined);
+      const rawCall = await host.mcp.pool.callTool(server, name, input, creds?.headers, signal);
+      return {
+        content: Array.isArray(rawCall?.content)
+          ? rawCall.content
+          : [{ type: 'text', text: typeof rawCall === 'string' ? rawCall : JSON.stringify(rawCall ?? {}) }],
+        is_error: Boolean(rawCall?.isError),
+      };
+    } catch (err) {
+      return { content: [{ type: 'text', text: `mcp error: ${err?.message || String(err)}` }], is_error: true };
+    }
+  };
 
   const { defs: toolDefs, customMap, mcpMap } = buildToolSet(agent, {
     hasWebFetch: Boolean(host?.webTools?.enabled),
@@ -553,10 +578,12 @@ export async function driveSession(options) {
           settledInUnresolved.add(call.id);
           continue;
         }
+        const isMcp = useEv?.type === 'agent.mcp_tool_use';
+        const resultType = isMcp ? 'agent.mcp_tool_result' : 'agent.tool_result';
         let tw = await log.toolWait(ref, call.id).catch(() => null);
         if (tw?.denied) {
           await writer.append([{
-            type: 'agent.tool_result',
+            type: resultType,
             affects: 'context',
             toolUseId: call.id,
             body: {
@@ -565,6 +592,22 @@ export async function driveSession(options) {
                 is_error: true,
               }, nowMs),
             },
+          }], {});
+          settledInUnresolved.add(call.id);
+          continue;
+        }
+        // An MCP call the user was asked about and allowed runs now. The harness makes the
+        // call itself; a sandbox call is released to the sandbox by the same confirmation.
+        if (isMcp && useEv.body?.evaluated_permission === 'ask' && tw?.released && !hasInterruptAfterCall) {
+          const offered = mcpMap.get(call.name);
+          const mcpRes = offered
+            ? await callMcpTool(offered.server, call.name, useEv.body.input ?? {})
+            : { content: [{ type: 'text', text: `This agent has no tool named ${JSON.stringify(call.name)}.` }], is_error: true };
+          await writer.append([{
+            type: resultType,
+            affects: 'context',
+            toolUseId: call.id,
+            body: { record: toolResultRecord(call.id, call.name, mcpRes, nowMs) },
           }], {});
           settledInUnresolved.add(call.id);
           continue;
@@ -661,7 +704,7 @@ export async function driveSession(options) {
           const doneMs = await log.events.now().catch(() => Date.now());
           const reasonText = hasInterruptAfterCall ? 'Tool call interrupted by user.' : 'Tool call superseded by user input.';
           await writer.append([{
-            type: 'agent.tool_result',
+            type: resultType,
             affects: 'context',
             toolUseId: call.id,
             body: {
@@ -1024,6 +1067,7 @@ export async function driveSession(options) {
 
         if (mcpMap.has(tName)) {
           const { server } = mcpMap.get(tName);
+          const { perm } = evaluateMcpToolPermission(agent, server.name, tName);
           await writer.append([{
             type: 'agent.mcp_tool_use',
             affects: '',
@@ -1035,22 +1079,18 @@ export async function driveSession(options) {
               tool_name: tName,
               mcp_server_name: server.name,
               input: tInput,
-              evaluated_permission: 'allow',
+              evaluated_permission: perm,
             },
           }], {});
-          let mcpRes;
-          try {
-            const creds = await host.mcp.credentials?.(server).catch(() => undefined);
-            const rawCall = await host.mcp.pool.callTool(server, tName, tInput, creds?.headers, signal);
-            mcpRes = {
-              content: Array.isArray(rawCall?.content)
-                ? rawCall.content
-                : [{ type: 'text', text: typeof rawCall === 'string' ? rawCall : JSON.stringify(rawCall ?? {}) }],
-              is_error: Boolean(rawCall?.isError),
-            };
-          } catch (err) {
-            mcpRes = { content: [{ type: 'text', text: `mcp error: ${err?.message || String(err)}` }], is_error: true };
+          // The call waits for the user's user.tool_confirmation, and runs when this thread
+          // is next driven.
+          if (perm === 'ask') {
+            requiresActionIds.push(tId);
+            continue;
           }
+          const mcpRes = perm === 'deny'
+            ? { content: [{ type: 'text', text: 'Permission denied by policy' }], is_error: true }
+            : await callMcpTool(server, tName, tInput);
           await writer.append([{
             type: 'agent.mcp_tool_result',
             affects: 'context',
