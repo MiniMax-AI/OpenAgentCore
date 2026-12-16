@@ -397,9 +397,10 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}).ServeHTTP(w, r)
 
 	case path == "/sandbox" && r.Method == http.MethodGet:
-		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, _ *contracts.AuthPrincipal) {
+		cp.pluginAuth(cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, _ *contracts.AuthPrincipal) {
 			// Which sandbox the installation runs decides what an environment or a vault can
-			// offer, so everyone who builds agents may know it without seeing the cluster.
+			// offer, so everyone who builds agents may know it without seeing the cluster. A
+			// plugin asks before it hands a session a file that only a sandbox can open.
 			out := map[string]any{"online": false, "provider": ""}
 			if cp.Cluster != nil {
 				instances, _, err := cp.Cluster.List(r.Context())
@@ -418,7 +419,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			writeJSON(w, http.StatusOK, out)
-		}).ServeHTTP(w, r)
+		})).ServeHTTP(w, r)
 
 	case path == "/workspaces" && r.Method == http.MethodGet:
 		cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, p *contracts.AuthPrincipal) {
