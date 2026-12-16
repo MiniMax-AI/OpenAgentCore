@@ -49,7 +49,7 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 
 Run the last command again to see the session progress, or open it in the Console.
 
-The `oac` command does the same and prints the turn as it happens, which suits scripts and other agents: `~/.oac/core/oac login --api-url http://localhost:8080 --with-api-key`, then `~/.oac/core/oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --agent "$AGENT" --environment "$ENVIRONMENT"`. It has a command for every operation of the API. See [docs/cli.md](docs/cli.md).
+The `oac` command does the same and prints the turn as it happens, which suits scripts and other agents. On another machine, `curl -fsSL https://openagentcore.dev/cli.sh | bash` installs it. On this one: `~/.oac/core/oac login --api-url http://localhost:8080 --with-api-key`, then `~/.oac/core/oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --agent "$AGENT" --environment "$ENVIRONMENT"`. It has a command for every operation of the API. See [docs/cli.md](docs/cli.md).
 
 ## How it works
 

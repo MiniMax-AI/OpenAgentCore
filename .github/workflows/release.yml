@@ -80,7 +80,6 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install the published release, first message, uninstall
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/oac" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/oac-linux-amd64"
-          chmod +x "$RUNNER_TEMP/oac"
-          "$RUNNER_TEMP/oac" version
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh" | OAC_BIN_DIR="$RUNNER_TEMP" bash -s -- --cli
+          [[ "$("$RUNNER_TEMP/oac" version)" == "$TAG" ]]
           scripts/install-smoke.sh "$RUNNER_TEMP/oac" "ghcr.io/minimax-ai/openagentcore/core:$TAG" "$SANDBOX"

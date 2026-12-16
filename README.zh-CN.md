@@ -49,7 +49,7 @@ curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[]
 
 再执行一次最后一条命令可以看到会话的进展，也可以在 Console 里打开它。
 
-`oac` 命令也能做到同样的事，并且边执行边输出这一轮的过程，适合脚本和其他智能体调用：先 `~/.oac/core/oac login --api-url http://localhost:8080 --with-api-key`，再 `~/.oac/core/oac sessions run '写一首俳句到 /workspace/haiku.txt，然后读出来。' --agent "$AGENT" --environment "$ENVIRONMENT"`。API 的每个操作都有对应的命令。详见 [docs/cli.md](docs/cli.md)。
+`oac` 命令也能做到同样的事，并且边执行边输出这一轮的过程，适合脚本和其他智能体调用。在别的机器上用 `curl -fsSL https://openagentcore.dev/cli.sh | bash` 安装；在本机：先 `~/.oac/core/oac login --api-url http://localhost:8080 --with-api-key`，再 `~/.oac/core/oac sessions run '写一首俳句到 /workspace/haiku.txt，然后读出来。' --agent "$AGENT" --environment "$ENVIRONMENT"`。API 的每个操作都有对应的命令。详见 [docs/cli.md](docs/cli.md)。
 
 ## 组成
 

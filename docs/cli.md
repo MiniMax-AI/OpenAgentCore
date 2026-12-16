@@ -6,13 +6,16 @@ this machine or another.
 
 ## Get it
 
-On the machine the server was installed on, `oac` is `~/.oac/core/oac`. Anywhere else,
-download it from the release; it is one file:
+On the machine the server was installed on, `oac` is `~/.oac/core/oac`. Anywhere else, on
+Linux or macOS:
 
 ```bash
-curl -fsSL -o oac https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/oac-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-chmod +x oac
+curl -fsSL https://openagentcore.dev/cli.sh | bash
 ```
+
+It downloads the one file for this machine, checks it, and puts it in `/usr/local/bin`, or in
+`~/.local/bin` when that is not writable. `OAC_BIN_DIR` names another directory, and
+`bash -s -- --version v0.7.1` another release. Run it again to upgrade.
 
 The examples below assume it is on your `PATH`.
 
