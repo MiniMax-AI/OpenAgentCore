@@ -13,7 +13,17 @@ OAC_ADDR="${OAC_ADDR:-127.0.0.1:8080}"
 OAC_RPC_ADDR="${OAC_RPC_ADDR:-127.0.0.1:8081}"
 OAC_WORKER_ADDR="${OAC_WORKER_ADDR:-:8082}"
 OAC_WORKER_PUBLIC_URL="${OAC_WORKER_PUBLIC_URL:-}"
-OAC_MYSQL_DSN="${OAC_MYSQL_DSN:-root:oac_dev_password@tcp(127.0.0.1:33306)/oac}"
+# config.env is written once and keeps the DSN. Without OAC_MYSQL_DSN it is the MySQL of
+# deploy/mode-a/docker-compose.mysql.yml, with the root password that file was started with.
+OAC_MYSQL_DSN="${OAC_MYSQL_DSN:-}"
+if [ -z "$OAC_MYSQL_DSN" ] && [ ! -f "$INSTALL_DIR/config.env" ]; then
+  if [ -z "${OAC_MYSQL_ROOT_PASSWORD:-}" ] && [ -f deploy/mode-a/.env ]; then
+    # shellcheck disable=SC1091
+    . deploy/mode-a/.env
+  fi
+  : "${OAC_MYSQL_ROOT_PASSWORD:?set OAC_MYSQL_DSN, or OAC_MYSQL_ROOT_PASSWORD in deploy/mode-a/.env for the MySQL of deploy/mode-a/docker-compose.mysql.yml}"
+  OAC_MYSQL_DSN="root:${OAC_MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${OAC_MYSQL_PORT:-33306})/${OAC_MYSQL_DATABASE:-oac}"
+fi
 OAC_MSB_IMAGE="${OAC_MSB_IMAGE:-node:22-bookworm-slim}"
 OAC_CACHE_DIR="${OAC_CACHE_DIR:-$HOME/.oac/cache}"
 MSB_OCI_IMAGE_DIR="${MSB_OCI_IMAGE_DIR:-}"

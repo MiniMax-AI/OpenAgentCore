@@ -79,9 +79,10 @@ By default they connect as root to `127.0.0.1:33306` with the password in
 `~/.config/openagentcore/mysql-test.pw`; `OAC_TEST_MYSQL_DSN` names another server.
 
 ```bash
-docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
 mkdir -p ~/.config/openagentcore
-echo oac_dev_password > ~/.config/openagentcore/mysql-test.pw
+openssl rand -hex 16 > ~/.config/openagentcore/mysql-test.pw
+echo "OAC_MYSQL_ROOT_PASSWORD=$(cat ~/.config/openagentcore/mysql-test.pw)" > deploy/mode-a/.env
+docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
 
 node harnesses/minimax-code/build.mjs   # the worker bundle the end-to-end tests load
 go test -count=1 ./...

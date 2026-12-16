@@ -34,7 +34,7 @@ func main() {
 	workerPort := flag.Int("worker-port", envInt("OAC_WORKER_PORT", 8082), "Control Plane Worker RPC TCP port")
 	stateFile := flag.String("state-file", envOr("OAC_DISPATCHER_STATE_FILE", "./oac-dispatcher-sandboxes.json"), "atomic local JSON file for desired sandbox state")
 	metricsAddr := flag.String("metrics-addr", os.Getenv("OAC_METRICS_ADDR"), "optional HTTP listen address exposing /healthz, /readyz, /metrics")
-	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "microsandbox"), "sandbox provider: fake | microsandbox | docker | e2b")
+	flag.String("sandbox-provider", os.Getenv("OAC_SANDBOX_PROVIDER"), "sandbox provider: docker | microsandbox | e2b. fake runs commands with no isolation, for tests, and is taken from this flag only")
 	msbRuntime := flag.String("msb-runtime", os.Getenv("OAC_MSB_RUNTIME"), "optional directory with bin/msb and lib/libkrunfw.so* to link into -msb-home")
 	msbHome := flag.String("msb-home", envFirst("OAC_MSB_HOME", "MSB_HOME"), "optional microsandbox runtime home directory")
 	msbImage := flag.String("msb-image", envOr("OAC_MSB_IMAGE", "node:22-bookworm-slim"), "microsandbox OCI image")
@@ -65,15 +65,19 @@ func main() {
 		log.Fatal("-worker-public-url or OAC_WORKER_PUBLIC_URL is required")
 	}
 
+	provMode, err := sandboxProviderName(flag.CommandLine)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	// An E2B sandbox has no route to the control plane; its worker talks to the relay the
 	// provider runs beside it, and the provider makes the calls from here.
 	workerRPCURL := pubURL
-	if strings.EqualFold(strings.TrimSpace(*sandboxProvider), "e2b") {
+	if provMode == "e2b" {
 		workerRPCURL = sandbox.E2BWorkerURL
 	}
 
 	tel := telemetry.New(telemetry.ConfigFromEnv("oac-dispatcher"))
-	provMode := strings.ToLower(strings.TrimSpace(*sandboxProvider))
 
 	var prov contracts.SandboxProvider
 	imageRef := *msbImage
@@ -129,8 +133,6 @@ func main() {
 			log.Fatalf("init e2b sandbox provider: %v", err)
 		}
 		prov = ep
-	default:
-		log.Fatalf("unsupported -sandbox-provider %q (want fake|microsandbox|docker|e2b)", *sandboxProvider)
 	}
 
 	table, err := dispatcher.NewFileSandboxTable(*stateFile, nil)
@@ -198,6 +200,29 @@ func main() {
 	telCtx, telCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_ = tel.Shutdown(telCtx)
 	telCancel()
+}
+
+// sandboxProviderName is the provider named by -sandbox-provider or OAC_SANDBOX_PROVIDER.
+// There is no default: the operator chooses. fake runs every command as a plain process
+// of the dispatcher, so it has to be typed as the flag; a value that arrives in the
+// environment, as from a copied env file, is refused.
+func sandboxProviderName(fs *flag.FlagSet) (string, error) {
+	f := fs.Lookup("sandbox-provider")
+	name := strings.ToLower(strings.TrimSpace(f.Value.String()))
+	typed := false
+	fs.Visit(func(set *flag.Flag) { typed = typed || set == f })
+	switch name {
+	case "docker", "microsandbox", "e2b":
+		return name, nil
+	case "fake":
+		if typed {
+			return name, nil
+		}
+		return "", errors.New("OAC_SANDBOX_PROVIDER=fake is refused: the fake provider runs commands with no isolation. Choose docker, microsandbox or e2b; for a test, pass -sandbox-provider=fake")
+	case "":
+		return "", errors.New("-sandbox-provider or OAC_SANDBOX_PROVIDER is required: docker, microsandbox or e2b")
+	}
+	return "", fmt.Errorf("unsupported sandbox provider %q (want docker, microsandbox or e2b)", name)
 }
 
 func startDispatcherHealthServer(addr string, tel *telemetry.Telemetry) *http.Server {
@@ -294,5 +319,3 @@ func envInt(k string, def int) int {
 	}
 	return def
 }
-
-var _ = fmt.Sprint

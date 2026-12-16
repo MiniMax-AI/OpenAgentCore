@@ -521,6 +521,8 @@ func main() {
 		DB:               db,
 		WorkQueue:        wq,
 		EdgeDispatchers:  edgeDispatchers,
+		RPCAddr:          *rpcAddr,
+		WorkerAddr:       *workerAddr,
 		Cluster:          clusterReg,
 		Telemetry:        tel,
 		InternalKey:      []byte(internalKey),

@@ -158,33 +158,33 @@ function blocksToPromptText(blocks) {
   return parts.join('\n');
 }
 
-function formatMcodeModel(rawModel, api) {
-  const trimmed = String(rawModel || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.includes('/')) return trimmed;
-  const provider = String(
-    process.env.OAC_MCODE_PROVIDER ||
-      (api === 'openai-completions' ? 'openai' : 'anthropic'),
-  ).trim();
-  return `${provider}/${trimmed}`;
+// The CLI reaches a model through a provider in its config file. Each turn gets a file with
+// one provider: the address, key and protocol of the session's model config. The request
+// then goes where the administrator pointed it, whatever the CLI's own profile names.
+const PROVIDER_ID = 'oac';
+
+function providerConfig(llm) {
+  let baseURL = String(llm.base_url).replace(/\/+$/, '');
+  // The CLI appends /chat/completions to this protocol's address as it is given.
+  if (llm.api === 'openai-completions' && !baseURL.endsWith('/v1')) baseURL += '/v1';
+  return {
+    custom_provider: {
+      [PROVIDER_ID]: {
+        ...(llm.api ? { api: llm.api } : {}),
+        options: { baseURL, ...(llm.api_key ? { apiKey: String(llm.api_key) } : {}) },
+        models: { [llm.model]: {} },
+      },
+    },
+  };
 }
 
-function buildChildEnv(llm) {
+function buildChildEnv() {
   const env = { ...process.env, CI: '1' };
   const nodeDir = path.dirname(process.execPath);
   const curPath = env.PATH || '';
   const pathParts = curPath ? curPath.split(path.delimiter) : [];
   if (!pathParts.includes(nodeDir)) {
     env.PATH = curPath ? `${nodeDir}${path.delimiter}${curPath}` : nodeDir;
-  }
-  if (llm && typeof llm === 'object') {
-    const api = String(llm.api || 'anthropic-messages');
-    if (api === 'openai-completions') {
-      if (llm.base_url) env.OPENAI_BASE_URL = String(llm.base_url);
-      if (llm.api_key) env.OPENAI_API_KEY = String(llm.api_key);
-    } else if (llm.api_key) {
-      env.ANTHROPIC_API_KEY = String(llm.api_key);
-    }
   }
   return env;
 }
@@ -242,7 +242,7 @@ async function handleDrive(params) {
     }
   };
 
-  let promptTempDir = '';
+  let turnTempDir = '';
   let outRl = null;
   try {
     const unconsumed = await rpc('runner.log.unconsumedInputs', { ref });
@@ -286,7 +286,14 @@ async function handleDrive(params) {
     }
 
     const promptText = userPromptChunks.join('\n').trim();
+    // Without an address the CLI would send the turn to whatever its own profile names.
+    let refusal = '';
     if (!sawInterrupt && !promptText) {
+      refusal = 'minimax-code-cli requires at least one non-empty text prompt block';
+    } else if (!sawInterrupt && !(llm?.base_url && llm?.model)) {
+      refusal = 'minimax-code-cli needs a model config with an address and a model name, and this turn came with none';
+    }
+    if (refusal) {
       await rpc('runner.writer.append', {
         ref,
         events: [
@@ -297,7 +304,7 @@ async function handleDrive(params) {
             body: {
               error: {
                 type: 'invalid_request_error',
-                message: 'minimax-code-cli requires at least one non-empty text prompt block',
+                message: refusal,
                 retry_status: { type: 'exhausted' },
               },
             },
@@ -342,27 +349,27 @@ async function handleDrive(params) {
 
     const cwd = paramCwd || process.env.OAC_MCODE_CWD || process.cwd();
     const mcodeBin = process.env.OAC_MCODE_BIN || cliMcodeBin || 'mcode';
-    const args = ['exec', '--output-format=stream-json', '--input=-', '--input-format=json', `--cwd=${cwd}`];
-    const rawModel = llm?.model || agent?.model?.id || agent?.model?.model || '';
-    const modelArg = formatMcodeModel(rawModel, llm?.api);
-    if (modelArg) {
-      args.push(`--model=${modelArg}`);
-    }
+    turnTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oac-mcode-cli-'));
+    activeTempDirs.add(turnTempDir);
+    const configFile = path.join(turnTempDir, 'config.yaml');
+    fs.writeFileSync(configFile, JSON.stringify(providerConfig(llm)), { mode: 0o600 });
+    const args = [
+      'exec', '--output-format=stream-json', '--input=-', '--input-format=json', `--cwd=${cwd}`,
+      `--config=${configFile}`, `--model=custom_provider:${PROVIDER_ID}/${llm.model}`,
+    ];
     if (nativeSessionIdBefore) {
       args.push(`--session=${nativeSessionIdBefore}`);
     }
     const sysPrompt = typeof agent?.system === 'string' ? agent.system : (typeof agent?.system_prompt === 'string' ? agent.system_prompt : '');
     if (sysPrompt.trim()) {
-      promptTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oac-mcode-cli-'));
-      activeTempDirs.add(promptTempDir);
-      const promptFile = path.join(promptTempDir, 'system-prompt.txt');
+      const promptFile = path.join(turnTempDir, 'system-prompt.txt');
       fs.writeFileSync(promptFile, sysPrompt, { mode: 0o600 });
       args.push(`--system-prompt-file=${promptFile}`);
     }
 
     const child = spawn(mcodeBin, args, {
       cwd,
-      env: buildChildEnv(llm),
+      env: buildChildEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     state.child = child;
@@ -379,7 +386,6 @@ async function handleDrive(params) {
     let completedThinking = '';
     let completedText = '';
     let turnUsage = {};
-    let turnModel = modelArg || rawModel || 'mcode-cli';
     let turnFailed = null;
     let execCompleted = null;
     let stderrBuf = '';
@@ -444,7 +450,6 @@ async function handleDrive(params) {
       }
       if (frame.type === 'turn.completed') {
         if (frame.usage && typeof frame.usage === 'object') turnUsage = frame.usage;
-        if (typeof frame.model === 'string' && frame.model.trim()) turnModel = frame.model.trim();
         return;
       }
       if (frame.type === 'turn.failed') {
@@ -516,7 +521,7 @@ async function handleDrive(params) {
             affects: '',
             body: {
               model_request_id: spanId,
-              model: turnModel,
+              model: llm.model,
               model_usage: turnUsage,
               stop_reason: 'error',
             },
@@ -556,7 +561,7 @@ async function handleDrive(params) {
         affects: '',
         body: {
           model_request_id: spanId,
-          model: turnModel,
+          model: llm.model,
           model_usage: usage,
           stop_reason: 'end_turn',
         },
@@ -609,7 +614,7 @@ async function handleDrive(params) {
     if (state.child) {
       terminateChild(state.child);
     }
-    cleanupTempDir(promptTempDir);
+    cleanupTempDir(turnTempDir);
     drives.delete(scopeId);
   }
 }
