@@ -422,6 +422,12 @@ func (o *op) flags() []flagSpec {
 		}
 		specs = append(specs, spec)
 	}
+	for _, ref := range o.refs {
+		specs = append(specs, flagSpec{name: ref, arg: "name|id", help: "Read it from this " + ref + " of the space, as it is now"})
+	}
+	for _, field := range o.set {
+		specs = append(specs, flagSpec{name: field, arg: "value", help: "The same as -f " + field + "=<value>"})
+	}
 	switch o.body {
 	case "json":
 		specs = append(specs, bodyFlags...)
@@ -433,6 +439,9 @@ func (o *op) flags() []flagSpec {
 	}
 	if o.kind == "bytes" {
 		specs = append(specs, flagSpec{name: "output", short: "o", arg: "file", help: "Where to save it (default: its own name, here)"})
+	}
+	if o.kind == "document" {
+		specs = append(specs, flagSpec{name: "output", short: "o", arg: "file", help: "Where to save it (default: printed)"})
 	}
 	if o.follow {
 		if o.write() {
@@ -466,8 +475,11 @@ func (o *op) usage() string {
 	for _, p := range o.params() {
 		s += " <" + p + ">"
 	}
-	if o.body == "file" || o.body == "files" {
+	switch o.body {
+	case "file", "files":
 		s += " <path>..."
+	case "document":
+		s += " <file|->"
 	}
 	return s
 }
@@ -495,7 +507,7 @@ var sampleIDs = map[string]string{
 	"memory_id": "mem_4f6b0d2a8c1e", "memory_version_id": "memver_8c2e4a6b0d1f", "model_id": "fast", "model_config_id": "fast",
 	"webhook_endpoint_id": "whk_3b5d7f9a1c2e", "automation_id": "auto_6d8f0a2c4e1b", "run_id": "run_0a2c4e6b8d1f",
 	"group_id": "grp_2e4a6c8b0d1f", "user_id": "usr_9b1d3f5a7c2e", "api_key_id": "key_5a7c9e1b3d2f",
-	"connect_id": "acon_4c6e8a0b2d1f",
+	"connect_id": "acon_4c6e8a0b2d1f", "template_id": "tmpl_2b6d0f4a8c1e",
 }
 
 func (o *op) sample() string {
@@ -517,6 +529,10 @@ func runOp(o *op, argv []string) error {
 	}
 	params := o.params()
 	uploads := o.body == "file" || o.body == "files"
+	document := ""
+	if o.body == "document" && len(in.args) == len(params)+1 {
+		document, in.args = in.args[len(params)], in.args[:len(params)]
+	}
 	switch {
 	case len(in.args) < len(params):
 		return fmt.Errorf("missing <%s>. Usage: %s", params[len(in.args)], o.usage())
@@ -524,10 +540,8 @@ func runOp(o *op, argv []string) error {
 		return fmt.Errorf("unexpected argument %q. Usage: %s", in.args[len(params)], o.usage())
 	case uploads && len(in.args) == len(params):
 		return fmt.Errorf("nothing to upload. Usage: %s", o.usage())
-	}
-	path := "/v1" + o.path
-	for i, p := range params {
-		path = strings.Replace(path, "{"+p+"}", url.PathEscape(in.args[i]), 1)
+	case o.body == "document" && document == "":
+		return fmt.Errorf("missing the file. Usage: %s", o.usage())
 	}
 	query := url.Values{}
 	for _, q := range o.query {
@@ -546,13 +560,14 @@ func runOp(o *op, argv []string) error {
 	if o.account && c.token == "" {
 		return fmt.Errorf("`oac %s` needs an account, and this is an API key. Sign in with: oac login --email <email>", o.cmd)
 	}
-	if o.link {
-		// The agent may be given by name, as for `oac run --agent`.
-		id, err := c.idOf("agent", in.args[0])
-		if err != nil {
+	if o.named != "" {
+		if in.args[0], err = c.idOf(o.named, in.args[0]); err != nil {
 			return err
 		}
-		path = "/v1" + strings.Replace(o.path, "{agent_id}", url.PathEscape(id), 1)
+	}
+	path := "/v1" + o.path
+	for i, p := range params {
+		path = strings.Replace(path, "{"+p+"}", url.PathEscape(in.args[i]), 1)
 	}
 	target := func() string {
 		if len(query) == 0 {
@@ -591,12 +606,20 @@ func runOp(o *op, argv []string) error {
 		return nil
 	}
 	var body []byte
-	if o.body == "json" {
+	switch o.body {
+	case "json":
 		if body, err = buildBody(in); err != nil {
+			return err
+		}
+		if body, err = withFlagFields(c, o, in, body); err != nil {
 			return err
 		}
 		if body == nil {
 			body = []byte("{}") // so that the server says which field is missing
+		}
+	case "document":
+		if body, err = readJSONArg("@" + document); err != nil {
+			return err
 		}
 	}
 	if o.follow && in.has("force") {
@@ -611,6 +634,12 @@ func runOp(o *op, argv []string) error {
 	}
 	if o.link && !asJSON {
 		return followLink(c, raw, !in.has("no-wait"))
+	}
+	if o.next && !asJSON {
+		return whatNext(raw)
+	}
+	if o.kind == "document" {
+		return saveDocument(raw, in.get("output"))
 	}
 	if cursor := o.pages(); cursor != "" && in.has("all") {
 		all := []json.RawMessage{}

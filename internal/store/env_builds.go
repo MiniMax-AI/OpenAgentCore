@@ -74,50 +74,57 @@ func (s *EnvironmentBuildStore) CreateBuild(ctx context.Context, groupID, envID 
 	if err != nil {
 		return nil, err
 	}
-	buildID := newRandomID("envb")
+	var buildID string
 	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
-		var config string
-		var arch sql.NullInt64
-		qErr := tx.QueryRowContext(ctx,
-			`SELECT config_json, archived_at FROM environments WHERE env_id = ? AND group_id = ? FOR UPDATE`,
-			envID, groupID,
-		).Scan(&config, &arch)
-		if errors.Is(qErr, sql.ErrNoRows) {
-			return newValidationErr(404, contracts.ErrorTypeNotFound, fmt.Sprintf("No environment %s.", envID))
-		}
-		if qErr != nil {
-			return qErr
-		}
-		if arch.Valid {
-			return &InvalidInputError{Message: fmt.Sprintf("Environment %s is archived.", envID)}
-		}
-		spec := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(config))
-		if !spec.HasSoftware() {
-			return &InvalidInputError{Message: fmt.Sprintf("Environment %s has no base image, packages or steps to build.", envID)}
-		}
-		spec.Force = force
-		specBytes, mErr := json.Marshal(spec)
-		if mErr != nil {
-			return mErr
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO environment_builds
-			 (build_id, env_id, group_id, build_spec_json, status, provider, provider_ref_json, status_reason_json, logs_text, started_at, finished_at, created_at)
-			 VALUES (?, ?, ?, ?, ?, '', '{}', '{}', '', 0, 0, ?)`,
-			buildID, envID, groupID, string(specBytes), BuildStatusWaiting, now,
-		); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx,
-			`UPDATE environments SET latest_build_id = ?, updated_at = ? WHERE env_id = ? AND group_id = ?`,
-			buildID, now, envID, groupID,
-		)
+		buildID, err = createBuildTx(ctx, tx, groupID, envID, force, now)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return s.GetBuild(ctx, groupID, envID, buildID)
+}
+
+// createBuildTx queues a build of the environment as it is saved and returns its id.
+func createBuildTx(ctx context.Context, tx *sql.Tx, groupID, envID string, force bool, now int64) (string, error) {
+	var config string
+	var arch sql.NullInt64
+	qErr := tx.QueryRowContext(ctx,
+		`SELECT config_json, archived_at FROM environments WHERE env_id = ? AND group_id = ? FOR UPDATE`,
+		envID, groupID,
+	).Scan(&config, &arch)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return "", newValidationErr(404, contracts.ErrorTypeNotFound, fmt.Sprintf("No environment %s.", envID))
+	}
+	if qErr != nil {
+		return "", qErr
+	}
+	if arch.Valid {
+		return "", &InvalidInputError{Message: fmt.Sprintf("Environment %s is archived.", envID)}
+	}
+	spec := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(config))
+	if !spec.HasSoftware() {
+		return "", &InvalidInputError{Message: fmt.Sprintf("Environment %s has no base image, packages or steps to build.", envID)}
+	}
+	spec.Force = force
+	specBytes, mErr := json.Marshal(spec)
+	if mErr != nil {
+		return "", mErr
+	}
+	buildID := newRandomID("envb")
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO environment_builds
+		 (build_id, env_id, group_id, build_spec_json, status, provider, provider_ref_json, status_reason_json, logs_text, started_at, finished_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, '', '{}', '{}', '', 0, 0, ?)`,
+		buildID, envID, groupID, string(specBytes), BuildStatusWaiting, now,
+	); err != nil {
+		return "", err
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE environments SET latest_build_id = ?, updated_at = ? WHERE env_id = ? AND group_id = ?`,
+		buildID, now, envID, groupID,
+	)
+	return buildID, err
 }
 
 // ClearBuilds is for an environment whose software was removed: its sessions start from

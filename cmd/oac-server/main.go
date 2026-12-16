@@ -470,6 +470,7 @@ func main() {
 		EnvBuilds:        envBuilds,
 		Policy:           policyEng,
 		Models:           models,
+		Templates:        store.NewTemplateStore(db, agents, skills, envs, nil),
 		Idempotency:      idem,
 		BuiltinAuth:      cpBuiltinAuth,
 		FirstAccountOnly: !*allowSignup,

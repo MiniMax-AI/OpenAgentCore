@@ -161,7 +161,7 @@ func TestCommandTable(t *testing.T) {
 		// The example is a line the command parses: its flags exist and its arguments fit.
 		in, err := parseArgs(o.cmd, append(append(o.flags(), flagSpec{name: "json"}), connFlags...), shellWords(strings.TrimPrefix(o.sample(), "oac "+o.cmd)))
 		extra := 0
-		if o.body == "file" || o.body == "files" {
+		if o.body == "file" || o.body == "files" || o.body == "document" {
 			extra = 1
 		}
 		if err != nil || len(in.args) != len(o.params())+extra {
@@ -178,7 +178,7 @@ func TestCommandTable(t *testing.T) {
 			}
 		}
 	}
-	if got := resources(); !slices.Equal(got, []string{"agents", "environments", "sessions", "skills", "files", "vaults", "memory-stores", "models", "model-configs", "model-catalog", "usage", "webhook-endpoints", "automations", "console"}) {
+	if got := resources(); !slices.Equal(got, []string{"agents", "environments", "sessions", "skills", "files", "vaults", "memory-stores", "models", "model-configs", "model-catalog", "templates", "usage", "webhook-endpoints", "automations", "console"}) {
 		t.Errorf("resources: %v", got)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
@@ -47,12 +48,29 @@ func newIdentityStack(t *testing.T) *identityStack {
 	cluster.TouchDispatcher(context.Background(), "disp-a", contracts.WorkPollScope{Provider: "docker"})
 	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
 	sessions.SetModelStore(models)
+	skills := store.NewSkillRegistry(db, nil)
+	vaults, err := store.NewVaultStore(db, bytes.Repeat([]byte{0x7a}, 32), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnesses, err := harness.NewRegistry(contracts.HarnessDeclaration{
+		ID: "fake-harness", Version: "7", DriverCommand: []string{"/bin/true"}, WorkerArtifactPath: "/bin/true",
+		WorkerArtifactSHA256: strings.Repeat("0", 64), SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cp := &api.ControlPlane{
 		Events:          es,
 		Log:             store.NewSessionLog(es, store.SessionLogOptions{Doorbell: bell}),
 		Doorbell:        bell,
 		Agents:          agents,
 		Envs:            envs,
+		Harnesses:       harnesses,
+		EnvBuilds:       store.NewEnvironmentBuildStore(db, nil),
+		Skills:          skills,
+		Vaults:          vaults,
+		Templates:       store.NewTemplateStore(db, agents, skills, envs, nil),
 		Sessions:        sessions,
 		UsageSegments:   store.NewUsageSegmentStore(db),
 		Models:          models,

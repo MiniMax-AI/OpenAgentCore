@@ -9,16 +9,25 @@ type op struct {
 	// query lists the query parameters, each a flag: "name" takes a value, "name?" is a
 	// switch, "name*" may repeat.
 	query []string
-	// body is what the command sends: "json" built from --data and --field, "file" one
-	// multipart request per path, "files" one multipart request with every path.
+	// body is what the command sends: "json" built from --data and --field, "document" the
+	// JSON file named as its argument, "file" one multipart request per path, "files" one
+	// multipart request with every path.
 	body string
-	// kind is what comes back when it is not JSON: "sse" an event stream, "bytes" a download.
+	// kind is what comes back when it is not JSON: "sse" an event stream, "bytes" a
+	// download, "document" a template without what the server says of it.
 	kind    string
 	example string // the flags of the example in the help
 	account bool   // needs an account signed in, not an API key
 	follow  bool   // answers with a build: --follow stays until the build ends
 	link    bool   // answers with a connect link: prints its address and waits until it is used
 	columns string // the columns of the table when the usual ones do not fit
+	// named is what the first argument may be given by name in place of its id: "agent"
+	// or "template".
+	named string
+	// refs are flags that take the name or id of something in the space, sent as
+	// <flag>_id; set are body fields with a flag of their own.
+	refs, set []string
+	next      bool // answers with what a template made: says what to run next
 }
 
 // Lists of agents, environments, sessions, threads, automations, runs and builds are one
@@ -41,7 +50,7 @@ var ops = []op{
 		example: `-f system='You are thorough.'`},
 	{cmd: "agents archive", method: "POST", path: "/agents/{agent_id}/archive", about: "Archive an agent: no new sessions, running ones go on"},
 	{cmd: "agents versions list", method: "GET", path: "/agents/{agent_id}/versions", about: "List the versions of an agent, newest first", query: paged},
-	{cmd: "agents connect", method: "POST", path: "/agents/{agent_id}/connect", about: "Make a link for entering the credentials an agent still needs, and wait until it is used", link: true},
+	{cmd: "agents connect", method: "POST", path: "/agents/{agent_id}/connect", about: "Make a link for entering the credentials an agent still needs, and wait until it is used", link: true, named: "agent"},
 	{cmd: "agents connect retrieve", method: "GET", path: "/agents/{agent_id}/connect/{connect_id}", about: "See whether a connect link has been used", columns: "id,status,expires_at,used_at"},
 
 	{cmd: "environments list", method: "GET", path: "/environments", about: "List environments", query: onePage},
@@ -173,6 +182,22 @@ var ops = []op{
 	{cmd: "model-configs delete", method: "DELETE", path: "/model_configs/{model_config_id}", about: "Disconnect a model (administrators)"},
 	{cmd: "model-configs refresh", method: "POST", path: "/model_configs/{model_config_id}/refresh", about: "Read a model's limits and prices again from its endpoint and the catalog (administrators)"},
 	{cmd: "model-catalog search", method: "GET", path: "/model_catalog", about: "Find a model in the public catalog by words of its name or id (administrators)", query: []string{"q"}, columns: "id,name"},
+
+	{cmd: "templates list", method: "GET", path: "/templates", about: "List templates: the space's own and the published ones", query: paged, columns: "id,name,version,published,updated_at"},
+	{cmd: "templates create", method: "POST", path: "/templates", about: "Save an agent, an environment, or both as a template", body: "json", refs: []string{"agent", "environment"},
+		example: `-f name='Weekly reports' --agent reports --environment reports`},
+	{cmd: "templates import", method: "POST", path: "/templates", about: "Save a template from an exported file", body: "document",
+		example: `reports.json`},
+	{cmd: "templates retrieve", method: "GET", path: "/templates/{template_id}", about: "Get a template", query: []string{"version"}, named: "template"},
+	{cmd: "templates export", method: "GET", path: "/templates/{template_id}", about: "Write a template as a file another space or installation can import", query: []string{"version"}, kind: "document", named: "template"},
+	{cmd: "templates update", method: "POST", path: "/templates/{template_id}", about: "Change a template, which makes a new version", body: "json", refs: []string{"agent", "environment"}, named: "template",
+		example: `--agent reports`},
+	{cmd: "templates delete", method: "DELETE", path: "/templates/{template_id}", about: "Delete a template; what was made from it stays", named: "template"},
+	{cmd: "templates versions list", method: "GET", path: "/templates/{template_id}/versions", about: "List the versions of a template, newest first", query: paged, named: "template", columns: "id,name,version,updated_at"},
+	{cmd: "templates use", method: "POST", path: "/templates/{template_id}/use", about: "Make the template's skills, environment and agent in this space", body: "json", set: []string{"name", "model"}, named: "template", next: true,
+		example: `--name reports`},
+	{cmd: "templates publish", method: "POST", path: "/templates/{template_id}/publish", about: "Show a template to every space (administrators)", named: "template"},
+	{cmd: "templates unpublish", method: "POST", path: "/templates/{template_id}/unpublish", about: "Show a template to its own space only again (administrators)", named: "template"},
 
 	{cmd: "usage segments list", method: "GET", path: "/usage/segments", about: "List usage: tokens and active time per stretch of a session",
 		query: []string{"limit", "page", "start", "end", "session_id"}, columns: "session_id,input_tokens,output_tokens,started_at,ended_at",

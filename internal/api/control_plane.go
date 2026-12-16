@@ -61,6 +61,7 @@ type ControlPlane struct {
 	EnvBuilds        *store.EnvironmentBuildStore
 	Policy           *policy.Engine
 	Models           *store.ModelConfigStore
+	Templates        *store.TemplateStore
 	Idempotency      *store.IdempotencyStore
 	BuiltinAuth    *store.BuiltinAuthProvider
 	// FirstAccountOnly closes sign-up once an account exists. Anyone who can reach the
@@ -700,6 +701,8 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 		cp.handlePlugins(w, r, segs[1:])
 	case "models":
 		cp.handleModels(w, r, dialect, segs[1:])
+	case "templates":
+		cp.handleTemplates(w, r, dialect, segs[1:])
 	case "model_catalog":
 		// The public catalog of models, searched here for the administrator who says which
 		// of its models a connected model is.
@@ -1198,6 +1201,25 @@ func validateRawNetworkingJSON(raw contracts.RawJSON) error {
 	return nil
 }
 
+// environmentKindAndNetworking reads from a new environment's config its kind and, when
+// the request states no networking beside the config, the networking in it.
+func environmentKindAndNetworking(config, networking contracts.RawJSON) (string, contracts.RawJSON) {
+	kind := "cloud"
+	var c struct {
+		Type       string            `json:"type"`
+		Networking contracts.RawJSON `json:"networking"`
+	}
+	if len(config) > 0 && json.Unmarshal(config, &c) == nil {
+		if c.Type != "" {
+			kind = c.Type
+		}
+		if len(networking) == 0 && len(c.Networking) > 0 {
+			networking = c.Networking
+		}
+	}
+	return kind, networking
+}
+
 func presentEnvironment(rec *store.EnvironmentRecord) map[string]any {
 	var cfg, net, meta any
 	_ = json.Unmarshal(rec.ConfigJSON, &cfg)
@@ -1282,21 +1304,8 @@ func (cp *ControlPlane) handleEnvironments(w http.ResponseWriter, r *http.Reques
 				writeStoreError(w, &store.InvalidInputError{Message: fmt.Sprintf("invalid environment payload: %v", uErr)})
 				return
 			}
-			kind := "cloud"
-			if len(req.Config) > 0 {
-				var c struct {
-					Type       string            `json:"type"`
-					Networking contracts.RawJSON `json:"networking"`
-				}
-				if json.Unmarshal(req.Config, &c) == nil {
-					if c.Type != "" {
-						kind = c.Type
-					}
-					if len(req.Networking) == 0 && len(c.Networking) > 0 {
-						req.Networking = c.Networking
-					}
-				}
-			}
+			kind, networking := environmentKindAndNetworking(req.Config, req.Networking)
+			req.Networking = networking
 			if err := validateRawNetworkingJSON(req.Networking); err != nil {
 				writeStoreError(w, err)
 				return
