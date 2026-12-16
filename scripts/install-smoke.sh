@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
-# model, create an agent, send a message that runs a command in a sandbox. Then removes it.
+# model, create an agent, send a message that runs a command in a sandbox, give an
+# environment a package. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -83,6 +84,47 @@ else
   jq -e '[.data[] | select(.type == "system.message") | .content[0].text] | any(contains("unchanged")) and (any(contains("is empty")) | not)' <<<"$events" >/dev/null
 fi
 
+echo "An environment's software is installed by a build, and its sessions have it"
+cli() { OAC_API_URL=$base OAC_API_KEY=$key "$home/oac" "$@"; }
+# Creates an environment with one npm package and leaves its id in $env_id and its build in $build.
+with_npm() {
+  local made
+  made=$(api /v1/environments "${json[@]}" -d '{"name":"'"$1"'","config":{"type":"cloud","networking":{"type":"unrestricted"},"packages":{"npm":["'"$2"'"]}}}')
+  env_id=$(jq -er .id <<<"$made") build=$(jq -er .latest_build_id <<<"$made")
+}
+# Starts a session in $env_id whose first message is $1 and leaves its id in $asked.
+ask() { asked=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$env_id"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"'"$1"'"}]}]}' | jq -er .id); }
+with_npm tools semver@7.6.3
+built=$(cli environments builds logs "$env_id" "$build" --follow)
+echo "$built"
+grep -Eq 'npm +semver +7\.6\.3' <<<"$built"
+api "/v1/environments/$env_id" | jq -e --arg build "$build" '.active_build_id == $build' >/dev/null
+ask 'Run `semver -i minor 1.2.3`'
+reply "$asked" 1 240
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: 1.3.0"))' <<<"$events" >/dev/null
+if [[ "$sandbox" == docker ]]; then
+  echo "A second session starts from the same image: nothing is installed again"
+  one=$asked
+  ask 'Run `semver -i major 1.2.3`'
+  reply "$asked" 1 120
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: 2.0.0"))' <<<"$events" >/dev/null
+  image_id=$(docker image ls -q --no-trunc --filter "label=oac.env_id=$env_id")
+  [[ "$(wc -w <<<"$image_id")" == 1 ]]
+  for s in "$one" "$asked"; do
+    [[ "$(docker inspect -f '{{.Image}}' "$(docker ps -q --filter "label=oac.session_id=$s")")" == "$image_id" ]]
+  done
+  api "/v1/environments/$env_id/builds" | jq -e '.data | length == 1' >/dev/null
+fi
+
+echo "A package that cannot be installed fails the build with the reason, and a session is told"
+with_npm broken semver@999.999.999
+if cli environments builds logs "$env_id" "$build" --follow; then exit 1; fi
+api "/v1/environments/$env_id/builds/$build" | jq -e '.status == "error" and .status_reason.step == "packages.npm" and (.status_reason.message | contains("semver@999.999.999"))' >/dev/null
+api "/v1/environments/$env_id" | jq -e '.active_build_id == null' >/dev/null
+ask 'Run `semver 1.2.3`'
+reply "$asked" 1 60
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("software failed: packages.npm"))' <<<"$events" >/dev/null
+
 if [[ "$sandbox" != docker ]]; then
   echo "A sandbox with unrestricted networking reaches the internet"
   say "$session" 'Run `curl -sS -o /dev/null -m 15 -w open-%{http_code} https://example.com 2>&1`'
@@ -135,6 +177,6 @@ OAC_API_URL=$base OAC_API_KEY=$key "$home/oac" feishu ls
 
 echo "Uninstall with --purge leaves nothing"
 "$home/oac" uninstall --purge >/dev/null
-[[ -z "$(docker ps -aq --filter label=com.docker.compose.project=oac-core)$(docker ps -aq --filter label=oac.scope=oac-core)$(docker volume ls -q --filter name='^oac-core_')$(docker volume ls -q --filter label=oac.scope=oac-core)" ]]
+[[ -z "$(docker ps -aq --filter label=com.docker.compose.project=oac-core)$(docker ps -aq --filter label=oac.scope=oac-core)$(docker volume ls -q --filter name='^oac-core_')$(docker volume ls -q --filter label=oac.scope=oac-core)$(docker image ls -q --filter label=oac.scope=oac-core)" ]]
 [[ ! -e "$home" ]]
 echo "install smoke passed"

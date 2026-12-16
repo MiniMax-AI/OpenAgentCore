@@ -152,6 +152,16 @@ oac model-configs update fast -f info.cost:=null     # no price again
 oac model-configs refresh fast                       # ask the endpoint and the catalog again
 ```
 
+A build of an environment's software can be followed to its end:
+
+```bash
+oac environments builds create env_52d1c0a9e3b7 --follow    # the log as it grows; exit status 1 if the build failed
+oac environments builds logs env_52d1c0a9e3b7 envb_0b9e6a41d2f3 --follow
+oac environments builds activate env_52d1c0a9e3b7 envb_0b9e6a41d2f3   # new sessions start from this earlier build
+```
+
+`builds create --force` builds everything again, reusing nothing of earlier builds.
+
 ### The body of a write
 
 | Flag | |
