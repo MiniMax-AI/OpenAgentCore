@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -193,6 +194,49 @@ console.log(JSON.stringify(res.usage));`
 			out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
 			if got := strings.TrimSpace(string(out)); err != nil || got != tc.want {
 				t.Fatalf("usage %s, want %s (%v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
+// An image in a user message reaches the model in the way its protocol takes images.
+func TestHarnessPassesAUsersImageInBothProtocols(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ api, path, want string }{
+		{"openai-completions", "/v1/chat/completions", `[{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]`},
+		{"anthropic-messages", "/v1/messages", `[{"type":"text","text":"what is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			var got string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Messages []struct {
+						Content json.RawMessage `json:"content"`
+					} `json:"messages"`
+				}
+				if r.URL.Path == tc.path && json.NewDecoder(r.Body).Decode(&body) == nil && len(body.Messages) > 0 {
+					got = string(body.Messages[len(body.Messages)-1].Content)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+			}))
+			defer srv.Close()
+			script := `import { endpointLlm } from ` + strconv.Quote(filepath.Join(dir, "runtime", "llm.mjs")) + `;
+await endpointLlm({ baseUrl: ` + strconv.Quote(srv.URL) + `, model: 'm', api: ` + strconv.Quote(tc.api) + ` }).request({ messages: [{ role: 'user', content: [
+  { type: 'text', text: 'what is this?' },
+  { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } },
+] }] });`
+			if out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if got != tc.want {
+				t.Errorf("the model was sent %s, want %s", got, tc.want)
 			}
 		})
 	}
