@@ -308,37 +308,46 @@ func (c *client) call(method, path string, in, out any) error {
 	return json.NewDecoder(res.Body).Decode(out)
 }
 
-// pick returns the id of the agent or environment called want, by name or id, or of the
-// only one there is when want is empty.
-func (c *client) pick(kind, flagName, want string) (string, error) {
-	var res struct {
-		Data []struct {
-			ID, Name   string
-			ArchivedAt *string `json:"archived_at"`
+// idOf returns the id of the agent, environment or vault that ref is the id or the name
+// of. A ref that is neither among those listed is left for the server to judge as an id.
+func (c *client) idOf(kind, ref string) (string, error) {
+	var named []string
+	query := url.Values{"limit": {"100"}}
+	for {
+		var res struct {
+			Data []struct {
+				ID, Name    string
+				DisplayName string `json:"display_name"`
+			}
+			NextPage *string `json:"next_page"`
 		}
-	}
-	if err := c.call("GET", "/v1/"+kind+"s?limit=100", nil, &res); err != nil {
-		return "", err
-	}
-	var ids, choices []string
-	for _, x := range res.Data {
-		if x.ArchivedAt != nil {
-			continue
+		if err := c.call("GET", "/v1/"+kind+"s?"+query.Encode(), nil, &res); err != nil {
+			return "", err
 		}
-		if want != "" && (x.ID == want || x.Name == want) {
-			return x.ID, nil
+		for _, x := range res.Data {
+			if x.ID == ref {
+				return ref, nil
+			}
+			if firstOf(x.Name, x.DisplayName) == ref {
+				named = append(named, x.ID)
+			}
 		}
-		ids, choices = append(ids, x.ID), append(choices, "\n  "+x.ID+"  "+x.Name)
+		if res.NextPage == nil {
+			// Agents and environments come as one page of at most 100, with no cursor for more.
+			if kind != "vault" && len(named) > 0 && len(res.Data) == 100 {
+				return "", fmt.Errorf("%q may not be the only %s of that name: this space has 100 or more, and only 100 can be listed. Pass the id", ref, kind)
+			}
+			break
+		}
+		query.Set("page", *res.NextPage)
 	}
-	switch {
-	case len(ids) == 0:
-		return "", fmt.Errorf("this space has no %s. Create one in the Console at %s/ma/ or with `oac %ss create`", kind, c.URL, kind)
-	case want != "":
-		return "", fmt.Errorf("no %s is called %q. Pass one of these to --%s:%s", kind, want, flagName, strings.Join(choices, ""))
-	case len(ids) > 1:
-		return "", fmt.Errorf("this space has %d %ss. Pass one of these to --%s, by name or id:%s", len(ids), kind, flagName, strings.Join(choices, ""))
+	switch len(named) {
+	case 0:
+		return ref, nil
+	case 1:
+		return named[0], nil
 	}
-	return ids[0], nil
+	return "", fmt.Errorf("%d %ss are called %q. Pass the id of one: %s", len(named), kind, ref, strings.Join(named, ", "))
 }
 
 const loginHelp = `Usage: oac login [flags]

@@ -24,7 +24,7 @@ const sessionsRunHelp = `Usage: oac sessions run [message] [flags]
 Start a session with an agent, or continue one, and print what happens until the turn ends.
 Without a message it reads one from stdin, or in a terminal keeps asking until Ctrl-D.
 
-  oac sessions run "Summarise the repo" --agent agent_7c1f04be92aa --environment env_52d1c0a9e3b7
+  oac sessions run "Summarise the repo" --agent helper --environment python
   oac sessions run "And the tests?" --session sess_6625f6cacf12 --verbose
 
 The agent's messages go to stdout; the session id and one line per tool call to stderr.
@@ -32,11 +32,11 @@ A tool call that waits for permission is asked about in a terminal. Elsewhere th
 exits 1 and says how to answer. Ctrl-C interrupts the turn; a second one leaves.
 
 Flags:
-  --agent <id>                     Agent of the new session
+  --agent <name|id>                Agent of the new session
   --agent-version <n>              A version of the agent (default: the latest)
-  --environment <id>               Environment of the new session
+  --environment <name|id>          Environment of the new session
   --title <text>                   Title of the new session
-  --vault <id>                     Vault the new session may use. Repeatable.
+  --vault <name|id>                Vault the new session may use. Repeatable.
   --file <path|file_id>[:<mount>]  Mount a file, uploading a local one first. Repeatable.
   --memory-store <id>[:<access>]   Mount a memory store, read_write or read_only. Repeatable.
   --session <id>                   Continue this session
@@ -100,8 +100,8 @@ type sessionRun struct {
 
 func sessionsRun(argv []string) error {
 	in, err := parseArgs("sessions run", append([]flagSpec{
-		{name: "agent", arg: "id"}, {name: "agent-version", arg: "n"}, {name: "environment", arg: "id"},
-		{name: "title", arg: "text"}, {name: "vault", arg: "id", multi: true}, {name: "file", arg: "spec", multi: true},
+		{name: "agent", arg: "name|id"}, {name: "agent-version", arg: "n"}, {name: "environment", arg: "name|id"},
+		{name: "title", arg: "text"}, {name: "vault", arg: "name|id", multi: true}, {name: "file", arg: "spec", multi: true},
 		{name: "memory-store", arg: "spec", multi: true}, {name: "session", arg: "id"}, {name: "verbose"}, {name: "json"},
 	}, connFlags...), argv)
 	if err != nil || in.help {
@@ -185,7 +185,14 @@ var fileID = regexp.MustCompile(`^file_[A-Za-z0-9_-]+$`)
 func createSession(c *client, in *parsed, quiet bool) (string, error) {
 	agent, env := in.get("agent"), in.get("environment")
 	if agent == "" || env == "" {
-		return "", errors.New("a new session needs --agent <id> and --environment <id>; `oac agents list` and `oac environments list` show them. --session <id> continues one")
+		return "", errors.New("a new session needs --agent and --environment, each a name or an id; `oac agents list` and `oac environments list` show them. --session <id> continues one")
+	}
+	var err error
+	if agent, err = c.idOf("agent", agent); err != nil {
+		return "", err
+	}
+	if env, err = c.idOf("environment", env); err != nil {
+		return "", err
 	}
 	body := map[string]any{"agent": agent, "environment_id": env}
 	if v := in.get("agent-version"); v != "" {
@@ -199,6 +206,11 @@ func createSession(c *client, in *parsed, quiet bool) (string, error) {
 		body["title"] = title
 	}
 	if vaults := in.all("vault"); len(vaults) > 0 {
+		for i, v := range vaults {
+			if vaults[i], err = c.idOf("vault", v); err != nil {
+				return "", err
+			}
+		}
 		body["vault_ids"] = vaults
 	}
 	var resources []map[string]any
@@ -263,7 +275,7 @@ var errInterrupted = errors.New("interrupted")
 type sessionEnded struct{ how string }
 
 func (e *sessionEnded) Error() string {
-	return "the session was " + e.how + ", which ends its turn. Start a new one with `oac sessions run --agent <id> --environment <id>`"
+	return "the session was " + e.how + ", which ends its turn. Start a new one with `oac sessions run --agent <agent> --environment <environment>`"
 }
 
 // seqOf is where the event stands in the session's log: sevt_<n> is its nth entry. An id

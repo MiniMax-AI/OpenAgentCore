@@ -51,16 +51,16 @@ oac space use 'Data team' # by name or id; kept in the profile
 ## Run a session
 
 ```bash
-oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --agent agent_7c1f04be92aa --environment env_52d1c0a9e3b7
+oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --agent helper --environment helper
 oac sessions run 'Now translate it to French.' --session sess_6625f6cacf12
 git diff | oac sessions run --session sess_6625f6cacf12
-oac sessions run --agent agent_7c1f04be92aa --environment env_52d1c0a9e3b7   # in a terminal: a chat
+oac sessions run --agent helper --environment helper   # in a terminal: a chat
 ```
 
-A new session needs `--agent` and `--environment`, ids both (`oac agents list`,
-`oac environments list`); `--session` continues one. The message is the argument, or stdin
-when there is none. In a terminal without a message, `oac` keeps asking for the next one
-until Ctrl-D or `/exit`.
+A new session needs `--agent` and `--environment`; they and `--vault` take a name or an id.
+A name that several have is refused, with their ids. `--session` continues a session. The
+message is the argument, or stdin when there is none. In a terminal without a message,
+`oac` keeps asking for the next one until Ctrl-D or `/exit`.
 
 The agent's messages go to stdout. The session id and one line per tool call
 (`  [tool] bash`) go to stderr.
