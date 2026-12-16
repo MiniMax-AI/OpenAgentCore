@@ -25,22 +25,22 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [enableToolset, setEnableToolset] = useState(true);
   const [permPolicy, setPermPolicy] = useState<'always_allow' | 'always_ask'>('always_allow');
   const [enableWebFetch, setEnableWebFetch] = useState(false);
+  // A server's tools are the agent's through its mcp_toolset entry: asked about each
+  // time, allowed, or off, which is also what a server without the entry is.
   type MCPRowState = {
     id: string;
     origName?: string;
     type: 'url' | 'sse';
     name: string;
     url: string;
-    policy: 'always_allow' | 'always_ask';
-    hasToolset: boolean;
-    toolsetEnabled: boolean;
+    policy: 'always_allow' | 'always_ask' | 'off';
   };
   const [mcpRows, setMcpRows] = useState<MCPRowState[]>([]);
   const [customToolsJson, setCustomToolsJson] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const defaultHarness = config.harnesses?.[0]?.id || '';
+  const defaultHarness = config.default_harness || '';
 
   // The form takes the agent's current settings.
   const fill = (a: Agent) => {
@@ -63,16 +63,16 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
     setMcpRows(
       (a.mcp_servers || []).map((srv) => {
         const mts = mcpToolsets.get(srv.name);
-        const pol = mts?.default_config?.permission_policy?.type === 'always_allow' ? 'always_allow' : 'always_ask';
+        const policy = !mts || mts.default_config?.enabled === false
+          ? 'off'
+          : mts.default_config?.permission_policy?.type === 'always_allow' ? 'always_allow' : 'always_ask';
         return {
           id: `mcp-row-${nextRowIdRef.current++}`,
           origName: srv.name,
           type: srv.type === 'sse' ? 'sse' : 'url',
           name: srv.name,
           url: srv.url,
-          policy: pol,
-          hasToolset: !!mts,
-          toolsetEnabled: mts?.default_config?.enabled ?? true,
+          policy,
         };
       })
     );
@@ -156,19 +156,17 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
           name: srvName,
           url: srvUrl,
         });
-        if (row.hasToolset) {
-          const prevMts = existingMCPToolsets.get(row.origName ?? srvName);
-          tools.push({
-            ...(prevMts || {}),
-            type: 'mcp_toolset',
-            mcp_server_name: srvName,
-            default_config: {
-              ...(prevMts?.default_config || {}),
-              enabled: row.toolsetEnabled,
-              permission_policy: { type: row.policy },
-            },
-          });
-        }
+        const prevMts = existingMCPToolsets.get(row.origName ?? srvName);
+        tools.push({
+          ...(prevMts || {}),
+          type: 'mcp_toolset',
+          mcp_server_name: srvName,
+          default_config: {
+            ...(prevMts?.default_config || {}),
+            enabled: row.policy !== 'off',
+            ...(row.policy !== 'off' ? { permission_policy: { type: row.policy } } : {}),
+          },
+        });
       }
 
       if (enableToolset) {
@@ -373,11 +371,12 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
                     aria-label={t('Tool permission')}
                     value={row.policy}
                     onChange={(e) =>
-                      setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, policy: e.target.value as 'always_allow' | 'always_ask' } : r)))
+                      setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, policy: e.target.value as MCPRowState['policy'] } : r)))
                     }
                   >
                     <option value="always_ask">{t('always_ask')}</option>
                     <option value="always_allow">{t('always_allow')}</option>
+                    <option value="off">{t('disabled')}</option>
                   </select>
                   <button
                     type="button"
@@ -400,7 +399,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
               onClick={() =>
                 setMcpRows((prev) => [
                   ...prev,
-                  { id: `mcp-row-${nextRowIdRef.current++}`, type: 'url', name: '', url: '', policy: 'always_ask', hasToolset: true, toolsetEnabled: true },
+                  { id: `mcp-row-${nextRowIdRef.current++}`, type: 'url', name: '', url: '', policy: 'always_ask' },
                 ])
               }
             />

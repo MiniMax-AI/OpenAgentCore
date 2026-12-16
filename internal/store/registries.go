@@ -30,7 +30,6 @@ const (
 )
 
 var (
-	agentPermissionPolicies = map[string]bool{"always_allow": true, "always_ask": true, "auto": true}
 	httpURLRegexp           = regexp.MustCompile(`^https?://\S+$`)
 	domainHostLabelRegexp   = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 	isoCountryRegexp        = regexp.MustCompile(`^[A-Z]{2}$`)
@@ -535,13 +534,8 @@ func validateToolConfigEntry(v any, at string) (map[string]any, error) {
 		}
 	}
 	if pp, exists := cfg["permission_policy"]; exists {
-		ppObj, err := requireObject(pp, at+".permission_policy")
-		if err != nil {
+		if _, err := requireObject(pp, at+".permission_policy"); err != nil {
 			return nil, err
-		}
-		pType, _ := ppObj["type"].(string)
-		if !agentPermissionPolicies[pType] {
-			return nil, invalidAgent(at + ".permission_policy.type must be one of always_allow, always_ask, auto")
 		}
 	}
 	return cfg, nil
@@ -2008,14 +2002,29 @@ func (s *EnvironmentStore) Delete(ctx context.Context, groupID, envID string) er
 	return nil
 }
 
-// SessionUsageSnapshot matches CMA/MA session usage & server tool counts.
-type SessionUsageSnapshot struct {
+// TokenUsage is the token counts of one model request, as a harness reports them in the
+// model_usage of span.model_request_end, or of many of them summed. input_tokens are the
+// ones neither read from a cache nor written to it, and reasoning tokens are part of
+// output_tokens, so the four counts add up to everything the model was paid for.
+type TokenUsage struct {
 	InputTokens              int64 `json:"input_tokens"`
 	OutputTokens             int64 `json:"output_tokens"`
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	WebSearchRequests        int64 `json:"web_search_requests"`
-	WebFetchRequests         int64 `json:"web_fetch_requests"`
+}
+
+func (u *TokenUsage) add(t TokenUsage) {
+	u.InputTokens += t.InputTokens
+	u.OutputTokens += t.OutputTokens
+	u.CacheCreationInputTokens += t.CacheCreationInputTokens
+	u.CacheReadInputTokens += t.CacheReadInputTokens
+}
+
+// SessionUsageSnapshot is the usage of a thread or of a session.
+type SessionUsageSnapshot struct {
+	TokenUsage
+	WebSearchRequests int64 `json:"web_search_requests"`
+	WebFetchRequests  int64 `json:"web_fetch_requests"`
 }
 
 // SessionMetadataRecord mirrors session_metadata plus the main thread head snapshot.
@@ -3351,22 +3360,33 @@ func (s *SessionMetadataStore) stopSession(ctx context.Context, groupID, session
 	return s.GetSession(ctx, groupID, sessionID)
 }
 
-type persistedUsageSnapshot struct {
-	SessionUsageSnapshot
-	SeenMsgIDs []string `json:"_seen_msg_ids,omitempty"`
+// addEvent counts what one event of a thread used: a model request its tokens, an outcome
+// evaluation the tokens of its grader thread, a web_fetch call that ran one request.
+func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
+	var b struct {
+		ModelUsage          TokenUsage `json:"model_usage"`
+		Usage               TokenUsage `json:"usage"`
+		Name                string     `json:"name"`
+		EvaluatedPermission string     `json:"evaluated_permission"`
+	}
+	switch ev.Type {
+	case "span.model_request_end":
+		if json.Unmarshal(ev.Body, &b) == nil {
+			u.add(b.ModelUsage)
+		}
+	case "span.outcome_evaluation_end":
+		if json.Unmarshal(ev.Body, &b) == nil {
+			u.add(b.Usage)
+		}
+	case "agent.tool_use":
+		if json.Unmarshal(ev.Body, &b) == nil && b.Name == "web_fetch" && b.EvaluatedPermission == "allow" {
+			u.WebFetchRequests++
+		}
+	}
 }
 
-func firstNonZeroInt64(a, b int64) int64 {
-	if a > 0 {
-		return a
-	}
-	if b > 0 {
-		return b
-	}
-	return 0
-}
-
-// ProjectUsage incrementally folds new events after sessions.usage_projected_seq.
+// projectUsageWithQueryer folds the events after sessions.usage_projected_seq into the
+// thread's usage.
 func projectUsageWithQueryer(ctx context.Context, q queryRunner, persist bool, ref contracts.ThreadRef) (SessionUsageSnapshot, error) {
 	var projectedSeq int64
 	var snapRaw sql.NullString
@@ -3377,96 +3397,21 @@ func projectUsageWithQueryer(ctx context.Context, q queryRunner, persist bool, r
 	if err != nil {
 		return SessionUsageSnapshot{}, err
 	}
-	var state persistedUsageSnapshot
+	var state SessionUsageSnapshot
 	if snapRaw.Valid && snapRaw.String != "" {
 		_ = json.Unmarshal([]byte(snapRaw.String), &state)
-	}
-	seen := make(map[string]bool, len(state.SeenMsgIDs))
-	for _, id := range state.SeenMsgIDs {
-		seen[id] = true
 	}
 	events, err := readEvents(ctx, q, ref, contracts.EventQuery{
 		AfterSeq: projectedSeq,
 		Order:    "asc",
 	})
 	if err != nil || len(events) == 0 {
-		return state.SessionUsageSnapshot, err
+		return state, err
 	}
-	lastSeq := projectedSeq
 	for _, ev := range events {
-		if ev.Seq > lastSeq {
-			lastSeq = ev.Seq
-		}
-		var recWrap struct {
-			Record *struct {
-				MessageID string `json:"message_id"`
-				Message   *struct {
-					Role  string `json:"role"`
-					Usage *struct {
-						Input                    int64 `json:"input"`
-						InputTokens              int64 `json:"input_tokens"`
-						Output                   int64 `json:"output"`
-						OutputTokens             int64 `json:"output_tokens"`
-						CacheRead                int64 `json:"cacheRead"`
-						CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-						CacheWrite               int64 `json:"cacheWrite"`
-						CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-					} `json:"usage"`
-				} `json:"message"`
-			} `json:"record"`
-		}
-		if json.Unmarshal(ev.Body, &recWrap) == nil && recWrap.Record != nil && recWrap.Record.Message != nil &&
-			recWrap.Record.Message.Role == "assistant" && recWrap.Record.Message.Usage != nil {
-			mid := recWrap.Record.MessageID
-			if mid == "" || !seen[mid] {
-				if mid != "" {
-					seen[mid] = true
-					state.SeenMsgIDs = append(state.SeenMsgIDs, mid)
-				}
-				u := recWrap.Record.Message.Usage
-				state.InputTokens += firstNonZeroInt64(u.Input, u.InputTokens)
-				state.OutputTokens += firstNonZeroInt64(u.Output, u.OutputTokens)
-				state.CacheCreationInputTokens += firstNonZeroInt64(u.CacheWrite, u.CacheCreationInputTokens)
-				state.CacheReadInputTokens += firstNonZeroInt64(u.CacheRead, u.CacheReadInputTokens)
-			}
-		}
-		switch ev.Type {
-		case "user.tool_result":
-			var b struct {
-				Result struct {
-					Details struct {
-						ServerToolUse string `json:"server_tool_use"`
-					} `json:"details"`
-				} `json:"result"`
-			}
-			if json.Unmarshal(ev.Body, &b) == nil {
-				if b.Result.Details.ServerToolUse == "web_search" {
-					state.WebSearchRequests++
-				} else if b.Result.Details.ServerToolUse == "web_fetch" {
-					state.WebFetchRequests++
-				}
-			}
-		case "span.outcome_evaluation_end", "agent.turn_usage", "session.usage":
-			var u struct {
-				Usage *struct {
-					InputTokens              int64 `json:"input_tokens"`
-					OutputTokens             int64 `json:"output_tokens"`
-					CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-					CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-				} `json:"usage"`
-			}
-			if json.Unmarshal(ev.Body, &u) == nil && u.Usage != nil {
-				state.InputTokens += u.Usage.InputTokens
-				state.OutputTokens += u.Usage.OutputTokens
-				state.CacheCreationInputTokens += u.Usage.CacheCreationInputTokens
-				state.CacheReadInputTokens += u.Usage.CacheReadInputTokens
-			}
-		}
+		state.addEvent(ev)
 	}
-	if persist && lastSeq > projectedSeq {
-		if len(state.SeenMsgIDs) > 1000 {
-			state.SeenMsgIDs = state.SeenMsgIDs[len(state.SeenMsgIDs)-1000:]
-		}
+	if lastSeq := events[len(events)-1].Seq; persist && lastSeq > projectedSeq {
 		b, _ := json.Marshal(state)
 		_, _ = q.ExecContext(ctx,
 			`UPDATE sessions SET usage_projected_seq = ?, usage_snapshot_json = ?
@@ -3474,7 +3419,7 @@ func projectUsageWithQueryer(ctx context.Context, q queryRunner, persist bool, r
 			lastSeq, string(b), ref.SessionID, ref.ThreadID, projectedSeq,
 		)
 	}
-	return state.SessionUsageSnapshot, nil
+	return state, nil
 }
 
 func (s *SessionMetadataStore) ProjectUsage(ctx context.Context, ref contracts.ThreadRef) (SessionUsageSnapshot, error) {
@@ -3512,10 +3457,7 @@ func aggregateSessionUsageWithQueryer(ctx context.Context, q queryRunner, sessio
 		if err != nil {
 			return SessionUsageSnapshot{}, err
 		}
-		total.InputTokens += snap.InputTokens
-		total.OutputTokens += snap.OutputTokens
-		total.CacheCreationInputTokens += snap.CacheCreationInputTokens
-		total.CacheReadInputTokens += snap.CacheReadInputTokens
+		total.add(snap.TokenUsage)
 		total.WebSearchRequests += snap.WebSearchRequests
 		total.WebFetchRequests += snap.WebFetchRequests
 	}

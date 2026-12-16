@@ -217,7 +217,9 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			SupportsThinking   bool                      `json:"supports_thinking"`
 		}
 		var harnessList []harnessSummary
+		var defaultHarness string
 		if cp.Harnesses != nil {
+			defaultHarness = cp.Harnesses.Default().ID
 			decls := cp.Harnesses.List()
 			sort.Slice(decls, func(i, j int) bool {
 				if decls[i].ID != decls[j].ID {
@@ -264,6 +266,7 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			"authenticated":       authenticated,
 			"brand":               "OpenAgentCore",
 			"harnesses":           harnessList,
+			"default_harness":     defaultHarness,
 			"automations_enabled": cp.Automations != nil,
 		}
 		if cp.BuiltinAuth != nil && !authenticated {

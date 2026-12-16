@@ -4,10 +4,12 @@ A harness that runs each turn through `mcode`, the command of `@minimax-ai/code`
 changing it. Install it with `npm i -g @minimax-ai/code`, or name its binary with
 `OAC_MCODE_BIN` or `--mcode-bin`.
 
-The server registers the harness when it finds `mcode` and this directory
-(`OAC_MINIMAX_CODE_CLI_DIR`, or `harnesses/minimax-code-cli` above where it runs).
-`OAC_ENABLE_MINIMAX_CODE_CLI=0` leaves it out, and `1` stops a server that cannot load it.
-An agent uses it with `"harness": {"id": "minimax-code-cli"}` on `/v1`.
+The CLI runs on the server's host, not in the session's sandbox, so the server registers
+the harness only when it is started with `OAC_ENABLE_MINIMAX_CODE_CLI=1`. It then needs
+`mcode` and this directory (`OAC_MINIMAX_CODE_CLI_DIR`, or `harnesses/minimax-code-cli`
+above where it runs), and does not start without them. An agent uses the harness with
+`"harness": {"id": "minimax-code-cli"}` on `/v1`; it is never the harness of an agent that
+names none.
 
 The CLI runs with its own tools; its mode without them drops the agent's instructions. So
 the agent has to list `{"type": "agent_toolset_20260401"}` in its `tools`, and a turn of
@@ -24,6 +26,8 @@ one that does not is refused. Nothing else in `tools` or `mcp_servers` reaches t
    with the prompt on stdin, and with `--session=<id>` when the thread already has a CLI
    session.
 4. Turns the CLI's `schemaVersion: 1` frames into preview deltas and the turn's events
-   (`span.model_request_*`, `agent.message`, `session.status_idle`).
+   (`span.model_request_*`, `agent.message`, `session.status_idle`). The CLI reports the
+   tokens of a turn as one total, however many model requests it made, so a turn is one
+   `span.model_request_end` with that total as its [usage](../../docs/contracts.md#usage).
 5. Stops the `mcode` process on `cancel`, and removes the config and system prompt files
    when the turn ends.

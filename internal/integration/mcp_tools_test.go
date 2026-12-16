@@ -1,0 +1,307 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+)
+
+// An MCP server's tools are the agent's only through an mcp_toolset entry that names the
+// server, and that entry's enabled and permission_policy are applied to them as the
+// built-in toolset's are to the built-in tools.
+func TestMCPToolsFollowTheirToolset(t *testing.T) {
+	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The MCP server and the model are on this machine.
+	st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1"}, decl)
+	ctx := context.Background()
+
+	// An MCP server with two tools. It keeps the calls it was sent.
+	var mu sync.Mutex
+	var called []string
+	calls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(called)
+	}
+	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var result any = map[string]any{}
+		switch req.Method {
+		case "tools/list":
+			schema := map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}}
+			result = map[string]any{"tools": []map[string]any{
+				{"name": "lookup", "description": "Look something up", "inputSchema": schema},
+				{"name": "wipe", "description": "Remove everything", "inputSchema": schema},
+			}}
+		case "tools/call":
+			mu.Lock()
+			called = append(called, req.Params.Name)
+			mu.Unlock()
+			result = map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("%s found %v", req.Params.Name, req.Params.Arguments["q"])}}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer mcp.Close()
+
+	// A model that calls the tool the user names as "call <tool>", whether or not it was
+	// offered, and repeats a tool's result. It keeps the tools each model name was offered.
+	offered := map[string][]string{}
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		names := []string{}
+		for _, tool := range req.Tools {
+			names = append(names, tool.Name)
+		}
+		mu.Lock()
+		offered[req.Model] = names
+		mu.Unlock()
+		var last []struct {
+			Type    string          `json:"type"`
+			Text    string          `json:"text"`
+			Content json.RawMessage `json:"content"`
+		}
+		_ = json.Unmarshal(req.Messages[len(req.Messages)-1].Content, &last)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, block := range last {
+			if block.Type == "tool_result" {
+				fmt.Fprint(w, sseAnthropicText("tool said: "+string(block.Content)))
+				return
+			}
+		}
+		for _, block := range last {
+			if tool, ok := strings.CutPrefix(block.Text, "call "); ok {
+				fmt.Fprint(w, sseAnthropicToolUse("tu_"+req.Model+"_"+fmt.Sprint(len(req.Messages)), tool, map[string]any{"q": "x"}))
+				return
+			}
+		}
+		fmt.Fprint(w, sseAnthropicText("nothing to call"))
+	}))
+	defer model.Close()
+
+	const grp = "mcp-group"
+	u, _, err := st.builtin.CreateUser(ctx, "mcp@test.local", "pass123456", grp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := st.builtin.CreateAPIKey(ctx, grp, u.UserID, "mcp-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ak.PlainKey
+	call := func(method, path string, body any) map[string]any {
+		t.Helper()
+		code, _, resp, raw := httpJSON(t, method, st.srv.URL+path, key, nil, body)
+		if code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, code, raw)
+		}
+		return resp
+	}
+	env := call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}})["id"]
+	// Each agent has its own model name, so that the model's record of what it was offered
+	// is the agent's.
+	session := func(name string, tools []map[string]any) string {
+		t.Helper()
+		if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{ModelAlias: name, ProviderType: "anthropic-messages", UpstreamModel: name, BaseURL: model.URL, APIKey: "none"}); err != nil {
+			t.Fatal(err)
+		}
+		agent := call("POST", "/v1/agents", map[string]any{
+			"name": name, "model": name, "harness": map[string]any{"id": decl.ID},
+			"mcp_servers": []map[string]any{{"type": "url", "name": "docs", "url": mcp.URL}},
+			"tools":       tools,
+		})["id"]
+		return call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env})["id"].(string)
+	}
+	send := func(sid string, event map[string]any) {
+		t.Helper()
+		call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{event}})
+	}
+	say := func(sid, text string) {
+		t.Helper()
+		send(sid, map[string]any{"type": "user.message", "content": []map[string]any{{"type": "text", "text": text}}})
+	}
+	// Waits for the session's nth stop and gives the session's events as the API lists them.
+	stopped := func(sid string, n int) []map[string]any {
+		t.Helper()
+		ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(30 * time.Millisecond) {
+			idles, err := st.es.Read(ctx, ref, contracts.EventQuery{Types: []string{"session.status_idle"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h, _ := st.es.Head(ctx, ref); len(idles) >= n && h != nil && h.Status == contracts.ThreadStatusIdle {
+				var out []map[string]any
+				for _, ev := range call("GET", "/v1/sessions/"+sid+"/events?order=asc&limit=200", nil)["data"].([]any) {
+					out = append(out, ev.(map[string]any))
+				}
+				return out
+			}
+		}
+		t.Fatalf("session %s did not stop %d times", sid, n)
+		return nil
+	}
+	ofType := func(events []map[string]any, typ string) []map[string]any {
+		var out []map[string]any
+		for _, ev := range events {
+			if ev["type"] == typ {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+	text := func(ev map[string]any) string {
+		b, _ := json.Marshal(ev["content"])
+		return string(b)
+	}
+	wasOffered := func(name string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return offered[name]
+	}
+
+	t.Run("a server no mcp_toolset names gives the agent no tools", func(t *testing.T) {
+		sid := session("unlisted", []map[string]any{})
+		say(sid, "call lookup")
+		events := stopped(sid, 1)
+		if got := wasOffered("unlisted"); len(got) != 0 {
+			t.Errorf("offered %v", got)
+		}
+		// The model called it all the same: nothing ran.
+		if results := ofType(events, "agent.tool_result"); len(results) != 1 || results[0]["is_error"] != true || !strings.Contains(text(results[0]), "no tool named") {
+			t.Errorf("results %v", results)
+		}
+		if got := calls(); len(got) != 0 {
+			t.Errorf("the MCP server was called: %v", got)
+		}
+	})
+
+	t.Run("a tool the toolset turns off is not the agent's, and the others run", func(t *testing.T) {
+		sid := session("listed", []map[string]any{{
+			"type": "mcp_toolset", "mcp_server_name": "docs",
+			"default_config": map[string]any{"permission_policy": map[string]any{"type": "always_allow"}},
+			"configs":        []map[string]any{{"name": "wipe", "enabled": false}},
+		}})
+		say(sid, "call lookup")
+		events := stopped(sid, 1)
+		if got := wasOffered("listed"); !slices.Equal(got, []string{"lookup"}) {
+			t.Errorf("offered %v, want lookup alone", got)
+		}
+		uses, results := ofType(events, "agent.mcp_tool_use"), ofType(events, "agent.mcp_tool_result")
+		if len(uses) != 1 || uses[0]["evaluated_permission"] != "allow" || len(results) != 1 || !strings.Contains(text(results[0]), "lookup found x") {
+			t.Errorf("uses %v, results %v", uses, results)
+		}
+		say(sid, "call wipe")
+		events = stopped(sid, 2)
+		if results := ofType(events, "agent.tool_result"); len(results) != 1 || !strings.Contains(text(results[0]), "no tool named") {
+			t.Errorf("a call to the tool that is turned off: %v", results)
+		}
+		if got := calls(); !slices.Equal(got, []string{"lookup"}) {
+			t.Errorf("the MCP server was called with %v", got)
+		}
+	})
+
+	// An mcp_toolset that states no policy asks. (The built-in toolset that states none
+	// allows: TestMiniMaxCodeFullBehaviorMatrix runs its tools with such an agent.)
+	t.Run("with no policy stated, a call waits for the user", func(t *testing.T) {
+		sid := session("unstated", []map[string]any{{
+			"type": "mcp_toolset", "mcp_server_name": "docs",
+			"configs": []map[string]any{{"name": "wipe", "permission_policy": map[string]any{"type": "always_allow"}}},
+		}})
+		before := len(calls())
+		say(sid, "call lookup")
+		events := stopped(sid, 1)
+		uses := ofType(events, "agent.mcp_tool_use")
+		if idle := events[len(events)-1]; len(uses) != 1 || uses[0]["evaluated_permission"] != "ask" || fmt.Sprint(idle["stop_reason"]) != fmt.Sprintf("map[event_ids:[%v] type:requires_action]", uses[0]["id"]) {
+			t.Fatalf("uses %v, stopped with %v", uses, idle)
+		}
+		if got := calls(); len(got) != before {
+			t.Fatalf("the MCP server was called before the user answered: %v", got)
+		}
+		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[0]["id"], "result": "deny"})
+		stopped(sid, 2)
+		// The one tool whose config allows it runs at once.
+		say(sid, "call wipe")
+		events = stopped(sid, 3)
+		if uses := ofType(events, "agent.mcp_tool_use"); len(uses) != 2 || uses[1]["evaluated_permission"] != "allow" {
+			t.Fatalf("uses %v", uses)
+		}
+		if got := calls(); !slices.Equal(got[before:], []string{"wipe"}) {
+			t.Fatalf("the MCP server was called with %v", got[before:])
+		}
+	})
+
+	t.Run("always_ask holds a call until the user allows or denies it", func(t *testing.T) {
+		sid := session("asking", []map[string]any{{
+			"type": "mcp_toolset", "mcp_server_name": "docs",
+			"default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}},
+		}})
+		before := len(calls())
+		say(sid, "call lookup")
+		events := stopped(sid, 1)
+		uses := ofType(events, "agent.mcp_tool_use")
+		idle := events[len(events)-1]
+		if len(uses) != 1 || uses[0]["evaluated_permission"] != "ask" || fmt.Sprint(idle["stop_reason"]) != fmt.Sprintf("map[event_ids:[%v] type:requires_action]", uses[0]["id"]) {
+			t.Fatalf("uses %v, stopped with %v", uses, idle)
+		}
+		if got := calls(); len(got) != before {
+			t.Fatalf("the MCP server was called before the user answered: %v", got)
+		}
+		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[0]["id"], "result": "allow"})
+		events = stopped(sid, 2)
+		if results := ofType(events, "agent.mcp_tool_result"); len(results) != 1 || results[0]["is_error"] == true || !strings.Contains(text(results[0]), "lookup found x") {
+			t.Fatalf("after allow: %v", results)
+		}
+		if got := calls(); len(got) != before+1 {
+			t.Fatalf("after allow the MCP server was called %d times", len(got)-before)
+		}
+		if messages := ofType(events, "agent.message"); len(messages) != 1 || !strings.Contains(text(messages[0]), "lookup found x") {
+			t.Errorf("the model was not given the result: %v", messages)
+		}
+
+		say(sid, "call wipe")
+		events = stopped(sid, 3)
+		uses = ofType(events, "agent.mcp_tool_use")
+		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[1]["id"], "result": "deny"})
+		events = stopped(sid, 4)
+		if results := ofType(events, "agent.mcp_tool_result"); len(results) != 2 || results[1]["is_error"] != true || !strings.Contains(text(results[1]), "denied") {
+			t.Fatalf("after deny: %v", results)
+		}
+		if got := calls(); len(got) != before+1 {
+			t.Errorf("a denied call reached the MCP server: %v", got)
+		}
+	})
+}

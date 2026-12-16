@@ -178,6 +178,18 @@ function providerConfig(llm) {
   };
 }
 
+// What the CLI says a turn used, in the four counts the server sums. The CLI reports one
+// total for the turn, however many model requests it made, and its reasoningTokens are
+// left out: reasoning tokens are output tokens.
+function modelUsage(u) {
+  return {
+    input_tokens: u?.inputTokens ?? 0,
+    output_tokens: u?.outputTokens ?? 0,
+    cache_read_input_tokens: u?.cacheReadTokens ?? 0,
+    cache_creation_input_tokens: u?.cacheWriteTokens ?? 0,
+  };
+}
+
 function buildChildEnv() {
   const env = { ...process.env, CI: '1' };
   const nodeDir = path.dirname(process.execPath);
@@ -385,7 +397,7 @@ async function handleDrive(params) {
     let streamedText = '';
     let completedThinking = '';
     let completedText = '';
-    let turnUsage = {};
+    let turnUsage;
     let turnFailed = null;
     let execCompleted = null;
     let stderrBuf = '';
@@ -449,7 +461,7 @@ async function handleDrive(params) {
         return;
       }
       if (frame.type === 'turn.completed') {
-        if (frame.usage && typeof frame.usage === 'object') turnUsage = frame.usage;
+        turnUsage = frame.usage;
         return;
       }
       if (frame.type === 'turn.failed') {
@@ -522,7 +534,7 @@ async function handleDrive(params) {
             body: {
               model_request_id: spanId,
               model: llm.model,
-              model_usage: turnUsage,
+              model_usage: modelUsage(turnUsage ?? execCompleted?.usage),
               stop_reason: 'error',
             },
           },
@@ -554,7 +566,6 @@ async function handleDrive(params) {
     if (finalThinking) finalBlocks.push({ type: 'thinking', thinking: finalThinking });
     if (finalText) finalBlocks.push({ type: 'text', text: finalText });
 
-    const usage = execCompleted?.usage && Object.keys(turnUsage).length === 0 ? execCompleted.usage : turnUsage;
     const endEvents = [
       {
         type: 'span.model_request_end',
@@ -562,7 +573,7 @@ async function handleDrive(params) {
         body: {
           model_request_id: spanId,
           model: llm.model,
-          model_usage: usage,
+          model_usage: modelUsage(turnUsage ?? execCompleted?.usage),
           stop_reason: 'end_turn',
         },
       },

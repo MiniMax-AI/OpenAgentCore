@@ -47,7 +47,7 @@ func main() {
 	workerAddr := flag.String("worker-addr", "127.0.0.1:8082", "dedicated sandbox worker RPC listen address")
 	workerPublicURL := flag.String("worker-public-url", "", "worker RPC URL passed to sandbox workers (defaults to http://<worker-addr>/rpc)")
 	dsn := flag.String("dsn", os.Getenv("OAC_MYSQL_DSN"), "MySQL 8.0 DSN")
-	fakeHarnessBin := flag.String("fake-harness-bin", os.Getenv("OAC_FAKE_HARNESS_BIN"), "optional fake-harness binary for development testing")
+	fakeHarnessBin := flag.String("fake-harness-bin", "", "the fake-harness binary, for tests: registers the harness \"fake-harness\" for agents that name it")
 	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional path to harnesses/minimax-code directory")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary")
 	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox | docker | e2b")
@@ -753,49 +753,48 @@ func main() {
 	_ = fmt.Sprintf("") // keep fmt import used if conditional branches change
 }
 
-// workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no
-// route to the control plane; its worker talks to the relay the provider runs beside it.
-// loadHarnesses registers the harnesses this process can run agents with.
+// loadHarnesses registers the harnesses this process can run agents with. minimax-code
+// is the default, the harness of an agent that names none, and a server that cannot load
+// it does not start. The others run only the agents that name them.
 func loadHarnesses(harnessDir, nodeBin, fakeHarnessBin string) (*harness.Registry, error) {
-	harnesses, err := harness.NewRegistry()
-	if err != nil {
-		return nil, fmt.Errorf("harness registry: %w", err)
-	}
-	mcodeDecl, mErr := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
+	mcodeDecl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
 		HarnessDir: harnessDir,
 		NodeBinary: nodeBin,
 	})
-	if mErr == nil {
-		if err := harnesses.Register(mcodeDecl); err != nil {
-			return nil, fmt.Errorf("register minimax-code harness: %w", err)
-		}
-		log.Printf("registered harness %s@%s", mcodeDecl.ID, mcodeDecl.Version)
-	} else if harnessDir != "" {
-		return nil, fmt.Errorf("load minimax-code harness from %s: %w", harnessDir, mErr)
+	if err != nil {
+		return nil, fmt.Errorf("load the minimax-code harness: %w. Set OAC_MINIMAX_CODE_DIR, or -harness-dir, to the harnesses/minimax-code directory", err)
 	}
-	if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") != "0" {
-		mcodeBin, mcodeErr := harness.ResolveMcodeBinary("")
-		if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" || mcodeErr == nil {
-			if cliDecl, cliErr := harness.MiniMaxCodeCLIDeclaration(harness.MiniMaxCodeCLIOptions{
-				NodeBinary: nodeBin,
-				McodeBin:   mcodeBin,
-			}); cliErr == nil {
-				if err := harnesses.Register(cliDecl); err != nil {
-					return nil, fmt.Errorf("register minimax-code-cli harness: %w", err)
-				}
-				log.Printf("registered harness %s@%s", cliDecl.ID, cliDecl.Version)
-			} else if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" {
-				return nil, fmt.Errorf("load minimax-code-cli harness: %w", cliErr)
-			}
+	harnesses, err := harness.NewRegistry(mcodeDecl)
+	if err != nil {
+		return nil, fmt.Errorf("register minimax-code harness: %w", err)
+	}
+	log.Printf("registered harness %s@%s, the default", mcodeDecl.ID, mcodeDecl.Version)
+	// minimax-code-cli runs its turns on this host, not in a sandbox, so finding the mcode
+	// command on the machine does not bring it: the administrator switches it on.
+	if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" {
+		mcodeBin, err := harness.ResolveMcodeBinary("")
+		if err != nil {
+			return nil, fmt.Errorf("load minimax-code-cli harness: %w", err)
 		}
+		cliDecl, err := harness.MiniMaxCodeCLIDeclaration(harness.MiniMaxCodeCLIOptions{
+			NodeBinary: nodeBin,
+			McodeBin:   mcodeBin,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("load minimax-code-cli harness: %w", err)
+		}
+		if err := harnesses.Register(cliDecl); err != nil {
+			return nil, fmt.Errorf("register minimax-code-cli harness: %w", err)
+		}
+		log.Printf("registered harness %s@%s", cliDecl.ID, cliDecl.Version)
 	}
 	if fakeHarnessBin != "" {
 		fakeSHA, err := harness.FileSHA256(fakeHarnessBin)
 		if err != nil {
-			fakeSHA = stringsRepeat64('0')
+			return nil, fmt.Errorf("load fake-harness: %w", err)
 		}
 		if err := harnesses.Register(contracts.HarnessDeclaration{
-			ID:                              "default",
+			ID:                              "fake-harness",
 			Version:                         "1",
 			DriverCommand:                   []string{fakeHarnessBin},
 			WorkerArtifactPath:              fakeHarnessBin,
@@ -807,13 +806,13 @@ func loadHarnesses(harnessDir, nodeBin, fakeHarnessBin string) (*harness.Registr
 		}); err != nil {
 			return nil, fmt.Errorf("register fake harness: %w", err)
 		}
-	}
-	if len(harnesses.List()) == 0 {
-		return nil, fmt.Errorf("no harness to run agents with: %w. Set OAC_MINIMAX_CODE_DIR, or -harness-dir, to the harnesses/minimax-code directory", mErr)
+		log.Printf("registered harness fake-harness@1, for tests")
 	}
 	return harnesses, nil
 }
 
+// workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no
+// route to the control plane; its worker talks to the relay the provider runs beside it.
 func workerURLInSandbox(provider, url string) string {
 	if provider == "e2b" {
 		return sandbox.E2BWorkerURL
@@ -845,14 +844,6 @@ func deriveOrRandom32(raw string) []byte {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return b
-}
-
-func stringsRepeat64(c byte) string {
-	b := make([]byte, 64)
-	for i := range b {
-		b[i] = c
-	}
-	return string(b)
 }
 
 type persistedSecrets struct {

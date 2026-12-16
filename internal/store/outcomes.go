@@ -318,22 +318,12 @@ func deriveSessionOutcomesWithReader(ctx context.Context, r threadEventReader, s
 				Iteration   int     `json:"iteration"`
 				Result      string  `json:"result"`
 				Explanation *string `json:"explanation"`
-				Usage       *struct {
-					InputTokens              int64 `json:"input_tokens"`
-					OutputTokens             int64 `json:"output_tokens"`
-					CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-					CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-				} `json:"usage"`
+				Usage       TokenUsage `json:"usage"`
 			}
 			if json.Unmarshal(item.ev.Body, &eb) != nil {
 				continue
 			}
-			if eb.Usage != nil {
-				usage.InputTokens += eb.Usage.InputTokens
-				usage.OutputTokens += eb.Usage.OutputTokens
-				usage.CacheCreationInputTokens += eb.Usage.CacheCreationInputTokens
-				usage.CacheReadInputTokens += eb.Usage.CacheReadInputTokens
-			}
+			usage.add(eb.Usage)
 			if isTerminalOutcomeResult(eb.Result) {
 				hasTerminal = true
 				terminalResult = eb.Result

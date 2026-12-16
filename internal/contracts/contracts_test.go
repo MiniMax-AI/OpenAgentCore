@@ -95,6 +95,8 @@ func TestRouteAndFieldGates(t *testing.T) {
 		[]byte(`{"name":"a1","plugins":["p1"]}`),
 		[]byte(`{"name":"a1","tools":[{"type":"mcp_toolset"}]}`),
 		[]byte(`{"name":"a1","tools":[{"type":"mcp_toolset","mcp_server_name":"missing"}]}`),
+		[]byte(`{"name":"a1","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"auto"}}}]}`),
+		[]byte(`{"name":"a1","mcp_servers":[{"type":"url","name":"s1","url":"https://mcp.example.com"}],"tools":[{"type":"mcp_toolset","mcp_server_name":"s1","configs":[{"name":"t","permission_policy":{"type":"never"}}]}]}`),
 		[]byte(`{"name":"a1","multiagent":{"type":"unknown"}}`),
 		[]byte(`{"name":"a1","ptc_enabled":true}`),
 		[]byte(`{"name":"a1","harness":{"id":"minimax-code"}}`), // rejected on CMA
@@ -102,6 +104,11 @@ func TestRouteAndFieldGates(t *testing.T) {
 	for i, body := range rejectedAgents {
 		if err := contracts.ValidateCreateAgentRequest(contracts.DialectCMA, body); err == nil {
 			t.Fatalf("case %d: expected agent validation error for %s", i, body)
+		}
+	}
+	for _, policy := range []string{"always_allow", "always_ask"} {
+		if err := contracts.ValidateCreateAgentRequest(contracts.DialectCMA, []byte(`{"name":"a1","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"`+policy+`"}},"configs":[{"name":"bash","permission_policy":{"type":"`+policy+`"}}]}]}`)); err != nil {
+			t.Fatalf("permission policy %s: %v", policy, err)
 		}
 	}
 	// /v1 allows explicit harness selection

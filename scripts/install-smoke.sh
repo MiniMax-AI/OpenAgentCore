@@ -66,6 +66,8 @@ reply() {
 reply "$session" 1 240
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("smoke-42"))' <<<"$events" >/dev/null
 [[ "$sandbox" != docker || -n "$(docker ps -q --filter label=oac.scope=oac-core)" ]]
+# The session reports the tokens the model said its requests used.
+api "/v1/sessions/$session" | jq -e '.usage.input_tokens > 0 and .usage.output_tokens > 0' >/dev/null
 
 say() { api "/v1/sessions/$1/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"'"$2"'"}]}]}' >/dev/null; }
 

@@ -147,7 +147,7 @@ func TestHTTPResourcesSkillsFilesVaultsAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	harnesses, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                   "default",
+		ID:                   "fake-harness",
 		Version:              "1",
 		DriverCommand:        []string{"/bin/true"},
 		WorkerArtifactPath:   "/bin/true",

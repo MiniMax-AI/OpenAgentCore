@@ -20,6 +20,28 @@ function isReminderOnly(content) {
   );
 }
 
+// What every request is said to have used: 10 input tokens sent new, 4 read from a cache
+// and 2 written to it, 8 output tokens of which 3 were reasoning. Chat Completions counts
+// the cached tokens inside prompt_tokens and has no count of cache writes.
+const messagesUsage = { input_tokens: 10, cache_read_input_tokens: 4, cache_creation_input_tokens: 2, output_tokens: 8 };
+const completionsUsage = {
+  prompt_tokens: 14,
+  completion_tokens: 8,
+  total_tokens: 22,
+  prompt_tokens_details: { cached_tokens: 4 },
+  completion_tokens_details: { reasoning_tokens: 3 },
+};
+
+// A Chat Completions request in the shape chooseBlock reads.
+function fromCompletions(reqBody) {
+  const messages = [];
+  for (const m of Array.isArray(reqBody.messages) ? reqBody.messages : []) {
+    if (m?.role === "tool") messages.push({ role: "user", content: [{ type: "tool_result", content: m.content }] });
+    else if (m?.role === "user") messages.push({ role: "user", content: m.content });
+  }
+  return { messages, tools: (reqBody.tools ?? []).map((t) => ({ name: t?.function?.name })) };
+}
+
 export function startScriptedLLM(options = {}) {
   let callCounter = 0;
 
@@ -86,7 +108,8 @@ export function startScriptedLLM(options = {}) {
         res.end(JSON.stringify(urlPath === "/v1/models" ? { data: [model], has_more: false } : model));
         return;
       }
-      if (req.method !== "POST" || urlPath !== "/v1/messages") {
+      const completions = urlPath === "/v1/chat/completions";
+      if (req.method !== "POST" || (urlPath !== "/v1/messages" && !completions)) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: `${req.method} ${urlPath}` } }));
         return;
@@ -100,7 +123,28 @@ export function startScriptedLLM(options = {}) {
         return;
       }
 
-      const block = chooseBlock(reqBody);
+      const block = chooseBlock(completions ? fromCompletions(reqBody) : reqBody);
+      if (completions) {
+        const head = { id: `chatcmpl_g4_${callCounter}`, model: reqBody.model ?? "scripted" };
+        const message =
+          block.type === "tool_use"
+            ? { role: "assistant", content: null, tool_calls: [{ index: 0, id: block.id, type: "function", function: { name: block.name, arguments: JSON.stringify(block.input) } }] }
+            : { role: "assistant", content: block.text };
+        const finishReason = block.type === "tool_use" ? "tool_calls" : "stop";
+        if (!reqBody.stream) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ...head, object: "chat.completion", choices: [{ index: 0, message, finish_reason: finishReason }], usage: completionsUsage }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        const chunk = (rest) => res.write(`data: ${JSON.stringify({ ...head, object: "chat.completion.chunk", ...rest })}\n\n`);
+        chunk({ choices: [{ index: 0, delta: message, finish_reason: null }] });
+        chunk({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }] });
+        // As the protocol has it: the usage chunk comes only when asked for, with no choices.
+        if (reqBody.stream_options?.include_usage) chunk({ choices: [], usage: completionsUsage });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       const stopReason = block.type === "tool_use" ? "tool_use" : "end_turn";
       const baseMsg = {
         id: `msg_g4_${callCounter}`,
@@ -108,7 +152,7 @@ export function startScriptedLLM(options = {}) {
         role: "assistant",
         model: reqBody.model ?? "scripted-sonnet",
         stop_sequence: null,
-        usage: { input_tokens: 10, output_tokens: 8 },
+        usage: messagesUsage,
       };
 
       if (!reqBody.stream) {
@@ -125,7 +169,8 @@ export function startScriptedLLM(options = {}) {
 data: ${JSON.stringify(ev)}
 
 `);
-      emit({ type: "message_start", message: { ...baseMsg, content: [], stop_reason: null } });
+      // As the protocol has it: the input side at the start, the output count at the end.
+      emit({ type: "message_start", message: { ...baseMsg, content: [], stop_reason: null, usage: { ...messagesUsage, output_tokens: 1 } } });
       if (block.type === "tool_use") {
         emit({ type: "content_block_start", index: 0, content_block: { ...block, input: {} } });
         emit({
@@ -141,7 +186,7 @@ data: ${JSON.stringify(ev)}
       emit({
         type: "message_delta",
         delta: { stop_reason: stopReason, stop_sequence: null },
-        usage: { output_tokens: 8 },
+        usage: { output_tokens: messagesUsage.output_tokens },
       });
       emit({ type: "message_stop" });
       res.end();
