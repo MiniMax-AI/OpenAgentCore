@@ -65,7 +65,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
         const mts = mcpToolsets.get(srv.name);
         const policy = !mts || mts.default_config?.enabled === false
           ? 'off'
-          : mts.default_config?.permission_policy?.type === 'always_ask' ? 'always_ask' : 'always_allow';
+          : mts.default_config?.permission_policy?.type === 'always_allow' ? 'always_allow' : 'always_ask';
         return {
           id: `mcp-row-${nextRowIdRef.current++}`,
           origName: srv.name,

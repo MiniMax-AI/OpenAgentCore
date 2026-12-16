@@ -30,7 +30,6 @@ const (
 )
 
 var (
-	agentPermissionPolicies = map[string]bool{"always_allow": true, "always_ask": true, "auto": true}
 	httpURLRegexp           = regexp.MustCompile(`^https?://\S+$`)
 	domainHostLabelRegexp   = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 	isoCountryRegexp        = regexp.MustCompile(`^[A-Z]{2}$`)
@@ -535,13 +534,8 @@ func validateToolConfigEntry(v any, at string) (map[string]any, error) {
 		}
 	}
 	if pp, exists := cfg["permission_policy"]; exists {
-		ppObj, err := requireObject(pp, at+".permission_policy")
-		if err != nil {
+		if _, err := requireObject(pp, at+".permission_policy"); err != nil {
 			return nil, err
-		}
-		pType, _ := ppObj["type"].(string)
-		if !agentPermissionPolicies[pType] {
-			return nil, invalidAgent(at + ".permission_policy.type must be one of always_allow, always_ask, auto")
 		}
 	}
 	return cfg, nil

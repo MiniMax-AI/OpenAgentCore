@@ -46,6 +46,11 @@ function renderTextBlocks(content: SessionEvent['content'] | string): string {
 
 // What a tool call shows: a shell command as the command, a file tool as its path and
 // the text it carries, anything else as JSON.
+// The call a result answers. An MCP tool's result names it in mcp_tool_use_id.
+function answeredCall(ev: SessionEvent): string | undefined {
+  return ev.type === 'agent.mcp_tool_result' ? ev.mcp_tool_use_id : ev.tool_use_id;
+}
+
 function toolCallView(input: unknown): { target?: string; body?: string } {
   if (input && typeof input === 'object') {
     const fields = input as Record<string, unknown>;
@@ -297,9 +302,8 @@ export const SessionDetailPage: React.FC<{
     const results = new Map<string, SessionEvent>();
     for (const ev of events) {
       if (ev.type === 'agent.tool_use' || ev.type === 'agent.mcp_tool_use') calls.add(ev.id);
-      if ((ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') && typeof ev.tool_use_id === 'string') {
-        results.set(ev.tool_use_id, ev);
-      }
+      const call = answeredCall(ev);
+      if ((ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') && call) results.set(call, ev);
     }
     return { calls, results };
   }, [events]);
@@ -307,9 +311,8 @@ export const SessionDetailPage: React.FC<{
   const answeredToolUseIds = useMemo(() => {
     const set = new Set<string>();
     for (const ev of events) {
-      if ((ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') && typeof ev.tool_use_id === 'string') {
-        set.add(ev.tool_use_id);
-      }
+      const call = answeredCall(ev);
+      if ((ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') && call) set.add(call);
       if (ev.type === 'user.tool_confirmation' && typeof ev.tool_use_id === 'string') {
         set.add(ev.tool_use_id);
       }
@@ -884,7 +887,8 @@ export const SessionDetailPage: React.FC<{
               );
             }
             if (ev.type === 'agent.tool_result' || ev.type === 'agent.mcp_tool_result') {
-              if (typeof ev.tool_use_id === 'string' && toolResults.calls.has(ev.tool_use_id)) return null;
+              const call = answeredCall(ev);
+              if (call && toolResults.calls.has(call)) return null;
               return (
                 <div key={key} className="msg-tool" data-testid="event-tool-result">
                   <div className="row-gap" style={{ justifyContent: 'space-between' }}>
@@ -894,7 +898,7 @@ export const SessionDetailPage: React.FC<{
                         {ev.is_error ? t('error') : t('ok')}
                       </span>
                     </span>
-                    <span className="mono" style={{ color: 'var(--ink-muted)' }}>{ev.tool_use_id}</span>
+                    <span className="mono" style={{ color: 'var(--ink-muted)' }}>{call}</span>
                   </div>
                   <pre className="pre-box">{renderTextBlocks(ev.content)}</pre>
                 </div>

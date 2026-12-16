@@ -116,10 +116,12 @@ agent does not have, the call gets an error result and nothing runs.
 
 Both toolsets take a `default_config` for all their tools and `configs` for one tool each,
 by `name`. `"enabled": false` takes a tool away from the agent. `"permission_policy":
-{"type": "always_ask"}` holds each call: the session goes idle with the stop reason
-`requires_action`, and the call runs, or gets an error result, once a
-`user.tool_confirmation` event with that `tool_use_id` answers `allow` or `deny`. With
-`always_allow`, or with no policy, a call runs at once.
+{"type": "..."}` is `always_allow` or `always_ask`; any other type is a `400`. With
+`always_allow` a call runs at once. `always_ask` holds each call: the session goes idle
+with the stop reason `requires_action`, and the call runs, or gets an error result, once a
+`user.tool_confirmation` event with that `tool_use_id` answers `allow` or `deny`. Where no
+policy is stated, the built-in tools are `always_allow` and an MCP server's tools are
+`always_ask`.
 
 ### Models
 

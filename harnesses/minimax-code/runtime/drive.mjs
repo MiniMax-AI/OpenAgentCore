@@ -261,22 +261,22 @@ function getAgentWebFetchAllowedDomains(agent) {
 }
 
 // What a toolset entry says of one of its tools: whether the agent has it, and whether a
-// call to it runs at once, waits for the user to confirm it, or is refused.
-function toolsetPermission(toolset, name) {
+// call to it runs at once, waits for the user to confirm it, or is refused. unstated is
+// what a call does where the entry states no permission policy for the tool.
+function toolsetPermission(toolset, name, unstated) {
   // Without the entry the agent has none of the toolset's tools.
   if (!toolset) return { enabled: false, perm: 'deny' };
-  let defaultPerm = 'allow';
+  let defaultPerm = unstated;
   const defaultEnabled = toolset.default_config?.enabled !== false;
   const pType = toolset.default_config?.permission_policy?.type;
   if (pType === 'always_ask') defaultPerm = 'ask';
-  else if (pType === 'never') defaultPerm = 'deny';
+  else if (pType === 'always_allow') defaultPerm = 'allow';
 
   const cfg = Array.isArray(toolset.configs) ? toolset.configs.find((c) => c?.name === name) : undefined;
   if (cfg) {
     if (cfg.enabled === false) return { enabled: false, perm: 'deny' };
     const cPerm = cfg.permission_policy?.type;
     if (cPerm === 'always_ask') return { enabled: true, perm: 'ask' };
-    if (cPerm === 'never') return { enabled: true, perm: 'deny' };
     if (cPerm === 'always_allow') return { enabled: true, perm: 'allow' };
     return { enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : defaultEnabled, perm: defaultPerm };
   }
@@ -287,14 +287,16 @@ function agentTools(agent) {
   return Array.isArray(agent?.tools) ? agent.tools : [];
 }
 
-// The built-in tools come with the agent_toolset_20260401 entry.
+// The built-in tools come with the agent_toolset_20260401 entry, and run at once unless
+// it says to ask.
 function evaluateToolPermission(agent, name) {
-  return toolsetPermission(agentTools(agent).find((t) => t?.type === 'agent_toolset_20260401'), name);
+  return toolsetPermission(agentTools(agent).find((t) => t?.type === 'agent_toolset_20260401'), name, 'allow');
 }
 
-// An MCP server's tools come with the mcp_toolset entry that names the server.
+// An MCP server's tools come with the mcp_toolset entry that names the server, and wait
+// for the user unless it says to allow them.
 function evaluateMcpToolPermission(agent, serverName, name) {
-  return toolsetPermission(agentTools(agent).find((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === serverName), name);
+  return toolsetPermission(agentTools(agent).find((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === serverName), name, 'ask');
 }
 
 function buildToolSet(agent, { hasWebFetch, mcpTools, subagents }) {

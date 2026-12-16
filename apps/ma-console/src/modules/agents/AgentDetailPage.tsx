@@ -157,7 +157,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
                 {servers.map((srv) => {
                   // A server's tools are the agent's through its mcp_toolset entry.
                   const config = mcpToolsets.get(srv.name)?.default_config;
-                  const policy = config?.permission_policy?.type || 'always_allow';
+                  const policy = config?.permission_policy?.type || 'always_ask';
                   return (
                     <li key={srv.name}>
                       <span className="fact-main">

@@ -212,7 +212,8 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 	t.Run("a tool the toolset turns off is not the agent's, and the others run", func(t *testing.T) {
 		sid := session("listed", []map[string]any{{
 			"type": "mcp_toolset", "mcp_server_name": "docs",
-			"configs": []map[string]any{{"name": "wipe", "enabled": false}},
+			"default_config": map[string]any{"permission_policy": map[string]any{"type": "always_allow"}},
+			"configs":        []map[string]any{{"name": "wipe", "enabled": false}},
 		}})
 		say(sid, "call lookup")
 		events := stopped(sid, 1)
@@ -230,6 +231,36 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 		}
 		if got := calls(); !slices.Equal(got, []string{"lookup"}) {
 			t.Errorf("the MCP server was called with %v", got)
+		}
+	})
+
+	// An mcp_toolset that states no policy asks. (The built-in toolset that states none
+	// allows: TestMiniMaxCodeFullBehaviorMatrix runs its tools with such an agent.)
+	t.Run("with no policy stated, a call waits for the user", func(t *testing.T) {
+		sid := session("unstated", []map[string]any{{
+			"type": "mcp_toolset", "mcp_server_name": "docs",
+			"configs": []map[string]any{{"name": "wipe", "permission_policy": map[string]any{"type": "always_allow"}}},
+		}})
+		before := len(calls())
+		say(sid, "call lookup")
+		events := stopped(sid, 1)
+		uses := ofType(events, "agent.mcp_tool_use")
+		if idle := events[len(events)-1]; len(uses) != 1 || uses[0]["evaluated_permission"] != "ask" || fmt.Sprint(idle["stop_reason"]) != fmt.Sprintf("map[event_ids:[%v] type:requires_action]", uses[0]["id"]) {
+			t.Fatalf("uses %v, stopped with %v", uses, idle)
+		}
+		if got := calls(); len(got) != before {
+			t.Fatalf("the MCP server was called before the user answered: %v", got)
+		}
+		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[0]["id"], "result": "deny"})
+		stopped(sid, 2)
+		// The one tool whose config allows it runs at once.
+		say(sid, "call wipe")
+		events = stopped(sid, 3)
+		if uses := ofType(events, "agent.mcp_tool_use"); len(uses) != 2 || uses[1]["evaluated_permission"] != "allow" {
+			t.Fatalf("uses %v", uses)
+		}
+		if got := calls(); !slices.Equal(got[before:], []string{"wipe"}) {
+			t.Fatalf("the MCP server was called with %v", got[before:])
 		}
 	})
 

@@ -404,6 +404,7 @@ export interface SessionEvent {
   name?: string;
   input?: Record<string, unknown>;
   tool_use_id?: string;
+  mcp_tool_use_id?: string;
   custom_tool_use_id?: string;
   is_error?: boolean;
   evaluated_permission?: string;

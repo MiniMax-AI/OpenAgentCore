@@ -134,6 +134,25 @@ func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
 		t.Fatalf("expected 400 for undeclared mcp_toolset server, got %d", badCode)
 	}
 
+	// A permission policy that is not one of the two is refused when an agent is created
+	// and when it is updated, for a toolset and for one tool of it.
+	for _, policy := range []string{"auto", "never", ""} {
+		for _, config := range []map[string]any{
+			{"default_config": map[string]any{"permission_policy": map[string]any{"type": policy}}},
+			{"configs": []map[string]any{{"name": "bash", "permission_policy": map[string]any{"type": policy}}}},
+		} {
+			config["type"] = "agent_toolset_20260401"
+			for _, path := range []string{"/v1/agents", "/v1/agents/" + agentID} {
+				code, _, _, raw := httpJSON(t, "POST", st.srv.URL+path, apiKey, nil, map[string]any{
+					"name": "policy-agent", "model": "claude-sonnet-4-6", "tools": []map[string]any{config},
+				})
+				if code != 400 || !strings.Contains(string(raw), "permission_policy.type must be one of always_allow, always_ask") {
+					t.Fatalf("permission policy %q on %s: %d %s", policy, path, code, raw)
+				}
+			}
+		}
+	}
+
 	code, _, envObj, envRaw := httpJSON(t, "POST", st.srv.URL+"/v1/environments", apiKey, nil, map[string]any{
 		"name": "rt-env",
 		"config": map[string]any{
