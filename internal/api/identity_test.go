@@ -43,13 +43,16 @@ func newIdentityStack(t *testing.T) *identityStack {
 	}
 	cluster := store.NewClusterRegistry(db)
 	cluster.TouchDispatcher(context.Background(), "disp-a", contracts.WorkPollScope{Provider: "docker"})
+	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetModelStore(models)
 	cp := &api.ControlPlane{
 		Events:          es,
 		Log:             store.NewSessionLog(es, store.SessionLogOptions{Doorbell: bell}),
 		Doorbell:        bell,
 		Agents:          agents,
 		Envs:            envs,
-		Sessions:        store.NewSessionMetadataStore(db, es, agents, envs, bell, nil),
+		Sessions:        sessions,
+		UsageSegments:   store.NewUsageSegmentStore(db),
 		Models:          models,
 		EdgeDispatchers: store.NewEdgeDispatcherStore(db),
 		Cluster:         cluster,
@@ -262,14 +265,14 @@ func TestModelsAreInstallationWide(t *testing.T) {
 			fields = append(fields, k)
 		}
 		sort.Strings(fields)
-		if strings.Join(fields, ",") != "model_alias,provider_type,upstream_model" {
-			t.Errorf("a user sees more of a model than its name: %v", item)
+		if strings.Join(fields, ",") != "info,model_alias,provider_type,upstream_model" {
+			t.Errorf("a user sees more of a model than its name and its record: %v", item)
 		}
 	}
 	if strings.Contains(raw, "example.com") || strings.Contains(raw, "sk-") || strings.Contains(raw, "...") {
 		t.Errorf("the address or the key reached a user: %s", raw)
 	}
-	if resp, body, raw := doReq(t, http.DefaultClient, "GET", st.url+"/v1/model_configs/second", st.userKey, "", nil, nil); resp.StatusCode != 200 || body["upstream_model"] != "up-2" || len(body) != 3 {
+	if resp, body, raw := doReq(t, http.DefaultClient, "GET", st.url+"/v1/model_configs/second", st.userKey, "", nil, nil); resp.StatusCode != 200 || body["upstream_model"] != "up-2" || len(body) != 4 {
 		t.Errorf("a user reads one model: %d %s", resp.StatusCode, raw)
 	}
 	if resp, _, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/model_configs/off", st.userKey, "", nil, nil); resp.StatusCode != http.StatusNotFound {

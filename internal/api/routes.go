@@ -120,9 +120,12 @@ var routes = []Route{
 	{Method: "GET", Path: "/models/{model_id}"},
 	{Method: "GET", Path: "/model_configs"},
 	{Method: "POST", Path: "/model_configs"},
+	{Method: "POST", Path: "/model_configs/discover"},
 	{Method: "GET", Path: "/model_configs/{model_config_id}"},
 	{Method: "POST", Path: "/model_configs/{model_config_id}", Also: updateAlso},
 	{Method: "DELETE", Path: "/model_configs/{model_config_id}"},
+	{Method: "POST", Path: "/model_configs/{model_config_id}/refresh"},
+	{Method: "GET", Path: "/model_catalog"},
 
 	{Method: "GET", Path: "/usage/segments"},
 

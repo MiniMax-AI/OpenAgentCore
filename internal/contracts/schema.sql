@@ -332,6 +332,7 @@ CREATE TABLE IF NOT EXISTS `model_configs` (
   `thinking_level`         VARCHAR(32) NOT NULL DEFAULT 'medium',
   `extra_headers_json`     LONGTEXT NULL,
   `enabled`                TINYINT NOT NULL DEFAULT 1,
+  `info_json`              LONGTEXT NULL,
   `created_at`             BIGINT NOT NULL,
   `updated_at`             BIGINT NOT NULL,
   PRIMARY KEY (`group_id`, `model_alias`),

@@ -2092,6 +2092,7 @@ type SessionMetadataStore struct {
 	memory         *MemoryStore
 	skills         *MySQLSkillRegistry
 	outbox         *OutboxStore
+	models         *ModelConfigStore
 	masterKey      []byte
 	doorbell       contracts.Doorbell
 	clock          func() int64
@@ -2112,6 +2113,9 @@ func (s *SessionMetadataStore) SetVaultStore(vs *VaultStore)   { s.vaults = vs }
 func (s *SessionMetadataStore) SetMemoryStore(ms *MemoryStore)     { s.memory = ms }
 func (s *SessionMetadataStore) SetSkillRegistry(sr *MySQLSkillRegistry) { s.skills = sr }
 func (s *SessionMetadataStore) SetOutbox(o *OutboxStore)              { s.outbox = o }
+
+// SetModelStore gives the store the models' prices, which a cost budget is counted in.
+func (s *SessionMetadataStore) SetModelStore(m *ModelConfigStore) { s.models = m }
 
 func dedupMemoryMountPath(slug string, used map[string]struct{}) string {
 	base := contracts.SessionMemoryMountPrefix + slug
@@ -2342,6 +2346,17 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 	if len(in.BudgetJSON) > 0 && strings.TrimSpace(string(in.BudgetJSON)) != "" && strings.TrimSpace(string(in.BudgetJSON)) != "null" {
 		if bErr := contracts.ValidateSessionBudgetJSON(in.BudgetJSON); bErr != nil {
 			return nil, &InvalidInputError{Message: bErr.Error()}
+		}
+		var cfg BudgetLimitConfig
+		_ = json.Unmarshal(in.BudgetJSON, &cfg)
+		if cfg.MaxListCost != nil {
+			model := in.ModelAlias
+			if model == "" {
+				model = agentModelID(agentRaw)
+			}
+			if s.models.costOf(ctx, s.db, groupID, model) == nil {
+				return nil, noPrice(model)
+			}
 		}
 		budgetVal = string(in.BudgetJSON)
 		budgetArmed = 1
@@ -2664,10 +2679,13 @@ func (s *SessionMetadataStore) UpdateSessionWithBudget(
 						return evErr
 					}
 					if newCfg.MaxListCost != nil {
-						if amt, ok := parseBudgetAmountFloat(newCfg.MaxListCost.Amount); ok && amt <= eval.ConsumedListCostUSD {
+						if eval.ConsumedListCostUSD == nil {
+							return noPrice(eval.Model)
+						}
+						if amt, ok := parseBudgetAmountFloat(newCfg.MaxListCost.Amount); ok && amt <= *eval.ConsumedListCostUSD {
 							return &BudgetLimitRejectError{
 								Reason:  "budget_not_raised",
-								Message: fmt.Sprintf("budget.max_list_cost (%v) must exceed consumed list cost (%.6f) (reason: budget_not_raised)", amt, eval.ConsumedListCostUSD),
+								Message: fmt.Sprintf("budget.max_list_cost (%v) must exceed consumed list cost (%.6f) (reason: budget_not_raised)", amt, *eval.ConsumedListCostUSD),
 							}
 						}
 					}

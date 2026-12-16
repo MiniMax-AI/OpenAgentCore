@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/modelinfo"
 	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/scrypt"
 )
@@ -44,6 +46,10 @@ type ModelConfigInput struct {
 	ThinkingLevel string            `json:"thinking_level,omitempty"`
 	Headers       map[string]string `json:"headers,omitempty"`
 	Enabled       *bool             `json:"enabled,omitempty"`
+	// What the administrator states about the model: which catalog model it is, and any
+	// value of its record. A value left out keeps what is stored, and null clears it.
+	CatalogModel json.RawMessage `json:"catalog_model,omitempty"`
+	Info         json.RawMessage `json:"info,omitempty"`
 }
 
 type ModelConfigView struct {
@@ -59,6 +65,17 @@ type ModelConfigView struct {
 	MaskedAPIKey  string            `json:"masked_api_key,omitempty"`
 	CreatedAt     int64             `json:"created_at"`
 	UpdatedAt     int64             `json:"updated_at"`
+	// CatalogModel is the catalog model this is, "<provider>/<model>", and Info the model's
+	// record, each value null while nobody has stated it.
+	CatalogModel *string        `json:"catalog_model"`
+	Info         modelinfo.Info `json:"info"`
+}
+
+// stored is the record as it is kept: with the catalog model in it.
+func (v *ModelConfigView) stored() modelinfo.Info {
+	info := v.Info
+	info.CatalogModel = v.CatalogModel
+	return info
 }
 
 type ModelConfigStore struct {
@@ -66,7 +83,13 @@ type ModelConfigStore struct {
 	masterKey []byte
 	clock     func() int64
 	admin     adminWorkspace
+	info      *modelinfo.Resolver
 }
+
+// SetInfoResolver makes the store ask the model's endpoint and the catalog for a model's
+// limits and prices when it is connected. Without one, a config holds only what the
+// administrator states.
+func (s *ModelConfigStore) SetInfoResolver(r *modelinfo.Resolver) { s.info = r }
 
 // adminWorkspace finds the installation's admin workspace: the first workspace ever
 // created, which is the first account's own. Its members administer the installation.
@@ -77,12 +100,15 @@ type adminWorkspace struct {
 }
 
 // ID returns "" while the installation has no workspace yet.
-func (a *adminWorkspace) ID(ctx context.Context) (string, error) {
+func (a *adminWorkspace) ID(ctx context.Context) (string, error) { return a.in(ctx, a.db) }
+
+// in looks it up on q, for a caller inside a transaction.
+func (a *adminWorkspace) in(ctx context.Context, q queryRunner) (string, error) {
 	if id := a.id.Load(); id != nil {
 		return *id, nil
 	}
 	var id string
-	err := a.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT group_id FROM local_groups ORDER BY created_at ASC, group_id ASC LIMIT 1`).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -108,7 +134,11 @@ func NewModelConfigStore(db *sql.DB, masterKey []byte, clock func() int64) (*Mod
 // workspace reads the same ones. Static-key and http auth have no accounts and so no
 // admin workspace; there each group keeps its own, as before.
 func (s *ModelConfigStore) installGroup(ctx context.Context, groupID string) (string, error) {
-	admin, err := s.admin.ID(ctx)
+	return s.installGroupIn(ctx, s.db, groupID)
+}
+
+func (s *ModelConfigStore) installGroupIn(ctx context.Context, q queryRunner, groupID string) (string, error) {
+	admin, err := s.admin.in(ctx, q)
 	if err != nil || admin != "" {
 		return admin, err
 	}
@@ -201,6 +231,8 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 	if alias == "" {
 		return nil, &InvalidInputError{Message: "model_alias is required"}
 	}
+	var info modelinfo.Info
+	thinkingNamed := strings.TrimSpace(in.ThinkingLevel)
 	// An update keeps the stored value of every field the request leaves out. Without
 	// this a body naming one field would reset the protocol and the address and turn a
 	// disabled config back on.
@@ -211,6 +243,7 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 	var missing *contracts.ValidationError
 	switch {
 	case err == nil:
+		info = cur.stored()
 		if in.ProviderType == "" {
 			in.ProviderType = cur.ProviderType
 		}
@@ -231,6 +264,9 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 		}
 	case !errors.As(err, &missing):
 		return nil, err
+	case alias == "discover":
+		// POST /model_configs/discover lists an endpoint's models.
+		return nil, &InvalidInputError{Message: "model_alias discover is taken by the API; choose another"}
 	}
 	if strings.TrimSpace(in.UpstreamModel) == "" {
 		return nil, &InvalidInputError{Message: "upstream_model is required"}
@@ -253,6 +289,41 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 	enabled := true
 	if in.Enabled != nil {
 		enabled = *in.Enabled
+	}
+	// What was pulled describes the model the config pointed at. It is pulled again for a
+	// new config, a new address or model, and a new key, which may open the endpoint.
+	repointed := cur != nil && (cur.UpstreamModel != in.UpstreamModel || cur.BaseURL != in.BaseURL || cur.ProviderType != provider)
+	if repointed {
+		info.DropPulled()
+	}
+	was := info.CatalogModel
+	if err := info.Set(in.Info); err != nil {
+		return nil, &InvalidInputError{Message: err.Error()}
+	}
+	if raw := in.CatalogModel; raw != nil {
+		if string(raw) == `""` {
+			raw = json.RawMessage(`null`)
+		}
+		if err := info.Set(json.RawMessage(`{"catalog_model":` + string(raw) + `}`)); err != nil {
+			return nil, &InvalidInputError{Message: err.Error()}
+		}
+	}
+	renamed := (was == nil) != (info.CatalogModel == nil) || (was != nil && *was != *info.CatalogModel)
+	// A model that lists its thinking levels is given one of them. A level stored before
+	// the list was known stays until it is changed.
+	if levels := info.EffortValues(); levels != nil && thinkingNamed != "" && thinkingNamed != "off" &&
+		(cur == nil || cur.ThinkingLevel != thinkingNamed) && !slices.Contains(levels, thinkingNamed) {
+		return nil, &InvalidInputError{Message: fmt.Sprintf("thinking_level %q is not one this model lists: off, %s", thinkingNamed, strings.Join(levels, ", "))}
+	}
+	infoJSON, err := json.Marshal(info)
+	if err != nil {
+		return nil, err
+	}
+	pull := func() (*ModelConfigView, error) {
+		if s.info != nil && (cur == nil || repointed || renamed || in.APIKey != "") {
+			s.pullInfo(ctx, groupID, alias)
+		}
+		return s.Get(ctx, groupID, alias)
 	}
 
 	var encDEK, apiKeyCipher string
@@ -296,21 +367,21 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 		if _, err := s.db.ExecContext(ctx,
 			`UPDATE model_configs
 			 SET provider_type = ?, upstream_model = ?, base_url = ?, thinking_level = ?,
-			     extra_headers_json = ?, enabled = ?, updated_at = ?
+			     extra_headers_json = ?, enabled = ?, info_json = ?, updated_at = ?
 			 WHERE group_id = ? AND model_alias = ?`,
-			provider, in.UpstreamModel, in.BaseURL, thinking, headersJSON, enInt, now, groupID, alias,
+			provider, in.UpstreamModel, in.BaseURL, thinking, headersJSON, enInt, string(infoJSON), now, groupID, alias,
 		); err != nil {
 			return nil, err
 		}
-		return s.Get(ctx, groupID, alias)
+		return pull()
 	}
 
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO model_configs
 		 (group_id, model_alias, provider_type, upstream_model, base_url,
 		  encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
-		  enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		  enabled, info_json, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON DUPLICATE KEY UPDATE
 		   provider_type = VALUES(provider_type),
 		   upstream_model = VALUES(upstream_model),
@@ -320,28 +391,151 @@ func (s *ModelConfigStore) Put(ctx context.Context, groupID string, in ModelConf
 		   thinking_level = VALUES(thinking_level),
 		   extra_headers_json = VALUES(extra_headers_json),
 		   enabled = VALUES(enabled),
+		   info_json = VALUES(info_json),
 		   updated_at = VALUES(updated_at)`,
 		groupID, alias, provider, in.UpstreamModel, in.BaseURL,
-		encDEK, apiKeyCipher, thinking, headersJSON, enInt, now, now,
+		encDEK, apiKeyCipher, thinking, headersJSON, enInt, string(infoJSON), now, now,
 	); err != nil {
 		return nil, err
 	}
-	return s.Get(ctx, groupID, alias)
+	return pull()
+}
+
+// pullInfo asks the model's endpoint and the catalog about the model and keeps what they
+// say beside what the administrator stated. It is best effort: a source that does not
+// answer in time changes nothing.
+func (s *ModelConfigStore) pullInfo(ctx context.Context, groupID, alias string) {
+	cfg, err := s.driverConfig(ctx, groupID, alias, false)
+	if err != nil {
+		return
+	}
+	cur, err := s.Get(ctx, groupID, alias)
+	if err != nil {
+		return
+	}
+	// A catalog model the administrator named is looked up; any other is worked out again.
+	var named *string
+	if cur.Info.Source["catalog_model"] == modelinfo.FromManual {
+		named = cur.CatalogModel
+	}
+	endpoint, catalog := s.info.Pull(ctx, modelinfo.Endpoint{
+		Protocol: string(cfg.API), BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Headers: cfg.Headers,
+	}, cfg.Model, named)
+	if endpoint == nil && catalog == nil {
+		return
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	var raw sql.NullString
+	// The answers are about the model that was asked for; a config changed meanwhile is left.
+	if err := tx.QueryRowContext(ctx,
+		`SELECT info_json FROM model_configs
+		 WHERE group_id = ? AND model_alias = ? AND upstream_model = ? AND base_url = ? AND provider_type = ? FOR UPDATE`,
+		groupID, alias, cfg.Model, cfg.BaseURL, string(cfg.API),
+	).Scan(&raw); err != nil {
+		return
+	}
+	var info modelinfo.Info
+	_ = json.Unmarshal([]byte(raw.String), &info)
+	if endpoint != nil {
+		info.Fill(*endpoint, modelinfo.FromEndpoint)
+	}
+	if catalog != nil {
+		info.Fill(*catalog, modelinfo.FromCatalog)
+	}
+	infoJSON, err := json.Marshal(info)
+	if err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE model_configs SET info_json = ? WHERE group_id = ? AND model_alias = ?`,
+		string(infoJSON), groupID, alias,
+	); err == nil {
+		_ = tx.Commit()
+	}
+}
+
+// Refresh pulls a model's information again.
+func (s *ModelConfigStore) Refresh(ctx context.Context, groupID, modelAlias string) (*ModelConfigView, error) {
+	groupID, err := s.installGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Get(ctx, groupID, modelAlias); err != nil {
+		return nil, err
+	}
+	if s.info != nil {
+		s.pullInfo(ctx, groupID, modelAlias)
+	}
+	return s.Get(ctx, groupID, modelAlias)
+}
+
+// Discover lists the models served at an address, with what is known of each. An endpoint
+// that gives no list is not an error, since a model can be connected without one: the
+// list is empty and reason says why.
+func (s *ModelConfigStore) Discover(ctx context.Context, in ModelConfigInput) (models []modelinfo.Model, reason string, err error) {
+	in.BaseURL = strings.TrimSpace(in.BaseURL)
+	if !validModelAddress(in.BaseURL) {
+		return nil, "", &InvalidInputError{Message: "base_url must be an http or https address, such as https://api.example.com/v1"}
+	}
+	if in.ProviderType != string(contracts.ModelProtocolAnthropicMessages) && in.ProviderType != string(contracts.ModelProtocolOpenAICompletions) {
+		return nil, "", &InvalidInputError{Message: fmt.Sprintf("unsupported provider_type %q", in.ProviderType)}
+	}
+	if s.info == nil {
+		return []modelinfo.Model{}, "", nil
+	}
+	models, err = s.info.Discover(ctx, modelinfo.Endpoint{Protocol: in.ProviderType, BaseURL: in.BaseURL, APIKey: in.APIKey, Headers: in.Headers})
+	if err != nil {
+		return []modelinfo.Model{}, err.Error(), nil
+	}
+	return models, "", nil
+}
+
+// SearchCatalog finds catalog models by the words of q.
+func (s *ModelConfigStore) SearchCatalog(ctx context.Context, q string) []modelinfo.Match {
+	if s.info == nil {
+		return []modelinfo.Match{}
+	}
+	return s.info.Search(ctx, q, 20)
+}
+
+// costOf is the price of a model, nil when it has none or is not connected.
+func (s *ModelConfigStore) costOf(ctx context.Context, q queryRunner, groupID, modelAlias string) *modelinfo.Cost {
+	if s == nil || modelAlias == "" {
+		return nil
+	}
+	groupID, err := s.installGroupIn(ctx, q, groupID)
+	if err != nil {
+		return nil
+	}
+	var raw sql.NullString
+	var info modelinfo.Info
+	if err := q.QueryRowContext(ctx,
+		`SELECT info_json FROM model_configs WHERE group_id = ? AND model_alias = ?`, groupID, modelAlias,
+	).Scan(&raw); err != nil || json.Unmarshal([]byte(raw.String), &info) != nil {
+		return nil
+	}
+	return info.Cost
 }
 
 func (s *ModelConfigStore) scanRow(row interface{ Scan(...any) error }) (ModelConfigView, string, string, error) {
 	var v ModelConfigView
 	var encDEK, cipherKey string
-	var hdrRaw sql.NullString
+	var hdrRaw, infoRaw sql.NullString
 	var enInt int
 	err := row.Scan(
 		&v.GroupID, &v.ModelAlias, &v.ProviderType, &v.UpstreamModel, &v.BaseURL,
-		&encDEK, &cipherKey, &v.ThinkingLevel, &hdrRaw, &enInt, &v.CreatedAt, &v.UpdatedAt,
+		&encDEK, &cipherKey, &v.ThinkingLevel, &hdrRaw, &enInt, &v.CreatedAt, &v.UpdatedAt, &infoRaw,
 	)
 	if err != nil {
 		return v, "", "", err
 	}
 	v.Enabled = enInt != 0
+	_ = json.Unmarshal([]byte(infoRaw.String), &v.Info)
+	v.CatalogModel = v.Info.Lift()
 	if hdrRaw.Valid && hdrRaw.String != "" && hdrRaw.String != "null" {
 		_ = json.Unmarshal([]byte(hdrRaw.String), &v.Headers)
 	}
@@ -365,7 +559,7 @@ func (s *ModelConfigStore) Get(ctx context.Context, groupID, modelAlias string) 
 	v, _, _, err := s.scanRow(s.db.QueryRowContext(ctx,
 		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
 		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
-		        enabled, created_at, updated_at
+		        enabled, created_at, updated_at, info_json
 		 FROM model_configs WHERE group_id = ? AND model_alias = ?`,
 		groupID, modelAlias,
 	))
@@ -386,7 +580,7 @@ func (s *ModelConfigStore) List(ctx context.Context, groupID string) ([]ModelCon
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
 		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
-		        enabled, created_at, updated_at
+		        enabled, created_at, updated_at, info_json
 		 FROM model_configs WHERE group_id = ? ORDER BY model_alias ASC`,
 		groupID,
 	)
@@ -425,6 +619,10 @@ func (s *ModelConfigStore) Delete(ctx context.Context, groupID, modelAlias strin
 
 // ResolveDriverLLMConfig decrypts the enabled model_config a session in groupID runs with.
 func (s *ModelConfigStore) ResolveDriverLLMConfig(ctx context.Context, groupID, modelAlias string) (contracts.DriverLLMConfig, error) {
+	return s.driverConfig(ctx, groupID, modelAlias, true)
+}
+
+func (s *ModelConfigStore) driverConfig(ctx context.Context, groupID, modelAlias string, enabledOnly bool) (contracts.DriverLLMConfig, error) {
 	groupID, err := s.installGroup(ctx, groupID)
 	if err != nil {
 		return contracts.DriverLLMConfig{}, err
@@ -432,10 +630,10 @@ func (s *ModelConfigStore) ResolveDriverLLMConfig(ctx context.Context, groupID, 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT group_id, model_alias, provider_type, upstream_model, base_url,
 		        encrypted_dek_b64, api_key_ciphertext_b64, thinking_level, extra_headers_json,
-		        enabled, created_at, updated_at
+		        enabled, created_at, updated_at, info_json
 		 FROM model_configs
-		 WHERE group_id = ? AND model_alias = ? AND enabled = 1`,
-		groupID, modelAlias,
+		 WHERE group_id = ? AND model_alias = ? AND (enabled = 1 OR ?)`,
+		groupID, modelAlias, !enabledOnly,
 	)
 	if err != nil {
 		return contracts.DriverLLMConfig{}, err
@@ -460,14 +658,28 @@ func (s *ModelConfigStore) ResolveDriverLLMConfig(ctx context.Context, groupID, 
 			return contracts.DriverLLMConfig{}, fmt.Errorf("decrypt model_config API key: %w", err)
 		}
 	}
-	return contracts.DriverLLMConfig{
+	cfg := contracts.DriverLLMConfig{
 		BaseURL:       v.BaseURL,
 		APIKey:        string(plainKey),
 		Model:         v.UpstreamModel,
 		API:           contracts.ModelProtocol(v.ProviderType),
 		ThinkingLevel: v.ThinkingLevel,
 		Headers:       v.Headers,
-	}, nil
+	}
+	// A limit nobody stated is left out, and the harness keeps its own.
+	if l := v.Info.Limit; l != nil && l.Context != nil {
+		cfg.ContextWindow = int(*l.Context)
+	}
+	if l := v.Info.Limit; l != nil && l.Output != nil {
+		cfg.MaxTokens = int(*l.Output)
+	}
+	// The harness asks a model to think when it is given a thinking level, whichever it
+	// is. A model said not to reason is given none, and neither is one whose level is off,
+	// or none where the model lists that.
+	if r := v.Info.Reasoning; v.ThinkingLevel == "off" || v.ThinkingLevel == "none" || (r != nil && !*r) {
+		cfg.ThinkingLevel = ""
+	}
+	return cfg, nil
 }
 
 // -----------------------------------------------------------------------------

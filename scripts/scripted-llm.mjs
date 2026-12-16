@@ -79,6 +79,13 @@ export function startScriptedLLM(options = {}) {
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const urlPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      // The one model this server is, as its list of models and by name.
+      const model = { type: "model", id: "scripted", display_name: "Scripted", max_input_tokens: 262144, max_tokens: 8192 };
+      if (req.method === "GET" && (urlPath === "/v1/models" || urlPath === `/v1/models/${model.id}`)) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(urlPath === "/v1/models" ? { data: [model], has_more: false } : model));
+        return;
+      }
       if (req.method !== "POST" || urlPath !== "/v1/messages") {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: `${req.method} ${urlPath}` } }));

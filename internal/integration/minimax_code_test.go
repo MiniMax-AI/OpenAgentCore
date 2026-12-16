@@ -78,6 +78,7 @@ type scriptedAnthropicServer struct {
 	failThenRecover    atomic.Int32
 	stopCh             chan struct{}
 	credentials        map[string][]string // by model name: the credential headers of its last request
+	requests           map[string]map[string]any // by model name: the body of its last request
 }
 
 func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
@@ -88,6 +89,7 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 		preemptEntered:   make(chan struct{}, 4),
 		stopCh:           make(chan struct{}),
 		credentials:      map[string][]string{},
+		requests:         map[string]map[string]any{},
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -97,6 +99,7 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 		_ = json.Unmarshal(body, &reqMap)
 		s.mu.Lock()
 		s.credentials[fmt.Sprint(reqMap["model"])] = append(r.Header.Values("X-Api-Key"), r.Header.Values("Authorization")...)
+		s.requests[fmt.Sprint(reqMap["model"])] = reqMap
 		s.mu.Unlock()
 		if reqMap["thinking"] != nil {
 			s.sawThinkingParam.Store(true)
@@ -804,6 +807,41 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 		}
 		if got := llm.credentials["gpt-test"]; len(got) != 1 || got[0] != "Bearer sk-openai-mock" {
 			t.Errorf("the completions model with a key sent %q", got)
+		}
+	})
+
+	// What a model config states about its model reaches the request: the output limit as
+	// max_tokens, and no thinking for a model said not to think. A config that states
+	// nothing is called as before.
+	t.Run("ModelLimitsAndThinkingReachTheRequest", func(t *testing.T) {
+		for model, tc := range map[string]struct {
+			protocol, info string
+			maxTokens      float64
+			thinking       bool
+		}{
+			"plain-messages":      {"anthropic-messages", ``, 8192, true},
+			"limited-messages":    {"anthropic-messages", `{"limit":{"context":262144,"output":4096},"reasoning":true}`, 4096, true},
+			"unthinking-messages": {"anthropic-messages", `{"limit":{"context":262144},"reasoning":false}`, 8192, false},
+			"plain-completions":   {"openai-completions", ``, 8192, false},
+			"limited-completions": {"openai-completions", `{"limit":{"output":2048}}`, 2048, false},
+		} {
+			in := store.ModelConfigInput{ModelAlias: model, ProviderType: tc.protocol, UpstreamModel: model, BaseURL: llm.srv.URL}
+			if tc.info != "" {
+				in.Info = json.RawMessage(tc.info)
+			}
+			if _, err := st.models.Put(ctx, grp, in); err != nil {
+				t.Fatalf("%s: %v", model, err)
+			}
+			sid := createSession(createAgent(model+"-agent", map[string]any{"model": map[string]any{"id": model}}), model)
+			seq := headSeq(sid)
+			postMsg(sid, "hello "+model)
+			waitTurnAfter(sid, seq)
+			llm.mu.Lock()
+			req := llm.requests[model]
+			llm.mu.Unlock()
+			if req["max_tokens"] != tc.maxTokens || (req["thinking"] != nil) != tc.thinking {
+				t.Errorf("%s: max_tokens %v, thinking %v", model, req["max_tokens"], req["thinking"])
+			}
 		}
 	})
 

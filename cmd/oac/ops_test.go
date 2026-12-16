@@ -87,7 +87,7 @@ func TestCommandTable(t *testing.T) {
 			}
 		}
 	}
-	if got := resources(); !slices.Equal(got, []string{"agents", "environments", "sessions", "skills", "files", "vaults", "memory-stores", "models", "usage", "webhook-endpoints", "automations", "console"}) {
+	if got := resources(); !slices.Equal(got, []string{"agents", "environments", "sessions", "skills", "files", "vaults", "memory-stores", "models", "model-configs", "model-catalog", "usage", "webhook-endpoints", "automations", "console"}) {
 		t.Errorf("resources: %v", got)
 	}
 }
