@@ -41,6 +41,7 @@ oac sessions run '写一首俳句到 /workspace/haiku.txt，然后读出来。' 
 | 安装、升级、接沙箱、扩容 | [安装](docs/install.md) |
 | 让别人也能用 | [谁能做什么](docs/access.md) |
 | 在终端、脚本和其他智能体里使用 | [`oac` 客户端命令](docs/cli.md) |
+| 给智能体配它要用的凭据 | [凭据](docs/credentials.md) |
 | 在飞书或 Lark 里和智能体对话 | [飞书](docs/feishu.md) |
 | 把各部分分到不同机器上 | [部署模式](docs/deployment-modes.md) |
 | 了解设计 | [架构](docs/architecture.md) |

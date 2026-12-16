@@ -41,6 +41,7 @@ oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --a
 | Install, upgrade, attach a sandbox, scale out | [Install](docs/install.md) |
 | Give other people access | [Who can do what](docs/access.md) |
 | Use it from a terminal, scripts and other agents | [The `oac` client commands](docs/cli.md) |
+| Give an agent the credentials it needs | [Credentials](docs/credentials.md) |
 | Talk to an agent from Feishu or Lark | [Feishu](docs/feishu.md) |
 | Run the parts on separate machines | [Deployment modes](docs/deployment-modes.md) |
 | Understand the design | [Architecture](docs/architecture.md) |

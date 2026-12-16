@@ -68,6 +68,8 @@ that caused it. The control plane delivers it afterwards and retries on failure.
 - **Outbound requests.** Webhook delivery, the harness's `web_fetch` and remote MCP calls,
   OAuth discovery for vaults, and repository clones resolve the host name themselves, refuse
   loopback, private and link-local addresses, and connect to the address they checked.
+- **Vault secrets.** A sandbox holds a placeholder, and the real value is put into its
+  requests [on the way out](./credentials.md#what-reaches-the-sandbox).
 - **Worker tokens.** The dispatcher passes a worker its token on stdin, not in the command
   line or environment.
 - **Edge tokens.** Only a SHA-256 hash is stored.

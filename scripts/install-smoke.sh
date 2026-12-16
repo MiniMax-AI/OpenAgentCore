@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox, give an
-# environment a package. Then removes it.
+# environment a package, give an agent a vault secret. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -17,7 +17,7 @@ HOST=0.0.0.0 PORT=$llm_port node "$(dirname "$0")/scripted-llm.mjs" >/dev/null &
 llm=$!
 finish() {
   code=$?
-  kill "$llm" 2>/dev/null || true
+  kill "$llm" ${echo_pid:-} 2>/dev/null || true
   if [[ -x "$home/oac" ]]; then
     [[ $code -eq 0 ]] || (cd "$home" && docker compose -p oac-core -f compose.yaml logs --tail 80 server) || true
     "$home/oac" uninstall --purge >/dev/null 2>&1 || true
@@ -164,6 +164,32 @@ if [[ "$sandbox" != docker ]]; then
   grep -q '^Deleted the workspaces' <<<"$pruned"
   grep -q '^Nothing to delete' <<<"$("$home/oac" prune)"
 fi
+
+echo "A vault secret is put into requests to its host and never enters the Docker sandbox"
+tls=$(mktemp -d) seen=$(mktemp) echo_port=18488 secret="smoke-secret-$RANDOM$RANDOM"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=host.docker.internal -addext subjectAltName=DNS:host.docker.internal -keyout "$tls/key.pem" -out "$tls/cert.pem" 2>/dev/null
+chmod 644 "$tls/cert.pem"
+# The host the secret is for. It writes down the header it was sent.
+node -e 'const fs = require("fs"), [dir, seen, port] = process.argv.slice(1);
+require("https").createServer({ key: fs.readFileSync(dir + "/key.pem"), cert: fs.readFileSync(dir + "/cert.pem") }, (req, res) => {
+  fs.appendFileSync(seen, req.headers["x-smoke"] + "\n");
+  res.end("echo-ok");
+}).listen(port, "0.0.0.0");' "$tls" "$seen" "$echo_port" &
+echo_pid=$!
+# That host is this machine: a private address, with a certificate of its own. The server's
+# proxy is told it may connect there and trust it.
+printf 'services:\n  server:\n    environment:\n      OAC_EGRESS_ALLOW_PRIVATE: "true"\n      SSL_CERT_DIR: /smoke\n    volumes:\n      - %s:/smoke/cert.pem:ro\n' "$tls/cert.pem" >"$tls/override.yaml"
+(cd "$home" && docker compose -p oac-core -f compose.yaml -f "$tls/override.yaml" up -d server >/dev/null 2>&1)
+for _ in $(seq 1 60); do curl -fsS -o /dev/null "$base/readyz" && break; sleep 2; done
+vault=$(api /v1/vaults "${json[@]}" -d '{"display_name":"smoke"}' | jq -er .id)
+api "/v1/vaults/$vault/credentials" "${json[@]}" -d '{"auth":{"type":"environment_variable","secret_name":"SMOKE_TOKEN","secret_value":"'"$secret"'","networking":{"type":"limited","allowed_hosts":["host.docker.internal"]}}}' >/dev/null
+keeper=$(api /v1/agents "${json[@]}" -d '{"name":"Keeper","model":{"id":"default"},"tools":[{"type":"agent_toolset_20260401"}],"vault_ids":["'"$vault"'"]}' | jq -er .id)
+kept=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$keeper"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -sS -m 20 https://host.docker.internal:'$echo_port' -H \"x-smoke: $SMOKE_TOKEN\"; echo \" holds $SMOKE_TOKEN\"`"}]}]}' | jq -er .id)
+reply "$kept" 1 120
+grep -qx "$secret" "$seen"
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("echo-ok") and contains("holds [REDACTED_SECRET:SMOKE_TOKEN]"))' <<<"$events" >/dev/null
+if grep -q "$secret" <<<"$events"; then exit 1; fi
+api "/v1/vaults/$vault/audit" | jq -e --arg s "$kept" '[.data[] | select(.action == "deliver" and .session_id == $s)] | length > 0' >/dev/null
 
 echo "The Feishu plugin runs beside the server once it is turned on, and is reached through it"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/v1/plugins/feishu/bots" -H "x-api-key: $key")" == 404 ]]
