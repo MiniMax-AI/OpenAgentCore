@@ -14,6 +14,10 @@ spaces. Only an administrator can connect a model, create, rename or delete a
 space, add or remove a member or change their role, or create and revoke API keys.
 
 Models are connected once, under **Model Configs**, and every space uses them by name.
+A model config also holds what is known of the model: its context window, what it can do
+and its prices. The server reads these from the model's endpoint and a public catalog, and
+the administrator can set any of them. A cost budget needs a model with a price. See
+[Model info](./contracts.md#model-info).
 
 To add an administrator, set `OAC_ALLOW_SIGNUP=true` in `.env` and run `oac apply`, let
 them create an account, then add their email under **Account & Keys** while you are in the
@@ -53,7 +57,8 @@ usage. There a user can
 The Console gives a user no form to create or change anything. That is a rule of the
 Console only: the API accepts the same key for all of it.
 
-A user chooses a model by name and sees neither its address nor its key. The cluster, edge
+A user chooses a model by name and sees what is known of it, but neither its address nor
+its key. The cluster, edge
 dispatchers, model configs and other spaces are not in their Console, and the API
 answers `403` for them.
 

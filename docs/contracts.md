@@ -39,8 +39,8 @@ An account that is a member of the admin space, or an API key of that space, is 
 administrator. `cluster`, `edge_dispatchers`, writes to `model_configs`, and the Console
 routes for spaces, members and API keys answer `403` to anyone else. `model_configs`
 belong to the installation: every group reads the same list, and a caller who is not an
-administrator gets only `model_alias`, `provider_type` and `upstream_model` of the enabled
-ones. See [Who can do what](./access.md).
+administrator gets only `model_alias`, `provider_type`, `upstream_model` and `info` of the
+enabled ones. See [Who can do what](./access.md).
 
 The config file can replace the built-in accounts with fixed keys (`auth.use: static-key`)
 or an HTTP service (`auth.use: http`).
@@ -88,10 +88,74 @@ Every update of an agent makes a new version, and the earlier ones stay.
 `GET /models` and `GET /models/{id}`, on both prefixes, give the models an agent can name:
 the enabled `model_configs`, the same for administrators and users. A model is
 `{"type": "model", "id", "display_name", "created_at", "lifecycle": "active"}`; `id` is the
-`model_alias`. `capabilities`, `max_input_tokens`, `max_tokens`, `line`, `deprecated_at`
-and `retires_at` are present and `null`. The list is in `id` order and answers
-`{"data", "has_more", "first_id", "last_id"}`; it takes `limit` (default 20), `after_id`
-and `before_id`.
+`model_alias`. `line`, `deprecated_at` and `retires_at` are present and `null`. The list is
+in `id` order and answers `{"data", "has_more", "first_id", "last_id"}`; it takes `limit`
+(default 20), `after_id` and `before_id`.
+
+Four fields come from the model's info, and are `null` where it says nothing:
+
+| Field | From |
+|---|---|
+| `display_name` | `info.name`; the `model_alias` without one |
+| `max_input_tokens` | `info.limit.input`, else `info.limit.context` |
+| `max_tokens` | `info.limit.output` |
+| `capabilities` | `image_input` from `info.modalities.input`, `thinking` from `info.reasoning`, `structured_outputs` from `info.structured_output`, each `{"supported": bool}` or `null` |
+
+### Model info
+
+A model config carries `info`, what is known of the model, and `catalog_model`, the
+`provider/model` id of the model in the public catalog. `info` has the catalog's fields:
+`name`, `description`, `family`, `release_date`, `knowledge`, `open_weights`, `status`,
+`modalities` (`input`, `output`), `attachment`, `tool_call`, `reasoning`,
+`reasoning_options`, `interleaved`, `structured_output`, `temperature`, `limit` (`context`,
+`input`, `output`, in tokens) and `cost` (`input`, `output`, `cache_read`, `cache_write`, in
+USD per million tokens). A value nobody has stated is `null`: the server holds no list of
+models or prices of its own.
+
+Each value comes from the first of three sources that states it, and `info.source` names it
+per value (`manual`, `endpoint`, `catalog`):
+
+1. The administrator. A write sets the fields it names under `info`, and `null` clears one;
+   the next refresh fills a cleared value from the other two.
+2. The model's endpoint: `GET {base_url}/models` and `/models/{id}` for `openai-completions`,
+   `GET {base_url}/v1/models/{id}` for `anthropic-messages`, with the model's key.
+3. The catalog, `-model-catalog-url` (default `https://models.dev/api.json`, empty for none;
+   `OAC_MODEL_CATALOG_URL` in an installation's `.env`). The server downloads it whole and
+   searches its own copy, so no model name leaves the installation.
+
+The catalog lists a model once per provider that serves it. What a model is (`name` to
+`temperature` in the list above) is read from the entry `catalog_model` names. `limit` and
+`cost` belong to one provider's service, and are read only from the entry of the provider
+whose API host is the config's `base_url` host. `catalog_model` is filled in when the
+upstream model's name points to one model: it is a model id of that provider, or, without
+its `vendor/` prefix and whatever its case, the name of exactly one model. Otherwise the
+administrator sets it; `GET /model_catalog?q=` searches the catalog and answers up to 20
+`{"id", "name"}`.
+
+The endpoint and the catalog are asked when a config is created, when its address,
+upstream model, key or `catalog_model` changes, and by `POST
+/model_configs/{alias}/refresh`. Each is given a few seconds; a source that does not answer
+leaves its values empty and the write succeeds. `POST /model_configs/discover` with
+`{"provider_type", "base_url", "api_key"?}` answers the endpoint's models before one is
+saved, as `{"data": [{"id", "catalog_model", "info"}]}`; an endpoint that gives no list
+answers an empty `data` and a `reason`. These three routes are the administrator's.
+
+A turn's request carries `info.limit.output` as `max_tokens` (8192 without one). When
+`info.reasoning_options` lists effort levels, `thinking_level` must be `off` or one of them.
+A model whose `thinking_level` is `off` or `none`, or whose `info.reasoning` is `false`, is
+not asked to think.
+
+### Budgets
+
+A session's `budget.max_list_cost` is counted at its model's `info.cost`: input and output
+tokens at `input` and `output`, cache reads and writes at `cache_read` and `cache_write`,
+or at `input` where the model has no price for them. Other prices the catalog may list
+(per tier, per modality) are not used. A model without `cost` cannot have a cost budget:
+creating or updating a session with `max_list_cost` answers `400` and names the model.
+Token and time budgets do not need a price.
+
+On `/v1`, a session's `usage.list_cost` is what its tokens have cost,
+`{"amount": "0.004200", "currency": "USD"}`, or `null` when the model has no price.
 
 ### Automations
 

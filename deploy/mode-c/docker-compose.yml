@@ -36,6 +36,7 @@ services:
     environment:
       <<: *server-environment
       OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
+      OAC_MODEL_CATALOG_URL: "${OAC_MODEL_CATALOG_URL-https://models.dev/api.json}"
     ports:
       - "${OAC_WEB_PORT:-8080}:8080"
     networks: [default, sandbox]

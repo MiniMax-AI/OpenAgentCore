@@ -62,6 +62,12 @@ To upgrade, run the install command of the new release. Settings, secrets and da
 
 Back up `.env` together with the database: `OAC_MASTER_KEY` decrypts the stored model keys.
 
+For a connected model, the server reads what the model's endpoint does not state, such as
+its context window and prices, from the public catalog at `https://models.dev/api.json`. It
+downloads the file whole and sends it no model name. To turn this off, uncomment
+`OAC_MODEL_CATALOG_URL=` in `.env` and run `oac apply`; the administrator then sets those
+values under **Model Configs**.
+
 ## Attach a sandbox
 
 A new install has no sandbox. Agents can talk and call MCP or custom tools; a session that

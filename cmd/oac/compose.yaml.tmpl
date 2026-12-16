@@ -66,6 +66,7 @@ services:
       OAC_TOKEN_SECRET: "${OAC_TOKEN_SECRET}"
       OAC_WORK_SECRET: "${OAC_WORK_SECRET}"
       OAC_ALLOW_SIGNUP: "${OAC_ALLOW_SIGNUP:-}"
+      OAC_MODEL_CATALOG_URL: "${OAC_MODEL_CATALOG_URL-https://models.dev/api.json}"
 {{- if .E2B}}
       E2B_API_KEY: "${E2B_API_KEY}"
 {{- end}}
