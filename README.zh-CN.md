@@ -27,7 +27,7 @@ curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/
 ```bash
 curl -fsSL https://openagentcore.dev/cli.sh | bash
 oac login --api-url http://<server>:8080 --with-api-key
-oac agents create -f name=helper -f model=<model> -f system='You are terse.'
+oac agents create -f name=helper -f model=<model> -f system='You are terse.' -f tools:='[{"type":"agent_toolset_20260401"}]'
 oac environments create -f name=helper
 oac sessions run '写一首俳句到 /workspace/haiku.txt，然后读出来。' --agent <agent id> --environment <environment id>
 ```

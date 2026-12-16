@@ -27,7 +27,7 @@ From any machine, with an [API key](docs/access.md#give-someone-access):
 ```bash
 curl -fsSL https://openagentcore.dev/cli.sh | bash
 oac login --api-url http://<server>:8080 --with-api-key
-oac agents create -f name=helper -f model=<model> -f system='You are terse.'
+oac agents create -f name=helper -f model=<model> -f system='You are terse.' -f tools:='[{"type":"agent_toolset_20260401"}]'
 oac environments create -f name=helper
 oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --agent <agent id> --environment <environment id>
 ```

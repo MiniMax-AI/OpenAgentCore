@@ -98,6 +98,20 @@ Every update of an agent makes a new version, and the earlier ones stay.
 `GET /agents/{id}?version=N` reads one. A version carries its own `version`, and its
 `updated_at` is when it was made.
 
+### Tools
+
+An agent has the tools its definition lists, and no others:
+
+- `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
+  `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
+  a host.
+- Each `custom` entry in `tools` is a tool the caller runs.
+- Its `mcp_servers` bring their tools; with `mcp_toolset` entries in `tools`, only the
+  servers those name.
+
+An agent that lists none of these can only answer in text. When the model calls a tool the
+agent does not have, the call gets an error result and nothing runs.
+
 ### Models
 
 `GET /models` and `GET /models/{id}`, on both prefixes, give the models an agent can name:

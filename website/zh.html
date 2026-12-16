@@ -106,7 +106,8 @@
     <pre><code>curl -fsSL https://openagentcore.dev/cli.sh | bash
 oac login --api-url http://&lt;server&gt;:8080 --with-api-key
 oac agents create -f name=helper -f model=&lt;model&gt; \
-  -f system='You are terse.'
+  -f system='You are terse.' \
+  -f tools:='[{"type":"agent_toolset_20260401"}]'
 oac environments create -f name=helper
 oac sessions run \
   '写一首俳句到 /workspace/haiku.txt，然后读出来。' \
