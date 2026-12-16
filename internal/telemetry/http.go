@@ -73,6 +73,9 @@ func NormalizeRoute(path string) string {
 	if len(segs) == 3 && segs[0] == "v1" && segs[1] == "oauth" && segs[2] == "callback" {
 		return "/v1/oauth/callback"
 	}
+	if len(segs) == 3 && segs[0] == "v1" && segs[1] == "connect" {
+		return "/v1/connect/:token"
+	}
 	if len(segs) == 4 && segs[0] == "v1" && segs[1] == "hooks" {
 		if segs[2] == "triggers" || segs[2] == "channels" {
 			return "/v1/hooks/" + segs[2] + "/:id"
@@ -121,8 +124,12 @@ func normalizeAPISubroute(rest []string) string {
 		case 2:
 			return "/agents/:id"
 		case 3:
-			if rest[2] == "versions" || rest[2] == "archive" {
+			if rest[2] == "versions" || rest[2] == "archive" || rest[2] == "connect" {
 				return "/agents/:id/" + rest[2]
+			}
+		case 4:
+			if rest[2] == "connect" {
+				return "/agents/:id/connect/:id"
 			}
 		}
 	case "skills":

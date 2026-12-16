@@ -440,6 +440,9 @@ func (o *op) flags() []flagSpec {
 		}
 		specs = append(specs, flagSpec{name: "follow", help: "Print the log as it grows, until the build ends; exit status 1 if it failed"})
 	}
+	if o.link {
+		specs = append(specs, flagSpec{name: "no-wait", help: "Print the link and return"})
+	}
 	if o.write() {
 		specs = append(specs, flagSpec{name: "idempotency-key", arg: "value", help: "Sent again with the same key, the request is not done twice"})
 	}
@@ -492,6 +495,7 @@ var sampleIDs = map[string]string{
 	"memory_id": "mem_4f6b0d2a8c1e", "memory_version_id": "memver_8c2e4a6b0d1f", "model_id": "fast", "model_config_id": "fast",
 	"webhook_endpoint_id": "whk_3b5d7f9a1c2e", "automation_id": "auto_6d8f0a2c4e1b", "run_id": "run_0a2c4e6b8d1f",
 	"group_id": "grp_2e4a6c8b0d1f", "user_id": "usr_9b1d3f5a7c2e", "api_key_id": "key_5a7c9e1b3d2f",
+	"connect_id": "acon_4c6e8a0b2d1f",
 }
 
 func (o *op) sample() string {
@@ -541,6 +545,14 @@ func runOp(o *op, argv []string) error {
 	}
 	if o.account && c.token == "" {
 		return fmt.Errorf("`oac %s` needs an account, and this is an API key. Sign in with: oac login --email <email>", o.cmd)
+	}
+	if o.link {
+		// The agent may be given by name, as for `oac run --agent`.
+		id, err := c.idOf("agent", in.args[0])
+		if err != nil {
+			return err
+		}
+		path = "/v1" + strings.Replace(o.path, "{agent_id}", url.PathEscape(id), 1)
 	}
 	target := func() string {
 		if len(query) == 0 {
@@ -596,6 +608,9 @@ func runOp(o *op, argv []string) error {
 	}
 	if o.follow && in.has("follow") {
 		return followBuild(c, raw)
+	}
+	if o.link && !asJSON {
+		return followLink(c, raw, !in.has("no-wait"))
 	}
 	if cursor := o.pages(); cursor != "" && in.has("all") {
 		all := []json.RawMessage{}
@@ -665,6 +680,56 @@ func followBuild(c *client, raw []byte) error {
 			return err
 		}
 	}
+}
+
+// linkPoll is how often a connect link is asked whether it has been used.
+var linkPoll = 2 * time.Second
+
+// followLink prints the address of the connect link in raw, which is on the server this
+// command talks to, and with wait returns when the link has been used.
+func followLink(c *client, raw []byte, wait bool) error {
+	var link struct {
+		ID          string `json:"id"`
+		AgentID     string `json:"agent_id"`
+		Path        string `json:"path"`
+		Status      string `json:"status"`
+		ExpiresAt   string `json:"expires_at"`
+		Credentials []struct {
+			Name string `json:"name"`
+		} `json:"credentials"`
+	}
+	if err := json.Unmarshal(raw, &link); err != nil {
+		return err
+	}
+	names := make([]string, len(link.Credentials))
+	for i, cred := range link.Credentials {
+		names[i] = cred.Name
+	}
+	until := link.ExpiresAt
+	if at, err := time.Parse(time.RFC3339, link.ExpiresAt); err == nil {
+		until = at.Local().Format("15:04")
+	}
+	fmt.Fprintf(stdout, "Open this link and enter %s. It works once, until %s:\n\n  %s\n\n", strings.Join(names, ", "), until, strings.TrimRight(c.URL, "/")+link.Path)
+	if !wait {
+		return nil
+	}
+	fmt.Fprintln(stdout, "Waiting for it to be used. Ctrl-C stops waiting; the link keeps working.")
+	status := "/v1/agents/" + url.PathEscape(link.AgentID) + "/connect/" + url.PathEscape(link.ID)
+	for link.Status == "pending" {
+		time.Sleep(linkPoll)
+		answer, err := c.fetch("GET", status, nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(answer, &link); err != nil {
+			return err
+		}
+	}
+	if link.Status != "used" {
+		return fmt.Errorf("the link expired unused. Make a new one: oac agents connect %s", link.AgentID)
+	}
+	fmt.Fprintln(stdout, "Connected: the agent's sessions now get these credentials.")
+	return nil
 }
 
 // fetch makes a request and returns the body of a successful answer.

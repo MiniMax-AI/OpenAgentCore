@@ -28,6 +28,7 @@ import (
 const ssePollIntervalMs = 200
 
 type ControlPlane struct {
+	linkGuesses connectGuesses
 	Events         *store.EventStore
 	Log            *store.MySQLSessionLog
 	Doorbell       contracts.Doorbell
@@ -108,6 +109,7 @@ func (cp *ControlPlane) Handler() http.Handler {
 	mux.HandleFunc("/v1/hooks/triggers/", cp.handleHookTriggers)
 	mux.HandleFunc("/v1/hooks/channels/", cp.handleHookChannels)
 	mux.HandleFunc("/v1/oauth/callback", cp.handleOAuthCallback)
+	mux.HandleFunc("/v1/connect/", cp.handleConnectLink)
 
 	if cp.ConsoleHandler != nil {
 		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -1125,6 +1127,10 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 			writeJSON(w, http.StatusOK, presentAgent(rec, dialect))
 			return
 		}
+		if rest[1] == "connect" && r.Method == http.MethodPost {
+			cp.createAgentConnect(w, r, dialect, p.GroupID, rest[0])
+			return
+		}
 		if rest[1] == "versions" && r.Method == http.MethodGet {
 			if err := checkQueryParams(r, dialect, "limit", "page"); err != nil {
 				writeStoreError(w, err)
@@ -1141,6 +1147,13 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				out = append(out, presentAgent(&list[i], dialect))
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"data": out, "next_page": nextPageValue(next)})
+			return
+		}
+		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown agent endpoint"))
+
+	case 3:
+		if rest[1] == "connect" && r.Method == http.MethodGet {
+			cp.getAgentConnect(w, r, dialect, p.GroupID, rest[0], rest[2])
 			return
 		}
 		writeAPIError(w, http.StatusNotFound, contracts.NewAPIError(contracts.ErrorTypeNotFound, "unknown agent endpoint"))

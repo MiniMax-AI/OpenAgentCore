@@ -20,7 +20,8 @@ var updateAlso = []string{"PATCH", "PUT"}
 // reads the list to check that each route has a command or a stated reason to have none.
 //
 // Not in the list, because they take no caller credential: /v1/work/ (a work token),
-// /v1/hooks/ (a secret in the URL) and /v1/oauth/callback (a browser redirect).
+// /v1/hooks/ and /v1/connect/ (a secret in the URL) and /v1/oauth/callback (a browser
+// redirect).
 var routes = []Route{
 	{Method: "GET", Path: "/agents"},
 	{Method: "POST", Path: "/agents"},
@@ -28,6 +29,8 @@ var routes = []Route{
 	{Method: "POST", Path: "/agents/{agent_id}", Also: updateAlso},
 	{Method: "POST", Path: "/agents/{agent_id}/archive"},
 	{Method: "GET", Path: "/agents/{agent_id}/versions"},
+	{Method: "POST", Path: "/agents/{agent_id}/connect"},
+	{Method: "GET", Path: "/agents/{agent_id}/connect/{connect_id}"},
 
 	{Method: "GET", Path: "/environments"},
 	{Method: "POST", Path: "/environments"},
