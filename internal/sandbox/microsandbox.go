@@ -585,6 +585,10 @@ func (m *MicroSandboxProvider) ExecStream(ctx context.Context, instanceRef strin
 	if len(spec.StdinData) > 0 {
 		execOpts = append(execOpts, microsandbox.WithExecStdinPipe())
 	}
+	// Without this a command runs as the image's own user, which need not be root.
+	if spec.User != "" {
+		execOpts = append(execOpts, microsandbox.WithExecUser(spec.User))
+	}
 
 	h, err := rec.sb.ExecStream(ctx, spec.Cmd, spec.Args, execOpts...)
 	if err != nil {

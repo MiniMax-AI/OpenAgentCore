@@ -114,7 +114,9 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// install runs the plan's script inside a sandbox and writes its output to log.
+// install runs the plan's script inside a sandbox, as root, and writes its output to log.
+// The sandbox's own user may be an unprivileged one, and installing needs the rights a
+// Dockerfile RUN has.
 func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []sandbox.EnvStep, script string, log io.Writer) error {
 	if log == nil {
 		log = io.Discard
@@ -123,7 +125,7 @@ func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []san
 		// A provider may deliver stdout and stderr from two goroutines.
 		out = &lockedWriter{w: out}
 		h, err := d.provider.ExecStream(ctx, instanceRef, contracts.ExecStreamSpec{
-			Cmd: "sh", Args: []string{"-c", script}, Cwd: "/",
+			Cmd: "sh", Args: []string{"-c", script}, Cwd: "/", User: "root",
 		}, out, out)
 		if err != nil {
 			return 0, err

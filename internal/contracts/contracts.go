@@ -1849,7 +1849,10 @@ type ExecStreamSpec struct {
 	Args       []string          `json:"args,omitempty"`
 	Cwd        string            `json:"cwd,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
-	StdinData  []byte            `json:"-"` // never logged; delivered exclusively via stdin pipe and closed
+	// User runs the command as this user in place of the one the sandbox runs as. An
+	// environment's software is installed as root, as a Dockerfile RUN would.
+	User      string `json:"user,omitempty"`
+	StdinData []byte `json:"-"` // never logged; delivered exclusively via stdin pipe and closed
 }
 
 type ExecHandle interface {

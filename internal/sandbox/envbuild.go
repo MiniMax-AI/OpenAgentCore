@@ -280,13 +280,17 @@ const envInstalledMark = "/opt/oac/env-installed"
 
 // EnvScript is the plan as one /bin/sh script that stops at the first step that fails. It
 // prints a marker line before each step. With a digest it does nothing in a sandbox that
-// already ran it.
+// already ran it. It is to be run as root.
 func EnvScript(plan []EnvStep, digest string) string {
 	var b strings.Builder
 	b.WriteString("exec 2>&1\nset -e\n")
 	if digest != "" {
 		fmt.Fprintf(&b, "if [ \"$(cat %s 2>/dev/null)\" = %s ]; then echo 'The software is already installed in this sandbox.'; exit 0; fi\n", envInstalledMark, shellQuote(digest))
 	}
+	// What root installs here is for the sandbox's own user to use. The steps get a home
+	// of their own, removed afterwards: the one they would inherit is the agent's, where
+	// the package managers' caches would stay, owned by root.
+	b.WriteString("umask 022\noac_home=$(mktemp -d)\nexport HOME=\"$oac_home\"\n")
 	for i, st := range plan {
 		fmt.Fprintf(&b, "printf '%%s\\n' %s\n", shellQuote(envMarker(i, len(plan), st)))
 		switch {
@@ -300,6 +304,7 @@ func EnvScript(plan []EnvStep, digest string) string {
 			fmt.Fprintf(&b, "/bin/sh -c %s\n", shellQuote(st.Run))
 		}
 	}
+	b.WriteString("rm -rf \"$oac_home\"\n")
 	if digest != "" {
 		fmt.Fprintf(&b, "mkdir -p /opt/oac && printf '%%s' %s > %s\n", shellQuote(digest), envInstalledMark)
 	}

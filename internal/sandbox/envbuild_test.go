@@ -130,7 +130,8 @@ func runHostScript(t *testing.T, plan []EnvStep, script string) (string, error) 
 	t.Helper()
 	var log bytes.Buffer
 	err := RunEnvScript(plan, script, &log, func(script string, out io.Writer) (int, error) {
-		cmd := exec.Command("/bin/sh", "-c", script)
+		// Whoever runs it may keep new files to themselves.
+		cmd := exec.Command("/bin/sh", "-c", "umask 077\n"+script)
 		cmd.Stdout = out
 		err := cmd.Run()
 		var exit *exec.ExitError
@@ -150,7 +151,7 @@ func TestEnvScriptRunsStepsAndNamesTheFailure(t *testing.T) {
 	plan := []EnvStep{
 		{Name: "steps[0]", Show: "ENV GREETING=it's here", Env: [2]string{"GREETING", "it's here"}},
 		{Name: "steps[1]", Show: "WORKDIR", Workdir: filepath.Join(dir, "work dir")},
-		{Name: "steps[2]", Show: "RUN write", Run: `printf '%s' "$GREETING" > out.txt; cd /; OTHER=1`},
+		{Name: "steps[2]", Show: "RUN write", Run: `printf '%s' "$GREETING" > out.txt; printf '%s' "$HOME" > home.txt; touch "$HOME/cache"; cd /; OTHER=1`},
 		{Name: "steps[3]", Show: "RUN fail", Run: `echo "cwd=$(pwd) other=${OTHER:-unset}"; echo "No such thing" >&2; exit 3`},
 		{Name: "steps[4]", Show: "RUN never", Run: `echo never > never.txt`},
 	}
@@ -161,6 +162,16 @@ func TestEnvScriptRunsStepsAndNamesTheFailure(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "work dir", "out.txt")); string(got) != "it's here" {
 		t.Fatalf("out.txt = %q", got)
+	}
+	// What is installed is for another user to use.
+	if st, err := os.Stat(filepath.Join(dir, "work dir", "out.txt")); err != nil || st.Mode().Perm() != 0o644 {
+		t.Fatalf("a step's file has mode %v, want one every user can read: %v", st.Mode().Perm(), err)
+	}
+	// The steps' home is not the one of whoever runs the script.
+	if home, _ := os.ReadFile(filepath.Join(dir, "work dir", "home.txt")); len(home) == 0 || string(home) == os.Getenv("HOME") {
+		t.Fatalf("the steps ran with HOME=%q", home)
+	} else {
+		t.Cleanup(func() { os.RemoveAll(string(home)) })
 	}
 	if _, err := os.Stat(filepath.Join(dir, "work dir", "never.txt")); err == nil {
 		t.Fatal("a step ran after the one that failed")
@@ -179,7 +190,7 @@ func TestEnvScriptRunsStepsAndNamesTheFailure(t *testing.T) {
 // filesystem already has the software.
 func TestEnvScriptSkipsWhatASandboxAlreadyHas(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "env-installed")
-	plan := []EnvStep{{Name: "steps[0]", Show: "RUN hello", Run: "echo hello"}}
+	plan := []EnvStep{{Name: "steps[0]", Show: "RUN hello", Run: `echo hello; touch "$HOME/cache"; echo "home=$HOME"`}}
 	script := strings.ReplaceAll(EnvScript(plan, "digest-1"), envInstalledMark, mark)
 	script = strings.ReplaceAll(script, "mkdir -p /opt/oac && ", "")
 	if !strings.Contains(script, mark) {
@@ -189,6 +200,12 @@ func TestEnvScriptSkipsWhatASandboxAlreadyHas(t *testing.T) {
 	first, err := runHostScript(t, plan, script)
 	if err != nil || !strings.Contains(first, "hello\n") {
 		t.Fatalf("first run: %v\n%s", err, first)
+	}
+	// What the steps left in their home goes with it.
+	if home := strings.TrimSpace(strings.TrimPrefix(first[strings.Index(first, "home="):], "home=")); home == "" || home == os.Getenv("HOME") {
+		t.Fatalf("the steps ran with HOME=%q", home)
+	} else if _, err := os.Stat(home); err == nil {
+		t.Fatalf("the steps' home %s is still there", home)
 	}
 	second, err := runHostScript(t, plan, script)
 	if err != nil || strings.Contains(second, "hello") || !strings.Contains(second, "already installed") {

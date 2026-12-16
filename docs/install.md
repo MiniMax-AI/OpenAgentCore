@@ -167,6 +167,8 @@ shows each step and the versions found.
   first command is answered with the reason.
 - The base image needs Node.js 22 or later. `pip`, `gem`, `cargo` and `go` packages need
   their tool in the image; `apt` packages are installed first and can bring it.
+- Packages and steps are installed as root, whatever user the sandbox runs as. What a step
+  writes under its home directory does not reach the sandbox.
 - A Docker sandbox host that does not have the image builds it when a session needs it.
 - An E2B sandbox starts from a template, so there a build with a base image fails.
 - `oac uninstall --purge` deletes the images, and so does `oac prune` once the install no

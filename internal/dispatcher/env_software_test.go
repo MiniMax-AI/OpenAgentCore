@@ -249,6 +249,10 @@ func TestBuildOnAnInstallAtStartProviderInstallsInItsOwnSandbox(t *testing.T) {
 	if len(p.execs) != 1 || p.execs[0].Cmd != "sh" || len(p.execs[0].Args) != 2 || p.execs[0].Args[1] != sandbox.EnvScript(plan, "") {
 		t.Fatalf("ran in the sandbox: %+v, want the plan's script once", p.execs)
 	}
+	// The sandbox's own user may not be allowed to install anything.
+	if p.execs[0].User != "root" || p.execs[0].Cwd != "/" {
+		t.Fatalf("the software is installed as %q in %q, want root in /", p.execs[0].User, p.execs[0].Cwd)
+	}
 	if got := strings.Join(p.removed, ", "); got != "stop oac-envb_1, remove oac-envb_1, volume vol-envb_1" {
 		t.Fatalf("clean-up = %s", got)
 	}
@@ -405,6 +409,11 @@ func TestSessionSandboxInstallsBeforeTheWorkerStarts(t *testing.T) {
 	script := sandbox.EnvScript(plan, sandbox.EnvDigest("python:3.12", plan))
 	if len(p.execs) != 2 || p.execs[0].Cmd != "sh" || p.execs[0].Args[1] != script || p.execs[1].Cmd != "node" {
 		t.Fatalf("ran in the sandbox: %+v\nwant the installation, then the worker", p.execs)
+	}
+	// Installing is root's work; the worker, and so the agent's commands, stay the
+	// sandbox's own user.
+	if p.execs[0].User != "root" || p.execs[1].User != "" {
+		t.Fatalf("the installation ran as %q and the worker as %q", p.execs[0].User, p.execs[1].User)
 	}
 	if !strings.Contains(script, "env-installed") {
 		t.Fatal("the installation does not record itself, so a resumed sandbox would install again")
