@@ -40,6 +40,7 @@ var routes = []Route{
 	{Method: "GET", Path: "/environments/{environment_id}/builds/{build_id}"},
 	{Method: "GET", Path: "/environments/{environment_id}/builds/{build_id}/status"},
 	{Method: "GET", Path: "/environments/{environment_id}/builds/{build_id}/logs"},
+	{Method: "POST", Path: "/environments/{environment_id}/builds/{build_id}/activate"},
 
 	{Method: "GET", Path: "/sessions"},
 	{Method: "POST", Path: "/sessions"},

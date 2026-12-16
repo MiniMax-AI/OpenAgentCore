@@ -4,6 +4,7 @@
 package contracts
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -337,24 +338,82 @@ type EnvironmentPackagesSpec struct {
 	Pip   []string `json:"pip,omitempty"`
 }
 
-// EnvironmentBuildStepSpec describes one declarative template build step.
+// EnvironmentBuildStepSpec is one step run after the packages are installed: RUN a shell
+// command, set an ENV variable for later steps and for the sandbox, or change the WORKDIR
+// later steps run in.
 type EnvironmentBuildStepSpec struct {
-	Type      string   `json:"type"`
-	Args      []string `json:"args,omitempty"`
-	FilesHash string   `json:"files_hash,omitempty"`
-	Force     bool     `json:"force,omitempty"`
+	Type string   `json:"type"`
+	Args []string `json:"args,omitempty"`
 }
 
-// EnvironmentBuildSpec describes an explicit or synthesized environment template build.
+// EnvironmentBuildSpec is the software of an environment: the image it starts from, the
+// packages installed on it and the steps run after them. Force rebuilds what is cached.
 type EnvironmentBuildSpec struct {
-	FromImage    string                     `json:"from_image,omitempty"`
-	FromTemplate string                     `json:"from_template,omitempty"`
-	Dockerfile   string                     `json:"dockerfile,omitempty"`
-	Packages     *EnvironmentPackagesSpec   `json:"packages,omitempty"`
-	Steps        []EnvironmentBuildStepSpec `json:"steps,omitempty"`
-	StartCmd     string                     `json:"start_cmd,omitempty"`
-	ReadyCmd     string                     `json:"ready_cmd,omitempty"`
-	Force        bool                       `json:"force,omitempty"`
+	FromImage string                     `json:"from_image,omitempty"`
+	Packages  *EnvironmentPackagesSpec   `json:"packages,omitempty"`
+	Steps     []EnvironmentBuildStepSpec `json:"steps,omitempty"`
+	Force     bool                       `json:"force,omitempty"`
+}
+
+// HasSoftware reports whether there is anything to build.
+func (s EnvironmentBuildSpec) HasSoftware() bool {
+	p := s.Packages
+	return strings.TrimSpace(s.FromImage) != "" || len(s.Steps) > 0 ||
+		(p != nil && len(p.Apt)+len(p.Cargo)+len(p.Gem)+len(p.Go)+len(p.Npm)+len(p.Pip) > 0)
+}
+
+// EnvironmentBuildSpecFromConfig reads the software out of an environment's config.
+func EnvironmentBuildSpecFromConfig(config RawJSON) EnvironmentBuildSpec {
+	var spec EnvironmentBuildSpec
+	if len(config) > 0 {
+		_ = json.Unmarshal(config, &spec)
+	}
+	spec.FromImage = strings.TrimSpace(spec.FromImage)
+	spec.Force = false
+	if p := spec.Packages; p != nil && len(p.Apt)+len(p.Cargo)+len(p.Gem)+len(p.Go)+len(p.Npm)+len(p.Pip) == 0 {
+		spec.Packages = nil
+	}
+	return spec
+}
+
+// SameSoftware reports whether two specs install the same thing.
+func (s EnvironmentBuildSpec) SameSoftware(o EnvironmentBuildSpec) bool {
+	s.Force, o.Force = false, false
+	a, _ := json.Marshal(s)
+	b, _ := json.Marshal(o)
+	return bytes.Equal(a, b)
+}
+
+// EnvironmentBuildJob is a build a dispatcher has taken to run.
+type EnvironmentBuildJob struct {
+	BuildID        string               `json:"buildId"`
+	EnvironmentID  string               `json:"environmentId"`
+	GroupID        string               `json:"groupId"`
+	Spec           EnvironmentBuildSpec `json:"spec"`
+	NetworkingJSON RawJSON              `json:"networkingJson,omitempty"`
+}
+
+// EnvironmentBuildReport is what a dispatcher says about a build it runs: more of the log,
+// and, once Done, how it ended. An empty FailedStep and Error mean it succeeded.
+type EnvironmentBuildReport struct {
+	BuildID     string  `json:"buildId"`
+	Owner       string  `json:"owner"`
+	Log         string  `json:"log,omitempty"`
+	Done        bool    `json:"done,omitempty"`
+	Provider    string  `json:"provider,omitempty"`
+	ProviderRef RawJSON `json:"providerRef,omitempty"`
+	FailedStep  string  `json:"failedStep,omitempty"`
+	Error       string  `json:"error,omitempty"`
+}
+
+// EnvironmentBuildQueue is an optional extension of WorkQueue: how environment builds reach
+// the dispatcher that runs the sandboxes, which is where the result has to be. ClaimBuild
+// gives the oldest build nobody is running, or nil. ReportBuild appends to its log and keeps
+// the claim; it answers false once the build is no longer this owner's, and the dispatcher
+// then stops building.
+type EnvironmentBuildQueue interface {
+	ClaimBuild(ctx context.Context, owner string, scope WorkPollScope) (*EnvironmentBuildJob, error)
+	ReportBuild(ctx context.Context, report EnvironmentBuildReport) (bool, error)
 }
 
 type envConfigCheck struct {
@@ -363,11 +422,7 @@ type envConfigCheck struct {
 	Labels       map[string]string          `json:"labels"`
 	Packages     *EnvironmentPackagesSpec   `json:"packages"`
 	FromImage    string                     `json:"from_image"`
-	FromTemplate string                     `json:"from_template"`
-	Dockerfile   string                     `json:"dockerfile"`
 	Steps        []EnvironmentBuildStepSpec `json:"steps"`
-	StartCmd     string                     `json:"start_cmd"`
-	ReadyCmd     string                     `json:"ready_cmd"`
 	Networking   *struct {
 		Type                 string   `json:"type"`
 		AllowedHosts         []string `json:"allowed_hosts"`
@@ -420,10 +475,30 @@ func ValidateEnvironmentPackages(p *EnvironmentPackagesSpec) error {
 	return nil
 }
 
-// ValidateEnvironmentBuildSpec validates an environment build spec (used by both config and /builds).
+var (
+	envImageRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
+	envVarNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	envWorkdirPattern  = regexp.MustCompile(`^/[A-Za-z0-9._/-]{0,255}$`)
+)
+
+// ParseEnvironmentEnvStep reads an ENV step, written as KEY=VALUE or as KEY followed by the
+// value.
+func ParseEnvironmentEnvStep(args []string) (key, value string, ok bool) {
+	key, value, ok = strings.Cut(strings.Join(args, " "), "=")
+	if !ok && len(args) >= 2 {
+		key, value, ok = args[0], strings.Join(args[1:], " "), true
+	}
+	key = strings.TrimSpace(key)
+	return key, value, ok && envVarNamePattern.MatchString(key)
+}
+
+// ValidateEnvironmentBuildSpec checks the software of an environment.
 func ValidateEnvironmentBuildSpec(spec *EnvironmentBuildSpec) error {
 	if spec == nil {
 		return nil
+	}
+	if img := strings.TrimSpace(spec.FromImage); img != "" && !envImageRefPattern.MatchString(img) {
+		return err400("config.from_image must be an image reference such as python:3.12-slim")
 	}
 	if err := ValidateEnvironmentPackages(spec.Packages); err != nil {
 		return err
@@ -432,35 +507,49 @@ func ValidateEnvironmentBuildSpec(spec *EnvironmentBuildSpec) error {
 		return err400("build steps exceed max 64 entries")
 	}
 	for i, st := range spec.Steps {
-		t := strings.ToUpper(strings.TrimSpace(st.Type))
-		switch t {
-		case "RUN", "COPY", "ENV", "WORKDIR", "USER":
-		default:
-			return err400(fmt.Sprintf("steps[%d].type %q must be RUN, COPY, ENV, WORKDIR, or USER", i, st.Type))
-		}
 		if len(st.Args) == 0 {
 			return err400(fmt.Sprintf("steps[%d].args must be non-empty", i))
+		}
+		joined := strings.Join(st.Args, " ")
+		if strings.ContainsRune(joined, 0) {
+			return err400(fmt.Sprintf("steps[%d].args contains a NUL character", i))
+		}
+		switch strings.ToUpper(strings.TrimSpace(st.Type)) {
+		case "RUN":
+			if strings.TrimSpace(joined) == "" {
+				return err400(fmt.Sprintf("steps[%d] RUN needs a command", i))
+			}
+		case "ENV":
+			if _, value, ok := ParseEnvironmentEnvStep(st.Args); !ok || strings.ContainsAny(value, "\r\n") {
+				return err400(fmt.Sprintf("steps[%d] ENV must be NAME=value on one line", i))
+			}
+		case "WORKDIR":
+			if len(st.Args) != 1 || !envWorkdirPattern.MatchString(st.Args[0]) {
+				return err400(fmt.Sprintf("steps[%d] WORKDIR must be one absolute path of letters, digits, '.', '_', '-' and '/'", i))
+			}
+		default:
+			return err400(fmt.Sprintf("steps[%d].type %q must be RUN, ENV or WORKDIR", i, st.Type))
 		}
 	}
 	return nil
 }
 
-// ValidateEnvironmentBuildRequest validates a POST /environments/{id}/builds JSON payload.
-func ValidateEnvironmentBuildRequest(raw []byte) (*EnvironmentBuildSpec, error) {
-	if !json.Valid(raw) {
-		return nil, err400("request body must be valid JSON")
+// ValidateEnvironmentBuildRequest reads the body of POST /environments/{id}/builds. The
+// build is of the environment's saved config, so an empty body is the usual one; force is
+// the only thing a body can say.
+func ValidateEnvironmentBuildRequest(raw []byte) (force bool, err error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false, nil
 	}
-	var spec EnvironmentBuildSpec
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return nil, err400("invalid environment build request body")
+	var req struct {
+		Force bool `json:"force"`
 	}
-	if err := ValidateEnvironmentBuildSpec(&spec); err != nil {
-		return nil, err
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return false, err400("a build is of the environment's saved config: the body is empty or {\"force\": true}")
 	}
-	if spec.Packages == nil && len(spec.Steps) == 0 && strings.TrimSpace(spec.FromImage) == "" && strings.TrimSpace(spec.FromTemplate) == "" && strings.TrimSpace(spec.Dockerfile) == "" {
-		return nil, err400("build request must specify packages, steps, from_image, from_template, or dockerfile")
-	}
-	return &spec, nil
+	return req.Force, nil
 }
 
 // ValidateCreateEnvironmentRequest validates Environment creation requests.
@@ -494,13 +583,9 @@ func validateEnvironmentRequest(raw []byte, requireName bool) error {
 		return err400("config.edge_pool must be <= 128 characters")
 	}
 	if err := ValidateEnvironmentBuildSpec(&EnvironmentBuildSpec{
-		FromImage:    req.Config.FromImage,
-		FromTemplate: req.Config.FromTemplate,
-		Dockerfile:   req.Config.Dockerfile,
-		Packages:     req.Config.Packages,
-		Steps:        req.Config.Steps,
-		StartCmd:     req.Config.StartCmd,
-		ReadyCmd:     req.Config.ReadyCmd,
+		FromImage: req.Config.FromImage,
+		Packages:  req.Config.Packages,
+		Steps:     req.Config.Steps,
 	}); err != nil {
 		return err
 	}
@@ -1335,7 +1420,10 @@ type SandboxSpec struct {
 	EnvironmentID          string             `json:"environmentId"`
 	EnvironmentBuildID     string             `json:"environmentBuildId"`
 	EnvironmentBuildStatus string             `json:"environmentBuildStatus,omitempty"`
-	EnvironmentProviderRef RawJSON            `json:"environmentProviderRef,omitempty"`
+	// EnvironmentBuildSpec is the software of a ready build; EnvironmentBuildReason says why
+	// a failed one failed.
+	EnvironmentBuildSpec   *EnvironmentBuildSpec `json:"environmentBuildSpec,omitempty"`
+	EnvironmentBuildReason string             `json:"environmentBuildReason,omitempty"`
 	NetworkingJSON         RawJSON            `json:"networkingJson,omitempty"`
 	Traceparent            string             `json:"traceparent,omitempty"`
 	HarnessID          string             `json:"harnessId"`

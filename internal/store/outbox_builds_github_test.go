@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -151,100 +149,6 @@ func TestOutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
 	if err != nil || len(usageRows) != 1 {
 		t.Fatalf("expected 1 usage.report outbox row, got %d err=%v", len(usageRows), err)
 	}
-}
-
-func TestEnvBuildsAsyncAndActiveBuildPreservation(t *testing.T) {
-	ctx := context.Background()
-	db, _ := openScratchMySQL(t)
-	defer db.Close()
-
-	envs := NewEnvironmentStore(db, nil)
-	grp := "grp_eb_" + newRandomID("t")
-	env, err := envs.Create(ctx, grp, "env-build", "", "cloud", contracts.RawJSON(`{"type":"cloud"}`), nil, nil)
-	if err != nil {
-		t.Fatalf("create env: %v", err)
-	}
-
-	var mu sync.Mutex
-	failNext := false
-	mockBuilder := &funcTemplateBuilder{
-		fn: func(ctx context.Context, groupID, envID, buildID string, spec contracts.EnvironmentBuildSpec) (*TemplateBuildResult, error) {
-			mu.Lock()
-			fail := failNext
-			mu.Unlock()
-			if fail {
-				return nil, &BuildStepFailureError{Step: "RUN apt", Message: "apt failed", Logs: "step error log\n"}
-			}
-			return &TemplateBuildResult{
-				Provider:    "microsandbox",
-				ProviderRef: contracts.RawJSON(`{"build_id":"` + buildID + `"}`),
-				Logs:        "build ok\n",
-			}, nil
-		},
-	}
-
-	builds := NewEnvironmentBuildStore(db, mockBuilder, nil)
-	defer builds.Close()
-
-	b1, err := builds.CreateBuild(ctx, grp, env.EnvID, contracts.EnvironmentBuildSpec{
-		Packages: &contracts.EnvironmentPackagesSpec{Apt: []string{"jq"}},
-	})
-	if err != nil {
-		t.Fatalf("CreateBuild b1: %v", err)
-	}
-	// Poll briefly for async completion
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		cur, gErr := builds.GetBuild(ctx, grp, env.EnvID, b1.BuildID)
-		if gErr == nil && cur.Status == BuildStatusReady {
-			b1 = cur
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if b1.Status != BuildStatusReady {
-		t.Fatalf("expected b1 ready, got %s", b1.Status)
-	}
-	envAfter1, err := envs.Get(ctx, grp, env.EnvID)
-	if err != nil || envAfter1.ActiveBuildID != b1.BuildID {
-		t.Fatalf("expected active_build_id=%s, got %+v err=%v", b1.BuildID, envAfter1, err)
-	}
-
-	// Second failing build must transition to error and MUST preserve b1 as active_build_id
-	mu.Lock()
-	failNext = true
-	mu.Unlock()
-	b2, err := builds.CreateBuild(ctx, grp, env.EnvID, contracts.EnvironmentBuildSpec{
-		Packages: &contracts.EnvironmentPackagesSpec{Apt: []string{"badpkg"}},
-	})
-	if err != nil {
-		t.Fatalf("CreateBuild b2: %v", err)
-	}
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		cur, gErr := builds.GetBuild(ctx, grp, env.EnvID, b2.BuildID)
-		if gErr == nil && cur.Status == BuildStatusError {
-			b2 = cur
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if b2.Status != BuildStatusError || !strings.Contains(string(b2.StatusReason), "apt failed") {
-		t.Fatalf("expected b2 error with reason, got %+v", b2)
-	}
-	envAfter2, _ := envs.Get(ctx, grp, env.EnvID)
-	if envAfter2.ActiveBuildID != b1.BuildID || envAfter2.LatestBuildID != b2.BuildID {
-		t.Fatalf("expected active_build_id preserved=%s and latest=%s, got active=%s latest=%s",
-			b1.BuildID, b2.BuildID, envAfter2.ActiveBuildID, envAfter2.LatestBuildID)
-	}
-}
-
-type funcTemplateBuilder struct {
-	fn func(ctx context.Context, groupID, envID, buildID string, spec contracts.EnvironmentBuildSpec) (*TemplateBuildResult, error)
-}
-
-func (f *funcTemplateBuilder) BuildTemplate(ctx context.Context, groupID, envID, buildID string, spec contracts.EnvironmentBuildSpec) (*TemplateBuildResult, error) {
-	return f.fn(ctx, groupID, envID, buildID, spec)
 }
 
 func TestGitHubResourceEncryptionVaultFallbackAndCascadeDelete(t *testing.T) {

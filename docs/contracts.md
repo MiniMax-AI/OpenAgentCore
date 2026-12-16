@@ -171,7 +171,12 @@ Besides create, read, update and `archive`: `POST /automations/{id}/pause` and `
 
 ### Builds and usage
 
-- `POST /environments/{id}/builds` answers `202`.
+- `POST /environments/{id}/builds` builds the environment as it is saved and answers `202`.
+  The body is empty or `{"force": true}`. A build is `waiting` until a dispatcher takes it,
+  then `building`, then `ready` or `error` with `status_reason` `{"step", "message"}`.
+  `GET .../builds/{build_id}/logs` answers the log so far at any time.
+- `POST /environments/{id}/builds/{build_id}/activate` makes a `ready` build the one new
+  sessions start from, and answers the environment.
 - `GET /usage/segments` takes a time window as `start` and `end`, each an RFC 3339 time or
   milliseconds.
 
@@ -208,9 +213,9 @@ edge token on the internal RPC, a work token on the worker RPC.
 
 A dispatcher in another process uses these internal RPC methods and no others:
 `queue.poll`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
-`queue.pendingDeletes`, `queue.confirmDeleted`, `work.reportDegradedRebuild` and
-`memory.syncFromSession`. An edge token may call only these, and only for sessions of its
-group that use a `self_hosted` environment.
+`queue.pendingDeletes`, `queue.confirmDeleted`, `build.claim`, `build.report`,
+`work.reportDegradedRebuild` and `memory.syncFromSession`. An edge token may call only
+these, and only for sessions and builds of its group that use a `self_hosted` environment.
 
 `queue.fail` is for a sandbox that cannot be created: it answers the session's open sandbox
 tool calls with an error and stops the work, so the turn ends.

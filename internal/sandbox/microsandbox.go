@@ -179,7 +179,7 @@ func (m *MicroSandboxProvider) Home(context.Context) (string, error) {
 }
 
 func (m *MicroSandboxProvider) Capabilities() Capabilities {
-	return Capabilities{PersistentVolume: true}
+	return Capabilities{PersistentVolume: true, InstallAtStart: true, ImageRef: true}
 }
 
 // RegisterWorkerArtifact maps a 64-char SHA-256 digest to a host bundle file so Create

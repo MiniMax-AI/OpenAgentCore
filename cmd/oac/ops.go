@@ -16,6 +16,7 @@ type op struct {
 	kind    string
 	example string // the flags of the example in the help
 	account bool   // needs an account signed in, not an API key
+	follow  bool   // answers with a build: --follow stays until the build ends
 	columns string // the columns of the table when the usual ones do not fit
 }
 
@@ -49,11 +50,11 @@ var ops = []op{
 	{cmd: "environments delete", method: "DELETE", path: "/environments/{environment_id}", about: "Delete an environment that no session uses"},
 	{cmd: "environments archive", method: "POST", path: "/environments/{environment_id}/archive", about: "Archive an environment"},
 	{cmd: "environments builds list", method: "GET", path: "/environments/{environment_id}/builds", about: "List an environment's builds, newest first", query: []string{"limit"}},
-	{cmd: "environments builds create", method: "POST", path: "/environments/{environment_id}/builds", about: "Start a build of the environment's image", body: "json",
-		example: `-f from_image=python:3.12-slim`},
+	{cmd: "environments builds create", method: "POST", path: "/environments/{environment_id}/builds", about: "Build the environment's software as it is saved", follow: true},
 	{cmd: "environments builds retrieve", method: "GET", path: "/environments/{environment_id}/builds/{build_id}", about: "Get a build"},
 	{cmd: "environments builds status", method: "GET", path: "/environments/{environment_id}/builds/{build_id}/status", about: "Get a build's status"},
-	{cmd: "environments builds logs", method: "GET", path: "/environments/{environment_id}/builds/{build_id}/logs", about: "Get a build's log"},
+	{cmd: "environments builds logs", method: "GET", path: "/environments/{environment_id}/builds/{build_id}/logs", about: "Get a build's log", follow: true},
+	{cmd: "environments builds activate", method: "POST", path: "/environments/{environment_id}/builds/{build_id}/activate", about: "Make an earlier ready build the one new sessions start from"},
 
 	{cmd: "sessions list", method: "GET", path: "/sessions", about: "List sessions, newest first",
 		query: []string{"limit", "include_archived?", "memory_store_id", "parent_session_id"}},
