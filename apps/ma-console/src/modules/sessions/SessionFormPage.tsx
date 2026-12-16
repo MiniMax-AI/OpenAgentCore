@@ -52,6 +52,10 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
   const { agents, envs, models, files, vaults, memoryStores } = offered;
   const agentId = pickedAgent ?? agents[0]?.id ?? '';
   const envId = pickedEnv ?? envs[0]?.id ?? '';
+  // A cost budget is counted at the price of the model the session will run with.
+  const agentModel = agents.find((a) => a.id === agentId)?.model;
+  const sessionModel = modelAlias || (typeof agentModel === 'string' ? agentModel : agentModel?.id) || '';
+  const priced = !!models.find((m) => m.model_alias === sessionModel)?.info?.cost;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,7 +103,7 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
       let budgetPayload: BudgetLimit | undefined;
       const tokStr = budgetTokens.trim();
       const secStr = budgetSeconds.trim();
-      const usdStr = budgetUsd.trim();
+      const usdStr = priced ? budgetUsd.trim() : '';
       if (tokStr || secStr || usdStr) {
         const limitObj: BudgetLimit = { type: 'limit' };
         if (tokStr) {
@@ -197,7 +201,7 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
           <div className="form-inline">
             <input data-testid="session-budget-tokens" className="input" type="number" min="1" placeholder="max_tokens" aria-label="max_tokens" value={budgetTokens} onChange={(e) => setBudgetTokens(e.target.value)} />
             <input data-testid="session-budget-seconds" className="input" type="number" min="0" step="any" placeholder="max_active_seconds" aria-label="max_active_seconds" value={budgetSeconds} onChange={(e) => setBudgetSeconds(e.target.value)} />
-            <input data-testid="session-budget-usd" className="input" type="number" min="0" step="any" placeholder={t('max USD')} aria-label={t('max USD')} value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} />
+            <input data-testid="session-budget-usd" className="input" type="number" min="0" step="any" placeholder={t('max USD')} aria-label={t('max USD')} disabled={!priced} value={priced ? budgetUsd : ''} onChange={(e) => setBudgetUsd(e.target.value)} />
           </div>
         </FormPart>
         {vaults.length > 0 && (

@@ -21,6 +21,26 @@ const models: Record<string, string> = {
   // form
   'Edit Model Config': '编辑模型配置',
   'API Key (blank keeps the current key)': 'API 密钥（留空则保留现有密钥）',
+  // the model's record
+  Details: '详情',
+  'Catalog model': '目录模型',
+  Family: '系列',
+  Released: '发布日期',
+  'Knowledge cutoff': '知识截止',
+  Context: '上下文',
+  Output: '输出',
+  'Context / output': '上下文 / 输出',
+  'Input modalities': '输入模态',
+  'Output modalities': '输出模态',
+  'Tool calling': '工具调用',
+  Reasoning: '推理',
+  'Thinking levels': '思考档位',
+  'Input price': '输入价格',
+  'Output price': '输出价格',
+  'Cache read price': '缓存读取价格',
+  'Cache write price': '缓存写入价格',
+  'In / out per 1M': '输入 / 输出（每百万）',
+  cache: '缓存',
 };
 
 export default models;

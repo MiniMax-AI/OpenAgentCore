@@ -525,7 +525,7 @@ export const SessionDetailPage: React.FC<{
         }
         const tokStr = budgetTokInput.trim();
         const secStr = budgetSecInput.trim();
-        const usdStr = budgetUsdInput.trim();
+        const usdStr = listCost ? budgetUsdInput.trim() : '';
         if (!tokStr && !secStr && !usdStr) {
           setError(t('Fill in at least one budget field.'));
           return;
@@ -575,6 +575,8 @@ export const SessionDetailPage: React.FC<{
   };
 
   const isTerminated = !session || session.status === 'terminated' || !!session.archived_at;
+  // What the session has cost; none while its model has no price, and then no cost budget either.
+  const listCost = session?.usage?.list_cost || null;
 
   return (
     <div className={activeTab === 'timeline' ? 'session-layout' : ''} data-testid="session-page">
@@ -759,7 +761,7 @@ export const SessionDetailPage: React.FC<{
       {activeTab === 'budget' && (
         <div className="timeline" data-testid="tab-budget">
           <div className="msg-tool">
-            <div><strong>{t('Active Seconds:')}</strong> {(session?.stats?.active_seconds ?? 0).toFixed(2)}s · <strong>{t('Duration:')}</strong> {(session?.stats?.duration_seconds ?? 0).toFixed(1)}s</div>
+            <div><strong>{t('Active Seconds:')}</strong> {(session?.stats?.active_seconds ?? 0).toFixed(2)}s · <strong>{t('Duration:')}</strong> {(session?.stats?.duration_seconds ?? 0).toFixed(1)}s · <strong>{t('Cost:')}</strong> <span data-testid="session-list-cost">{listCost ? `$${Number(listCost.amount).toFixed(4)}` : '—'}</span></div>
             <div className="mono" style={{ marginTop: 6, overflowWrap: 'anywhere' }}>
               <strong>{t('Usage:')}</strong> {JSON.stringify(session?.usage || {})}
             </div>
@@ -772,7 +774,7 @@ export const SessionDetailPage: React.FC<{
             <div className="row-gap" style={{ gap: 8 }}>
               <input data-testid="update-budget-tokens" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="1" placeholder={t('new max_tokens')} value={budgetTokInput} onChange={(e) => setBudgetTokInput(e.target.value)} />
               <input data-testid="update-budget-seconds" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder={t('new max_active_seconds')} value={budgetSecInput} onChange={(e) => setBudgetSecInput(e.target.value)} />
-              <input data-testid="update-budget-usd" disabled={isTerminated || actionBusy || !session?.budget} className="input" type="number" min="0" step="any" placeholder={t('new max USD')} value={budgetUsdInput} onChange={(e) => setBudgetUsdInput(e.target.value)} />
+              <input data-testid="update-budget-usd" disabled={isTerminated || actionBusy || !session?.budget || !listCost} className="input" type="number" min="0" step="any" placeholder={t('new max USD')} value={listCost ? budgetUsdInput : ''} onChange={(e) => setBudgetUsdInput(e.target.value)} />
               <button type="button" data-testid="btn-update-budget" className="btn btn-primary" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(false)}>{t('Raise Budget')}</button>
               <button type="button" data-testid="btn-remove-budget" className="btn btn-danger" disabled={isTerminated || actionBusy || !session?.budget} onClick={() => void updateBudget(true)}>{t('Remove Budget')}</button>
             </div>
