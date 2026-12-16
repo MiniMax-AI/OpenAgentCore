@@ -60,7 +60,7 @@ export const AccountPage: React.FC = () => {
     setError('');
     setCopied(false);
     try {
-      const created = await api.createAPIKey(keyName.trim() || 'console-key');
+      const created = await api.createAPIKey(keyName.trim());
       setCreatedKey(created);
       setKeyName('');
       await load();
@@ -165,6 +165,7 @@ export const AccountPage: React.FC = () => {
             className="input"
             style={{ width: 220 }}
             placeholder={t('Name')}
+            required
             value={keyName}
             onChange={(e) => setKeyName(e.target.value)}
           />

@@ -827,10 +827,12 @@ type BuiltinUserInfo struct {
 	SessionVer int    `json:"session_ver"`
 }
 
-// CreateUser registers a local user + default workspace group and returns a signed session token.
+// CreateUser registers a local user and its first space, and returns a signed session token.
+// The space is named after the account: the part of the email before the @.
 func (p *BuiltinAuthProvider) CreateUser(ctx context.Context, email, password, defaultGroupID string) (*BuiltinUserInfo, string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if email == "" || len(password) < 6 {
+	groupName, _, _ := strings.Cut(email, "@")
+	if groupName == "" || len(groupName) > 128 || len(password) < 6 {
 		return nil, "", &InvalidInputError{Message: "valid email and password (min 6 chars) are required"}
 	}
 	hash, err := hashPasswordScrypt(password)
@@ -877,7 +879,7 @@ func (p *BuiltinAuthProvider) CreateUser(ctx context.Context, email, password, d
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO local_groups (group_id, user_id, group_name, role, status, created_at, updated_at)
 		 VALUES (?, ?, ?, 'owner', 'active', ?, ?)`,
-		groupID, userID, "Default Workspace", now, now,
+		groupID, userID, groupName, now, now,
 	); err != nil {
 		return nil, "", err
 	}
@@ -1413,9 +1415,6 @@ func (p *BuiltinAuthProvider) AddGroupMember(ctx context.Context, groupID, email
 	}
 	if err != nil {
 		return nil, err
-	}
-	if groupName == "" {
-		groupName = "Workspace"
 	}
 
 	now, err := p.nowMs(ctx)

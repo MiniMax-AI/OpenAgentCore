@@ -67,11 +67,15 @@ func newIdentityStack(t *testing.T) *identityStack {
 	}
 	st.admin = resp.Cookies()
 	st.adminWS = body["user"].(map[string]any)["group_id"].(string)
+	// The account's space is named after it.
+	if groups := st.me(t, "", "", st.admin)["groups"].([]any); len(groups) != 1 || groups[0].(map[string]any)["group_name"] != "admin" {
+		t.Fatalf("the space of admin@example.com: %v", groups)
+	}
 
 	// "New workspace" hands back the workspace and its first key in one call.
 	resp, body, raw = doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/groups", "", "", st.admin, map[string]any{"name": "Team Blue", "with_key": true})
 	first, _ := body["first_key"].(map[string]any)
-	if resp.StatusCode != 200 || body["group_name"] != "Team Blue" || first == nil || first["group_id"] != body["group_id"] {
+	if resp.StatusCode != 200 || body["group_name"] != "Team Blue" || first == nil || first["group_id"] != body["group_id"] || first["name"] != "Team Blue" {
 		t.Fatalf("new workspace with its first key: %d %s", resp.StatusCode, raw)
 	}
 	st.userWS, st.userKey = body["group_id"].(string), first["api_key"].(string)

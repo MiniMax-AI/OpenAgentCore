@@ -58,15 +58,14 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
     setFormError('');
     try {
       const bundle: Array<{ relPath: string; blob: Blob }> = [];
+      const cleanSlug = slug.trim();
+      if (!cleanSlug) throw new Error(t('Skill slug is required.'));
       if (pickedFiles.length > 0) {
-        const cleanSlug = slug.trim() || 'custom-skill';
         for (const f of pickedFiles) {
           const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || `${cleanSlug}/${f.name}`;
           bundle.push({ relPath: rel, blob: f });
         }
       } else {
-        const cleanSlug = slug.trim();
-        if (!cleanSlug) throw new Error(t('Skill slug is required.'));
         bundle.push({
           relPath: `${cleanSlug}/SKILL.md`,
           blob: new Blob([skillMd], { type: 'text/markdown' }),
