@@ -1,13 +1,9 @@
 # The `oac` client commands
 
-Besides installing a server, `oac` uses one: every operation of the API is a command, and
-`oac sessions run` starts a session and prints the turn as it happens. The server can be on
-this machine or another.
-
 ## Get it
 
-On the machine the server was installed on, `oac` is `~/.oac/core/oac`. Anywhere else, on
-Linux or macOS:
+On the machine the server was installed on, `oac` is in the
+[installation directory](install.md#manage). Anywhere else, on Linux or macOS:
 
 ```bash
 curl -fsSL https://openagentcore.dev/cli.sh | bash
@@ -15,9 +11,10 @@ curl -fsSL https://openagentcore.dev/cli.sh | bash
 
 It downloads the one file for this machine, checks it, and puts it in `/usr/local/bin`, or in
 `~/.local/bin` when that is not writable. `OAC_BIN_DIR` names another directory, and
-`bash -s -- --version v0.7.1` another release. Run it again to upgrade.
+`bash -s -- --version v0.9.0` another release. Run it again to upgrade. The macOS build has
+not been tested yet.
 
-The examples below assume it is on your `PATH`.
+The examples below assume `oac` is on your `PATH`.
 
 ## Sign in
 
@@ -26,10 +23,9 @@ oac login --api-url http://localhost:8080 --with-api-key            # a space's 
 oac login --api-url http://localhost:8080 --email you@example.com   # an account: asks for the password
 ```
 
-A key is what a user has; an account is what an administrator has. An account's sign-in
-lasts seven days and ends when the account signs out anywhere. `--password-stdin` reads the
-password from stdin. `oac logout` forgets the credential, and signs an account out on the
-server, the Console included.
+`--password-stdin` reads the password from stdin. An account's sign-in lasts seven days.
+`oac logout` forgets the credential and signs an account out everywhere, the Console
+included.
 
 The credential goes to a profile in `~/.config/oac/config.json` (or under
 `$XDG_CONFIG_HOME`, or in `$OAC_CONFIG_DIR`), a file only you can read. A profile is one
@@ -55,8 +51,7 @@ is needed.
 
 ### Spaces
 
-An API key belongs to one space. An account acts in the spaces it is a member of, and an
-administrator's account in every space:
+An API key acts in its one [space](access.md). An account chooses:
 
 ```bash
 oac space                 # the server, who is signed in, and the current space
@@ -101,15 +96,11 @@ Allow this tool call? [y/N]: n not on this branch
 ```
 
 `y` allows; `n`, or nothing, denies, and what follows `n` is given to the agent as the
-reason. Where there is no terminal, and with `--json`, the command exits 1 and prints the
+reason. Where there is no terminal, and with `--json`, the command exits and prints the
 `oac sessions events send` command that answers.
 
-Ctrl-C interrupts the turn and the command exits 130; in a chat it returns to the prompt. A
-second Ctrl-C leaves without waiting for the session to stop.
-
-The exit status is 0 when the turn ended normally. It is 1, with the reason and the next
-step in one line on stderr, when the session stopped on an error, was archived or deleted,
-or waits for an answer nobody is there to give.
+Ctrl-C interrupts the turn; in a chat it returns to the prompt. A second Ctrl-C leaves
+without waiting for the session to stop.
 
 ## One command per operation
 
@@ -127,7 +118,7 @@ arguments, in order; query parameters are flags.
 ```bash
 oac models list
 oac agents create -f name=helper -f model=fast -f system='You are terse.'
-oac environments create -f name=python -f config:='{"type":"cloud"}'
+oac environments create -f name=python
 oac agents update agent_7c1f04be92aa -d @agent.json
 oac sessions events list sess_6625f6cacf12 --types agent.message --all
 oac sessions events stream sess_6625f6cacf12         # follows; one JSON event per line
@@ -137,7 +128,7 @@ oac skills create ./deploy-check                     # a directory with SKILL.md
 oac automations pause auto_6d8f0a2c4e1b
 ```
 
-An administrator connects models with `model-configs`, and completes what is known of one:
+An administrator connects a model and sets [what is known of it](contracts.md#model-info):
 
 ```bash
 oac model-configs discover -f provider_type=openai-completions -f base_url=http://10.0.0.5:8000/v1
@@ -181,8 +172,7 @@ An API key or a session token in use is never printed: it shows as `[REDACTED]`.
 the server gives out once, such as a new API key or a webhook's signing secret, is printed
 as it comes.
 
-Commands under `console groups` and `console api-keys` need an account, not an API key, and
-`console groups list` an administrator's.
+Commands under `console groups` and `console api-keys` need an account, not an API key.
 
 ## Any request
 
@@ -220,6 +210,8 @@ eval "$(oac completion zsh)"    # in ~/.zshrc
 
 ## Exit status
 
-0 on success. 1 on any error, with the reason and the next step on stderr; an error from
-the server reads `<message> (HTTP <status> <type> on <METHOD> <path>)`. 130 when
-`sessions run` was interrupted with Ctrl-C.
+0 on success. 1 on any error, with the reason and the next step in one line on stderr; an
+error from the server reads `<message> (HTTP <status> <type> on <METHOD> <path>)`.
+
+`sessions run` also exits 1 when the session stopped on an error, was archived or deleted,
+or waits for an answer nobody is there to give, and 130 when it was interrupted with Ctrl-C.

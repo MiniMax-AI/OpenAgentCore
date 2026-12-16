@@ -1,7 +1,7 @@
 # Observability stack
 
-An optional Compose file with an OpenTelemetry Collector, Jaeger, Prometheus and Grafana,
-for looking at traces and metrics on one machine.
+An OpenTelemetry Collector, Jaeger, Prometheus and Grafana on one machine, for looking at
+[traces and metrics](../../docs/deployment-modes.md#health-metrics-and-traces).
 
 ```bash
 echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)" > deploy/observability/.env

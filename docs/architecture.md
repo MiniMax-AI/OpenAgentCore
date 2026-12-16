@@ -1,11 +1,5 @@
 # Architecture
 
-OpenAgentCore is an open-source implementation of Managed Agents: an API to define agents,
-run them in sessions, and let them use tools inside a sandbox. This page describes the
-parts and how a turn moves through them. The rules the code must keep are in
-[`contracts.md`](./contracts.md); how to spread the parts over hosts is in
-[`deployment-modes.md`](./deployment-modes.md).
-
 ## Parts
 
 | Part | Code | Job |
@@ -18,8 +12,7 @@ parts and how a turn moves through them. The rules the code must keep are in
 | Store | `internal/store`, `internal/contracts/schema.sql` | MySQL 8 tables and the queries on them |
 | Console | `apps/ma-console` | Web UI, served at `/ma/` |
 
-The control plane, runner and dispatcher are roles of `oac-server`. `oac-dispatcher` is the
-dispatcher alone.
+[Deployment modes](./deployment-modes.md) says which process runs which part.
 
 ## State
 
@@ -46,30 +39,18 @@ An event and the thread row it changes are written in one transaction.
    results. The driver continues the turn.
 5. The turn ends with a `session.status_idle` event that carries the stop reason.
 
-A session's `/workspace` is a volume that outlives any one sandbox.
-
 ## Leases
 
 A runner or a sandbox can stall and be replaced while it still believes it is in charge.
-Every claim therefore has a number and an expiry: `epoch` on `run_leases`, `generation` on
-`work`. Each write carries the number, and the store checks it in the same transaction as
-the write. A holder with an old number or an expired lease is refused. The exact checks are
-in [`contracts.md`](./contracts.md#leases).
+Every write it makes is therefore checked against its [lease](./contracts.md#leases), and
+refused once the lease has passed to another holder.
 
 ## API
 
 The same resources are served under two prefixes. `/cma/v1` follows the Managed Agents wire
-format, so existing SDKs work against it. `/v1` adds this project's own fields and
-resources. The differences are listed in [`contracts.md`](./contracts.md#two-prefixes).
-
-Resources: `agents`, `environments`, `sessions`, `skills`, `files`, `vaults`,
-`memory_stores`, `webhook_endpoints`, `models`, `usage` and `edge_dispatchers`; on `/v1` only,
-`model_configs`, `cluster`, `automations` and `channels`. The Console signs people in and
-manages spaces and API keys through `/v1/console/*`. `cluster`, `edge_dispatchers` and
-writes to `model_configs` are for administrators; see [Who can do what](./access.md).
-
-Dispatchers in other processes use the internal RPC listener. Workers use the worker RPC
-listener. Neither is mounted on the public port.
+format, so existing SDKs work against it with `<server address>/cma` as their base URL.
+`/v1` adds this project's own fields and resources. The differences are listed in
+[`contracts.md`](./contracts.md#two-prefixes).
 
 ## Limits and policy
 
@@ -94,12 +75,8 @@ that caused it. The control plane delivers it afterwards and retries on failure.
 - **Outbound requests.** Webhook delivery, the harness's `web_fetch` and remote MCP calls,
   OAuth discovery for vaults, and repository clones resolve the host name themselves, refuse
   loopback, private and link-local addresses, and connect to the address they checked.
-- **Worker tokens.** A worker authenticates with a token bound to one session and one
-  generation. The dispatcher passes it on stdin, not in the command line or environment.
-- **Edge tokens.** Only a SHA-256 hash is stored. A token is limited to its group, to
-  `self_hosted` environments and to the dispatcher RPC methods.
+- **Worker tokens.** The dispatcher passes a worker its token on stdin, not in the command
+  line or environment.
+- **Edge tokens.** Only a SHA-256 hash is stored.
 - **Logs.** Server and dispatcher logs pass through a filter that redacts known token
   formats.
-
-Health checks, metrics and traces are described in
-[`deployment-modes.md`](./deployment-modes.md#health-metrics-and-traces).
