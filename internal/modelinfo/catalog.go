@@ -23,29 +23,43 @@ const (
 	catalogRetry = 5 * time.Minute // how long a failed download is left alone
 )
 
-// The catalog is an object of providers by id. A provider has its models by id and, not
-// always, the address of its API; a model may be served from an address of its own
-// (provider.api). A model's entry is its record as Info has it, with canonical_model_id
-// naming the entry of the model's own vendor, as "<provider>/<model>". A limit of 0 is one
-// the catalog does not know.
+// The catalog is an object of providers by id. A provider has its models by id, the
+// address of its documentation and, not always, the address of its API; a model may be
+// served from an address of its own (provider.api). A model's entry is its record as Info
+// has it, with canonical_model_id naming the entry of the model's own vendor, as
+// "<provider>/<model>". A limit of 0 is one the catalog does not know.
 type catalogProvider struct {
 	API    string                     `json:"api"`
+	Doc    string                     `json:"doc"`
 	Models map[string]json.RawMessage `json:"models"`
 }
 
-// catalogEntry is one provider's record of a model.
+// catalogEntry is one provider's record of a model. It is not written to once the catalog
+// is read: lookups share it.
 type catalogEntry struct {
-	key       string // "<provider>/<model>"
+	key       string // "<provider>/<model>"; "" for what several entries agree on
 	host, api string // of the API it is served from; "" when the catalog gives none
+	site      string // without an API address: the domain of the provider's documentation
 	canonical string
 	Info
+	stated map[string]reflect.Value // every value the record states, by its path
+}
+
+// at says whether the entry is this host's: its API is on it or, the catalog giving it
+// no API address, its provider's documentation is on the same domain.
+func (e *catalogEntry) at(host string) bool {
+	if e.host != "" {
+		return e.host == host
+	}
+	return e.site != "" && e.site == domain(host)
 }
 
 type catalogIndex struct {
-	entries map[string]*catalogEntry
-	served  map[[2]string][]*catalogEntry // by API host and model id
-	vendors map[string][]string           // by the model part of a canonical id, in lower case: the canonical ids
-	listed  []*catalogEntry               // for searching: vendors' own entries first
+	entries    map[string]*catalogEntry
+	served     map[[2]string][]*catalogEntry // by API host and model id
+	documented map[[2]string][]*catalogEntry // entries with no API address, by documentation domain and model id
+	vendors    map[string][]string           // by the model part of a canonical id, in lower case: the canonical ids
+	listed     []*catalogEntry               // for searching: vendors' own entries first
 }
 
 func parseCatalog(r io.Reader) (*catalogIndex, error) {
@@ -53,7 +67,7 @@ func parseCatalog(r io.Reader) (*catalogIndex, error) {
 	if err := json.NewDecoder(r).Decode(&providers); err != nil {
 		return nil, err
 	}
-	c := &catalogIndex{entries: map[string]*catalogEntry{}, served: map[[2]string][]*catalogEntry{}, vendors: map[string][]string{}}
+	c := &catalogIndex{entries: map[string]*catalogEntry{}, served: map[[2]string][]*catalogEntry{}, documented: map[[2]string][]*catalogEntry{}, vendors: map[string][]string{}}
 	for providerID, raw := range providers {
 		var p catalogProvider
 		if json.Unmarshal(raw, &p) != nil {
@@ -73,6 +87,10 @@ func parseCatalog(r io.Reader) (*catalogIndex, error) {
 			if e.host, e.api = apiAddress(p.API); more.Provider.API != "" {
 				e.host, e.api = apiAddress(more.Provider.API)
 			}
+			if e.host == "" {
+				doc, _ := apiAddress(p.Doc)
+				e.site = domain(doc)
+			}
 			e.canonical, e.CatalogModel, e.Source = more.Canonical, nil, nil
 			if l := e.Limit; l != nil {
 				for _, n := range []**int64{&l.Context, &l.Input, &l.Output} {
@@ -84,9 +102,18 @@ func parseCatalog(r io.Reader) (*catalogIndex, error) {
 			if c := e.Cost; c != nil && (c.Input < 0 || c.Output < 0) {
 				e.Cost = nil
 			}
-			e.tidy()
+			e.stated = map[string]reflect.Value{}
+			e.each(func(path string, v reflect.Value) {
+				if !v.IsNil() {
+					e.stated[path] = v
+				}
+			})
 			c.entries[e.key] = e
-			c.served[[2]string{e.host, id}] = append(c.served[[2]string{e.host, id}], e)
+			if e.host != "" {
+				c.served[[2]string{e.host, id}] = append(c.served[[2]string{e.host, id}], e)
+			} else if e.site != "" {
+				c.documented[[2]string{e.site, id}] = append(c.documented[[2]string{e.site, id}], e)
+			}
 			if _, model, ok := strings.Cut(e.canonical, "/"); ok {
 				if part := strings.ToLower(model); !slices.Contains(c.vendors[part], e.canonical) {
 					c.vendors[part] = append(c.vendors[part], e.canonical)
@@ -127,22 +154,47 @@ func serviceHost(baseURL string) (host, api string) {
 	return host, api
 }
 
+// domain is the registrable domain of a host, taken as its last two labels; "" for a
+// host that has fewer.
+func domain(host string) string {
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 || labels[len(labels)-1] == "" || labels[len(labels)-2] == "" {
+		return ""
+	}
+	return strings.Join(labels[len(labels)-2:], ".")
+}
+
 // here is the catalog's entry for a model id as served at an address: under the provider
-// whose API is on that host, and at that very address when several are. nil when the host
-// is none the catalog knows, or it leaves a doubt.
+// whose API is on that host, at that very address when several are and one is, or under a
+// provider the catalog gives no API address whose documentation is on the host's domain.
+// Several providers found leave what they all say, under no key. nil when none is found.
 func (c *catalogIndex) here(baseURL, model string) *catalogEntry {
 	host, api := serviceHost(baseURL)
 	if host == "" {
 		return nil
 	}
 	found := c.served[[2]string{host, model}]
-	if len(found) > 1 {
-		found = slices.DeleteFunc(slices.Clone(found), func(e *catalogEntry) bool { return e.api != api })
+	if exact := slices.DeleteFunc(slices.Clone(found), func(e *catalogEntry) bool { return e.api != api }); len(exact) > 0 {
+		found = exact
 	}
-	if len(found) != 1 {
+	found = append(slices.Clone(found), c.documented[[2]string{domain(host), model}]...)
+	switch len(found) {
+	case 0:
 		return nil
+	case 1:
+		return found[0]
 	}
-	return found[0]
+	// A value they differ on, or one of them leaves out, is nobody's to state.
+	all := &catalogEntry{stated: map[string]reflect.Value{}}
+	for path, v := range found[0].stated {
+		if !slices.ContainsFunc(found[1:], func(e *catalogEntry) bool {
+			other, ok := e.stated[path]
+			return !ok || !reflect.DeepEqual(v.Interface(), other.Interface())
+		}) {
+			all.stated[path] = v
+		}
+	}
+	return all
 }
 
 // vendorOf is the one canonical id whose model part is this model id, compared without
@@ -169,32 +221,40 @@ func (c *catalogIndex) vendorOf(model string) string {
 // model id. What the model is and can do comes from that entry. Limits and prices are
 // those of a deployment, so they come only from an entry on this host.
 func (c *catalogIndex) resolve(baseURL, model string, named *string) Info {
+	host, _ := serviceHost(baseURL)
 	served := c.here(baseURL, model)
 	entry := served
-	if named != nil {
-		entry = c.entries[*named]
-	} else if entry == nil {
-		entry = c.entries[c.vendorOf(model)]
-	}
-	if host, _ := serviceHost(baseURL); entry != nil && host != "" && entry.host == host {
-		served = entry
+	switch {
+	case named != nil:
+		// The administrator said which entry: its limits and prices count when it is this host's.
+		if entry = c.entries[*named]; entry != nil && entry.at(host) {
+			served = entry
+		}
+	case served == nil:
+		// No entry for this id on this host: the vendor's own, by the model's name.
+		if entry = c.entries[c.vendorOf(model)]; entry != nil && entry.at(host) {
+			served = entry
+		}
+	case served.key == "":
+		// Several providers on this host: the model's vendor, if its name gives one, says what it is.
+		if vendor := c.entries[c.vendorOf(model)]; vendor != nil {
+			entry = vendor
+		}
 	}
 	var info Info
 	take := func(from *catalogEntry, deployment bool) {
 		if from == nil {
 			return
 		}
-		stated := map[string]reflect.Value{}
-		from.each(func(path string, v reflect.Value) { stated[path] = v })
 		info.each(func(path string, v reflect.Value) {
-			if deployed(path) == deployment {
-				v.Set(stated[path])
+			if stated, ok := from.stated[path]; ok && deployed(path) == deployment {
+				v.Set(stated)
 			}
 		})
 	}
 	take(entry, false)
 	take(served, true)
-	if entry != nil && named == nil {
+	if entry != nil && entry.key != "" && named == nil {
 		info.CatalogModel = &entry.key
 	}
 	return info

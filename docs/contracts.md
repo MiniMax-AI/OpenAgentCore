@@ -126,7 +126,11 @@ per value (`manual`, `endpoint`, `catalog`):
 The catalog lists a model once per provider that serves it. What a model is (`name` to
 `temperature` in the list above) is read from the entry `catalog_model` names. `limit` and
 `cost` belong to one provider's service, and are read only from the entry of the provider
-whose API host is the config's `base_url` host. `catalog_model` is filled in when the
+at the config's `base_url`: the one whose API host is that host or, for a provider the
+catalog gives no API address, the one whose documentation is on the same domain, taken as
+the last two labels of the host (`api.anthropic.com` is the provider documented at
+`docs.anthropic.com`). Where several providers are found there, a value is filled only
+when they all state the same. `catalog_model` is filled in when the
 upstream model's name points to one model: it is a model id of that provider, or, without
 its `vendor/` prefix and whatever its case, the name of exactly one model. Otherwise the
 administrator sets it; `GET /model_catalog?q=` searches the catalog and answers up to 20

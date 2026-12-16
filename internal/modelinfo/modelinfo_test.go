@@ -226,14 +226,33 @@ func TestCatalogResolve(t *testing.T) {
 		"at a host that serves it, said to be the vendor's model: the vendor's facts, the host's limits and prices": {
 			"https://openrouter.ai/api/v1", "qwen/qwen4-35b-a3b", &vendor, `"cost":{"cache_read":0.0012,"input":0.024,"output":0.144}|"limit":{"context":1048576,"output":65536}|"name":"Qwen4 35B-A3B"|"modalities":{"input":["text","image","video"],"output":["text"]}`,
 		},
-		"a vendor whose API address the catalog does not give: what the model is, no limit and no price": {
+		"a vendor whose API address the catalog does not give, at an address on the domain of its documentation: its limits and prices": {
 			"https://api.anthropic.com", "claude-haiku-4-5", nil,
+			`{"attachment":true,"catalog_model":"anthropic/claude-haiku-4-5","cost":{"cache_read":0.1,"cache_write":1.25,"input":1,"output":5},"description":"Fast Claude lane for lightweight agents, office tasks, and responsive chat","family":"claude-haiku","knowledge":"2025-02-28",` +
+				`"limit":{"context":200000,"output":64000},"modalities":{"input":["text","image","pdf"],"output":["text"]},"name":"Claude Haiku 4.5 (latest)","open_weights":false,"reasoning":true,"reasoning_options":[{"type":"toggle"},{"min":1024,"type":"budget_tokens"}],` +
+				`"release_date":"2025-10-15","structured_output":true,"temperature":true,"tool_call":true}`,
+		},
+		"the same model at a host that is not the vendor's: what the model is, no limit and no price": {
+			"https://llm.example.com/v1", "claude-haiku-4-5", nil,
 			`{"attachment":true,"catalog_model":"anthropic/claude-haiku-4-5","description":"Fast Claude lane for lightweight agents, office tasks, and responsive chat","family":"claude-haiku","knowledge":"2025-02-28",` +
 				`"modalities":{"input":["text","image","pdf"],"output":["text"]},"name":"Claude Haiku 4.5 (latest)","open_weights":false,"reasoning":true,"reasoning_options":[{"type":"toggle"},{"min":1024,"type":"budget_tokens"}],` +
 				`"release_date":"2025-10-15","structured_output":true,"temperature":true,"tool_call":true}`,
 		},
-		"two providers at one address that state different prices, and no vendor's entry named: nothing": {
-			"https://api.minimax.io/anthropic", "MiniMax-M2", nil, `{}`,
+		"a provider documented on a site it shares is not the provider of another domain": {
+			"https://ai-gateway.vercel.sh/v1", "callstack/apex", nil, `{}`,
+		},
+		"nor is one documented in a package registry": {
+			"https://api.qvac.example.org/v1", "qwen3.5-4b", nil, `{}`,
+		},
+		"nor one documented on its owner's site, at an API on a domain of its own": {
+			"https://aiplatform.googleapis.com/v1", "gemini-3.8-flash", nil, `{}`,
+		},
+		"an address on the domain of the documentation is that provider's": {
+			"https://models.github.com/v1", "callstack/apex", nil, `"catalog_model":"vercel/callstack/apex"|"cost":{"cache_read":0.2,"input":0.5,"output":3}|"limit":{"context":262144,"output":131072}`,
+		},
+		"two providers at one address: what both say, and not the price they differ on": {
+			"https://api.minimax.io/anthropic", "MiniMax-M2", nil,
+			`{"attachment":false,"family":"minimax-m","limit":{"context":204800,"output":131072},"modalities":{"input":["text"],"output":["text"]},"name":"MiniMax-M2","open_weights":true,"reasoning":true,"release_date":"2025-10-27","status":"deprecated","temperature":true,"tool_call":true}`,
 		},
 		"the same, said to be one of the two: that one's facts, limits and prices": {
 			"https://api.minimax.io/anthropic", "MiniMax-M2", &paid, `"cost":{"input":0.3,"output":1.2}|"limit":{"context":204800,"output":131072}|"name":"MiniMax-M2"`,
@@ -242,7 +261,17 @@ func TestCatalogResolve(t *testing.T) {
 			"http://127.0.0.1:1234/v1", "openai/gpt-oss-20b", nil, `{}`,
 		},
 	} {
-		got := known(c.resolve(tc.baseURL, tc.model, tc.named))
+		// Lookups share the catalog's entries: asked together, they give the same.
+		asked := make(chan string)
+		for range 4 {
+			go func() { asked <- known(c.resolve(tc.baseURL, tc.model, tc.named)) }()
+		}
+		got := <-asked
+		for range 3 {
+			if again := <-asked; again != got {
+				t.Errorf("%s: %s, and asked at the same time %s", name, got, again)
+			}
+		}
 		for _, part := range strings.Split(tc.want, "|") {
 			if strings.HasPrefix(tc.want, "{") && got != tc.want || !strings.Contains(got, part) {
 				t.Errorf("%s:\n got %s\nwant %s", name, got, tc.want)
