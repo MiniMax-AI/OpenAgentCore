@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 func TestMiniMaxCodeDeclarationAndDriverPing(t *testing.T) {
@@ -193,5 +195,38 @@ console.log(JSON.stringify(res.usage));`
 				t.Fatalf("usage %s, want %s (%v)", got, tc.want, err)
 			}
 		})
+	}
+}
+
+// An agent that names no harness, or names "default", gets the harness the registry was
+// given as its default, whatever else is registered and in whatever order.
+func TestRegistryHasOneStatedDefault(t *testing.T) {
+	decl := func(id string) contracts.HarnessDeclaration {
+		return contracts.HarnessDeclaration{
+			ID: id, Version: "1", DriverCommand: []string{"/bin/true"}, WorkerArtifactPath: "/bin/true",
+			WorkerArtifactSHA256: strings.Repeat("0", 64), SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
+		}
+	}
+	reg, err := NewRegistry(decl("main"), decl("aaa"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(decl("zzz")); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"": "main", "default": "main", "main": "main", "aaa": "aaa", "zzz": "zzz"} {
+		if got, ok := reg.Get(id, ""); !ok || got.ID != want {
+			t.Errorf("harness %q is %q, want %q", id, got.ID, want)
+		}
+	}
+	if _, ok := reg.Get("missing", ""); ok {
+		t.Error("a harness that is not registered was found")
+	}
+	// No harness can take the name that stands for the default.
+	if err := reg.Register(decl("default")); err == nil {
+		t.Error(`a harness with the id "default" was registered`)
+	}
+	if _, err := NewRegistry(decl("default")); err == nil {
+		t.Error(`a harness with the id "default" became the default`)
 	}
 }

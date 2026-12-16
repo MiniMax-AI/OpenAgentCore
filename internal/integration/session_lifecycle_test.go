@@ -135,7 +135,7 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 	}
 
 	reg, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                              "default",
+		ID:                              "fake-harness",
 		Version:                         "1",
 		DriverCommand:                   []string{fakeHarnessBinPath},
 		WorkerArtifactPath:              fakeHarnessBinPath,

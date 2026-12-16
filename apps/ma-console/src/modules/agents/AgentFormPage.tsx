@@ -40,7 +40,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const defaultHarness = config.harnesses?.[0]?.id || '';
+  const defaultHarness = config.default_harness || '';
 
   // The form takes the agent's current settings.
   const fill = (a: Agent) => {

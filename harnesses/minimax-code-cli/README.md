@@ -4,10 +4,12 @@ A harness that runs each turn through `mcode`, the command of `@minimax-ai/code`
 changing it. Install it with `npm i -g @minimax-ai/code`, or name its binary with
 `OAC_MCODE_BIN` or `--mcode-bin`.
 
-The server registers the harness when it finds `mcode` and this directory
-(`OAC_MINIMAX_CODE_CLI_DIR`, or `harnesses/minimax-code-cli` above where it runs).
-`OAC_ENABLE_MINIMAX_CODE_CLI=0` leaves it out, and `1` stops a server that cannot load it.
-An agent uses it with `"harness": {"id": "minimax-code-cli"}` on `/v1`.
+The CLI runs on the server's host, not in the session's sandbox, so the server registers
+the harness only when it is started with `OAC_ENABLE_MINIMAX_CODE_CLI=1`. It then needs
+`mcode` and this directory (`OAC_MINIMAX_CODE_CLI_DIR`, or `harnesses/minimax-code-cli`
+above where it runs), and does not start without them. An agent uses the harness with
+`"harness": {"id": "minimax-code-cli"}` on `/v1`; it is never the harness of an agent that
+names none.
 
 The CLI runs with its own tools; its mode without them drops the agent's instructions. So
 the agent has to list `{"type": "agent_toolset_20260401"}` in its `tools`, and a turn of

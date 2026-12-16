@@ -360,6 +360,11 @@ Harness-specific logic stays inside them; `internal/runner` knows only the proto
 - **Worker.** A script the dispatcher runs inside the sandbox. It talks to the server only
   through the worker RPC.
 
+A server has one default harness, `minimax-code`: the harness of an agent that names none,
+or names `default`. A server that cannot load it does not start. Another harness runs only
+the agents that name it. `minimax-code-cli` is one, registered when the server is started
+with `OAC_ENABLE_MINIMAX_CODE_CLI=1`.
+
 A driver reports each model request with a `span.model_request_end` event whose
 `model_usage` holds the four counts of [usage](#usage) under those names. That event is
 the only place the server reads tokens from.

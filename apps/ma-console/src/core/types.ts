@@ -17,6 +17,8 @@ export interface BootstrapConfig {
   authenticated?: boolean;
   brand: string;
   harnesses?: HarnessSummary[];
+  // The harness of an agent that names none.
+  default_harness?: string;
   automations_enabled?: boolean;
   trace_ui_url?: string;
 }
