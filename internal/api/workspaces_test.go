@@ -114,6 +114,7 @@ func TestWorkspaceRenameMembersAndDelete(t *testing.T) {
 	if resp, _, _ := admin("DELETE", groups+st.adminWS, nil); resp.StatusCode != 409 {
 		t.Errorf("delete the admin workspace: want 409, got %d", resp.StatusCode)
 	}
+	st.connectModel(t, "default")
 	resp, body, raw = doReq(t, http.DefaultClient, "POST", st.url+"/v1/agents", st.userKey, "", nil, map[string]any{"name": "a", "model": "default"})
 	if resp.StatusCode != 200 {
 		t.Fatalf("create an agent in the workspace: %d %s", resp.StatusCode, raw)

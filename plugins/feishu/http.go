@@ -155,7 +155,7 @@ func (s *Service) ownBot(r *http.Request, group string) (*bot, error) {
 		return nil, err
 	}
 	if b == nil || b.GroupID != group {
-		return nil, &apiError{Status: http.StatusNotFound, Message: fmt.Sprintf("No Feishu bot %q in this workspace.", r.PathValue("id"))}
+		return nil, &apiError{Status: http.StatusNotFound, Message: fmt.Sprintf("No Feishu bot %q in this space.", r.PathValue("id"))}
 	}
 	return b, nil
 }
@@ -233,7 +233,7 @@ func (s *Service) createBot(r *http.Request, group string) (any, error) {
 	case b.AppID == "" || secret == "":
 		return nil, invalid("Give both app_id and app_secret to add an existing app, or neither to create one by scanning a QR code.")
 	case !appIDPattern.MatchString(b.AppID):
-		return nil, invalid("app_id %q does not look like a Feishu App ID (cli_ followed by 16 characters).", b.AppID)
+		return nil, invalid("%q does not look like a Feishu App ID (cli_ followed by 16 characters).", b.AppID)
 	case req.Brand == "lark":
 		b.Brand = "lark"
 	case req.Brand != "" && req.Brand != "feishu":
@@ -241,7 +241,7 @@ func (s *Service) createBot(r *http.Request, group string) (any, error) {
 	}
 	ops, _ := s.connect(b.AppID, secret, b.Brand)
 	if b.Name, b.OpenID, err = ops.BotInfo(ctx); err != nil {
-		return nil, invalid("Feishu did not accept these credentials. Check the App ID and App Secret, that the app has the bot capability, and that brand (feishu or lark) matches where the app lives.")
+		return nil, invalid("Feishu did not accept these credentials. Check the App ID and App Secret, that the app has the bot capability, and whether the app is on Feishu or on Lark.")
 	}
 	if b.secret, err = s.seal(b.ID, secret); err != nil {
 		return nil, err
@@ -332,7 +332,7 @@ func (s *Service) resolveAgent(ctx context.Context, group string, ref *string) (
 	case 0:
 		return "", invalid("This space has no agent. Create one first.")
 	}
-	return "", invalid(`This space has several agents; say which one with "agent": %s.`, names(agents))
+	return "", invalid("This space has several agents; say which one: %s.", names(agents))
 }
 
 // resolveEnvironment does the same for the environment.
@@ -350,7 +350,7 @@ func (s *Service) resolveEnvironment(ctx context.Context, group string, ref *str
 	case 0:
 		return "", invalid("This space has no environment. Create one first.")
 	}
-	return "", invalid(`This space has several environments; say which one with "environment_id": %s.`, names(envs))
+	return "", invalid("This space has several environments; say which one: %s.", names(envs))
 }
 
 // pickNamed finds ref among list as an ID first, then as a name.
@@ -368,7 +368,7 @@ func pickNamed(kind string, list []named, ref string) (string, error) {
 	case 1:
 		return byName[0], nil
 	case 0:
-		return "", invalid("No %s %q in this workspace. It has: %s.", kind, ref, names(list))
+		return "", invalid("No %s %q in this space. It has: %s.", kind, ref, names(list))
 	}
 	return "", invalid("Several %ss are named %q; use the ID of the one you mean: %s.", kind, ref, strings.Join(byName, ", "))
 }

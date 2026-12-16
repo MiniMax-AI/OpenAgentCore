@@ -286,12 +286,17 @@ async function handleDrive(params) {
     }
 
     const promptText = userPromptChunks.join('\n').trim();
+    const agent = await rpc('runner.agents.getSessionAgent', { sessionId });
     // Without an address the CLI would send the turn to whatever its own profile names.
+    // Without the toolset it would still run with its own tools: the one mode that leaves
+    // them out also drops the agent's instructions.
     let refusal = '';
     if (!sawInterrupt && !promptText) {
       refusal = 'minimax-code-cli requires at least one non-empty text prompt block';
     } else if (!sawInterrupt && !(llm?.base_url && llm?.model)) {
       refusal = 'minimax-code-cli needs a model config with an address and a model name, and this turn came with none';
+    } else if (!sawInterrupt && !(Array.isArray(agent?.tools) && agent.tools.some((t) => t?.type === 'agent_toolset_20260401'))) {
+      refusal = 'minimax-code-cli cannot run an agent without the toolset: the mcode command always has its own tools. Add {"type": "agent_toolset_20260401"} to the agent\'s tools, or give the agent another harness';
     }
     if (refusal) {
       await rpc('runner.writer.append', {
@@ -327,11 +332,6 @@ async function handleDrive(params) {
       });
       return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
     }
-
-    const agent = await rpc('runner.agents.getSessionAgent', { sessionId }).catch((err) => {
-      if (state.cancelled || err?.name === 'OwnershipLostError') throw err;
-      return null;
-    });
 
     const nativeSessionIdBefore = await resolvePriorNativeSessionId(rpc, ref, state);
     const turnId = `turn_${randomUUID().slice(0, 12)}`;

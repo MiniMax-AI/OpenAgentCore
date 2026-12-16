@@ -165,55 +165,9 @@ func main() {
 	bell := store.NewLocalDoorbell()
 	previews := store.NewMemoryPreviewChannel()
 
-	harnesses, err := harness.NewRegistry()
+	harnesses, err := loadHarnesses(*harnessDir, *nodeBin, *fakeHarnessBin)
 	if err != nil {
-		log.Fatalf("harness registry: %v", err)
-	}
-	if mcodeDecl, mErr := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
-		HarnessDir: *harnessDir,
-		NodeBinary: *nodeBin,
-	}); mErr == nil {
-		if err := harnesses.Register(mcodeDecl); err != nil {
-			log.Fatalf("register minimax-code harness: %v", err)
-		}
-		log.Printf("registered harness %s@%s", mcodeDecl.ID, mcodeDecl.Version)
-	} else if *harnessDir != "" {
-		log.Fatalf("load minimax-code harness from %s: %v", *harnessDir, mErr)
-	}
-	if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") != "0" {
-		mcodeBin, mcodeErr := harness.ResolveMcodeBinary("")
-		if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" || mcodeErr == nil {
-			if cliDecl, cliErr := harness.MiniMaxCodeCLIDeclaration(harness.MiniMaxCodeCLIOptions{
-				NodeBinary: *nodeBin,
-				McodeBin:   mcodeBin,
-			}); cliErr == nil {
-				if err := harnesses.Register(cliDecl); err != nil {
-					log.Fatalf("register minimax-code-cli harness: %v", err)
-				}
-				log.Printf("registered harness %s@%s", cliDecl.ID, cliDecl.Version)
-			} else if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" {
-				log.Fatalf("load minimax-code-cli harness: %v", cliErr)
-			}
-		}
-	}
-	if *fakeHarnessBin != "" {
-		fakeSHA, err := harness.FileSHA256(*fakeHarnessBin)
-		if err != nil {
-			fakeSHA = stringsRepeat64('0')
-		}
-		if err := harnesses.Register(contracts.HarnessDeclaration{
-			ID:                              "default",
-			Version:                         "1",
-			DriverCommand:                   []string{*fakeHarnessBin},
-			WorkerArtifactPath:              *fakeHarnessBin,
-			WorkerArtifactSHA256:            fakeSHA,
-			SupportedProtocols:              []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-			SupportsResumeByCallID:          true,
-			HarnessHandledCustomToolResults: true,
-			SupportsThinking:                true,
-		}); err != nil {
-			log.Fatalf("register fake harness: %v", err)
-		}
+		log.Fatal(err)
 	}
 
 	agents := store.NewAgentRegistry(db, nil)
@@ -801,6 +755,65 @@ func main() {
 
 // workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no
 // route to the control plane; its worker talks to the relay the provider runs beside it.
+// loadHarnesses registers the harnesses this process can run agents with.
+func loadHarnesses(harnessDir, nodeBin, fakeHarnessBin string) (*harness.Registry, error) {
+	harnesses, err := harness.NewRegistry()
+	if err != nil {
+		return nil, fmt.Errorf("harness registry: %w", err)
+	}
+	mcodeDecl, mErr := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
+		HarnessDir: harnessDir,
+		NodeBinary: nodeBin,
+	})
+	if mErr == nil {
+		if err := harnesses.Register(mcodeDecl); err != nil {
+			return nil, fmt.Errorf("register minimax-code harness: %w", err)
+		}
+		log.Printf("registered harness %s@%s", mcodeDecl.ID, mcodeDecl.Version)
+	} else if harnessDir != "" {
+		return nil, fmt.Errorf("load minimax-code harness from %s: %w", harnessDir, mErr)
+	}
+	if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") != "0" {
+		mcodeBin, mcodeErr := harness.ResolveMcodeBinary("")
+		if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" || mcodeErr == nil {
+			if cliDecl, cliErr := harness.MiniMaxCodeCLIDeclaration(harness.MiniMaxCodeCLIOptions{
+				NodeBinary: nodeBin,
+				McodeBin:   mcodeBin,
+			}); cliErr == nil {
+				if err := harnesses.Register(cliDecl); err != nil {
+					return nil, fmt.Errorf("register minimax-code-cli harness: %w", err)
+				}
+				log.Printf("registered harness %s@%s", cliDecl.ID, cliDecl.Version)
+			} else if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" {
+				return nil, fmt.Errorf("load minimax-code-cli harness: %w", cliErr)
+			}
+		}
+	}
+	if fakeHarnessBin != "" {
+		fakeSHA, err := harness.FileSHA256(fakeHarnessBin)
+		if err != nil {
+			fakeSHA = stringsRepeat64('0')
+		}
+		if err := harnesses.Register(contracts.HarnessDeclaration{
+			ID:                              "default",
+			Version:                         "1",
+			DriverCommand:                   []string{fakeHarnessBin},
+			WorkerArtifactPath:              fakeHarnessBin,
+			WorkerArtifactSHA256:            fakeSHA,
+			SupportedProtocols:              []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
+			SupportsResumeByCallID:          true,
+			HarnessHandledCustomToolResults: true,
+			SupportsThinking:                true,
+		}); err != nil {
+			return nil, fmt.Errorf("register fake harness: %w", err)
+		}
+	}
+	if len(harnesses.List()) == 0 {
+		return nil, fmt.Errorf("no harness to run agents with: %w. Set OAC_MINIMAX_CODE_DIR, or -harness-dir, to the harnesses/minimax-code directory", mErr)
+	}
+	return harnesses, nil
+}
+
 func workerURLInSandbox(provider, url string) string {
 	if provider == "e2b" {
 		return sandbox.E2BWorkerURL

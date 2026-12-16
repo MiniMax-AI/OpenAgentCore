@@ -461,7 +461,7 @@ func (s *Store) CreateDeployment(ctx context.Context, principal contracts.AuthPr
 		return nil, err
 	}
 	if count >= s.cfg.MaxPerGroup {
-		return nil, &store.InvalidInputError{Message: fmt.Sprintf("workspace automation limit reached (%d)", s.cfg.MaxPerGroup)}
+		return nil, &store.InvalidInputError{Message: fmt.Sprintf("space automation limit reached (%d)", s.cfg.MaxPerGroup)}
 	}
 
 	if _, err := tx.ExecContext(ctx,

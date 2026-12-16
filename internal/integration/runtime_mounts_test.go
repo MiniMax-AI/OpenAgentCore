@@ -99,6 +99,7 @@ func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
 	}
 
 	// 3. Agent with custom skill, remote mcp_servers + mcp_toolset, and enabled web_fetch passes validation!
+	connectModel(t, st, "grp_rt_int", "claude-sonnet-4-6")
 	code, _, agObj, agRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", apiKey, nil, map[string]any{
 		"name":   "rt-agent",
 		"model":  "claude-sonnet-4-6",
@@ -266,7 +267,7 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 	// 6. Verify allow_mcp_servers=false environment blocks MCP session creation & sse server agent creates cleanly.
 	_, _, sseAgent, _ := httpJSON(t, "POST", st.srv.URL+"/v1/agents", apiKey, nil, map[string]any{
 		"name":  "rt-sse-agent",
-		"model": "m1",
+		"model": "claude-sonnet-4-6",
 		"mcp_servers": []map[string]any{
 			{"type": "sse", "name": "s-sse", "url": "https://mcp.example.com/sse"},
 		},

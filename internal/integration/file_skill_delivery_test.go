@@ -85,6 +85,7 @@ func TestEndToEndDispatcherFileMountAndMiniMaxSkillDelivery(t *testing.T) {
 	fileID := upFile["id"].(string)
 
 	// Create Agent with the custom skill & verify internal SkillRegistry resolves via harness RPC.
+	connectModel(t, st, "grp_g6", "default")
 	agCode, _, agBody, agRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", k.PlainKey, nil, map[string]any{
 		"name":   "skill-agent",
 		"model":  "default",

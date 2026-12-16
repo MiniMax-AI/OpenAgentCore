@@ -396,6 +396,16 @@ func httpJSONNoKey(t *testing.T, method, url string, headers map[string]string, 
 	return resp.StatusCode, m, string(raw)
 }
 
+// connectModel gives the installation a model for agents to name. No turn calls it.
+func connectModel(t *testing.T, st *testStack, groupID, alias string) {
+	t.Helper()
+	if _, err := st.models.Put(context.Background(), groupID, store.ModelConfigInput{
+		ModelAlias: alias, ProviderType: "anthropic-messages", UpstreamModel: alias, BaseURL: "http://127.0.0.1:1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func seedGroupAndEnvAgent(t *testing.T, st *testStack, groupID, email, modelID, harnessID string) (apiKey, envID, agentID string) {
 	t.Helper()
 	ctx := context.Background()

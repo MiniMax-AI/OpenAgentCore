@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -88,6 +89,16 @@ func newIdentityStack(t *testing.T) *identityStack {
 		t.Fatalf("the first key is not shown: %s", raw)
 	}
 	return st
+}
+
+// connectModel gives the installation a model for agents to name.
+func (st *identityStack) connectModel(t *testing.T, alias string) {
+	t.Helper()
+	if _, err := st.models.Put(context.Background(), st.adminWS, store.ModelConfigInput{
+		ModelAlias: alias, ProviderType: "anthropic-messages", UpstreamModel: alias, BaseURL: "http://127.0.0.1:1",
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (st *identityStack) me(t *testing.T, bearer, group string, cookies []*http.Cookie) map[string]any {
@@ -302,6 +313,23 @@ func TestModelsAreInstallationWide(t *testing.T) {
 		}
 	}
 
+	// An agent names a model that can be used. One that is not connected and one that is
+	// switched off are refused in the same words when the agent is written, not at its
+	// first turn.
+	resp, agent, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/agents", st.userKey, "", nil, map[string]any{"name": "a", "model": "second"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("an agent on a connected model: %d %s", resp.StatusCode, raw)
+	}
+	for _, model := range []string{"missing", "off"} {
+		want := fmt.Sprintf("model %q is not connected, or is switched off", model)
+		for what, path := range map[string]string{"create": "/v1/agents", "update": "/v1/agents/" + agent["id"].(string)} {
+			resp, body, raw := doReq(t, http.DefaultClient, "POST", st.url+path, st.userKey, "", nil, map[string]any{"name": "a", "model": map[string]any{"id": model}})
+			if failure, _ := body["error"].(map[string]any); resp.StatusCode != 400 || failure["message"] != want {
+				t.Errorf("%s with model %s: %d %s", what, model, resp.StatusCode, raw)
+			}
+		}
+	}
+
 	// A session of any workspace runs on the installation's model.
 	cfg, err := st.models.ResolveDriverLLMConfig(ctx, st.userWS, "second")
 	if err != nil || cfg.Model != "up-2" || cfg.APIKey != "sk-secret-abcdefghij" || cfg.BaseURL != "https://other.example.com/v1" {
@@ -345,6 +373,7 @@ func TestConsoleSignInWithKey(t *testing.T) {
 	if resp, body, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/sandbox", "", "", cookies, nil); resp.StatusCode != 200 || body["online"] != true || body["provider"] != "docker" {
 		t.Errorf("which sandbox the installation runs: %d %v", resp.StatusCode, body)
 	}
+	st.connectModel(t, "default")
 	if resp, _, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/agents", "", "", cookies, map[string]any{"name": "a", "model": "default"}); resp.StatusCode != 200 {
 		t.Errorf("a user creates an agent from the Console: %d %s", resp.StatusCode, raw)
 	}

@@ -105,10 +105,15 @@ func itoaSimple(v int64) string {
 
 type cliMockAgents struct {
 	contracts.AgentConfigs
+	tools string // the agent's tools; the toolset when empty
 }
 
 func (a *cliMockAgents) GetSessionAgent(_ context.Context, _ string) (contracts.RawJSON, error) {
-	return contracts.RawJSON(`{"id":"ag_cli","system":"You are a concise test assistant."}`), nil
+	tools := a.tools
+	if tools == "" {
+		tools = `[{"type":"agent_toolset_20260401"}]`
+	}
+	return contracts.RawJSON(`{"id":"ag_cli","system":"You are a concise test assistant.","tools":` + tools + `}`), nil
 }
 
 type cliMockPreviews struct {
@@ -389,8 +394,9 @@ process.stdin.on("end", () => {
 }
 
 // A turn that comes without a model address is refused before the CLI starts: the CLI
-// would send it, with whatever key it has, to the endpoint of its own profile.
-func TestMiniMaxCodeCLIRefusesATurnWithoutAnAddress(t *testing.T) {
+// would send it, with whatever key it has, to the endpoint of its own profile. So is the
+// turn of an agent that lists no toolset: the CLI would run it with its own tools.
+func TestMiniMaxCodeCLIRefusesWhatItCannotHonour(t *testing.T) {
 	tmpDir := t.TempDir()
 	ran := filepath.Join(tmpDir, "ran")
 	mockMcode := filepath.Join(tmpDir, "mcode")
@@ -401,16 +407,23 @@ func TestMiniMaxCodeCLIRefusesATurnWithoutAnAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, llm := range []contracts.DriverLLMConfig{
-		{Model: "MiniMax-Text-01", API: contracts.ModelProtocolAnthropicMessages, APIKey: "sk-test"},
-		{API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999", APIKey: "sk-test"},
+	whole := contracts.DriverLLMConfig{Model: "MiniMax-Text-01", API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999", APIKey: "sk-test"}
+	for _, tc := range []struct {
+		llm         contracts.DriverLLMConfig
+		tools, want string
+	}{
+		{contracts.DriverLLMConfig{Model: "MiniMax-Text-01", API: contracts.ModelProtocolAnthropicMessages, APIKey: "sk-test"}, "", "needs a model config with an address and a model name"},
+		{contracts.DriverLLMConfig{API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999", APIKey: "sk-test"}, "", "needs a model config with an address and a model name"},
+		{whole, `[]`, "cannot run an agent without the toolset"},
+		{whole, `[{"type":"custom","name":"lookup","description":"","input_schema":{}}]`, "cannot run an agent without the toolset"},
 	} {
+		llm := tc.llm
 		logMock := &cliMockSessionLog{
 			unconsumed: []contracts.StoredEvent{{SessionID: "sess_cli_3", ThreadID: "main", Seq: 1, EventID: "sevt_1", Type: "user.message", Body: contracts.RawJSON(`{"content":[{"type":"text","text":"hi"}]}`)}},
 			nextSeq:    1,
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{Log: logMock, Agents: &cliMockAgents{}, Previews: &cliMockPreviews{}},
+		dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{Log: logMock, Agents: &cliMockAgents{tools: tc.tools}, Previews: &cliMockPreviews{}},
 			[]string{"PATH=/bin:/usr/bin", "TMPDIR=" + tmpDir, "HOME=" + tmpDir, "TEST_RAN=" + ran})
 		if err != nil {
 			t.Fatalf("SpawnDriverProcess: %v", err)
@@ -429,11 +442,11 @@ func TestMiniMaxCodeCLIRefusesATurnWithoutAnAddress(t *testing.T) {
 				refusal = string(ev.Body)
 			}
 		}
-		if !strings.Contains(refusal, "needs a model config with an address and a model name") || !strings.HasSuffix(types, "session.error session.status_idle ") {
-			t.Errorf("a turn with %+v: want it refused, got %s%s", llm, types, refusal)
+		if !strings.Contains(refusal, tc.want) || !strings.HasSuffix(types, "session.error session.status_idle ") {
+			t.Errorf("a turn with %+v and tools %s: want it refused, got %s%s", llm, tc.tools, types, refusal)
 		}
 		if _, err := os.Stat(ran); err == nil {
-			t.Fatalf("the CLI was started for a turn with %+v", llm)
+			t.Fatalf("the CLI was started for a turn with %+v and tools %s", llm, tc.tools)
 		}
 	}
 }

@@ -9,6 +9,10 @@ The server registers the harness when it finds `mcode` and this directory
 `OAC_ENABLE_MINIMAX_CODE_CLI=0` leaves it out, and `1` stops a server that cannot load it.
 An agent uses it with `"harness": {"id": "minimax-code-cli"}` on `/v1`.
 
+The CLI runs with its own tools; its mode without them drops the agent's instructions. So
+the agent has to list `{"type": "agent_toolset_20260401"}` in its `tools`, and a turn of
+one that does not is refused. Nothing else in `tools` or `mcp_servers` reaches the CLI.
+
 `driver.mjs` speaks the [driver protocol](../../docs/contracts.md#harness). For each turn it:
 
 1. Reads the unconsumed user inputs from the event log and consumes them.

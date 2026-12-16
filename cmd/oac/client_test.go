@@ -93,7 +93,7 @@ func (f *fakeServer) start(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "GET /v1/agents":
+		case "GET /v1/agents", "GET /v1/environments", "GET /v1/vaults":
 			reply(w, 200, map[string]any{"data": []any{}, "next_page": nil})
 		case "GET /v1/console/auth/me":
 			group := firstOf(r.Header.Get("X-Group-Id"), "grp_1")
@@ -306,6 +306,41 @@ func TestLoginWithAKey(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// What login prints is already true: a reader that leaves at the first line, as head
+// does, still finds the profile stored.
+func TestLoginStoresTheProfileBeforeItSaysSo(t *testing.T) {
+	f := &fakeServer{}
+	f.start(t)
+	t.Setenv("OAC_API_KEY", "")
+	path, _ := configPath()
+	said := ""
+	for _, c := range []struct{ profile, flags, typed string }{
+		{"key", "--with-api-key", "good-key-1\n"},
+		{"account", "--email you@example.com --password-stdin", "secret-pass\n"},
+	} {
+		stdin = strings.NewReader(c.typed)
+		stdout = writerFunc(func(p []byte) (int, error) {
+			if cfg, _ := loadConfig(); cfg == nil || cfg.Profiles[c.profile] == nil {
+				t.Errorf("profile %s: printed %q with nothing stored in %s", c.profile, p, path)
+			}
+			said += string(p)
+			return len(p), nil
+		})
+		err := run(append([]string{"login", "--profile", c.profile}, strings.Fields(c.flags)...))
+		stdin, stdout = os.Stdin, os.Stdout
+		if err != nil {
+			t.Fatalf("profile %s: %v", c.profile, err)
+		}
+	}
+	if strings.Count(said, "Signed in to ") != 2 {
+		t.Errorf("said %q", said)
+	}
+}
+
 func TestLoginWithAnAccountAndSpaces(t *testing.T) {
 	f := &fakeServer{answers: map[string]string{}}
 	f.start(t)
@@ -432,8 +467,8 @@ func TestSessionsRunStreamsTheTurn(t *testing.T) {
 	}
 
 	for _, c := range []struct{ args, want string }{
-		{"sessions run hello", "--agent <id> and --environment <id>"},
-		{"sessions run hello --agent agent_1", "--agent <id> and --environment <id>"},
+		{"sessions run hello", "--agent and --environment"},
+		{"sessions run hello --agent agent_1", "--agent and --environment"},
 		{"sessions run hello --session sess_1 --agent agent_1", "--agent belongs to a new one"},
 		{"sessions run --session sess_1", "no message"},
 		{"sessions run hello --agent a --environment e --agent-version x", "--agent-version"},
@@ -442,6 +477,48 @@ func TestSessionsRunStreamsTheTurn(t *testing.T) {
 		if _, _, err := output(t, strings.Fields(c.args)...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", c.args, err)
 		}
+	}
+}
+
+func TestSessionsRunTakesANameOrAnID(t *testing.T) {
+	full := make([]string, 100)
+	for i := range full {
+		full[i] = fmt.Sprintf(`{"id":"env_%d","name":"env %d"}`, i, i)
+	}
+	f := &fakeServer{posted: "sevt_1", events: []string{evUser, evLast, evEnd}, answers: map[string]string{
+		"GET /v1/agents?limit=100":         `{"data":[{"id":"agent_1","name":"helper"},{"id":"agent_2","name":"twin"},{"id":"agent_3","name":"twin"},{"id":"agent_4","name":"agent_1"}],"next_page":null}`,
+		"GET /v1/environments?limit=100":   `{"data":[{"id":"env_1","name":"helper"}],"next_page":null}`,
+		"GET /v1/vaults?limit=100":         `{"data":[{"id":"vlt_1","display_name":"Team secrets"}],"next_page":"p2"}`,
+		"GET /v1/vaults?limit=100&page=p2": `{"data":[{"id":"vlt_2","display_name":"Mine"}],"next_page":null}`,
+	}}
+	f.start(t)
+	created := func(args ...string) string {
+		t.Helper()
+		f.created = nil
+		if _, _, err := output(t, append([]string{"sessions", "run", "hi"}, args...)...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		raw, _ := json.Marshal(f.created)
+		return string(raw)
+	}
+	if got := created("--agent", "helper", "--environment", "helper", "--vault", "Mine", "--vault", "vlt_1"); got != `{"agent":"agent_1","environment_id":"env_1","vault_ids":["vlt_2","vlt_1"]}` {
+		t.Errorf("by name: %s", got)
+	}
+	// An id is taken before a name, and one the list does not show is left to the server.
+	if got := created("--agent", "agent_1", "--environment", "env_archived"); got != `{"agent":"agent_1","environment_id":"env_archived"}` {
+		t.Errorf("by id: %s", got)
+	}
+	_, _, err := output(t, "sessions", "run", "hi", "--agent", "twin", "--environment", "helper")
+	if err == nil || !strings.Contains(err.Error(), `2 agents are called "twin"`) || !strings.Contains(err.Error(), "agent_2") || !strings.Contains(err.Error(), "agent_3") {
+		t.Errorf("a name two agents have: %v", err)
+	}
+	// A full page may not be every environment, so a name in it may not be the only one.
+	f.answers["GET /v1/environments?limit=100"] = `{"data":[` + strings.Join(full, ",") + `],"next_page":null}`
+	if _, _, err := output(t, "sessions", "run", "hi", "--agent", "helper", "--environment", "env 7"); err == nil || !strings.Contains(err.Error(), "only 100 can be listed") {
+		t.Errorf("a name among 100 environments: %v", err)
+	}
+	if got := created("--agent", "helper", "--environment", "env_7"); got != `{"agent":"agent_1","environment_id":"env_7"}` {
+		t.Errorf("an id among 100 environments: %s", got)
 	}
 }
 

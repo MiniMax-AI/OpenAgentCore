@@ -72,6 +72,8 @@ caller who is not an administrator gets only `model_alias`, `provider_type`,
   `invalid_request_error`.
 - `plugins` on an agent, and `ptc` or `ptc_enabled` set to true, return `400`. They are not
   implemented.
+- Creating or updating an agent whose `model` is not one of [`/models`](#models) returns
+  `400`.
 
 ### Response headers
 
@@ -97,6 +99,20 @@ Every update of an agent makes a new version, and the earlier ones stay.
 `GET /agents/{id}/versions` lists them, newest first, with `limit` and `page`;
 `GET /agents/{id}?version=N` reads one. A version carries its own `version`, and its
 `updated_at` is when it was made.
+
+### Tools
+
+An agent has the tools its definition lists, and no others:
+
+- `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
+  `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
+  a host.
+- Each `custom` entry in `tools` is a tool the caller runs.
+- Its `mcp_servers` bring their tools; with `mcp_toolset` entries in `tools`, only the
+  servers those name.
+
+An agent that lists none of these can only answer in text. When the model calls a tool the
+agent does not have, the call gets an error result and nothing runs.
 
 ### Models
 

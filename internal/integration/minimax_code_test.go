@@ -342,6 +342,10 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 			},
 		}
 		for k, v := range extra {
+			if v == nil {
+				delete(body, k)
+				continue
+			}
 			body[k] = v
 		}
 		c, _, resp, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, body)
@@ -621,6 +625,31 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 		}
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCustom, ThreadID: "main"})
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidConf, ThreadID: "main"})
+	})
+
+	// An agent has the tools its definition lists. One that lists none is offered none, and
+	// a call the model makes anyway is answered with an error instead of being run.
+	t.Run("AgentWithoutToolsHasNone", func(t *testing.T) {
+		if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
+			ModelAlias: "toolless", ProviderType: "anthropic-messages", UpstreamModel: "toolless", BaseURL: llm.srv.URL,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sid := createSession(createAgent("toolless-agent", map[string]any{"model": map[string]any{"id": "toolless"}, "tools": nil}), "toolless")
+		seq := headSeq(sid)
+		postMsg(sid, "[g2:confirm-deny]")
+		waitTurnAfter(sid, seq)
+		llm.mu.Lock()
+		offered := llm.requests["toolless"]["tools"]
+		llm.mu.Unlock()
+		if offered != nil {
+			t.Errorf("the model was offered %v", offered)
+		}
+		_, _, _, raw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=asc", key, nil, nil)
+		if !strings.Contains(raw, `This agent has no tool named \"bash\".`) || !strings.Contains(raw, "observed tool denial") || strings.Contains(raw, `"evaluated_permission":"allow"`) {
+			t.Errorf("the call to bash was not refused: %s", raw)
+		}
+		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
 	})
 
 	// 4. Steering & user.interrupt & <100ms cancel preemption without harming co-tenant.

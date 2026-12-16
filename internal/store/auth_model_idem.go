@@ -1355,7 +1355,7 @@ func (p *BuiltinAuthProvider) GetGroup(ctx context.Context, groupID string) (*Bu
 		groupID,
 	).Scan(&g.GroupName, &g.CreatedAt, &g.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Workspace %s not found.", groupID))
+		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Space %s not found.", groupID))
 	}
 	if err != nil {
 		return nil, err
@@ -1398,7 +1398,7 @@ func (p *BuiltinAuthProvider) DeleteGroup(ctx context.Context, groupID string) e
 		return err
 	}
 	if groupID == adminGroup {
-		return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "The admin workspace cannot be deleted.")
+		return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "The admin space cannot be deleted.")
 	}
 	var agents, sessions, automations int64
 	if err := p.db.QueryRowContext(ctx,
@@ -1411,7 +1411,7 @@ func (p *BuiltinAuthProvider) DeleteGroup(ctx context.Context, groupID string) e
 	}
 	if agents+sessions+automations > 0 {
 		return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, fmt.Sprintf(
-			"Workspace %s still has %d agents, %d sessions and %d automations. Archive the agents and automations and delete the sessions first.",
+			"Space %s still has %d agents, %d sessions and %d automations. Archive the agents and automations and delete the sessions first.",
 			groupID, agents, sessions, automations))
 	}
 	now, err := p.nowMs(ctx)
@@ -1469,10 +1469,10 @@ func (p *BuiltinAuthProvider) changeGroupMember(ctx context.Context, groupID, us
 			return err
 		}
 		if out == nil {
-			return newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Workspace %s has no member %s.", groupID, userID))
+			return newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Space %s has no member %s.", groupID, userID))
 		}
 		if out.Role == "owner" && role != "owner" && owners == 1 {
-			return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A workspace keeps at least one owner. Make another member the owner first.")
+			return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "A space keeps at least one owner. Make another member the owner first.")
 		}
 		if role != "" {
 			out.Role = role
@@ -1486,7 +1486,7 @@ func (p *BuiltinAuthProvider) changeGroupMember(ctx context.Context, groupID, us
 			return err
 		}
 		if firstGroup == groupID && firstUser == userID {
-			return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "The first account cannot be removed from the admin workspace.")
+			return newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "The first account cannot be removed from the admin space.")
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM local_groups WHERE group_id = ? AND user_id = ?`, groupID, userID)
 		return err
@@ -1623,7 +1623,7 @@ func (p *BuiltinAuthProvider) AddGroupMember(ctx context.Context, groupID, email
 		groupID,
 	).Scan(&groupName)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Workspace %s not found.", groupID))
+		return nil, newValidationErr(http.StatusNotFound, contracts.ErrorTypeNotFound, fmt.Sprintf("Space %s not found.", groupID))
 	}
 	if err != nil {
 		return nil, err
@@ -1640,7 +1640,7 @@ func (p *BuiltinAuthProvider) AddGroupMember(ctx context.Context, groupID, email
 	); err != nil {
 		var myErr *mysql.MySQLError
 		if errors.As(err, &myErr) && myErr.Number == 1062 {
-			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "user is already a member of this workspace")
+			return nil, newValidationErr(http.StatusConflict, contracts.ErrorTypeConflict, "user is already a member of this space")
 		}
 		return nil, err
 	}

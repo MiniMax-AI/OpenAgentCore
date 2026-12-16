@@ -286,8 +286,8 @@ function evaluateToolPermission(agent, name) {
       return { enabled: defaultEnabled, perm: defaultPerm };
     }
   }
-  if (agent?.permission_policy?.type === 'always_ask') return { enabled: true, perm: 'ask' };
-  return { enabled: true, perm: 'allow' };
+  // Without the toolset the agent has none of its tools.
+  return { enabled: false, perm: 'deny' };
 }
 
 function buildToolSet(agent, { hasWebFetch, mcpTools, subagents }) {
@@ -295,20 +295,17 @@ function buildToolSet(agent, { hasWebFetch, mcpTools, subagents }) {
   const customMap = new Map();
   const mcpMap = new Map();
   const toolsCfg = Array.isArray(agent?.tools) ? agent.tools : [];
-  const hasToolset = toolsCfg.length === 0 || toolsCfg.some((t) => t?.type === 'agent_toolset_20260401');
 
-  if (hasToolset) {
-    for (const builtinName of ['bash', 'read', 'write', 'edit', 'glob', 'grep']) {
-      if (evaluateToolPermission(agent, builtinName).enabled) {
-        defs.push(SANDBOX_TOOL_SCHEMAS[builtinName]);
-      }
+  for (const builtinName of ['bash', 'read', 'write', 'edit', 'glob', 'grep']) {
+    if (evaluateToolPermission(agent, builtinName).enabled) {
+      defs.push(SANDBOX_TOOL_SCHEMAS[builtinName]);
     }
-    if (hasWebFetch && evaluateToolPermission(agent, 'web_fetch').enabled) {
-      defs.push(SANDBOX_TOOL_SCHEMAS.web_fetch);
-    }
-    if (evaluateToolPermission(agent, 'ask_user').enabled) {
-      defs.push(SANDBOX_TOOL_SCHEMAS.ask_user);
-    }
+  }
+  if (hasWebFetch && evaluateToolPermission(agent, 'web_fetch').enabled) {
+    defs.push(SANDBOX_TOOL_SCHEMAS.web_fetch);
+  }
+  if (evaluateToolPermission(agent, 'ask_user').enabled) {
+    defs.push(SANDBOX_TOOL_SCHEMAS.ask_user);
   }
 
   for (const t of toolsCfg) {
@@ -925,6 +922,31 @@ export async function driveSession(options) {
         const tName = tc.name;
         const tInput = tc.input ?? {};
         const nowMs = await log.events.now().catch(() => Date.now());
+
+        // The model can name a tool it was not offered. The agent does not have it.
+        if (!toolDefs.some((d) => d.name === tName)) {
+          await writer.append([
+            {
+              type: 'agent.tool_use',
+              affects: '',
+              dedupeKey: `req:${tId}`,
+              toolUseId: tId,
+              body: { tool_use_id: tId, name: tName, tool_name: tName, input: tInput, evaluated_permission: 'deny' },
+            },
+            {
+              type: 'agent.tool_result',
+              affects: 'context',
+              toolUseId: tId,
+              body: {
+                record: toolResultRecord(tId, tName, {
+                  content: [{ type: 'text', text: `This agent has no tool named ${JSON.stringify(tName)}.` }],
+                  is_error: true,
+                }, nowMs),
+              },
+            },
+          ], {});
+          continue;
+        }
 
         if (tName === 'ask_user' || customMap.has(tName)) {
           const isAsyncAsk = tName === 'ask_user' && tInput?.async === true;

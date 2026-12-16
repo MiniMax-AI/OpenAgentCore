@@ -171,7 +171,7 @@ var ops = []op{
 	{cmd: "model-catalog search", method: "GET", path: "/model_catalog", about: "Find a model in the public catalog by words of its name or id (administrators)", query: []string{"q"}, columns: "id,name"},
 
 	{cmd: "usage segments list", method: "GET", path: "/usage/segments", about: "List usage: tokens and active time per stretch of a session",
-		query: []string{"limit", "page", "start", "end", "session_id"}, columns: "session_id,model,input_tokens,output_tokens,started_at,ended_at",
+		query: []string{"limit", "page", "start", "end", "session_id"}, columns: "session_id,input_tokens,output_tokens,started_at,ended_at",
 		example: `--start 2026-12-01T00:00:00Z --end 2026-12-31T00:00:00Z`},
 
 	{cmd: "webhook-endpoints list", method: "GET", path: "/webhook_endpoints", about: "List webhook endpoints", query: paged},
