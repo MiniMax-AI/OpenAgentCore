@@ -504,7 +504,7 @@ async function handleDrive(params) {
       await appendPreview([{ type: 'done', msg_id: msgId }]);
     }
 
-    const execFailed = execCompleted?.status && execCompleted.status !== 'succeeded';
+    const execFailed = execCompleted?.status !== 'succeeded';
     if (exitResult.code !== 0 || turnFailed || execFailed) {
       const errMessage =
         turnFailed?.error?.message ||
@@ -512,6 +512,7 @@ async function handleDrive(params) {
         execCompleted?.error?.message ||
         (typeof execCompleted?.error === 'string' ? execCompleted.error : '') ||
         stderrBuf.trim() ||
+        (exitResult.code === 0 && execFailed ? 'mcode stream ended without a successful exec.completed result' : '') ||
         `mcode exited with code ${exitResult.code ?? exitResult.sig}`;
       await rpc('runner.writer.append', {
         ref,

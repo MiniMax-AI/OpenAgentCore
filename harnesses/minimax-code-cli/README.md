@@ -27,3 +27,8 @@ one that does not is refused. Nothing else in `tools` or `mcp_servers` reaches t
    (`span.model_request_*`, `agent.message`, `session.status_idle`).
 5. Stops the `mcode` process on `cancel`, and removes the config and system prompt files
    when the turn ends.
+
+A turn succeeds only after the CLI emits `exec.completed` with `result.status` set to
+`succeeded` and exits successfully. Empty or incomplete output is reported as a session
+error, even if the CLI exits with code zero; partial text is not committed as a completed
+assistant message.

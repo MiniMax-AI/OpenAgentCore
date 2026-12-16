@@ -450,3 +450,88 @@ func TestMiniMaxCodeCLIRefusesWhatItCannotHonour(t *testing.T) {
 		}
 	}
 }
+
+func TestMiniMaxCodeCLIRequiresCompletedExecution(t *testing.T) {
+	nodeBin, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, frames string
+		wantError    bool
+	}{
+		{"empty output", "", true},
+		{"partial message", `{"schemaVersion":1,"type":"item.updated","sessionId":"cli_partial","item":{"type":"agent_message","contentDelta":"unfinished"}}` + "\n", true},
+		{"missing result status", `{"schemaVersion":1,"type":"exec.completed","sessionId":"cli_partial","result":{}}` + "\n", true},
+		{"completed", `{"schemaVersion":1,"type":"exec.completed","sessionId":"cli_done","result":{"status":"succeeded","finalText":"finished"}}` + "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			t.Setenv("OAC_MCODE_BIN", nodeBin)
+			t.Setenv("OAC_MCODE_CWD", tmpDir)
+			frames, err := json.Marshal(tc.frames)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Node runs the file named "exec" passed by the driver. This exercises the
+			// real child-process and JSON-RPC paths without a model or a shell script.
+			script := "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(" + string(frames) + "));\n"
+			if err := os.WriteFile(filepath.Join(tmpDir, "exec"), []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			decl, err := MiniMaxCodeCLIDeclaration(MiniMaxCodeCLIOptions{McodeBin: nodeBin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			logMock := &cliMockSessionLog{
+				unconsumed: []contracts.StoredEvent{{SessionID: "sess_cli_incomplete", ThreadID: "main", Seq: 1, EventID: "sevt_1", Type: "user.message", Body: contracts.RawJSON(`{"content":[{"type":"text","text":"finish the job"}]}`)}},
+				nextSeq:    1,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{Log: logMock, Agents: &cliMockAgents{}, Previews: &cliMockPreviews{}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dp.Close()
+			result, err := dp.Drive(ctx, ScopeBinding{ScopeID: "sc_incomplete", Ref: contracts.ThreadRef{SessionID: "sess_cli_incomplete", ThreadID: "main"}, Ownership: contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1}},
+				contracts.DriveParams{ScopeID: "sc_incomplete", SessionID: "sess_cli_incomplete", ThreadID: "main", LLM: contracts.DriverLLMConfig{Model: "test-model", API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999", APIKey: "test-key"}})
+			if err != nil || !result.Closed {
+				t.Fatalf("Drive: result=%+v err=%v", result, err)
+			}
+			var gotError, gotMessage bool
+			var stopReason string
+			for _, event := range logMock.events {
+				switch event.Type {
+				case "session.error":
+					gotError = true
+					if !strings.Contains(string(event.Body), "exec.completed") {
+						t.Errorf("missing completion diagnostic: %s", event.Body)
+					}
+				case "agent.message":
+					gotMessage = true
+				case "session.status_idle":
+					var body struct {
+						StopReason struct {
+							Type string `json:"type"`
+						} `json:"stop_reason"`
+					}
+					if err := json.Unmarshal(event.Body, &body); err != nil {
+						t.Fatal(err)
+					}
+					stopReason = body.StopReason.Type
+				}
+			}
+			if gotError != tc.wantError {
+				t.Errorf("session.error=%v, want %v", gotError, tc.wantError)
+			}
+			if tc.wantError {
+				if stopReason != "retries_exhausted" || gotMessage {
+					t.Errorf("incomplete execution was published as successful: stop_reason=%q agent.message=%v", stopReason, gotMessage)
+				}
+			} else if stopReason != "end_turn" || !gotMessage {
+				t.Errorf("completed execution: stop_reason=%q agent.message=%v", stopReason, gotMessage)
+			}
+		})
+	}
+}
