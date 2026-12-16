@@ -250,7 +250,7 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 	if err != nil {
 		t.Fatal(err)
 	}
-	envBuilds := store.NewEnvironmentBuildStore(db, &store.DefaultLocalTemplateBuilder{ProviderName: "fake"}, outbox)
+	envBuilds := store.NewEnvironmentBuildStore(db, outbox)
 	whDisp := webhooks.NewDispatcher(outbox, whEndpoints, webhooks.Config{
 		AllowPrivateIPs: true,
 		PollInterval:    25 * time.Millisecond,
@@ -313,7 +313,6 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 		srv.Close()
 		whCancel()
 		whDisp.Close()
-		envBuilds.Close()
 		_ = db.Close()
 	})
 	return st

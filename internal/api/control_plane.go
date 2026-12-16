@@ -1269,13 +1269,15 @@ func (cp *ControlPlane) handleEnvironments(w http.ResponseWriter, r *http.Reques
 				writeStoreError(w, err)
 				return
 			}
-			if cp.EnvBuilds != nil {
-				if spec, hasBuild := store.ExtractBuildSpecFromConfig(rec.ConfigJSON); hasBuild {
-					if _, bErr := cp.EnvBuilds.CreateBuild(r.Context(), p.GroupID, rec.EnvID, spec); bErr == nil {
-						if updatedRec, gErr := cp.Envs.Get(r.Context(), p.GroupID, rec.EnvID); gErr == nil {
-							rec = updatedRec
-						}
-					}
+			// Saving an environment that lists software starts its build.
+			if cp.EnvBuilds != nil && contracts.EnvironmentBuildSpecFromConfig(rec.ConfigJSON).HasSoftware() {
+				if _, err := cp.EnvBuilds.CreateBuild(r.Context(), p.GroupID, rec.EnvID, false); err != nil {
+					writeStoreError(w, err)
+					return
+				}
+				if rec, err = cp.Envs.Get(r.Context(), p.GroupID, rec.EnvID); err != nil {
+					writeStoreError(w, err)
+					return
 				}
 			}
 			writeJSON(w, http.StatusOK, presentEnvironment(rec))
@@ -1352,30 +1354,36 @@ func (cp *ControlPlane) handleEnvironments(w http.ResponseWriter, r *http.Reques
 				req.Networking = &nwCopy
 			}
 		}
-		var prevBuildSpec contracts.EnvironmentBuildSpec
-		var prevHadBuild bool
-		if cp.EnvBuilds != nil {
-			if prevEnv, pErr := cp.Envs.Get(r.Context(), p.GroupID, envID); pErr == nil {
-				prevBuildSpec, prevHadBuild = store.ExtractBuildSpecFromConfig(prevEnv.ConfigJSON)
+		var before contracts.EnvironmentBuildSpec
+		if cp.EnvBuilds != nil && req.Config != nil {
+			prev, pErr := cp.Envs.Get(r.Context(), p.GroupID, envID)
+			if pErr != nil {
+				writeStoreError(w, pErr)
+				return
 			}
+			before = contracts.EnvironmentBuildSpecFromConfig(prev.ConfigJSON)
 		}
 		rec, err := cp.Envs.Update(r.Context(), p.GroupID, envID, req.Name, req.Description, req.Config, req.Networking, req.Metadata)
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		// Only trigger async rebuild when build spec (packages/steps/from_image/dockerfile) actually changed;
-		// name/description/metadata/networking-only updates remain in-place with zero rebuild.
+		// A save that changes the software starts its build; one that removes it sends new
+		// sessions back to the installation's image. Anything else changes no build.
 		if cp.EnvBuilds != nil && req.Config != nil {
-			if nextSpec, hasBuild := store.ExtractBuildSpecFromConfig(rec.ConfigJSON); hasBuild {
-				prevBytes, _ := json.Marshal(prevBuildSpec)
-				nextBytes, _ := json.Marshal(nextSpec)
-				if !prevHadBuild || string(prevBytes) != string(nextBytes) {
-					if _, bErr := cp.EnvBuilds.CreateBuild(r.Context(), p.GroupID, rec.EnvID, nextSpec); bErr == nil {
-						if updatedRec, gErr := cp.Envs.Get(r.Context(), p.GroupID, rec.EnvID); gErr == nil {
-							rec = updatedRec
-						}
-					}
+			after := contracts.EnvironmentBuildSpecFromConfig(rec.ConfigJSON)
+			if !before.SameSoftware(after) {
+				if after.HasSoftware() {
+					_, err = cp.EnvBuilds.CreateBuild(r.Context(), p.GroupID, rec.EnvID, false)
+				} else {
+					err = cp.EnvBuilds.ClearBuilds(r.Context(), p.GroupID, rec.EnvID)
+				}
+				if err == nil {
+					rec, err = cp.Envs.Get(r.Context(), p.GroupID, rec.EnvID)
+				}
+				if err != nil {
+					writeStoreError(w, err)
+					return
 				}
 			}
 		}

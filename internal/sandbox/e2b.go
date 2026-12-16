@@ -145,7 +145,7 @@ func (p *E2BProvider) Home(context.Context) (string, error) {
 
 // PauseResume is true because a resumed sandbox still has its processes and memory.
 func (p *E2BProvider) Capabilities() Capabilities {
-	return Capabilities{PersistentVolume: true, PauseResume: true}
+	return Capabilities{PersistentVolume: true, PauseResume: true, InstallAtStart: true}
 }
 
 type e2bError struct {

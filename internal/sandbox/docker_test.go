@@ -268,6 +268,7 @@ type execCreateBody struct {
 	Cmd         []string
 	Env         []string
 	WorkingDir  string
+	User        string
 }
 
 func TestDockerExecStreamSplitsOutputAndReportsExit(t *testing.T) {
@@ -301,6 +302,7 @@ func TestDockerExecStreamSplitsOutputAndReportsExit(t *testing.T) {
 		Args:      []string{"/opt/oac/worker.mjs"},
 		Cwd:       "/workspace",
 		Env:       map[string]string{"K": "V"},
+		User:      "root",
 		StdinData: []byte("work-secret"),
 	}, &stdout, &stderr)
 	if err != nil {
@@ -317,7 +319,7 @@ func TestDockerExecStreamSplitsOutputAndReportsExit(t *testing.T) {
 		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 	if !got.AttachStdin || !slices.Equal(got.Cmd, []string{"node", "/opt/oac/worker.mjs"}) ||
-		got.WorkingDir != "/workspace" || !slices.Contains(got.Env, "K=V") {
+		got.WorkingDir != "/workspace" || !slices.Contains(got.Env, "K=V") || got.User != "root" {
 		t.Fatalf("exec config = %+v", got)
 	}
 }

@@ -434,6 +434,12 @@ func (o *op) flags() []flagSpec {
 	if o.kind == "bytes" {
 		specs = append(specs, flagSpec{name: "output", short: "o", arg: "file", help: "Where to save it (default: its own name, here)"})
 	}
+	if o.follow {
+		if o.write() {
+			specs = append(specs, flagSpec{name: "force", help: "Build everything again, reusing nothing of earlier builds"})
+		}
+		specs = append(specs, flagSpec{name: "follow", help: "Print the log as it grows, until the build ends; exit status 1 if it failed"})
+	}
 	if o.write() {
 		specs = append(specs, flagSpec{name: "idempotency-key", arg: "value", help: "Sent again with the same key, the request is not done twice"})
 	}
@@ -581,9 +587,15 @@ func runOp(o *op, argv []string) error {
 			body = []byte("{}") // so that the server says which field is missing
 		}
 	}
+	if o.follow && in.has("force") {
+		body = []byte(`{"force":true}`)
+	}
 	raw, err := c.fetch(o.method, target(), header, body)
 	if err != nil {
 		return err
+	}
+	if o.follow && in.has("follow") {
+		return followBuild(c, raw)
 	}
 	if cursor := o.pages(); cursor != "" && in.has("all") {
 		all := []json.RawMessage{}
@@ -615,6 +627,44 @@ func runOp(o *op, argv []string) error {
 	}
 	printAnswer(raw, asJSON, columns, o.pages() != "" && !in.has("all"))
 	return nil
+}
+
+// buildPoll is how often a followed build is asked for more of its log.
+var buildPoll = time.Second
+
+// followBuild prints the log of the build in raw as it grows and returns when the build
+// has ended, with an error if it failed.
+func followBuild(c *client, raw []byte) error {
+	for printed := 0; ; time.Sleep(buildPoll) {
+		var b struct {
+			ID            string `json:"id"`
+			EnvironmentID string `json:"environment_id"`
+			Status        string `json:"status"`
+			Logs          string `json:"logs"`
+			Reason        struct {
+				Step    string `json:"step"`
+				Message string `json:"message"`
+			} `json:"status_reason"`
+		}
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return err
+		}
+		if len(b.Logs) > printed {
+			fmt.Fprint(stdout, b.Logs[printed:])
+			printed = len(b.Logs)
+		}
+		switch b.Status {
+		case "ready":
+			fmt.Fprintf(stdout, "Build %s is ready.\n", b.ID)
+			return nil
+		case "error":
+			return fmt.Errorf("build %s failed at %s: %s", b.ID, b.Reason.Step, b.Reason.Message)
+		}
+		var err error
+		if raw, err = c.fetch("GET", "/v1/environments/"+url.PathEscape(b.EnvironmentID)+"/builds/"+url.PathEscape(b.ID)+"/logs", nil, nil); err != nil {
+			return err
+		}
+	}
 }
 
 // fetch makes a request and returns the body of a successful answer.

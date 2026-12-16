@@ -1,0 +1,391 @@
+package dispatcher
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
+)
+
+// An environment's software reaches a sandbox in one of two ways, by what the provider can
+// do. A provider that builds images (Docker) installs it once, in a build, and every sandbox
+// starts from the image. The others (MicroSandbox, E2B) keep no image: a build installs the
+// software in a sandbox of its own to prove that it installs, and each new session sandbox
+// installs it again before its worker starts. A provider that can do neither runs commands
+// on the host, and nothing is installed there.
+
+const (
+	// envInstallTimeout bounds one build, and one installation at a sandbox start.
+	envInstallTimeout = 30 * time.Minute
+	// buildSandboxLabel marks the sandbox a build installs in.
+	buildSandboxLabel = "oac.build_sandbox"
+)
+
+var (
+	// buildReportEvery is how often a running build sends what it has logged.
+	buildReportEvery = time.Second
+	// claimKeepEvery is well inside the time after which the queue gives a start away.
+	claimKeepEvery = 10 * time.Second
+)
+
+// sandboxSoftware is what a session's sandbox needs for its environment.
+type sandboxSoftware struct {
+	image  string            // what the sandbox starts from
+	plan   []sandbox.EnvStep // installed in the sandbox before the worker starts, when script is set
+	script string
+	env    map[string]string // for the worker, when no image carries it
+}
+
+func isBuildError(err error) bool {
+	var be *sandbox.EnvBuildError
+	return errors.As(err, &be)
+}
+
+// installImage is the image a sandbox that installs at start is created from.
+func (d *Dispatcher) installImage(spec contracts.EnvironmentBuildSpec) (string, error) {
+	if spec.FromImage == "" {
+		return d.cfg.ImageRef, nil
+	}
+	if !sandbox.ProviderCapabilities(d.provider).ImageRef {
+		return "", &sandbox.EnvBuildError{Step: "base", Message: fmt.Sprintf(
+			"A %s sandbox does not start from an image named by the environment. Remove the base image from this environment.",
+			sandbox.ProviderName(d.provider))}
+	}
+	return spec.FromImage, nil
+}
+
+// software works out how the session's sandbox gets its environment. With an image
+// builder this is where a host that does not have the image, because it is another host
+// or the image was pruned, builds it again.
+func (d *Dispatcher) software(ctx context.Context, work *contracts.WorkItem) (sandboxSoftware, error) {
+	sw := sandboxSoftware{image: d.cfg.ImageRef}
+	spec := work.Spec.EnvironmentBuildSpec
+	if spec == nil {
+		return sw, nil
+	}
+	if b, ok := d.provider.(sandbox.EnvironmentImageBuilder); ok {
+		img, err := b.BuildEnvironmentImage(ctx, sandbox.EnvImageRequest{
+			EnvironmentID: work.Spec.EnvironmentID,
+			BaseImage:     d.cfg.ImageRef,
+			Spec:          *spec,
+		}, d.logWriter())
+		if err != nil {
+			return sw, err
+		}
+		sw.image = img.Ref
+		return sw, nil
+	}
+	if !sandbox.ProviderCapabilities(d.provider).InstallAtStart {
+		return sw, nil
+	}
+	image, err := d.installImage(*spec)
+	if err != nil {
+		return sw, err
+	}
+	sw.image = image
+	sw.plan = sandbox.EnvPlan(*spec)
+	sw.script = sandbox.EnvScript(sw.plan, sandbox.EnvDigest(image, sw.plan))
+	sw.env = sandbox.EnvVars(sw.plan)
+	return sw, nil
+}
+
+func (d *Dispatcher) logWriter() io.Writer {
+	if d.cfg.WorkerStderr != nil {
+		return d.cfg.WorkerStderr
+	}
+	return io.Discard
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// install runs the plan's script inside a sandbox, as root, and writes its output to log.
+// The sandbox's own user may be an unprivileged one, and installing needs the rights a
+// Dockerfile RUN has.
+func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []sandbox.EnvStep, script string, log io.Writer) error {
+	if log == nil {
+		log = io.Discard
+	}
+	return sandbox.RunEnvScript(plan, script, log, func(script string, out io.Writer) (int, error) {
+		// A provider may deliver stdout and stderr from two goroutines.
+		out = &lockedWriter{w: out}
+		h, err := d.provider.ExecStream(ctx, instanceRef, contracts.ExecStreamSpec{
+			Cmd: "sh", Args: []string{"-c", script}, Cwd: "/", User: "root",
+		}, out, out)
+		if err != nil {
+			return 0, err
+		}
+		defer h.Close()
+		return h.Wait(ctx)
+	})
+}
+
+// keepClaim tells the queue, until the returned function is called, that this dispatcher
+// is still starting the sandbox.
+func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(claimKeepEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := d.wq.Ack(ctx, work.WorkID, d.cfg.Owner); err != nil && ctx.Err() == nil {
+					d.reportErr(fmt.Errorf("keep work claim (%s): %w", work.WorkID, err))
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// startFailed is a sandbox that did not start. When starting again cannot help (final),
+// or has not helped, the session is given the reason instead of being left running: a
+// missing image or a stopped Docker daemon would otherwise look like an agent that never
+// answers.
+func (d *Dispatcher) startFailed(work *contracts.WorkItem, err error, final bool) {
+	d.mu.Lock()
+	d.createFailures[work.SessionID]++
+	giveUp := final || d.createFailures[work.SessionID] >= maxCreateAttempts
+	if giveUp {
+		delete(d.createFailures, work.SessionID)
+	}
+	d.mu.Unlock()
+	if !giveUp {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	wf, ok := d.wq.(contracts.WorkFailer)
+	if !ok {
+		_, _ = d.wq.Stop(ctx, work.WorkID, work.Secret)
+		return
+	}
+	if fErr := wf.Fail(ctx, work.WorkID, work.Secret, "The sandbox could not be started: "+err.Error()); fErr != nil {
+		d.reportErr(fmt.Errorf("fail work (%s): %w", work.WorkID, fErr))
+	}
+}
+
+// runBuilds takes environment builds from the queue, one at a time, until ctx ends.
+func (d *Dispatcher) runBuilds(ctx context.Context) {
+	bq, ok := d.wq.(contracts.EnvironmentBuildQueue)
+	if !ok {
+		return
+	}
+	t := time.NewTicker(d.cfg.BuildPollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for ctx.Err() == nil {
+			job, err := bq.ClaimBuild(ctx, d.cfg.Owner, d.cfg.PollScope)
+			if err != nil {
+				if ctx.Err() == nil {
+					d.reportErr(fmt.Errorf("claim environment build: %w", err))
+				}
+				break
+			}
+			if job == nil {
+				break
+			}
+			d.runBuild(ctx, bq, job)
+		}
+	}
+}
+
+// buildLog collects what a build writes until the next report takes it.
+type buildLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *buildLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *buildLog) take() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.buf.String()
+	l.buf.Reset()
+	return s
+}
+
+// putBack returns text a report could not deliver, ahead of what was written since.
+func (l *buildLog) putBack(s string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rest := l.buf.String()
+	l.buf.Reset()
+	l.buf.WriteString(s + rest)
+}
+
+// runBuild runs one build and reports it: the log as it grows, which also keeps the claim,
+// and the outcome. A dispatcher that is shutting down reports no outcome; the build is
+// started again by whoever claims it next.
+func (d *Dispatcher) runBuild(ctx context.Context, bq contracts.EnvironmentBuildQueue, job *contracts.EnvironmentBuildJob) {
+	buildCtx, cancel := context.WithTimeout(ctx, envInstallTimeout)
+	defer cancel()
+	log := &buildLog{}
+	report := contracts.EnvironmentBuildReport{BuildID: job.BuildID, Owner: d.cfg.Owner, Provider: sandbox.ProviderName(d.provider)}
+
+	lost := make(chan struct{})
+	reporterDone := make(chan struct{})
+	go func() {
+		defer close(reporterDone)
+		t := time.NewTicker(buildReportEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-buildCtx.Done():
+				return
+			case <-t.C:
+			}
+			r := report
+			r.Log = log.take()
+			held, err := bq.ReportBuild(buildCtx, r)
+			if err != nil {
+				log.putBack(r.Log)
+				if buildCtx.Err() == nil {
+					d.reportErr(fmt.Errorf("report environment build %s: %w", job.BuildID, err))
+				}
+				continue
+			}
+			if !held {
+				close(lost)
+				cancel()
+				return
+			}
+		}
+	}()
+
+	ref, err := d.buildEnvironment(buildCtx, job, log)
+	timedOut := errors.Is(buildCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	<-reporterDone
+	select {
+	case <-lost:
+		return
+	default:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	report.Done, report.ProviderRef = true, ref
+	var be *sandbox.EnvBuildError
+	switch {
+	case err == nil:
+	case timedOut:
+		report.Error = fmt.Sprintf("The build did not finish in %s.", envInstallTimeout)
+	case errors.As(err, &be):
+		report.FailedStep, report.Error = be.Step, be.Message
+	default:
+		report.Error = err.Error()
+	}
+	if report.Error != "" {
+		fmt.Fprintf(log, "\nThe build failed: %s\n", strings.TrimSpace(report.FailedStep+" "+report.Error))
+	}
+	report.Log = log.take()
+	endCtx, endCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer endCancel()
+	if _, rErr := bq.ReportBuild(endCtx, report); rErr != nil {
+		d.reportErr(fmt.Errorf("report the end of environment build %s: %w", job.BuildID, rErr))
+	}
+}
+
+// buildEnvironment does what the provider can for one build and returns what it made.
+func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.EnvironmentBuildJob, log io.Writer) (contracts.RawJSON, error) {
+	name := sandbox.ProviderName(d.provider)
+	if b, ok := d.provider.(sandbox.EnvironmentImageBuilder); ok {
+		img, err := b.BuildEnvironmentImage(ctx, sandbox.EnvImageRequest{
+			EnvironmentID: job.EnvironmentID,
+			BuildID:       job.BuildID,
+			BaseImage:     d.cfg.ImageRef,
+			Spec:          job.Spec,
+		}, log)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(img)
+	}
+	if !sandbox.ProviderCapabilities(d.provider).InstallAtStart {
+		fmt.Fprintf(log, "The %s sandbox provider runs commands on this host, so nothing is installed.\n", name)
+		return nil, nil
+	}
+	image, err := d.installImage(job.Spec)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(log, "%s keeps no image of an environment. This build installs the software in a sandbox of its own to prove that it installs; every new sandbox then installs it again.\n", name)
+
+	vol := "vol-" + job.BuildID
+	cleanup := func(instanceRef string) {
+		cCtx, cCancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cCancel()
+		if instanceRef != "" {
+			_ = d.provider.Stop(cCtx, instanceRef)
+			_ = d.provider.Remove(cCtx, instanceRef)
+		}
+		if err := d.provider.RemoveVolume(cCtx, vol); err != nil {
+			d.reportErr(fmt.Errorf("remove the volume of environment build %s: %w", job.BuildID, err))
+		}
+	}
+	if ve, ok := d.provider.(sandbox.VolumeEnsurer); ok {
+		if err := ve.EnsureVolume(ctx, vol, d.cfg.VolumeQuotaMiB); err != nil {
+			return nil, fmt.Errorf("start a sandbox for the build: %w", err)
+		}
+	}
+	opts := contracts.SandboxCreateOptions{
+		SandboxName:       "oac-" + job.BuildID,
+		SessionID:         job.BuildID,
+		Generation:        1,
+		Attempt:           1,
+		ImageRef:          image,
+		VolumeName:        vol,
+		MemoryMiB:         d.cfg.MemoryMiB,
+		CPUs:              d.cfg.CPUs,
+		NetworkingJSON:    job.NetworkingJSON,
+		WorkerPort:        d.cfg.WorkerPort,
+		OutboundProxyAddr: d.cfg.OutboundProxyAddr,
+		Labels:            map[string]string{buildSandboxLabel: job.BuildID},
+	}
+	inst, err := d.provider.Create(ctx, opts)
+	if err != nil {
+		cleanup(opts.SandboxName)
+		return nil, fmt.Errorf("start a sandbox for the build: %w", err)
+	}
+	defer cleanup(inst.InstanceRef)
+	plan := sandbox.EnvPlan(job.Spec)
+	if err := d.install(ctx, inst.InstanceRef, plan, sandbox.EnvScript(plan, ""), log); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]string{"base_image": image, "digest": sandbox.EnvDigest(image, plan)})
+}

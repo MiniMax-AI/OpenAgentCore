@@ -462,21 +462,16 @@ func TestEnvBuildsAndGitHubSessionResourcesAPI(t *testing.T) {
 	if initialBuildID == "" {
 		t.Fatalf("expected latest_build_id on env with packages, got %s", eRaw)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		bCode, _, bObj, bRaw := httpJSON(t, "GET", st.srv.URL+"/v1/environments/"+pkgEnvID+"/builds/"+initialBuildID+"/status", keyA, nil, nil)
-		if bCode != 200 {
-			t.Fatalf("GET build status failed %d: %s", bCode, bRaw)
-		}
-		if bObj["status"] == "ready" {
-			ready = true
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	// The build waits for a dispatcher; this test is one.
+	if bCode, _, bObj, bRaw := httpJSON(t, "GET", st.srv.URL+"/v1/environments/"+pkgEnvID+"/builds/"+initialBuildID+"/status", keyA, nil, nil); bCode != 200 || bObj["status"] != "waiting" {
+		t.Fatalf("build status before a dispatcher took it: %d %s", bCode, bRaw)
 	}
-	if !ready {
-		t.Fatal("expected environment build to reach ready")
+	job, err := st.envBuilds.ClaimBuild(ctx, "disp_eb", contracts.WorkPollScope{})
+	if err != nil || job == nil || job.BuildID != initialBuildID || len(job.Spec.Packages.Apt) != 1 || string(job.NetworkingJSON) == "" {
+		t.Fatalf("claim build: job=%+v err=%v", job, err)
+	}
+	if ok, err := st.envBuilds.ReportBuild(ctx, contracts.EnvironmentBuildReport{BuildID: initialBuildID, Owner: "disp_eb", Log: "apt jq 1.6\nnpm tsx 4.7.0\n", Done: true, Provider: "fake"}); err != nil || !ok {
+		t.Fatalf("report build: ok=%v err=%v", ok, err)
 	}
 	erCode, _, envReady, erRaw := httpJSON(t, "GET", st.srv.URL+"/v1/environments/"+pkgEnvID, keyA, nil, nil)
 	if erCode != 200 || envReady["active_build_id"] != initialBuildID {

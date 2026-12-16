@@ -713,6 +713,7 @@ func (p *DockerProvider) ExecStream(ctx context.Context, instanceRef string, spe
 		"Cmd":          append([]string{spec.Cmd}, spec.Args...),
 		"Env":          env,
 		"WorkingDir":   spec.Cwd,
+		"User":         spec.User,
 	}, &created)
 	if st := dockerStatus(err); st == http.StatusNotFound || st == http.StatusConflict {
 		// 409 is a container that exists but is not running, which microsandbox also reports as gone.

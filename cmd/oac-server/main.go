@@ -376,15 +376,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("webhook endpoint store: %v", err)
 	}
-	envBuildDir := ""
-	if strings.TrimSpace(*dataDir) != "" {
-		envBuildDir = filepath.Join(strings.TrimSpace(*dataDir), "env-builds")
-	}
-	envBuilds := store.NewEnvironmentBuildStore(db, &store.DefaultLocalTemplateBuilder{
-		ProviderName: *sandboxProvider,
-		ArtifactDir:  envBuildDir,
-	}, outbox)
-	defer envBuilds.Close()
+	envBuilds := store.NewEnvironmentBuildStore(db, outbox)
+	rpcSrv.EnvBuilds = envBuilds
 
 	whCfg, whErr := resolveWebhooksConfig(maCfg, tel)
 	if whErr != nil {
@@ -648,7 +641,7 @@ func main() {
 			WorkerStdout:    os.Stderr,
 			WorkerStderr:    os.Stderr,
 			OnError:         func(e error) { log.Printf("dispatcher error: %v", e) },
-		}, localWorkQueue{wq, workerRPCSrv}, prov, dispatcher.NewSandboxTable(db, nil))
+		}, localWorkQueue{wq, workerRPCSrv, envBuilds}, prov, dispatcher.NewSandboxTable(db, nil))
 		workerRPCSrv.OnToolResult = disp.SyncSessionMemories
 		dispOwner = disp.Owner()
 		go func() {
@@ -999,10 +992,12 @@ func sandboxHostAlias(provMode string) string {
 }
 
 // localWorkQueue is the in-process dispatcher's queue: the MySQL queue plus WorkFailer,
-// which the worker RPC server implements because failing work answers its tool calls.
+// which the worker RPC server implements because failing work answers its tool calls, and
+// the environment builds the dispatcher runs.
 type localWorkQueue struct {
 	*store.MySQLWorkQueue
 	contracts.WorkFailer
+	contracts.EnvironmentBuildQueue
 }
 
 type dispatcherRoleConfig struct {

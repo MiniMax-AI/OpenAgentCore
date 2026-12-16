@@ -198,6 +198,7 @@ export interface EnvironmentBuildLogs {
   id: string;
   environment_id: string;
   status: string;
+  status_reason?: { message?: string; step?: string };
   logs: string;
 }
 
@@ -238,7 +239,9 @@ export interface Environment {
   config?: {
     type?: 'cloud' | 'self_hosted' | string;
     edge_pool?: string;
+    from_image?: string;
     packages?: EnvironmentPackages;
+    steps?: Array<{ type: string; args: string[] }>;
     networking?: EnvironmentNetworking;
   };
   networking: EnvironmentNetworking;

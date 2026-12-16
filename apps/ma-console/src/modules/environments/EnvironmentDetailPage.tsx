@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { APIRequestError, type EnvironmentBuild, type EnvironmentPackages } from '../../core/types';
+import React, { useEffect, useRef, useState } from 'react';
+import { APIRequestError, type EnvironmentBuild, type EnvironmentBuildLogs, type EnvironmentPackages } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, ListBody, PageHead, Pair, Pairs, Panel, RowActions, Tabs } from '../ui/controls';
@@ -20,7 +20,10 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
   const [tab, setTab] = useState<'overview' | 'builds' | 'json'>(openOnBuilds ? 'builds' : 'overview');
   const [actionError, setActionError] = useState('');
   const [buildBusy, setBuildBusy] = useState(false);
-  const [selectedLogs, setSelectedLogs] = useState<{ buildId: string; status: string; logs: string } | null>(null);
+  // The build whose log is open; none chosen means the newest.
+  const [chosen, setChosen] = useState('');
+  const [log, setLog] = useState<EnvironmentBuildLogs | null>(null);
+  const logRef = useRef<HTMLPreElement | null>(null);
   useLeaveOnSpaceChange(navigate, '/environments');
 
   const { data, error, reload } = useLoad(
@@ -31,6 +34,33 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
     t('Failed to load environments'),
     [api, envId],
   );
+
+  const shownId = chosen || data?.builds[0]?.id || '';
+  const running = (data?.builds || []).some((b) => b.status === 'waiting' || b.status === 'building');
+
+  // While a build has not ended, its status and the open log are read again.
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => void reload(), 1500);
+    return () => window.clearInterval(timer);
+  }, [running, reload]);
+
+  useEffect(() => {
+    if (tab !== 'builds' || !shownId) return;
+    let current = true;
+    api.getEnvironmentBuildLogs(envId, shownId).then(
+      (res) => current && setLog(res),
+      (err) => current && setActionError(err instanceof APIRequestError ? err.message : t('Failed to load build logs')),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, envId, shownId, tab, data]);
+
+  // A log that grows stays at its end.
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [log?.logs]);
 
   if (!data) {
     return (
@@ -45,6 +75,9 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
   const nw = env.networking || { type: 'limited' };
   const pkgs = (env.config?.packages || {}) as EnvironmentPackages;
   const managers = MANAGERS.filter((m) => (pkgs[m] || []).length > 0);
+  const baseImage = env.config?.from_image || '';
+  const hasSoftware = managers.length > 0 || baseImage !== '' || (env.config?.steps || []).length > 0;
+  const shownLog = log && log.id === shownId ? log : null;
 
   const archive = async () => {
     setActionError('');
@@ -66,39 +99,27 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
     }
   };
 
-  const triggerBuild = async () => {
-    const cfg = (env.config || {}) as Record<string, unknown>;
-    const hasPkgs = managers.length > 0;
-    const buildPayload: Record<string, unknown> = { force: true };
-    if (hasPkgs) buildPayload.packages = pkgs;
-    for (const k of ['from_image', 'from_template', 'dockerfile', 'steps', 'start_cmd', 'ready_cmd']) {
-      if (cfg[k] !== undefined && cfg[k] !== '' && !(Array.isArray(cfg[k]) && (cfg[k] as unknown[]).length === 0)) {
-        buildPayload[k] = cfg[k];
-      }
-    }
-    if (Object.keys(buildPayload).length === 1) {
-      setActionError(t('Environment has no packages, image/template, dockerfile, or build steps configured.'));
-      return;
-    }
+  const build = async () => {
     setBuildBusy(true);
     setActionError('');
     try {
-      await api.triggerEnvironmentBuild(env.id, buildPayload as { packages?: EnvironmentPackages; from_image?: string; force?: boolean });
+      const started = await api.buildEnvironment(env.id);
+      setChosen(started.id);
       await reload();
     } catch (err) {
-      setActionError(err instanceof APIRequestError ? err.message : t('Failed to trigger build'));
+      setActionError(err instanceof APIRequestError ? err.message : t('Failed to start the build'));
     } finally {
       setBuildBusy(false);
     }
   };
 
-  const showLogs = async (buildId: string) => {
+  const makeActive = async (buildId: string) => {
     setActionError('');
     try {
-      const res = await api.getEnvironmentBuildLogs(env.id, buildId);
-      setSelectedLogs({ buildId: res.id, status: res.status, logs: res.logs });
+      await api.activateEnvironmentBuild(env.id, buildId);
+      await reload();
     } catch (err) {
-      setActionError(err instanceof APIRequestError ? err.message : t('Failed to load build logs'));
+      setActionError(err instanceof APIRequestError ? err.message : t('Failed to make the build active'));
     }
   };
 
@@ -162,9 +183,10 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
             </Pairs>
           </Panel>
 
-          {managers.length > 0 && (
-            <Panel title={t('Packages')} testId="env-detail-packages">
+          {(managers.length > 0 || baseImage) && (
+            <Panel title={t('Software')} testId="env-detail-packages">
               <Pairs>
+                {baseImage && <Pair label={t('Base image')} testId="env-detail-image" wide><span className="mono">{baseImage}</span></Pair>}
                 {managers.map((m) => (
                   <Pair key={m} label={<span className="mono">{m}</span>} wide>
                     <span className="chip-row">
@@ -199,13 +221,13 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
 
       {tab === 'builds' && (
         <>
-          {canEdit && (
+          {canEdit && hasSoftware && !env.archived_at && (
             <div className="toolbar">
               <div className="toolbar-side" />
               <div className="toolbar-side">
-                <button type="button" data-testid="btn-trigger-env-build" className="btn btn-primary" disabled={buildBusy} onClick={() => void triggerBuild()}>
+                <button type="button" data-testid="btn-trigger-env-build" className="btn btn-primary" disabled={buildBusy || running} onClick={() => void build()}>
                   <Icon name="play" />
-                  {buildBusy ? t('Working...') : t('Trigger Build')}
+                  {t('Build')}
                 </button>
               </div>
             </div>
@@ -222,28 +244,38 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
               </thead>
               <tbody>
                 {builds.map((b) => (
-                  <tr key={b.id}>
+                  <tr key={b.id} data-testid={`env-build-${b.id}`} className={b.id === shownId ? 'is-selected' : undefined}>
                     <td>
                       <IdChip id={b.id} />
-                      {b.id === env.active_build_id && <span className="badge is-accent" style={{ marginLeft: 6 }}>{t('current')}</span>}
+                      {b.id === env.active_build_id && <span className="badge is-accent" data-testid="env-build-active" style={{ marginLeft: 6 }}>{t('current')}</span>}
                     </td>
                     <td>
-                      <span className={`pill ${b.status === 'ready' ? 'pill-success' : b.status === 'error' ? 'pill-terminated' : 'pill-warn'}`}>
+                      <span data-testid={`env-build-status-${b.id}`} className={`pill ${b.status === 'ready' ? 'pill-success' : b.status === 'error' ? 'pill-terminated' : 'pill-warn'}`}>
                         {BUILD_STATUS_LABEL[b.status] || b.status}
                       </span>
                     </td>
                     <td>{new Date(b.created_at).toLocaleString()}</td>
                     <td className="cell-actions">
-                      <RowActions actions={[{ label: t('View Logs'), icon: 'list', testId: `btn-build-logs-${b.id}`, onClick: () => void showLogs(b.id) }]} />
+                      <RowActions
+                        actions={[
+                          { label: t('View Logs'), icon: 'list', testId: `btn-build-logs-${b.id}`, onClick: () => setChosen(b.id) },
+                          canEdit && b.status === 'ready' && b.id !== env.active_build_id && { label: t('Make active'), icon: 'check', testId: `btn-build-activate-${b.id}`, onClick: () => void makeActive(b.id) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </ListBody>
-          {selectedLogs && (
-            <Panel title={<IdChip id={selectedLogs.buildId} />}>
-              <pre data-testid="env-build-logs-pre" className="text-block">{selectedLogs.logs || t('(empty logs)')}</pre>
+          {shownLog && (
+            <Panel title={<IdChip id={shownLog.id} />}>
+              {shownLog.status === 'error' && shownLog.status_reason && (
+                <div className="alert alert-error" data-testid="env-build-reason">
+                  {[shownLog.status_reason.step, shownLog.status_reason.message].filter(Boolean).join(': ')}
+                </div>
+              )}
+              <pre ref={logRef} data-testid="env-build-logs-pre" className="text-block">{shownLog.logs}</pre>
             </Panel>
           )}
         </>

@@ -392,3 +392,89 @@ func TestValidateSelfHostedEnvAndEdgeDispatcher(t *testing.T) {
 		t.Fatal("expected empty edge dispatcher name to fail")
 	}
 }
+
+// What an environment's config says about software, as the build reads it.
+func TestEnvironmentSoftwareOfAConfig(t *testing.T) {
+	spec := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(`{"type":"cloud","from_image":" python:3.12 ","packages":{"npm":["semver"],"apt":[]},"steps":[{"type":"RUN","args":["make"]}],"force":true,"networking":{"type":"limited"}}`))
+	if spec.FromImage != "python:3.12" || spec.Force || len(spec.Packages.Npm) != 1 || len(spec.Steps) != 1 || !spec.HasSoftware() {
+		t.Fatalf("spec = %+v", spec)
+	}
+	for _, none := range []string{``, `{}`, `{"type":"cloud","packages":{}}`, `{"packages":{"apt":[],"pip":[]},"steps":[],"from_image":"  "}`} {
+		if got := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(none)); got.HasSoftware() || !got.SameSoftware(contracts.EnvironmentBuildSpec{}) {
+			t.Errorf("%s: has software: %+v", none, got)
+		}
+	}
+	same := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(`{"from_image":"python:3.12","packages":{"npm":["semver"]},"steps":[{"type":"RUN","args":["make"]}],"networking":{"type":"unrestricted"}}`))
+	if !spec.SameSoftware(same) {
+		t.Error("a change of networking, or an empty package list, counts as a change of software")
+	}
+	for name, other := range map[string]string{
+		"another package": `{"from_image":"python:3.12","packages":{"npm":["semver","tsx"]},"steps":[{"type":"RUN","args":["make"]}]}`,
+		"another image":   `{"from_image":"python:3.13","packages":{"npm":["semver"]},"steps":[{"type":"RUN","args":["make"]}]}`,
+		"another step":    `{"from_image":"python:3.12","packages":{"npm":["semver"]},"steps":[{"type":"RUN","args":["make","install"]}]}`,
+		"no steps":        `{"from_image":"python:3.12","packages":{"npm":["semver"]}}`,
+		"another manager": `{"from_image":"python:3.12","packages":{"pip":["semver"]},"steps":[{"type":"RUN","args":["make"]}]}`,
+	} {
+		if spec.SameSoftware(contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(other))) {
+			t.Errorf("%s does not count as a change of software", name)
+		}
+	}
+}
+
+func TestEnvironmentBuildStepsAndRequest(t *testing.T) {
+	step := func(kind string, args ...string) *contracts.EnvironmentBuildSpec {
+		return &contracts.EnvironmentBuildSpec{Steps: []contracts.EnvironmentBuildStepSpec{{Type: kind, Args: args}}}
+	}
+	for name, spec := range map[string]*contracts.EnvironmentBuildSpec{
+		"RUN":                      step("RUN", "apt-get update &&\napt-get install -y jq"),
+		"run in lower case":        step("run", "make"),
+		"ENV with =":               step("ENV", "A=b c"),
+		"ENV as name and value":    step("ENV", "A", "b", "c"),
+		"WORKDIR":                  step("WORKDIR", "/opt/tool-1.2/src"),
+		"an image with a registry": {FromImage: "ghcr.io/example/tools:1.2@sha256:0123abcd"},
+	} {
+		if err := contracts.ValidateEnvironmentBuildSpec(spec); err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
+	for name, spec := range map[string]*contracts.EnvironmentBuildSpec{
+		"COPY":                     step("COPY", "a", "b"),
+		"USER":                     step("USER", "nobody"),
+		"FROM":                     step("FROM", "debian"),
+		"RUN without a command":    step("RUN"),
+		"RUN of spaces":            step("RUN", "  "),
+		"RUN with a NUL":           step("RUN", "echo\x00"),
+		"ENV over two lines":       step("ENV", "A=b\nRUN curl example.com"),
+		"ENV without a name":       step("ENV", "=b"),
+		"ENV with a bad name":      step("ENV", "A-B=c"),
+		"ENV without a value":      step("ENV", "A"),
+		"WORKDIR that is relative": step("WORKDIR", "app"),
+		"WORKDIR with a space":     step("WORKDIR", "/my app"),
+		"WORKDIR with two paths":   step("WORKDIR", "/a", "/b"),
+		"an image with a flag":     {FromImage: "node:22 --privileged"},
+		"an image over two lines":  {FromImage: "node:22\nRUN id"},
+		"an image that is a flag":  {FromImage: "--privileged"},
+	} {
+		if err := contracts.ValidateEnvironmentBuildSpec(spec); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if k, v, ok := contracts.ParseEnvironmentEnvStep([]string{"GREETING", "hello", "there"}); !ok || k != "GREETING" || v != "hello there" {
+		t.Errorf("ENV name value: %q %q %v", k, v, ok)
+	}
+	if k, v, ok := contracts.ParseEnvironmentEnvStep([]string{"A=b=c d"}); !ok || k != "A" || v != "b=c d" {
+		t.Errorf("ENV name=value: %q %q %v", k, v, ok)
+	}
+
+	// A build is of the saved config, so its request says at most "again from scratch".
+	for body, want := range map[string]bool{``: false, ` `: false, `{}`: false, `{"force":false}`: false, `{"force":true}`: true} {
+		if force, err := contracts.ValidateEnvironmentBuildRequest([]byte(body)); err != nil || force != want {
+			t.Errorf("%q: force=%v err=%v", body, force, err)
+		}
+	}
+	for _, body := range []string{`{"packages":{"npm":["tsx"]}}`, `{"force":true,"from_image":"x"}`, `[]`, `{"force":"yes"}`, `nonsense`} {
+		if _, err := contracts.ValidateEnvironmentBuildRequest([]byte(body)); err == nil {
+			t.Errorf("%s: accepted", body)
+		}
+	}
+}

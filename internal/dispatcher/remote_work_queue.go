@@ -229,6 +229,34 @@ func (q *RemoteWorkQueue) ConfirmDeleted(ctx context.Context, sessionID string) 
 	return err
 }
 
+// ClaimBuild and ReportBuild satisfy contracts.EnvironmentBuildQueue over HTTP JSON-RPC.
+func (q *RemoteWorkQueue) ClaimBuild(ctx context.Context, owner string, scope contracts.WorkPollScope) (*contracts.EnvironmentBuildJob, error) {
+	raw, err := q.callRPC(ctx, "build.claim", newRPCRequestID(), owner, scope)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var job contracts.EnvironmentBuildJob
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return nil, err
+	}
+	return &job, nil
+}
+
+func (q *RemoteWorkQueue) ReportBuild(ctx context.Context, report contracts.EnvironmentBuildReport) (bool, error) {
+	raw, err := q.callRPC(ctx, "build.report", newRPCRequestID(), report)
+	if err != nil {
+		return false, err
+	}
+	var held bool
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return false, err
+	}
+	return held, nil
+}
+
 // ReportDegradedRebuild satisfies dispatcher.RebuildReporter over HTTP JSON-RPC.
 func (q *RemoteWorkQueue) ReportDegradedRebuild(ctx context.Context, sessionID string, generation int64, detail string) error {
 	_, err := q.callRPC(ctx, "work.reportDegradedRebuild", newRPCRequestID(), map[string]any{
@@ -258,4 +286,7 @@ func (q *RemoteWorkQueue) SyncFromSession(ctx context.Context, groupID, sessionI
 	return err
 }
 
-var _ contracts.ScopedWorkQueue = (*RemoteWorkQueue)(nil)
+var (
+	_ contracts.ScopedWorkQueue       = (*RemoteWorkQueue)(nil)
+	_ contracts.EnvironmentBuildQueue = (*RemoteWorkQueue)(nil)
+)

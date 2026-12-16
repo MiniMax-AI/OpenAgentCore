@@ -148,6 +148,32 @@ on the machine whose dispatcher ran the session. It is not copied anywhere else.
 - A session that moved and later returns to a host it once ran on starts empty there too:
   what it left behind is out of date and is removed.
 
+### An environment's software
+
+An environment can list packages (`apt`, `pip`, `npm`, `gem`, `cargo`, `go`), steps (`RUN`,
+`ENV`, `WORKDIR`) and a base image (`from_image`) to use in place of the installation's.
+Saving a change to any of them starts a build, and so does `oac environments builds create`.
+A build installs the software and then checks that every listed package is there; its log
+shows each step and the versions found.
+
+| | `docker` | `microsandbox`, `e2b` |
+|---|---|---|
+| A build | makes an image on the sandbox host | installs in a sandbox of its own, which it then removes |
+| A new sandbox | starts from that image | installs the software again before its first command |
+
+- New sessions use the last build that succeeded, and a session keeps the build it started
+  with. `oac environments builds activate` goes back to an earlier build.
+- A session created while a build runs waits for it. If that build fails, the session's
+  first command is answered with the reason.
+- The base image needs Node.js 22 or later. `pip`, `gem`, `cargo` and `go` packages need
+  their tool in the image; `apt` packages are installed first and can bring it.
+- Packages and steps are installed as root, whatever user the sandbox runs as. What a step
+  writes under its home directory does not reach the sandbox.
+- A Docker sandbox host that does not have the image builds it when a session needs it.
+- An E2B sandbox starts from a template, so there a build with a base image fails.
+- `oac uninstall --purge` deletes the images, and so does `oac prune` once the install no
+  longer runs Docker sandboxes.
+
 ## Scale out
 
 Control planes behind a load balancer, runners and dispatchers can each run as more
