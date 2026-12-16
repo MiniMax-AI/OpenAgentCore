@@ -16,21 +16,20 @@ On the machine the server is installed on:
 
 ## Connect an agent
 
-Anyone with an API key of the space can do this, from any machine ([the client
-commands](cli.md)):
+With an API key of the space, from any machine ([the client commands](cli.md)):
 
 ```bash
-oac feishu add --agent helper
+oac feishu add --agent helper --env python
 ```
 
 It shows a QR code and a link. Scan it with Feishu and confirm: that creates the bot, and
-`oac feishu add` returns once the bot is connected. Leave out `--agent` when the space
-has one agent; `--env` chooses the environment its sessions run in.
+`oac feishu add` returns once the bot is connected. `--agent` and `--env` take a name or
+an id. Each can be left out when the space has only one; the plugin creates neither.
 
 To use an app you already have instead, pass its ID and give its secret on stdin:
-`oac feishu add --app-id cli_... < secret.txt`. Such an app needs the bot capability, event
-delivery over a long connection with the event `im.message.receive_v1`, and the scopes to
-read and send messages.
+`oac feishu add --app-id cli_... < secret.txt`, with `--lark` for an app on Lark. Such an
+app needs the bot capability, event delivery over a long connection with the event
+`im.message.receive_v1`, and the scopes to read and send messages.
 
 ```bash
 oac feishu ls                              # the bots and whether they are connected
@@ -51,7 +50,7 @@ The bot answers with one card that it keeps up to date while the agent works, an
 as the reply with the steps folded under it. Each conversation is a session; it is in the
 Console under Sessions like any other.
 
-Limits for now:
+Limits:
 
 - Text only: no files or images in either direction.
 - An agent whose tools ask for permission cannot be answered from the chat; give such an

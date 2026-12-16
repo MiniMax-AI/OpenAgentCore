@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenAgentCore: open-source managed agents</title>
+<title>OpenAgentCore: an open-source implementation of Managed Agents</title>
 <meta name="description" content="An open-source implementation of Managed Agents. Run agents in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.">
 <link rel="canonical" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="en" href="https://openagentcore.dev/">
@@ -93,40 +93,24 @@
     <h2>From install to the first reply</h2>
     <ol class="steps">
       <li><strong>Connect a model</strong><span>Paste an endpoint and a key, or point it at Ollama on the same machine.</span></li>
-      <li><strong>Create an agent</strong><span>A model, instructions, and whether it may run commands and edit files.</span></li>
-      <li><strong>Send the first message</strong><span>Watch the session work, step by step, in the Console.</span></li>
+      <li><strong>Create an agent</strong><span>A name, a model, instructions, and whether it may run commands and edit files.</span></li>
+      <li><strong>Send the first message</strong><span>Watch the session work in the Console.</span></li>
     </ol>
   </section>
 
   <section class="wrap code">
     <div>
-      <h2>The same agent, from your code</h2>
-      <p>Sessions can be read back or streamed as events. The <a href="https://github.com/MiniMax-AI/OpenAgentCore#quickstart">quickstart</a> has the full example, and the <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md"><code>oac</code> command</a> does it in one line.</p>
+      <h2>Command line</h2>
+      <p>From any machine, with an <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/access.md">API key</a>. <code>oac models list</code> lists the models, and each <code>create</code> prints the id the last command needs.</p>
     </div>
-    <pre><code>curl -s "$OAC/v1/sessions" \
-  -H "x-api-key: $KEY" \
-  -H 'content-type: application/json' -d '{
-  "agent": "agent_…",
-  "environment_id": "env_…",
-  "initial_events": [{
-    "type": "user.message",
-    "content": [{
-      "type": "text",
-      "text": "Write a haiku to /workspace/haiku.txt, then read it back."
-    }]
-  }]
-}'</code></pre>
-  </section>
-
-  <section class="wrap">
-    <h2>Four parts</h2>
-    <table class="parts">
-      <tr><th>Control plane</th><td>Serves the API and the Console, and writes every event to MySQL.</td></tr>
-      <tr><th>Runner</th><td>Drives the agent loop of each running session against the model.</td></tr>
-      <tr><th>Dispatcher</th><td>Starts a sandbox when a session needs one and removes it afterwards.</td></tr>
-      <tr><th>Sandbox</th><td>Runs the session&#x27;s commands and reports the results back.</td></tr>
-    </table>
-    <p class="note">The installer runs the first three in one container. <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md">Deployment modes</a> shows how to run them on separate machines.</p>
+    <pre><code>curl -fsSL https://openagentcore.dev/cli.sh | bash
+oac login --api-url http://&lt;server&gt;:8080 --with-api-key
+oac agents create -f name=helper -f model=&lt;model&gt; \
+  -f system='You are terse.'
+oac environments create -f name=helper
+oac sessions run \
+  'Write a haiku to /workspace/haiku.txt, then read it back.' \
+  --agent &lt;agent id&gt; --environment &lt;environment id&gt;</code></pre>
   </section>
 
   <section class="wrap">
@@ -134,7 +118,7 @@
     <ul class="docs">
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md">Install</a><span>Install, upgrade, attach a sandbox, scale out</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/access.md">Who can do what</a><span>Give other people access</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md">The oac client commands</a><span>Use it from scripts and other agents</span></li>
+      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md">The oac client commands</a><span>Use it from a terminal, scripts and other agents</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/feishu.md">Feishu</a><span>Talk to an agent from Feishu or Lark</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md">Deployment modes</a><span>Run the parts on separate machines</span></li>
       <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/architecture.md">Architecture</a><span>Understand the design</span></li>

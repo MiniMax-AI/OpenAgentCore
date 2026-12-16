@@ -1,13 +1,32 @@
 # Contracts
 
-Rules that hold across packages. Code in several places relies on each of them, so a change
-to one needs a change everywhere it is assumed. The types and request validators are in
+Rules that code in several packages relies on; changing one means changing every place
+that assumes it. The types and request validators are in
 [`internal/contracts/contracts.go`](../internal/contracts/contracts.go); the tables are in
 [`internal/contracts/schema.sql`](../internal/contracts/schema.sql).
 
 ## API
 
+```bash
+OAC=http://localhost:8080
+KEY=<your API key>
+
+SESSION=$(curl -s "$OAC/v1/sessions" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "agent": "<agent id>",
+  "environment_id": "<environment id>",
+  "initial_events": [{"type": "user.message", "content": [{"type": "text", "text": "Write a haiku to /workspace/haiku.txt, then read it back."}]}]
+}' | jq -r .id)
+
+curl -s "$OAC/v1/sessions/$SESSION/events" -H "x-api-key: $KEY" | jq -r '.data[] | "\(.type)  \(.content[0].text // "")"'
+```
+
+`oac <resource> <command> --help` prints the method and path of every operation.
+
 ### Two prefixes
+
+The same resources are served under two prefixes. `/cma/v1` follows the Managed Agents wire
+format: a Managed Agents client works against it with `<server address>/cma` as its base
+URL. `/v1` adds this project's own fields and resources.
 
 | | `/cma/v1` | `/v1` |
 |---|---|---|
@@ -18,8 +37,9 @@ to one needs a change everywhere it is assumed. The types and request validators
 | `model_configs`, `cluster`, `automations`, `channels` | `404` | Served |
 
 `/v1` has one event type that Managed Agents does not: `system.message`, a notice about the
-session's sandbox, for example that it was restarted or that the session moved to another
-sandbox host and its files did not come along. The agent is told the same text.
+session's sandbox, for example that it was restarted or that the session
+[moved to another sandbox host](./install.md#where-a-sessions-files-live). The agent is told
+the same text.
 
 ### Routes
 
@@ -35,15 +55,10 @@ A caller sends an API key in `x-api-key` or `Authorization: Bearer`, or the Cons
 `oac_session` cookie. An API key belongs to one group, and `X-Group-Id` is ignored with it.
 Request headers that start with `x-verified-` or `x-ma-verified-` are dropped on arrival.
 
-An account that is a member of the admin space, or an API key of that space, is an
-administrator. `cluster`, `edge_dispatchers`, writes to `model_configs`, and the Console
-routes for spaces, members and API keys answer `403` to anyone else. `model_configs`
-belong to the installation: every group reads the same list, and a caller who is not an
-administrator gets only `model_alias`, `provider_type`, `upstream_model` and `info` of the
-enabled ones. See [Who can do what](./access.md).
-
-The config file can replace the built-in accounts with fixed keys (`auth.use: static-key`)
-or an HTTP service (`auth.use: http`).
+What only an [administrator](./access.md#administrators) may do answers `403` to anyone
+else. `model_configs` belong to the installation: every group reads the same list, and a
+caller who is not an administrator gets only `model_alias`, `provider_type`,
+`upstream_model` and `info` of the enabled ones.
 
 ### Errors
 
@@ -119,9 +134,9 @@ per value (`manual`, `endpoint`, `catalog`):
    the next refresh fills a cleared value from the other two.
 2. The model's endpoint: `GET {base_url}/models` and `/models/{id}` for `openai-completions`,
    `GET {base_url}/v1/models/{id}` for `anthropic-messages`, with the model's key.
-3. The catalog, `-model-catalog-url` (default `https://models.dev/api.json`, empty for none;
-   `OAC_MODEL_CATALOG_URL` in an installation's `.env`). The server downloads it whole and
-   searches its own copy, so no model name leaves the installation.
+3. The catalog: `-model-catalog-url` or `OAC_MODEL_CATALOG_URL`, by default
+   `https://models.dev/api.json`, empty for none. The server downloads it whole, at most
+   twice a day, and searches its own copy, so no model name leaves the installation.
 
 The catalog lists a model once per provider that serves it. What a model is (`name` to
 `temperature` in the list above) is read from the entry `catalog_model` names. `limit` and
@@ -207,10 +222,12 @@ The internal RPC (`-rpc-addr`) and the worker RPC (`-worker-addr`) speak JSON-RP
 edge token on the internal RPC, a work token on the worker RPC.
 
 A dispatcher in another process uses these internal RPC methods and no others:
-`queue.poll`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
+`queue.poll`, `queue.beat`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
 `queue.pendingDeletes`, `queue.confirmDeleted`, `work.reportDegradedRebuild` and
-`memory.syncFromSession`. An edge token may call only these, and only for sessions of its
-group that use a `self_hosted` environment.
+`memory.syncFromSession`. An edge token is checked on every request. It may call only
+these, only for sessions of its group that use a `self_hosted` environment, and only for
+memory stores mounted read-write on the session. A session that does not exist and one the
+token may not see get the same `403`.
 
 `queue.fail` is for a sandbox that cannot be created: it answers the session's open sandbox
 tool calls with an error and stops the work, so the turn ends.
@@ -229,7 +246,8 @@ and `resources.resolve`.
   process clock.
 - The server applies the schema at start: `CREATE TABLE IF NOT EXISTS`, then the additive
   changes in `applyAdditiveMigrations` (`internal/store/db.go`). A schema change must be
-  additive.
+  additive: a new table goes in `schema.sql`, a new column on an existing table also in
+  `applyAdditiveMigrations`.
 
 ### Dedupe keys
 
@@ -302,8 +320,6 @@ Harness-specific logic stays inside them; `internal/runner` knows only the proto
   at once.
 - **Worker.** A script the dispatcher runs inside the sandbox. It talks to the server only
   through the worker RPC.
-
-`cmd/fake-harness` is a second implementation of the driver protocol, used in tests.
 
 ## Sandbox providers
 
