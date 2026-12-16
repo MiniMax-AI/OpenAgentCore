@@ -58,6 +58,11 @@ function classifyHttpError(status, bodyText) {
   return err;
 }
 
+// A user message is a string when it is all text, and a list of parts when it has an image.
+function userContent(parts) {
+  return parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('\n') : parts;
+}
+
 function toOpenAIMessages(systemPrompt, messages) {
   const out = [];
   if (systemPrompt) {
@@ -75,7 +80,7 @@ function toOpenAIMessages(systemPrompt, messages) {
         if (!b) continue;
         if (b.type === 'tool_result') {
           if (userParts.length > 0) {
-            out.push({ role: 'user', content: userParts.splice(0).join('\n') });
+            out.push({ role: 'user', content: userContent(userParts.splice(0)) });
           }
           let textOut = '';
           if (typeof b.content === 'string') textOut = b.content;
@@ -86,11 +91,13 @@ function toOpenAIMessages(systemPrompt, messages) {
           }
           out.push({ role: 'tool', tool_call_id: b.tool_use_id, content: textOut });
         } else if (b.type === 'text') {
-          userParts.push(String(b.text ?? ''));
+          userParts.push({ type: 'text', text: String(b.text ?? '') });
+        } else if (b.type === 'image' && b.source?.type === 'base64') {
+          userParts.push({ type: 'image_url', image_url: { url: `data:${b.source.media_type};base64,${b.source.data}` } });
         }
       }
       if (userParts.length > 0) {
-        out.push({ role: 'user', content: userParts.join('\n') });
+        out.push({ role: 'user', content: userContent(userParts) });
       }
     } else if (m.role === 'assistant') {
       const blocks = Array.isArray(m.content) ? m.content : [];

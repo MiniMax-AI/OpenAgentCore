@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -121,10 +122,7 @@ func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m
 		return err
 	case m.Kind == kindUnsupported:
 		outcome = "refused"
-		card = noteCard(pick(rt.english, "目前只支持文字消息，请用文字再说一遍。", "Only text messages are supported for now. Please say it in text."))
-		if m.Body == "long" {
-			card = noteCard(pick(rt.english, "这条消息太长了，请缩短后再发。", "This message is too long. Please send a shorter one."))
-		}
+		card = noteCard(pick(rt.english, "这条消息太长了，请缩短后再发。", "This message is too long. Please send a shorter one."))
 	case m.Kind == kindCommand:
 		text, err := s.runCommand(ctx, rt, conv, m)
 		if err != nil {
@@ -136,7 +134,7 @@ func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m
 	}
 	// The uuid makes a retry after a lost answer return the card already sent. It is made
 	// from Feishu's own message ID, so it means the same message whatever database this is.
-	id, err := rt.ops.ReplyCard(ctx, target, inThread, card, fmt.Sprintf("oac-%x", sha256.Sum256([]byte(m.MessageID)))[:40])
+	id, err := rt.ops.ReplyCard(ctx, target, inThread, card, cardUUID(m.MessageID))
 	if errors.Is(err, ErrRefused) {
 		// Nothing can be shown for this message, e.g. it was recalled: it is not run either.
 		log.Printf("feishu: bot %s: message %s cannot be answered: %v", rt.id, m.MessageID, err)
@@ -153,6 +151,8 @@ func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m
 	_, err = s.setMessage(ctx, m, next, outcome, stateNew)
 	return err
 }
+
+func cardUUID(of string) string { return fmt.Sprintf("oac-%x", sha256.Sum256([]byte(of)))[:40] }
 
 // runCommand carries out /clear, /stop or /help and returns the answer.
 func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversation, m *message) (string, error) {
@@ -224,6 +224,7 @@ func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 // A refusal by the server is final and goes on the card.
 func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conversation, m *message) error {
 	fail := func(ae *apiError) error {
+		s.posted(m)
 		_ = rt.ops.UpdateCard(ctx, m.CardID, turnCard(rt.english, cardFailed, view{}, ae.Message))
 		_, err := s.setMessage(ctx, m, stateDone, cardFailed, m.State)
 		return err
@@ -237,9 +238,19 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		}
 		m.StartSeq = seq
 	}
+	in := stored{Kind: "text", Content: toJSON(map[string]string{"text": m.Body})}
+	if m.Kind == kindMessage {
+		_ = json.Unmarshal([]byte(m.Body), &in)
+	}
 	for attempt := 0; m.StartSeq == 0; attempt++ {
-		if conv.SessionID == "" {
-			title := []rune(strings.SplitN(m.Body, "\n", 2)[0])
+		fresh := conv.SessionID == ""
+		if fresh {
+			// The session is named after the message's first line, or after what it carries.
+			own := readContent(Message{Kind: in.Kind, Content: in.Content, Mentions: in.Mentions}, rt.botOpenID())
+			title := []rune(strings.SplitN(own.Text, "\n", 2)[0])
+			if len(title) == 0 && len(own.Files) > 0 {
+				title = []rune(own.Files[0].label(rt.english))
+			}
 			id, err := s.oac.createSession(ctx, rt.group, b.AgentID, b.EnvironmentID, string(title[:min(len(title), 60)]), conv.ChatType)
 			if ae := refused(err); ae != nil {
 				return fail(ae)
@@ -251,12 +262,25 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 			}
 			conv.SessionID = id
 		}
-		from := m.State
-		m.SessionID = conv.SessionID
-		if ok, err := s.setMessage(ctx, m, statePosting, "", from); err != nil || !ok && from != statePosting {
-			return err // no longer waiting: taken or dropped elsewhere
+		// What the message carries is fetched and attached before the message is posted. All
+		// of it can be done again, as after a restart: a file the session has is not
+		// attached twice, and the note has one uuid.
+		out, err := s.compose(ctx, rt, conv, m, in, fresh)
+		if err == nil && out.note != "" {
+			target, inThread := replyTo(conv, m)
+			if _, err = rt.ops.ReplyCard(ctx, target, inThread, plainNote(out.note), cardUUID(m.MessageID+" note")); errors.Is(err, ErrRefused) {
+				err = nil
+			}
 		}
-		seq, err := s.oac.postMessage(ctx, rt.group, m.SessionID, sourceLine(conv, m)+"\n"+m.Body)
+		var seq int64
+		if err == nil {
+			from := m.State
+			m.SessionID = conv.SessionID
+			if ok, err := s.setMessage(ctx, m, statePosting, "", from); err != nil || !ok && from != statePosting {
+				return err // no longer waiting: taken or dropped elsewhere
+			}
+			seq, err = s.oac.postMessage(ctx, rt.group, m.SessionID, out.blocks)
+		}
 		ae := refused(err)
 		switch {
 		case err == nil:
@@ -271,6 +295,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 			return fail(ae)
 		}
 	}
+	s.posted(m)
 	if _, err := s.setMessage(ctx, m, stateRunning, "", statePosting); err != nil {
 		return err
 	}

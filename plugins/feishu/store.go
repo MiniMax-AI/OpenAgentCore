@@ -193,9 +193,10 @@ func (s *Service) getConversation(ctx context.Context, where string, args ...any
 }
 
 const (
-	kindText        = "text"
-	kindCommand     = "command"
-	kindUnsupported = "unsupported" // not text: answered with a note
+	kindMessage     = "message"     // body is the message as Feishu sent it (stored)
+	kindText        = "text"        // body is plain text: what earlier versions stored
+	kindCommand     = "command"     // body is the command
+	kindUnsupported = "unsupported" // too long: answered with a note
 
 	stateNew     = "new"     // stored, nothing sent yet
 	stateQueued  = "queued"  // has its card, waits for the session to be idle

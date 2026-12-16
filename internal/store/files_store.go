@@ -13,7 +13,10 @@ import (
 	"path/filepath"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 const MaxFileUploadBytes = 32 << 20 // 32 MiB
@@ -392,4 +395,44 @@ func (s *FileStore) DeleteFile(ctx context.Context, groupID, fileID string) erro
 		_ = os.Remove(storagePath)
 	}
 	return nil
+}
+
+// SessionFile is a file attached to a session: where its bytes are stored and where the
+// session's sandbox has it.
+type SessionFile struct {
+	FileID      string `json:"file_id"`
+	MountPath   string `json:"mount_path"`
+	SizeBytes   int64  `json:"size_bytes"`
+	StoragePath string `json:"-"`
+}
+
+// SessionFiles lists the files attached to a session now. A file that was deleted or has
+// expired is left out.
+func SessionFiles(ctx context.Context, db *sql.DB, sessionID string) ([]SessionFile, error) {
+	var groupID string
+	var resources sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT group_id, resources_json FROM session_metadata WHERE session_id = ? AND deleted_at IS NULL`, sessionID).Scan(&groupID, &resources)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []SessionFile
+	for _, res := range decodeSessionFileResources(contracts.RawJSON(resources.String)) {
+		if res.Type != "file" {
+			continue
+		}
+		f := SessionFile{FileID: res.FileID, MountPath: res.MountPath}
+		err := db.QueryRowContext(ctx, `SELECT storage_path, size_bytes FROM files WHERE group_id = ? AND file_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+			groupID, res.FileID, time.Now().UnixMilli()).Scan(&f.StoragePath, &f.SizeBytes)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, nil
 }

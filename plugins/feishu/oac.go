@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -48,23 +49,16 @@ func refused(err error) *apiError {
 	return nil
 }
 
-func (c *oacClient) request(ctx context.Context, group, method, path string, body any) (*http.Response, error) {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+// request sends body, of the given content type, and returns the answer when it is not a refusal.
+func (c *oacClient) request(ctx context.Context, group, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("X-OAC-Plugin-Token", c.token)
 	req.Header.Set("X-OAC-Group-Id", group)
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -90,10 +84,23 @@ func (c *oacClient) request(ctx context.Context, group, method, path string, bod
 	return resp, nil
 }
 
+// call makes a JSON request and decodes the answer into out.
 func (c *oacClient) call(ctx context.Context, group, method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	return c.send(ctx, group, method, path, "application/json", rd, out)
+}
+
+func (c *oacClient) send(ctx context.Context, group, method, path, contentType string, body io.Reader, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := c.request(ctx, group, method, path, body)
+	resp, err := c.request(ctx, group, method, path, contentType, body)
 	if err != nil {
 		return err
 	}
@@ -129,6 +136,86 @@ func (c *oacClient) createSession(ctx context.Context, group, agentID, environme
 		"metadata":       map[string]string{"source": "feishu", "feishu_chat_type": chatType},
 	}, &out)
 	return out.ID, err
+}
+
+// sessionInfo is what the plugin reads of a session before it hands it a message's files.
+type sessionInfo struct {
+	Model    string          // the model of the session's agent
+	Attached map[string]bool // where in the sandbox the session's files are
+}
+
+func (c *oacClient) session(ctx context.Context, group, sessionID string) (sessionInfo, error) {
+	var out struct {
+		Agent struct {
+			Model struct {
+				ID string `json:"id"`
+			} `json:"model"`
+		} `json:"agent"`
+		Resources []struct {
+			MountPath string `json:"mount_path"`
+		} `json:"resources"`
+	}
+	err := c.call(ctx, group, http.MethodGet, "/v1/sessions/"+url.PathEscape(sessionID), nil, &out)
+	info := sessionInfo{Model: out.Agent.Model.ID, Attached: map[string]bool{}}
+	for _, res := range out.Resources {
+		info.Attached[res.MountPath] = true
+	}
+	return info, err
+}
+
+// readsImages reports whether a model is known to take images. A model whose record does
+// not say, or that is gone, is not.
+func (c *oacClient) readsImages(ctx context.Context, group, model string) (bool, error) {
+	var out struct {
+		Capabilities struct {
+			ImageInput struct {
+				Supported bool `json:"supported"`
+			} `json:"image_input"`
+		} `json:"capabilities"`
+	}
+	err := c.call(ctx, group, http.MethodGet, "/v1/models/"+url.PathEscape(model), nil, &out)
+	if ae := refused(err); ae != nil && ae.Status == http.StatusNotFound {
+		return false, nil
+	}
+	return out.Capabilities.ImageInput.Supported, err
+}
+
+// sandboxOnline reports whether the installation has a sandbox to run sessions' commands in.
+func (c *oacClient) sandboxOnline(ctx context.Context, group string) (bool, error) {
+	var out struct {
+		Online bool `json:"online"`
+	}
+	err := c.call(ctx, group, http.MethodGet, "/v1/console/sandbox", nil, &out)
+	return out.Online, err
+}
+
+// upload saves data as a file of the workspace, marked as the session's, and returns its ID.
+func (c *oacClient) upload(ctx context.Context, group, sessionID, name string, data []byte) (string, error) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	_ = form.WriteField("scope_type", "session")
+	_ = form.WriteField("scope_id", sessionID)
+	part, err := form.CreateFormFile("file", name)
+	if err != nil {
+		return "", err
+	}
+	_, _ = part.Write(data)
+	_ = form.Close()
+	var out struct {
+		ID string `json:"id"`
+	}
+	err = c.send(ctx, group, http.MethodPost, "/v1/files", form.FormDataContentType(), &body, &out)
+	return out.ID, err
+}
+
+// attach puts an uploaded file into the session's sandbox at path.
+func (c *oacClient) attach(ctx context.Context, group, sessionID, fileID, path string) error {
+	return c.call(ctx, group, http.MethodPost, "/v1/sessions/"+url.PathEscape(sessionID)+"/resources",
+		map[string]string{"type": "file", "file_id": fileID, "mount_path": path}, nil)
+}
+
+func (c *oacClient) deleteFile(ctx context.Context, group, fileID string) error {
+	return c.call(ctx, group, http.MethodDelete, "/v1/files/"+url.PathEscape(fileID), nil, nil)
 }
 
 // sessionEvent is a session event, reduced to the fields a card is drawn from.
@@ -178,13 +265,15 @@ func seqOf(eventID string) int64 {
 	return seq
 }
 
+func textBlock(text string) map[string]any { return map[string]any{"type": "text", "text": text} }
+
 // postMessage sends one user message and returns its position in the session's log, the
 // point its turn is followed from. A session that is running takes a message into the turn
 // it is in instead of starting a new one, so callers post only to an idle session.
-func (c *oacClient) postMessage(ctx context.Context, group, sessionID, text string) (int64, error) {
+func (c *oacClient) postMessage(ctx context.Context, group, sessionID string, content []map[string]any) (int64, error) {
 	var out eventPage
 	if err := c.call(ctx, group, http.MethodPost, "/v1/sessions/"+sessionID+"/events", map[string]any{
-		"events": []map[string]any{{"type": "user.message", "content": []map[string]string{{"type": "text", "text": text}}}},
+		"events": []map[string]any{{"type": "user.message", "content": content}},
 	}, &out); err != nil {
 		return 0, err
 	}

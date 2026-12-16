@@ -6,12 +6,16 @@
 // which is updated in place until the turn ends. Everything that must survive a restart is in
 // the plugin_feishu_ tables: a message is stored before its event is acknowledged, and each
 // turn keeps the session event it has read up to.
+//
+// The Agent gets a message's material as it is: the text, the images and files it carries
+// (material.go) and the message it replies to. Nothing is summarised or converted here.
 package feishu
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"regexp"
 	"strings"
@@ -19,7 +23,8 @@ import (
 	"time"
 )
 
-// Message is one im.message.receive_v1 event, reduced to what the rules read.
+// Message is one im.message.receive_v1 event, reduced to what the rules read, or a message
+// fetched because another one replies to it.
 type Message struct {
 	TenantKey    string // the tenant the event was delivered for
 	SenderID     string // open_id
@@ -27,9 +32,10 @@ type Message struct {
 	SenderTenant string
 	MessageID    string
 	RootID       string // the first message of the topic this one replies in
+	ParentID     string // the message this one replies to
 	ChatID       string
 	ChatType     string // p2p | group
-	Kind         string // text, post, image, ...
+	Kind         string // text, post, image, file, ...
 	Content      string // JSON, as Feishu sends it
 	Mentions     []Mention
 }
@@ -57,13 +63,22 @@ type Operations interface {
 	ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, error)
 	// UpdateCard replaces a card in place.
 	UpdateCard(ctx context.Context, messageID, card string) error
+	// Fetch returns a message of a chat the bot is in.
+	Fetch(ctx context.Context, messageID string) (Message, error)
+	// Resource downloads what a message carries under key: kind is "image" for an image
+	// and "file" for a file, a recording or a video.
+	Resource(ctx context.Context, messageID, key, kind string) ([]byte, error)
 }
 
-// ErrRefused wraps an error of ReplyCard or UpdateCard when Feishu has answered and the
-// answer will not change: the message was recalled or deleted, the bot is no longer in the
-// chat, the card is not accepted. Any other error means Feishu did not answer, and the call
-// is worth making again.
-var ErrRefused = errors.New("refused by Feishu")
+// ErrRefused wraps an error of an operation when Feishu has answered and the answer will not
+// change: the message was recalled or deleted, the bot is no longer in the chat, the card is
+// not accepted. Any other error means Feishu did not answer, and the call is worth making
+// again. ErrTooLarge and ErrNoPermission are refusals the person is told in their own words.
+var (
+	ErrRefused      = errors.New("refused by Feishu")
+	ErrTooLarge     = fmt.Errorf("%w: larger than a bot may download", ErrRefused)
+	ErrNoPermission = fmt.Errorf("%w: the app lacks the permission", ErrRefused)
+)
 
 // Connect makes the two for one app.
 type Connect func(appID, appSecret, brand string) (Operations, Transport)
@@ -92,11 +107,15 @@ type Service struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	// Downloads from Feishu are held in memory, up to 100 MB each, so few run at a time.
+	downloads chan struct{}
+
 	mu        sync.Mutex
 	closed    bool
 	bots      map[string]*runtime          // connected bots, by bot ID
 	convLocks map[int64]*sync.Mutex        // one conversation is advanced by one goroutine at a time
 	following map[int64]context.CancelFunc // turns being followed, by message row
+	composed  map[int64]*outbound          // messages composed and not yet posted, by message row
 }
 
 // runtime is one connected bot.
@@ -133,9 +152,11 @@ func New(cfg Config) (*Service, error) {
 		cardEvery:  3 * time.Second,
 		sweepEvery: 5 * time.Second,
 		pollEvery:  time.Second,
+		downloads:  make(chan struct{}, 2),
 		bots:       map[string]*runtime{},
 		convLocks:  map[int64]*sync.Mutex{},
 		following:  map[int64]context.CancelFunc{},
+		composed:   map[int64]*outbound{},
 	}, nil
 }
 

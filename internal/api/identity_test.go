@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -62,6 +63,7 @@ func newIdentityStack(t *testing.T) *identityStack {
 		BuiltinAuth:     auth,
 		Auth:            auth,
 		DB:              db,
+		PluginToken:     "plugin-secret",
 	}
 	srv := httptest.NewServer(cp.Handler())
 	t.Cleanup(srv.Close)
@@ -372,6 +374,21 @@ func TestConsoleSignInWithKey(t *testing.T) {
 	}
 	if resp, body, _ := doReq(t, http.DefaultClient, "GET", st.url+"/v1/console/sandbox", "", "", cookies, nil); resp.StatusCode != 200 || body["online"] != true || body["provider"] != "docker" {
 		t.Errorf("which sandbox the installation runs: %d %v", resp.StatusCode, body)
+	}
+	// Of the Console's own routes a plugin gets this one and no other.
+	for path, want := range map[string]int{"/v1/console/sandbox": 200, "/v1/console/auth/me": 401} {
+		req, _ := http.NewRequest("GET", st.url+path, nil)
+		req.Header.Set("X-OAC-Plugin-Token", "plugin-secret")
+		req.Header.Set("X-OAC-Group-Id", st.userWS)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != want || (want == 200 && !strings.Contains(string(raw), `"online":true`)) {
+			t.Errorf("%s as a plugin: %d %s", path, resp.StatusCode, raw)
+		}
 	}
 	st.connectModel(t, "default")
 	if resp, _, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/agents", "", "", cookies, map[string]any{"name": "a", "model": "default"}); resp.StatusCode != 200 {

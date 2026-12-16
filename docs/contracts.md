@@ -276,8 +276,9 @@ are now, for the proxy of a [Docker sandbox](./credentials.md#what-reaches-the-s
 `queue.fail` is for a sandbox that cannot be created: it answers the session's open sandbox
 tool calls with an error and stops the work, so the turn ends.
 
-The worker RPC serves `sandbox.read`, `sandbox.submitResult`, `work.heartbeat`, `work.stop`
-and `resources.resolve`.
+The worker RPC serves `sandbox.read`, `sandbox.submitResult`, `work.heartbeat`, `work.stop`,
+`resources.resolve` and `resources.read`. A sandbox has the session's files from the start.
+With the last two the worker fetches a file attached later, before the next tool call runs.
 
 ## Storage
 

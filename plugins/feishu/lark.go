@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -21,8 +22,11 @@ func larkConnect(appID, appSecret, brand string) (Operations, Transport) {
 	if brand == "lark" {
 		domain = lark.LarkBaseUrl
 	}
-	client := lark.NewClient(appID, appSecret, lark.WithOpenBaseUrl(domain), lark.WithLogger(quiet{}), lark.WithReqTimeout(15*time.Second))
-	return larkOps{client}, larkTransport{appID: appID, appSecret: appSecret, domain: domain}
+	client := func(timeout time.Duration) *lark.Client {
+		return lark.NewClient(appID, appSecret, lark.WithOpenBaseUrl(domain), lark.WithLogger(quiet{}), lark.WithReqTimeout(timeout))
+	}
+	// A download may be 100 MB, which does not fit the time an API call gets.
+	return larkOps{client(15 * time.Second), client(5 * time.Minute)}, larkTransport{appID: appID, appSecret: appSecret, domain: domain}
 }
 
 // quiet drops the SDK's log lines: they can carry connection URLs with tickets in them, and
@@ -34,7 +38,7 @@ func (quiet) Info(context.Context, ...interface{})  {}
 func (quiet) Warn(context.Context, ...interface{})  {}
 func (quiet) Error(context.Context, ...interface{}) {}
 
-type larkOps struct{ client *lark.Client }
+type larkOps struct{ client, downloads *lark.Client }
 
 func (o larkOps) BotInfo(ctx context.Context) (string, string, error) {
 	resp, err := o.client.Get(ctx, "/open-apis/bot/v3/info", nil, larkcore.AccessTokenTypeTenant)
@@ -79,13 +83,58 @@ func (o larkOps) UpdateCard(ctx context.Context, messageID, card string) error {
 	return nil
 }
 
+func (o larkOps) Fetch(ctx context.Context, messageID string) (Message, error) {
+	resp, err := o.client.Im.V1.Message.Get(ctx, larkim.NewGetMessageReqBuilder().MessageId(messageID).Build())
+	if err != nil {
+		return Message{}, err
+	}
+	if !resp.Success() || resp.Data == nil || len(resp.Data.Items) == 0 || resp.Data.Items[0] == nil {
+		return Message{}, larkError("return the message", resp.ApiResp, resp.CodeError)
+	}
+	// A merged forward comes with the messages inside it; the first item is the message itself.
+	item := resp.Data.Items[0]
+	if item.Deleted != nil && *item.Deleted {
+		return Message{}, fmt.Errorf("%w: the message was recalled", ErrRefused)
+	}
+	m := Message{MessageID: messageID, ParentID: deref(item.ParentId), Kind: deref(item.MsgType)}
+	if item.Body != nil {
+		m.Content = deref(item.Body.Content)
+	}
+	if item.Sender != nil {
+		m.SenderID, m.SenderType = deref(item.Sender.Id), deref(item.Sender.SenderType)
+	}
+	for _, mention := range item.Mentions {
+		if mention != nil {
+			m.Mentions = append(m.Mentions, Mention{Key: deref(mention.Key), OpenID: deref(mention.Id), Name: deref(mention.Name)})
+		}
+	}
+	return m, nil
+}
+
+func (o larkOps) Resource(ctx context.Context, messageID, key, kind string) ([]byte, error) {
+	resp, err := o.downloads.Im.V1.MessageResource.Get(ctx, larkim.NewGetMessageResourceReqBuilder().MessageId(messageID).FileKey(key).Type(kind).Build())
+	if err != nil {
+		return nil, err
+	}
+	if !resp.Success() || resp.File == nil {
+		return nil, larkError("hand over the "+kind, resp.ApiResp, resp.CodeError)
+	}
+	return io.ReadAll(resp.File)
+}
+
 // larkError tells Feishu's "no" from Feishu being busy. A server error or a rate limit
 // (99991400 for the app, 230020 for one message) passes; every other code is an answer about
-// this message or this card, and asking again gets the same one.
+// this message or this card, and asking again gets the same one. Two of them have a name:
+// 234037 is a file of 100 MB or more, 99991672 and 230027 are a scope the app does not have.
 func larkError(what string, resp *larkcore.ApiResp, code larkcore.CodeError) error {
 	err := fmt.Errorf("Feishu did not %s (code %d: %s)", what, code.Code, code.Msg)
-	if (resp != nil && resp.StatusCode >= 500) || code.Code == 99991400 || code.Code == 230020 {
+	switch {
+	case (resp != nil && resp.StatusCode >= 500) || code.Code == 99991400 || code.Code == 230020:
 		return err
+	case code.Code == 234037:
+		return fmt.Errorf("%w: %w", ErrTooLarge, err)
+	case code.Code == 99991672 || code.Code == 230027:
+		return fmt.Errorf("%w: %w", ErrNoPermission, err)
 	}
 	return fmt.Errorf("%w: %w", ErrRefused, err)
 }
@@ -108,6 +157,7 @@ func (t larkTransport) Run(ctx context.Context, handle func(context.Context, Mes
 			SenderTenant: deref(sender.TenantKey),
 			MessageID:    deref(msg.MessageId),
 			RootID:       deref(msg.RootId),
+			ParentID:     deref(msg.ParentId),
 			ChatID:       deref(msg.ChatId),
 			ChatType:     deref(msg.ChatType),
 			Kind:         deref(msg.MessageType),

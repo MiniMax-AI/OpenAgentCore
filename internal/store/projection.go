@@ -917,6 +917,11 @@ func cmaContentFromMessage(content any) []map[string]any {
 		typ, _ := blk["type"].(string)
 		switch typ {
 		case "image":
+			// An image a client posted in a user message is in this form already.
+			if _, posted := blk["source"].(map[string]any); posted {
+				out = append(out, blk)
+				continue
+			}
 			data, _ := blk["data"].(string)
 			mimeType, _ := blk["mimeType"].(string)
 			if data != "" && mimeType != "" {
