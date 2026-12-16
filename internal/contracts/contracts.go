@@ -1817,6 +1817,7 @@ var SANDBOX_METHODS = []string{
 	"work.heartbeat",
 	"work.stop",
 	"resources.resolve",
+	"resources.read",
 }
 
 // -----------------------------------------------------------------------------

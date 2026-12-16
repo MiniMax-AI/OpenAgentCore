@@ -247,6 +247,8 @@ async function main() {
     executor,
     workspaceRoot,
     eventsDir,
+    // The fake provider keeps a sandbox's root in a directory of the host and names it here.
+    filesRoot: process.env.OAC_FAKE_ROOTFS || '/',
     ...(Number.isFinite(idleMs) ? { idleMs } : {}),
     ...(Number.isFinite(waitMs) ? { waitMs } : {}),
     ...(Number.isFinite(busyWaitMs) ? { busyWaitMs } : {}),

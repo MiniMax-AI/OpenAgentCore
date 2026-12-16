@@ -45,7 +45,7 @@ function buildStandalonePureNodeBundle() {
   const nodeImports = [
     "import { randomUUID, createHash } from 'node:crypto';",
     "import { execFile, spawn } from 'node:child_process';",
-    "import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';",
+    "import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';",
     "import { dirname, isAbsolute, join, relative, resolve } from 'node:path';",
     "import { promisify } from 'node:util';",
   ].join('\n');

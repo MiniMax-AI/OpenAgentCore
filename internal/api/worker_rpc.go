@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +23,9 @@ import (
 
 const defaultSandboxReadLimit = 500
 const maxSandboxReadLimit = 2000
+
+// How much of a file one resources.read returns.
+const sessionFilePiece = 4 << 20
 
 // SandboxOpenToolUse mirrors the SessionLog OpenToolUse record.
 type SandboxOpenToolUse struct {
@@ -241,7 +246,10 @@ func (s *WorkerRPCServer) dispatch(ctx context.Context, method string, params []
 		}
 		return nil, &store.OwnershipLostError{Ref: ref, Detail: "work queue not configured"}
 
-	case "resources.resolve":
+	// A sandbox is given the session's files when it is created. A file attached after that
+	// is fetched by the worker: resources.resolve lists the files, resources.read returns
+	// one piece of one of them.
+	case "resources.resolve", "resources.read":
 		cur, err := s.verifyWorkCurrent(ctx, claims)
 		if err != nil {
 			return nil, err
@@ -249,7 +257,32 @@ func (s *WorkerRPCServer) dispatch(ctx context.Context, method string, params []
 		if !cur {
 			return nil, &store.OwnershipLostError{Ref: ref, Detail: "work generation lost or lease expired"}
 		}
-		return []any{}, nil
+		files, err := store.SessionFiles(ctx, s.DB, claims.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if method == "resources.resolve" {
+			return append([]store.SessionFile{}, files...), nil
+		}
+		fileID, _ := decodeArg[string](params, 0, false)
+		offset, _ := decodeArg[int64](params, 1, false)
+		for _, f := range files {
+			if f.FileID != fileID || offset < 0 {
+				continue
+			}
+			blob, err := os.Open(f.StoragePath)
+			if err != nil {
+				return nil, err
+			}
+			defer blob.Close()
+			piece := make([]byte, sessionFilePiece)
+			n, err := blob.ReadAt(piece, offset)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			return map[string]any{"data": base64.StdEncoding.EncodeToString(piece[:n])}, nil
+		}
+		return nil, &store.InvalidInputError{Message: fmt.Sprintf("File %s is not attached to this session.", fileID)}
 
 	case "sandbox.submitResult":
 		var toolUseID string
