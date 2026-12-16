@@ -651,6 +651,7 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			}
 		}
 		loadBuildSnapshotTx(ctx, tx, groupID, &spec)
+		spec.Setup = environmentSetupTx(ctx, tx, groupID, envID)
 		if len(spec.NetworkingJSON) == 0 && envID != "" {
 			var netStr sql.NullString
 			if err := tx.QueryRowContext(ctx, `SELECT networking_json FROM environments WHERE env_id = ? AND group_id = ?`, envID, groupID).Scan(&netStr); err == nil && netStr.Valid && netStr.String != "" {
@@ -1488,6 +1489,7 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 		}
 	}
 	loadBuildSnapshotTx(ctx, tx, groupID, &spec)
+	spec.Setup = environmentSetupTx(ctx, tx, groupID, envID)
 	if len(spec.NetworkingJSON) == 0 && envID != "" {
 		var netStr sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT networking_json FROM environments WHERE group_id = ? AND env_id = ?`, groupID, envID).Scan(&netStr); err == nil && netStr.Valid && netStr.String != "" {
@@ -1521,6 +1523,19 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 	}
 	_ = tx.Commit()
 	return &spec, groupID, nil
+}
+
+// environmentSetupTx reads an environment's setup script as it is saved now. Unlike the
+// build, it is not frozen with the session: the sandbox that replaces an older one runs the
+// script as it is by then.
+func environmentSetupTx(ctx context.Context, q sqlQuerier, groupID, envID string) string {
+	var config string
+	if err := q.QueryRowContext(ctx,
+		`SELECT config_json FROM environments WHERE env_id = ? AND group_id = ?`, envID, normGroup(groupID),
+	).Scan(&config); err != nil {
+		return ""
+	}
+	return contracts.EnvironmentSetupFromConfig(contracts.RawJSON(config))
 }
 
 // loadBuildSnapshotTx fills in the state of the build a session started with: the software

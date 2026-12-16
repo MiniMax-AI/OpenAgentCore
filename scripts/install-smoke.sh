@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox, give an
-# environment a package, give an agent a vault secret. Then removes it.
+# environment a package and a setup script, give an agent a vault secret. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -94,8 +94,9 @@ with_packages() {
   made=$(api /v1/environments "${json[@]}" -d '{"name":"'"$1"'","config":{"type":"cloud","networking":{"type":"unrestricted"},"packages":'"$2"'}}')
   env_id=$(jq -er .id <<<"$made") build=$(jq -er .latest_build_id <<<"$made")
 }
-# Starts a session in $env_id whose first message is $1 and leaves its id in $asked.
-ask() { asked=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$env_id"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"'"$1"'"}]}]}' | jq -er .id); }
+# Starts a session in $env_id whose first message is $1 and leaves its id in $asked. $2 is
+# more of the request, as JSON members that each end in a comma.
+ask() { asked=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$env_id"'",'"${2:-}"'"initial_events":[{"type":"user.message","content":[{"type":"text","text":"'"$1"'"}]}]}' | jq -er .id); }
 with_packages tools '{"npm":["semver@7.6.3"]}'
 built=$(cli environments builds logs "$env_id" "$build" --follow)
 echo "$built"
@@ -128,6 +129,14 @@ api "/v1/environments/$env_id" | jq -e '.active_build_id == null' >/dev/null
 ask 'Run `semver 1.2.3`'
 reply "$asked" 1 60
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("software failed: packages.npm"))' <<<"$events" >/dev/null
+
+echo "An environment's setup script runs in a new sandbox, with the session's credentials"
+vault=$(api /v1/vaults "${json[@]}" -d '{"display_name":"smoke"}' | jq -er .id)
+api "/v1/vaults/$vault/credentials" "${json[@]}" -d '{"auth":{"type":"environment_variable","secret_name":"SMOKE_APP_ID","value":"app-41"}}' >/dev/null
+env_id=$(api /v1/environments "${json[@]}" -d '{"name":"signed-in","config":{"type":"cloud","networking":{"type":"unrestricted"},"setup":"echo signed-in-as-$SMOKE_APP_ID > $HOME/.smoke"}}' | jq -er .id)
+ask 'Run `cat $HOME/.smoke`' '"vault_ids":["'"$vault"'"],'
+reply "$asked" 1 120
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: signed-in-as-app-41"))' <<<"$events" >/dev/null
 
 if [[ "$sandbox" != docker ]]; then
   echo "A sandbox with unrestricted networking reaches the internet"
@@ -183,7 +192,6 @@ echo_pid=$!
 printf 'services:\n  server:\n    environment:\n      OAC_EGRESS_ALLOW_PRIVATE: "true"\n      SSL_CERT_DIR: /smoke\n    volumes:\n      - %s:/smoke/cert.pem:ro\n' "$tls/cert.pem" >"$tls/override.yaml"
 (cd "$home" && docker compose -p oac-core -f compose.yaml -f "$tls/override.yaml" up -d server >/dev/null 2>&1)
 for _ in $(seq 1 60); do curl -fsS -o /dev/null "$base/readyz" && break; sleep 2; done
-vault=$(api /v1/vaults "${json[@]}" -d '{"display_name":"smoke"}' | jq -er .id)
 api "/v1/vaults/$vault/credentials" "${json[@]}" -d '{"auth":{"type":"environment_variable","secret_name":"SMOKE_TOKEN","secret_value":"'"$secret"'","networking":{"type":"limited","allowed_hosts":["host.docker.internal"]}}}' >/dev/null
 keeper=$(api /v1/agents "${json[@]}" -d '{"name":"Keeper","model":{"id":"default"},"tools":[{"type":"agent_toolset_20260401"}],"vault_ids":["'"$vault"'"]}' | jq -er .id)
 kept=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$keeper"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `curl -sS -m 20 https://host.docker.internal:'$echo_port' -H \"x-smoke: $SMOKE_TOKEN\"; echo \" holds $SMOKE_TOKEN\"`"}]}]}' | jq -er .id)

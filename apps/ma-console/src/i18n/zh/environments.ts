@@ -43,6 +43,7 @@ const environments: Record<string, string> = {
   'Base image': '基础镜像',
   'Needs Node.js 22 or later. Empty: the image of this installation.': '需要带 Node.js 22 或更高版本。留空则用当前部署的镜像。',
   'Saving a change to the software starts a build.': '保存对软件的改动会启动一次构建。',
+  'Run in each new sandbox': '新沙箱启动时运行',
   'Edge Pool': '边缘调度器池',
   'Active build': '当前构建',
   'Allowed Hosts': '允许访问的主机',

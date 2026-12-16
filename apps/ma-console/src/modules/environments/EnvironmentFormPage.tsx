@@ -29,6 +29,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
   const [aptText, setAptText] = useState('');
   const [npmText, setNpmText] = useState('');
   const [pipText, setPipText] = useState('');
+  const [setup, setSetup] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -57,6 +58,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
     setAptText((pkgs.apt || []).join(', '));
     setNpmText((pkgs.npm || []).join(', '));
     setPipText((pkgs.pip || []).join(', '));
+    setSetup(env.config?.setup || '');
   }, [editing]);
 
   const submit = async (e: React.FormEvent) => {
@@ -98,6 +100,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
           networking,
           from_image: baseImage.trim(),
           packages: pkgs ?? null,
+          setup,
           baseConfig: editing.config as unknown as Record<string, unknown>,
         });
       } else {
@@ -109,6 +112,7 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
           networking,
           from_image: baseImage.trim(),
           packages: pkgs,
+          setup,
         });
       }
       if (epochRef.current !== startEpoch) return;
@@ -184,6 +188,9 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
             {mgr === 'pip' && <p className="field-note">{t('Saving a change to the software starts a build.')}</p>}
           </FormRow>
         ))}
+        <FormRow label={t('Run in each new sandbox')} htmlFor="env-setup">
+          <textarea id="env-setup" data-testid="env-setup" className="textarea mono" spellCheck={false} value={setup} onChange={(e) => setSetup(e.target.value)} />
+        </FormRow>
       </FormCard>
 
       <FormCard n={3} title={t('Networking')}>

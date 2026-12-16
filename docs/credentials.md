@@ -57,6 +57,9 @@ Docker network; one sandbox is not protected from another that attacks that netw
 
 In session events and command output a placeholder reads `[REDACTED_SECRET:NAME]`.
 
+A tool that keeps its credentials in a config file of its own is signed in by the
+environment's [setup script](install.md#an-environments-setup-script).
+
 ## An agent's credentials
 
 An agent names its vaults and what it needs from them, never a value:

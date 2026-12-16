@@ -428,6 +428,51 @@ func TestEnvironmentSoftwareOfAConfig(t *testing.T) {
 	}
 }
 
+// The setup script is read from the config as it is written, is bounded, and is no software.
+func TestEnvironmentSetupOfAConfig(t *testing.T) {
+	const script = "printf %s \"$REPORTS_TOKEN\" | reports config init --token-stdin\n"
+	config, _ := json.Marshal(map[string]any{"type": "cloud", "setup": script})
+	if got := contracts.EnvironmentSetupFromConfig(config); got != script {
+		t.Fatalf("setup = %q", got)
+	}
+	for _, none := range []string{``, `{}`, `{"setup":""}`, `{"setup":" \n"}`, `{"packages":{"npm":["semver"]}}`} {
+		if got := contracts.EnvironmentSetupFromConfig(contracts.RawJSON(none)); got != "" {
+			t.Errorf("%s: setup = %q", none, got)
+		}
+	}
+	if spec := contracts.EnvironmentBuildSpecFromConfig(config); spec.HasSoftware() {
+		t.Errorf("a setup script counts as software: %+v", spec)
+	}
+
+	body := func(setup any) []byte {
+		raw, _ := json.Marshal(map[string]any{"name": "reports", "config": map[string]any{"setup": setup}})
+		return raw
+	}
+	for name, setup := range map[string]any{
+		"a script":      script,
+		"the largest":   strings.Repeat("#", contracts.EnvironmentSetupMaxBytes),
+		"none":          "",
+		"several lines": "set -e\nreports login\n",
+	} {
+		for _, validate := range []func([]byte) error{contracts.ValidateCreateEnvironmentRequest, contracts.ValidateUpdateEnvironmentRequest} {
+			if err := validate(body(setup)); err != nil {
+				t.Errorf("%s: refused: %v", name, err)
+			}
+		}
+	}
+	for name, setup := range map[string]any{
+		"one byte too many": strings.Repeat("#", contracts.EnvironmentSetupMaxBytes+1),
+		"a NUL":             "reports login\x00",
+		"a list":            []string{"reports", "login"},
+	} {
+		for _, validate := range []func([]byte) error{contracts.ValidateCreateEnvironmentRequest, contracts.ValidateUpdateEnvironmentRequest} {
+			if err := validate(body(setup)); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+	}
+}
+
 func TestEnvironmentBuildStepsAndRequest(t *testing.T) {
 	step := func(kind string, args ...string) *contracts.EnvironmentBuildSpec {
 		return &contracts.EnvironmentBuildSpec{Steps: []contracts.EnvironmentBuildStepSpec{{Type: kind, Args: args}}}
