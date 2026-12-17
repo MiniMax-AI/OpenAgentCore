@@ -35,7 +35,7 @@ func mcodeDriverEngine(in *installation) {
 		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
 		Protocol:        contracts.HarnessProtocolVersion,
 		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
-		ModelProtocols:  []string{"anthropic-messages"},
+		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
 		Thinking:        true,
 		IdempotentTools: []string{"read", "grep", "glob"},
 	}
@@ -366,6 +366,34 @@ func readOpLog(t *testing.T, path string) []loggedOp {
 func mustJSON(v any) string {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	return string(b)
+}
+
+// TestMcodeOpenAICompletions checks the core runs against an OpenAI Chat Completions model through
+// its model access. The scripted model answers /chat/completions; recall across a turn proves the
+// protocol works end to end. Only once this passes does the shipped manifest declare the protocol.
+func TestMcodeOpenAICompletions(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "gpt", "provider_type": "openai-completions", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-openai",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "oai", "model": "gpt", "harness": map[string]any{"id": "mcode"},
+		"tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+	}, 200)
+	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[remember:OAIMARK-55]")}}, 200)
+	sid := s["id"].(string)
+	in.waitFor(sid, "Noted OAIMARK-55")
+	in.send(sid, message("[recall]"))
+	raw := in.waitFor(sid, "The codeword was OAIMARK-55")
+	if strings.Contains(raw, "NO_CONTEXT") {
+		t.Fatalf("recall failed over the completions protocol:\n%s", raw)
+	}
 }
 
 // startScriptedModel runs the scripted model server and returns its base URL.
