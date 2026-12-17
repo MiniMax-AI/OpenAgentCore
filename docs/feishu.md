@@ -43,8 +43,8 @@ oac feishu rm <bot>                        # forget the bot; its app stays in Fe
 ## The Feishu CLI
 
 `oac feishu set <bot> --cli on` (or `oac feishu add --cli`) lets the bot's agent use the
-official Feishu command-line tool, `lark-cli`, as the bot, in every session of the agent:
-those started from Feishu, from the API or the Console, and by schedules.
+official Feishu command-line tool, `lark-cli`, as the bot, in every session of the agent
+started from then on: from Feishu, from the API or the Console, and by schedules.
 
 - The plugin keeps a vault for the bot and adds it to the agent's vaults. It holds the
   app's ID and a tenant token, which the plugin gets for the app's secret and renews before

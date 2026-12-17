@@ -48,10 +48,23 @@ func TestARealCLIActsAsItsOwnBot(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		for _, b := range bots {
-			if auth == "Bearer "+b.token {
-				fmt.Fprintf(w, `{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":%q,"open_id":"ou_%s"}}`, b.botName, b.appID)
-				return
+			if auth != "Bearer "+b.token {
+				continue
 			}
+			switch {
+			case r.URL.Path == "/open-apis/bot/v3/info":
+				fmt.Fprintf(w, `{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":%q,"open_id":"ou_%s"}}`, b.botName, b.appID)
+			case strings.HasSuffix(r.URL.Path, "/calendars/primary"):
+				_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"calendars":[{"calendar":{"calendar_id":"cal_bot","summary":"Bot","type":"primary","role":"owner"}}]}}`)
+			case strings.Contains(r.URL.Path, "/calendar/"):
+				_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"items":[{"event_id":"ev_1","summary":"Weekly sync","start_time":{"timestamp":"1797490800"},"end_time":{"timestamp":"1797494400"}}],"has_more":false}}`)
+			case strings.Contains(r.URL.Path, "/wiki/"):
+				_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"items":[{"space_id":"sp_1","name":"Team handbook"}],"has_more":false}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"code":404,"msg":"not simulated"}`)
+			}
+			return
 		}
 		_, _ = io.WriteString(w, `{"code":99991663,"msg":"Invalid access token for authorization."}`)
 	})
@@ -117,6 +130,14 @@ func TestARealCLIActsAsItsOwnBot(t *testing.T) {
 		if err != nil || !strings.Contains(out, b.botName) {
 			t.Fatalf("%s: a plain run did not act as its bot (err=%v)", b.name, err)
 		}
+		// The commands a schedule bot and a knowledge assistant use, as the bot.
+		for _, args := range [][]string{{"calendar", "+agenda"}, {"wiki", "+space-list"}} {
+			out, err := run(env, "", args...)
+			t.Logf("%s: %v printed:\n%s", b.name, args, out)
+			if err != nil || !strings.Contains(out, map[string]string{"calendar": "Weekly sync", "wiki": "Team handbook"}[args[0]]) {
+				t.Fatalf("%s: %v did not run as the bot (err=%v)", b.name, args, err)
+			}
+		}
 		out, err = run(env, "", "api", "GET", "/open-apis/authen/v1/user_info", "--as", "user")
 		t.Logf("%s: with --as user the tool printed:\n%s", b.name, out)
 		if err == nil {
@@ -137,9 +158,19 @@ func TestARealCLIActsAsItsOwnBot(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	t.Logf("the stand-in was called: %v", calls)
-	want := []string{"open.feishu.cn/open-apis/bot/v3/info Bearer t-bot-one-token", "open.feishu.cn/open-apis/bot/v3/info Bearer t-bot-two-token"}
-	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("the stand-in received\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	// Every request reached open.feishu.cn with a bot's token, the first bot's before the
+	// second's, and none with the user's.
+	bot := 0
+	for _, c := range calls {
+		if !strings.HasPrefix(c, "open.feishu.cn/open-apis/") || strings.Contains(c, personalToken) {
+			t.Fatalf("the stand-in received %q", c)
+		}
+		if bot == 0 && strings.HasSuffix(c, " Bearer "+bots[1].token) {
+			bot = 1
+		}
+		if !strings.HasSuffix(c, " Bearer "+bots[bot].token) {
+			t.Fatalf("the stand-in received %q among\n%s", c, strings.Join(calls, "\n"))
+		}
 	}
 	// Whatever the tool wrote holds no bot token.
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {

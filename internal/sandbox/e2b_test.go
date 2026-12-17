@@ -1292,3 +1292,50 @@ func TestE2BRefusesSecretsItCannotKeepOut(t *testing.T) {
 		})
 	}
 }
+
+// After a restart the server has a new proxy on the same seed, which knows no sandbox: the
+// previous generation's processes are shut out, and the next generation, on the same
+// sandbox, gets in.
+func TestE2BSecretsAfterARestart(t *testing.T) {
+	seed := []byte("an installation secret for tests")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer upstream.Close()
+	live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "v", Allow: []string{"api.example.com"}, InjectHeader: true}}}
+	before, _ := egress.New(egress.Options{Seed: seed, AllowPrivate: true})
+	p, f := newTestE2B(t, E2BConfig{Scope: "s", Egress: &Egress{Proxy: before, Addr: "10.0.0.5:18083", Secrets: live}})
+	opts := e2bOpts("sess_1", 1)
+	opts.Secrets = live.secrets
+	inst, err := p.Create(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after, _ := egress.New(egress.Options{Seed: seed, AllowPrivate: true})
+	restarted := newTestE2BOn(t, E2BConfig{Scope: "s", Egress: &Egress{Proxy: after, Addr: "10.0.0.5:18083", Secrets: live}}, p.cfg.APIURL)
+	if code := viaProxy(t, after, opts.SandboxName, upstream.URL); code != http.StatusProxyAuthRequired {
+		t.Fatalf("the previous generation through the new proxy answered %d", code)
+	}
+	opts2 := e2bOpts("sess_1", 2)
+	opts2.Secrets = live.secrets
+	inst2, err := restarted.Create(context.Background(), opts2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst2.InstanceRef != inst.InstanceRef || f.count("POST /sandboxes") != 1 {
+		t.Fatalf("the next generation got sandbox %s, want %s again", inst2.InstanceRef, inst.InstanceRef)
+	}
+	if code := viaProxy(t, after, opts2.SandboxName, upstream.URL); code != http.StatusOK {
+		t.Fatalf("the next generation through the new proxy answered %d", code)
+	}
+	h, err := restarted.ExecStream(context.Background(), inst2.InstanceRef, contracts.ExecStreamSpec{Cmd: "true"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.Wait(context.Background())
+	f.mu.Lock()
+	env := f.started[len(f.started)-1].Start.Process.Envs
+	f.mu.Unlock()
+	if env["API_KEY"] != after.Placeholder(opts2.SandboxName, "API_KEY") || !strings.Contains(env["HTTPS_PROXY"], opts2.SandboxName+":") {
+		t.Fatalf("the next generation's command has API_KEY=%q HTTPS_PROXY=%q", env["API_KEY"], env["HTTPS_PROXY"])
+	}
+}
