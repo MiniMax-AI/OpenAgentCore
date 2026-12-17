@@ -435,6 +435,107 @@ func TestAnInstallationRunsTheHarnessesOfItsManifest(t *testing.T) {
 	}
 }
 
+// An upgrade leaves the sessions it finds running. A release that no longer lists the build
+// of a session runs the session, its sandbox too, from the copy the installation kept, and
+// offers that build to nothing else; a copy that no session that is not archived is bound
+// to is deleted at start. The agents a server before harness manifests saved with its one
+// build follow the default.
+func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
+	in := newInstallation(t)
+	in.build("v1", "fake-harness")
+	in.build("v0", "old-harness")
+	in.manifest(true, entry("v1", "1", "fake-harness"), entry("v0", "0.9", "old-harness"))
+	in.start("fake-harness")
+	in.firstAccount()
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := func(name string, harness any) string {
+		body := map[string]any{"name": name, "model": "m", "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}
+		if harness != nil {
+			body["harness"] = harness
+		}
+		return in.call("POST", "/v1/agents", body, 200)["id"].(string)
+	}
+	v1 := map[string]any{"id": "fake-harness", "version": "1"}
+	plain, pinned, older := agent("plain", nil), agent("pinned", v1), agent("older", map[string]any{"id": "fake-harness", "version": "0.9"})
+
+	// The database as the server before harness manifests left it: sessions without
+	// digests, and that server's one build in every agent it saved.
+	in.stop()
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ALTER TABLE session_metadata DROP COLUMN harness_driver_digest, DROP COLUMN harness_worker_sha256`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE agents SET harness_id = 'minimax-code', harness_version = '0.2.0-beta.7',
+		body = JSON_SET(body, '$.harness', JSON_OBJECT('id', 'minimax-code', 'version', '0.2.0-beta.7')) WHERE agent_id = ?`, plain); err != nil {
+		t.Fatal(err)
+	}
+	in.start("fake-harness")
+	if a := in.call("GET", "/v1/agents/"+plain, nil, 200); a["harness"] != nil || a["name"] != "plain" {
+		t.Errorf("an agent saved with the earlier server's build: %v", a)
+	}
+	if a := in.call("GET", "/v1/agents/"+pinned, nil, 200); !reflect.DeepEqual(a["harness"], v1) {
+		t.Errorf("an agent that names a build: %v", a)
+	}
+
+	session := func(agent, text string) string {
+		return in.call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env["id"], "initial_events": []any{message(text)}}, 200)["id"].(string)
+	}
+	harnessOf := func(sid string) any { return in.call("GET", "/v1/sessions/"+sid, nil, 200)["harness"] }
+	kept := session(plain, "one")
+	in.waitFor(kept, "fake-harness reply: one")
+	archived := session(older, "zero")
+	in.waitFor(archived, "old-harness reply: zero")
+	in.call("POST", "/v1/sessions/"+archived+"/archive", nil, 200)
+
+	// The next release lists only version 2, its default.
+	in.stop()
+	for _, dir := range []string{"v0", "v1"} {
+		if err := os.RemoveAll(filepath.Join(in.dir, dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in.build("v2", "fake-harness-2")
+	in.manifest(true, entry("v2", "2", "fake-harness-2"))
+	in.start("fake-harness")
+	in.send(kept, message("two"))
+	in.waitFor(kept, "fake-harness reply: two")
+	in.send(kept, message("[directive:sandbox_ask]"))
+	in.ranInSandbox(kept)
+	if got := harnessOf(kept); !reflect.DeepEqual(got, v1) {
+		t.Errorf("the session's harness after the upgrade: %v", got)
+	}
+	fresh := session(plain, "three")
+	in.waitFor(fresh, "fake-harness-2 reply: three")
+	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "fake-harness", "version": "2"}) {
+		t.Errorf("a new session of the migrated agent: %v", got)
+	}
+	code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/sessions", in.adminKey, nil, map[string]any{"agent": pinned, "environment_id": env["id"]})
+	if code != 400 || !strings.Contains(raw, `the harness fake-harness has no version \"1\". Installed: fake-harness@2.`) {
+		t.Errorf("a new session on the kept build: %d %s", code, raw)
+	}
+	if data := in.call("GET", "/v1/harnesses", nil, 200)["data"].([]any); len(data) != 1 || data[0].(map[string]any)["version"] != "2" {
+		t.Errorf("the harnesses: %v", data)
+	}
+	stored := func(version string) bool {
+		files, _ := os.ReadDir(filepath.Join(in.data, "harnesses", "fake-harness", version))
+		return len(files) > 0
+	}
+	if !stored("1") || stored("0.9") || !stored("2") {
+		t.Errorf("kept: 1 %v, 0.9 %v, 2 %v", stored("1"), stored("0.9"), stored("2"))
+	}
+
+	// Once its session is archived, the copy is deleted at the next start.
+	in.call("POST", "/v1/sessions/"+kept+"/archive", nil, 200)
+	in.start("fake-harness")
+	if stored("1") || !stored("2") {
+		t.Errorf("kept after the archive: 1 %v, 2 %v", stored("1"), stored("2"))
+	}
+}
+
 // Sessions on two harnesses run at once, and each keeps its own events, replies and usage.
 func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
 	mcode, err := repoHarness(t, "minimax-code")

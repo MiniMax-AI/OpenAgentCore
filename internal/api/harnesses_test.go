@@ -92,9 +92,8 @@ func TestWhatAHarnessLacksIsRefusedBeforeAnythingRuns(t *testing.T) {
 	}
 	ts.refused(key, "POST", "/v1/templates/"+tmpl["id"].(string)+"/use", nil, 400, `the harness small@1 lacks skills.v1, which the agent "plain" needs`)
 
-	// An agent stored with a harness this installation does not have, as every agent of an
-	// earlier release was: it is kept, its other changes are saved, and its sessions are
-	// refused with what is installed.
+	// An agent stored with a harness this installation does not have: it is kept, its other
+	// changes are saved, and its sessions are refused with what is installed.
 	legacy, _ := ts.call(key, "POST", "/v1/agents", map[string]any{"name": "legacy", "model": "fast", "harness": map[string]any{"id": "full"}}, 200)
 	if _, err := st.db.Exec(`UPDATE agents SET harness_id = 'old-engine', harness_version = '0.9.0',
 		body = JSON_SET(body, '$.harness', JSON_OBJECT('id', 'old-engine', 'version', '0.9.0')) WHERE agent_id = ?`, legacy["id"]); err != nil {
