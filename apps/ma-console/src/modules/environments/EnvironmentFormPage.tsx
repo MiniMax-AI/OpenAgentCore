@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { APIRequestError, type Environment, type EnvironmentNetworking, type EnvironmentPackages } from '../../core/types';
+import { APIRequestError, type Environment, type EnvironmentNetworking, type EnvironmentPackages, type EnvironmentResources } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useSandbox } from '../../core/sandbox';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { Choice, FormAlert, FormCard, FormPage, FormRow } from '../ui/forms';
+import { AddButton, Choice, FormAlert, FormCard, FormPage, FormRow } from '../ui/forms';
+import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 
 /** Create an environment or change one: a page of numbered cards. */
@@ -30,6 +31,10 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
   const [npmText, setNpmText] = useState('');
   const [pipText, setPipText] = useState('');
   const [setup, setSetup] = useState('');
+  const [cpus, setCpus] = useState('');
+  const [memory, setMemory] = useState('');
+  const [vars, setVars] = useState<Array<{ id: number; name: string; value: string }>>([]);
+  const nextVarId = useRef(1);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -59,11 +64,29 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
     setNpmText((pkgs.npm || []).join(', '));
     setPipText((pkgs.pip || []).join(', '));
     setSetup(env.config?.setup || '');
+    setCpus(env.config?.resources?.cpus ? String(env.config.resources.cpus) : '');
+    setMemory(env.config?.resources?.memory_mib ? String(env.config.resources.memory_mib) : '');
+    setVars(Object.entries(env.config?.env || {}).map(([name, value]) => ({ id: nextVarId.current++, name, value })));
   }, [editing]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const startEpoch = epochRef.current;
+    // The server checks the values; a name given twice or not at all is only seen here.
+    const env: Record<string, string> = {};
+    for (const v of vars) {
+      const key = v.name.trim();
+      if (!key && !v.value) continue;
+      if (!key || key in env) {
+        setFormError(t('Each variable needs a name of its own.'));
+        return;
+      }
+      env[key] = v.value;
+    }
+    const resources: EnvironmentResources = {
+      ...(cpus.trim() ? { cpus: Number(cpus) } : {}),
+      ...(memory.trim() ? { memory_mib: Number(memory) } : {}),
+    };
     setSaving(true);
     setFormError('');
     try {
@@ -101,6 +124,8 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
           from_image: baseImage.trim(),
           packages: pkgs ?? null,
           setup,
+          resources,
+          env,
           baseConfig: editing.config as unknown as Record<string, unknown>,
         });
       } else {
@@ -113,6 +138,8 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
           from_image: baseImage.trim(),
           packages: pkgs,
           setup,
+          resources,
+          env,
         });
       }
       if (epochRef.current !== startEpoch) return;
@@ -193,7 +220,60 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
         </FormRow>
       </FormCard>
 
-      <FormCard n={3} title={t('Networking')}>
+      <FormCard n={3} title={t('Resources##sandbox')}>
+        <FormRow label={t('CPUs')} htmlFor="env-cpus">
+          <input id="env-cpus" data-testid="env-cpus" className="input" type="number" min={1} step={1} placeholder={t('Default')} value={cpus} onChange={(e) => setCpus(e.target.value)} />
+        </FormRow>
+        <FormRow label={t('Memory (MiB)')} htmlFor="env-memory">
+          <input id="env-memory" data-testid="env-memory" className="input" type="number" min={1} step={1} placeholder={t('Default')} value={memory} onChange={(e) => setMemory(e.target.value)} />
+        </FormRow>
+      </FormCard>
+
+      <FormCard n={4} title={t('Environment variables')}>
+        {vars.length > 0 && (
+          <div className="form-list">
+            {vars.map((v, idx) => (
+              <div key={v.id} className="form-list-row">
+                <input
+                  type="text"
+                  data-testid={`env-var-name-${idx}`}
+                  className="input mono"
+                  aria-label={t('Variable name')}
+                  placeholder="REGION"
+                  spellCheck={false}
+                  value={v.name}
+                  onChange={(e) => setVars((prev) => prev.map((r) => (r.id === v.id ? { ...r, name: e.target.value } : r)))}
+                />
+                <input
+                  type="text"
+                  data-testid={`env-var-value-${idx}`}
+                  className="input mono"
+                  style={{ flexGrow: 2 }}
+                  aria-label={t('Value')}
+                  spellCheck={false}
+                  value={v.value}
+                  onChange={(e) => setVars((prev) => prev.map((r) => (r.id === v.id ? { ...r, value: e.target.value } : r)))}
+                />
+                <button
+                  type="button"
+                  data-testid={`env-var-remove-${idx}`}
+                  className="icon-btn is-danger"
+                  aria-label={t('Remove')}
+                  title={t('Remove')}
+                  onClick={() => setVars((prev) => prev.filter((r) => r.id !== v.id))}
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div>
+          <AddButton testId="env-add-var" label={t('Add')} onClick={() => setVars((prev) => [...prev, { id: nextVarId.current++, name: '', value: '' }])} />
+        </div>
+      </FormCard>
+
+      <FormCard n={5} title={t('Networking')}>
         {noLimited && (
           <FormAlert testId="env-net-note">
             {netType === 'limited'

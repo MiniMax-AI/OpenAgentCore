@@ -15,6 +15,7 @@ import type {
   EnvironmentBuildLogs,
   EnvironmentNetworking,
   EnvironmentPackages,
+  EnvironmentResources,
   FileMetadata,
   GroupInfo,
   GroupMember,
@@ -169,6 +170,8 @@ export class ConsoleAPI {
     from_image?: string;
     packages?: EnvironmentPackages;
     setup?: string;
+    resources?: EnvironmentResources;
+    env?: Record<string, string>;
   }): Promise<Environment> {
     const resolvedType = input.envType || 'cloud';
     const trimmedPool = input.edge_pool?.trim();
@@ -182,6 +185,8 @@ export class ConsoleAPI {
         ...(input.from_image ? { from_image: input.from_image } : {}),
         ...(input.packages ? { packages: input.packages } : {}),
         ...(input.setup?.trim() ? { setup: input.setup } : {}),
+        ...(input.resources && Object.keys(input.resources).length > 0 ? { resources: input.resources } : {}),
+        ...(input.env && Object.keys(input.env).length > 0 ? { env: input.env } : {}),
       },
     });
   }
@@ -197,6 +202,8 @@ export class ConsoleAPI {
       from_image?: string;
       packages?: EnvironmentPackages | null;
       setup?: string;
+      resources?: EnvironmentResources;
+      env?: Record<string, string>;
       baseConfig?: Record<string, unknown>;
     }
   ): Promise<Environment> {
@@ -205,6 +212,8 @@ export class ConsoleAPI {
       input.from_image !== undefined ||
       input.packages !== undefined ||
       input.setup !== undefined ||
+      input.resources !== undefined ||
+      input.env !== undefined ||
       input.envType !== undefined ||
       input.edge_pool !== undefined;
     const resolvedType =
@@ -235,6 +244,15 @@ export class ConsoleAPI {
           delete mergedConfig.setup;
         }
       }
+      // What is left empty is taken out, so the config holds only what was set.
+      for (const [key, value] of [['resources', input.resources], ['env', input.env]] as const) {
+        if (value === undefined) continue;
+        if (Object.keys(value).length > 0) {
+          mergedConfig[key] = value;
+        } else {
+          delete mergedConfig[key];
+        }
+      }
       if (resolvedType === 'self_hosted') {
         if (input.edge_pool !== undefined) {
           const trimmedPool = input.edge_pool.trim();
@@ -260,6 +278,10 @@ export class ConsoleAPI {
   }
 
   // A build is of the environment as it is saved, so it sends nothing.
+  getEnvironmentBuild(envId: string, buildId: string): Promise<EnvironmentBuild> {
+    return this.http.request('GET', `${this.aBase}/environments/${encodeURIComponent(envId)}/builds/${encodeURIComponent(buildId)}`);
+  }
+
   buildEnvironment(envId: string): Promise<EnvironmentBuild> {
     return this.http.request('POST', `${this.aBase}/environments/${encodeURIComponent(envId)}/builds`);
   }

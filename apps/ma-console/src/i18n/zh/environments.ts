@@ -47,6 +47,14 @@ const environments: Record<string, string> = {
   'Edge Pool': '边缘调度器池',
   'Active build': '当前构建',
   'Allowed Hosts': '允许访问的主机',
+  'Operating system': '操作系统',
+  'Resources##sandbox': '资源',
+  CPUs: 'CPU 数',
+  Memory: '内存',
+  'Memory (MiB)': '内存（MiB）',
+  Default: '默认',
+  'Environment variables': '环境变量',
+  'Each variable needs a name of its own.': '每个变量都要有自己的名字，且不能重复。',
 };
 
 export default environments;

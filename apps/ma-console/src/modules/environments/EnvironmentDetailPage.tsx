@@ -6,7 +6,7 @@ import { SaveTemplateDialog } from '../templates/SaveTemplateDialog';
 import { IdChip, ListBody, PageHead, Pair, Pairs, Panel, RowActions, Tabs } from '../ui/controls';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
-import { MANAGERS, SoftwarePanel } from './SoftwarePanel';
+import { ActiveBuildPanel, MANAGERS, SandboxPanel, SoftwarePanel } from './SoftwarePanel';
 
 const BUILD_STATUS_LABEL: Record<string, string> = {
   waiting: t('waiting'),
@@ -30,8 +30,13 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
 
   const { data, error, reload } = useLoad(
     async () => {
-      const [env, builds] = await Promise.all([api.getEnvironment(envId), api.listEnvironmentBuilds(envId)]);
-      return { env, builds: (builds.data || []) as EnvironmentBuild[] };
+      const [env, list] = await Promise.all([api.getEnvironment(envId), api.listEnvironmentBuilds(envId)]);
+      const builds = (list.data || []) as EnvironmentBuild[];
+      // The build new sessions start from, which may be older than the ones listed.
+      const active = env.active_build_id
+        ? builds.find((b) => b.id === env.active_build_id) || (await api.getEnvironmentBuild(envId, env.active_build_id))
+        : undefined;
+      return { env, builds, active };
     },
     t('Failed to load environments'),
     [api, envId],
@@ -72,7 +77,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
       </div>
     );
   }
-  const { env, builds } = data;
+  const { env, builds, active } = data;
   const selfHosted = (env.config?.type || env.kind) === 'self_hosted';
   const nw = env.networking || { type: 'limited' };
   const pkgs = (env.config?.packages || {}) as EnvironmentPackages;
@@ -186,13 +191,14 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
               <Pair label={t('Runtime')} testId="env-detail-type">{selfHosted ? t('self_hosted') : t('cloud')}</Pair>
               {selfHosted && env.config?.edge_pool && <Pair label={t('Edge Pool')}><span className="mono">{env.config.edge_pool}</span></Pair>}
               {env.description && <Pair label={t('Description')} wide>{env.description}</Pair>}
-              {env.active_build_id && <Pair label={t('Active build')}><IdChip id={env.active_build_id} /></Pair>}
               <Pair label={t('Created')}>{new Date(env.created_at).toLocaleString()}</Pair>
               <Pair label={t('Updated')}>{new Date(env.updated_at).toLocaleString()}</Pair>
             </Pairs>
           </Panel>
 
           <SoftwarePanel config={env.config} />
+          {active && <ActiveBuildPanel build={active} />}
+          <SandboxPanel config={env.config} />
 
           <Panel title={t('Networking')} testId="env-detail-networking">
             <Pairs>
