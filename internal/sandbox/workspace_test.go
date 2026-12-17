@@ -5,11 +5,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 // tarEntry is one entry of a test archive: a directory ends in "/", Link is a hard link,
@@ -138,5 +146,113 @@ func TestDockerReadWorkspaceStartsNothing(t *testing.T) {
 	}
 	if last := eng.calls[len(eng.calls)-1]; last != "DELETE /containers/"+eng.names[0] {
 		t.Fatalf("the container that read the volume is left behind: %v", eng.calls)
+	}
+}
+
+// localSandbox makes the fake daemon run, on this machine, the commands that name
+// /workspace: that directory is ws, and an uploaded file is a file under up.
+func localSandbox(t *testing.T, f *fakeE2B, ws string) {
+	for _, tool := range []string{"sh", "tar", "find", "node"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available", tool)
+		}
+	}
+	up := t.TempDir()
+	f.run = func(proc *fakeE2BProc) int {
+		args := slices.Clone(proc.Start.Process.Args)
+		if !slices.Contains(args, "/workspace") {
+			return 0
+		}
+		f.mu.Lock()
+		for guest, data := range f.files {
+			if err := os.WriteFile(filepath.Join(up, filepath.Base(guest)), data, 0o600); err != nil {
+				t.Error(err)
+			}
+			for i, a := range args {
+				if a == guest {
+					args[i] = filepath.Join(up, filepath.Base(guest))
+				}
+			}
+		}
+		f.files = map[string][]byte{}
+		f.mu.Unlock()
+		for i, a := range args {
+			if a == "/workspace" {
+				args[i] = ws
+			}
+		}
+		cmd := exec.Command(proc.Start.Process.Cmd, args...)
+		cmd.Stdout, cmd.Stderr = proc.Stdout, proc.Stderr
+		if err := cmd.Run(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return exit.ExitCode()
+			}
+			t.Error(err)
+			return 1
+		}
+		return 0
+	}
+}
+
+func inode(t *testing.T, path string) uint64 {
+	t.Helper()
+	st, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Sys().(*syscall.Stat_t).Ino
+}
+
+// A workspace is written into the sandbox the dispatcher will resume for the session, sized
+// as its environment asks, and left paused. A second write of the same files changes
+// nothing, and an archive whose reader fails changes nothing either.
+func TestE2BWriteWorkspaceLeavesExactlyTheArchive(t *testing.T) {
+	p, f := newTestE2B(t, E2BConfig{Scope: "mig"})
+	ws := t.TempDir()
+	localSandbox(t, f, ws)
+	if err := os.WriteFile(filepath.Join(ws, "stray.txt"), []byte("left from before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	opts := contracts.SandboxCreateOptions{SessionID: "sesn_A", CPUs: 2, MemoryMiB: 2048}
+	archive := testTar(t, edgeWorkspace...)
+
+	before, after, err := p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(before) != fmt.Sprint(Listing{"stray.txt": "f644 " + sum("left from before")}) || fmt.Sprint(after) != fmt.Sprint(edgeListing) {
+		t.Fatalf("before = %q\nafter = %q", before, after)
+	}
+	f.mu.Lock()
+	created := slices.Clone(f.created)
+	f.mu.Unlock()
+	if len(created) != 1 || created[0].CPUCount != 2 || created[0].MemoryMB != 2048 ||
+		created[0].Metadata["oac.volume"] != "vol-sesn-a" || created[0].Metadata["oac.session_id"] != "sesn_A" || created[0].Metadata["oac.scope"] != "mig" {
+		t.Fatalf("created = %+v", created)
+	}
+	if b := f.box("sbx1"); b.state != "paused" {
+		t.Fatalf("the sandbox is %s, want paused", b.state)
+	}
+
+	kept := inode(t, filepath.Join(ws, "a.txt"))
+	before, after, err = p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
+	if err != nil || fmt.Sprint(before) != fmt.Sprint(edgeListing) || fmt.Sprint(after) != fmt.Sprint(edgeListing) {
+		t.Fatalf("second write: before = %q, after = %q, %v", before, after, err)
+	}
+	f.mu.Lock()
+	n := len(f.created)
+	f.mu.Unlock()
+	if inode(t, filepath.Join(ws, "a.txt")) != kept || n != 1 || f.box("sbx1").state != "paused" {
+		t.Fatal("writing the same files again rewrote them or started another sandbox")
+	}
+
+	cut := io.MultiReader(bytes.NewReader(archive[:len(archive)/2]), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, _, err := p.WriteWorkspace(ctx, opts, cut); err == nil {
+		t.Fatal("a cut-off archive was accepted")
+	}
+	if inode(t, filepath.Join(ws, "a.txt")) != kept || f.box("sbx1").state != "paused" {
+		t.Fatal("a cut-off archive changed the workspace")
 	}
 }

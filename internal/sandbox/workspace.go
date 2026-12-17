@@ -2,16 +2,21 @@ package sandbox
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 // Listing is what a copy of a directory is checked against: each path under it, with
@@ -118,4 +123,134 @@ type workspaceReader struct {
 
 func (r *workspaceReader) Close() error {
 	return errors.Join(r.ReadCloser.Close(), r.close())
+}
+
+// e2bWorkspaceTar is where a workspace's archive waits inside the sandbox to be unpacked.
+const e2bWorkspaceTar = "/tmp/oac-workspace.tar"
+
+// e2bListJS prints, as JSON, the Listing of the directory named by its argument.
+const e2bListJS = `const fs = require("fs"), crypto = require("crypto"), buf = Buffer.alloc(1 << 20), out = {};
+(function walk(dir, rel) {
+  for (const name of fs.readdirSync(dir)) {
+    const p = dir + "/" + name, r = rel + name, st = fs.lstatSync(p), mode = (st.mode & 0o7777).toString(8);
+    if (st.isSymbolicLink()) out[r] = "l " + fs.readlinkSync(p);
+    else if (st.isDirectory()) { out[r] = "d" + mode; walk(p, r + "/"); }
+    else if (st.isFile()) {
+      const h = crypto.createHash("sha256"), fd = fs.openSync(p, "r");
+      for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0; ) h.update(buf.subarray(0, n));
+      fs.closeSync(fd);
+      out[r] = "f" + mode + " " + h.digest("hex");
+    } else out[r] = "?";
+  }
+})(process.argv[1], "");
+process.stdout.write(JSON.stringify(out));`
+
+// WriteWorkspace leaves a session's /workspace holding exactly the files of an archive whose
+// names are relative to it, in the sandbox the dispatcher resumes for the session: Create
+// starts or resumes it by the session's volume, and it is paused at the end. /workspace is
+// not touched unless files is read to its end without an error and differs from it. before
+// and after are what /workspace held, read inside the sandbox.
+func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.SandboxCreateOptions, files io.Reader) (before, after Listing, err error) {
+	inst, err := p.Create(ctx, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	ref := inst.InstanceRef
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if sErr := p.Stop(sctx, ref); err == nil && sErr != nil {
+			err = fmt.Errorf("pause sandbox %s: %w", ref, sErr)
+		}
+	}()
+	if before, err = p.listWorkspace(ctx, ref); err != nil {
+		return nil, nil, err
+	}
+
+	// The archive is uploaded as it is read, and read for what it holds.
+	sent := Listing{}
+	pr, pw := io.Pipe()
+	read := make(chan error, 1)
+	go func() {
+		err := listArchive(sent, io.TeeReader(files, pw))
+		pw.CloseWithError(err)
+		read <- err
+	}()
+	err = p.upload(ctx, ref, e2bWorkspaceTar, pr)
+	pr.CloseWithError(errors.New("upload ended"))
+	if rErr := <-read; err == nil {
+		err = rErr
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("upload the workspace: %w", err)
+	}
+
+	script, after := `rm -f "$2"`, before
+	if !maps.Equal(before, sent) {
+		script, after = `find "$1" -mindepth 1 -delete && tar -xpf "$2" -C "$1" && rm -f "$2"`, nil
+	}
+	if _, err = p.output(ctx, ref, "sh", "-c", script, "sh", "/workspace", e2bWorkspaceTar); err != nil {
+		return nil, nil, fmt.Errorf("unpack the workspace: %w", err)
+	}
+	if after == nil {
+		after, err = p.listWorkspace(ctx, ref)
+	}
+	return before, after, err
+}
+
+// listArchive adds every entry of the archive r to l, then reads r to its end.
+func listArchive(l Listing, r io.Reader) error {
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if err := l.Add(hdr, tr); err != nil {
+			return err
+		}
+	}
+	_, err := io.Copy(io.Discard, r)
+	return err
+}
+
+func (p *E2BProvider) listWorkspace(ctx context.Context, ref string) (Listing, error) {
+	out, err := p.output(ctx, ref, "node", "-e", e2bListJS, "/workspace")
+	if err != nil {
+		return nil, fmt.Errorf("list the workspace: %w", err)
+	}
+	l := Listing{}
+	return l, json.Unmarshal(out, &l)
+}
+
+// output runs a command as root in a running sandbox and returns what it printed.
+func (p *E2BProvider) output(ctx context.Context, ref, cmd string, args ...string) ([]byte, error) {
+	var out, errOut bytes.Buffer
+	h, err := p.ExecStream(ctx, ref, contracts.ExecStreamSpec{Cmd: cmd, Args: args, Cwd: "/"}, &out, &errOut)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	code, err := h.Wait(ctx)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("%s exited with %d: %s", cmd, code, strings.TrimSpace(errOut.String()))
+	}
+	return out.Bytes(), err
+}
+
+// upload writes r to a file in a sandbox this provider started or resumed.
+func (p *E2BProvider) upload(ctx context.Context, ref, guest string, r io.Reader) error {
+	sb, ok := p.envd.Load(ref)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrSandboxNotFound, ref)
+	}
+	resp, err := p.envdDo(ctx, sb.(e2bSandbox), "/files?"+url.Values{"path": {guest}, "username": {"root"}}.Encode(), "application/octet-stream", r)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.Body.Close()
 }
