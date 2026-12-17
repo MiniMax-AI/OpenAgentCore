@@ -468,6 +468,80 @@ func bashResultLineCount(t *testing.T, in *installation, sid, marker string) int
 	return count
 }
 
+// TestMcodeToolLatency measures, not asserts: it prints the end-to-end latency of a read, a grep
+// and a bash call (req: event to tool_result event) through the real core, in single-process and
+// split-process installations, for the report.
+func TestMcodeToolLatency(t *testing.T) {
+	if testing.Short() {
+		t.Skip("measurement only")
+	}
+	modelURL := startScriptedModel(t)
+
+	measure := func(mode string, in *installation, agentID, envID string) {
+		seed := in.call("POST", "/v1/sessions", map[string]any{"agent": agentID, "environment_id": envID,
+			"initial_events": []any{message("[write:/workspace/lat.txt|LATMARK]")}}, 200)
+		sid := seed["id"].(string)
+		in.waitFor(sid, "TOOL_RESULT")
+		for _, step := range []struct{ text, name string }{
+			{"[read:/workspace/lat.txt]", "read"},
+			{"[grep:LATMARK]", "grep"},
+			{"[bash:echo lat-ok]", "bash"},
+		} {
+			runTurn(in, sid, step.text)
+			if ms, ok := toolLatencyMs(in, sid, step.name); ok {
+				t.Logf("MCODE_TOOL_LATENCY mode=%s tool=%s ms=%d", mode, step.name, ms)
+			}
+		}
+	}
+
+	single := newInstallation(t)
+	mcodeDriverEngine(single)
+	single.start("mcode")
+	single.firstAccount()
+	single.call("POST", "/v1/model_configs", map[string]any{"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted", "base_url": modelURL, "api_key": "k"}, 200)
+	env := single.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := single.call("POST", "/v1/agents", map[string]any{"name": "lat", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	measure("single", single, agent["id"].(string), env["id"].(string))
+
+	s := newSplitInstallationWith(t, mcodeDriverEngine)
+	sp := s.as()
+	sp.firstAccount()
+	sp.call("POST", "/v1/model_configs", map[string]any{"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted", "base_url": modelURL, "api_key": "k"}, 200)
+	spEnv := sp.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	spAgent := sp.call("POST", "/v1/agents", map[string]any{"name": "lat", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	measure("split", sp, spAgent["id"].(string), spEnv["id"].(string))
+}
+
+// toolLatencyMs returns the ms between the last req: (agent.tool_use) of the given tool and its
+// result (agent.tool_result), both by processed_at.
+func toolLatencyMs(in *installation, sid, toolName string) (int64, bool) {
+	_, evs := in.events(sid)
+	var useAt time.Time
+	var useID string
+	for _, e := range evs {
+		if e["type"] == "agent.tool_use" && e["name"] == toolName {
+			if ts, ok := e["processed_at"].(string); ok {
+				if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+					useAt, useID = parsed, e["id"].(string)
+				}
+			}
+		}
+	}
+	if useID == "" {
+		return 0, false
+	}
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" && e["tool_use_id"] == useID {
+			if ts, ok := e["processed_at"].(string); ok {
+				if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+					return parsed.Sub(useAt).Milliseconds(), true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
 // startScriptedModel runs the scripted model server and returns its base URL.
 func startScriptedModel(t *testing.T) string {
 	t.Helper()

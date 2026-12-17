@@ -191,9 +191,14 @@ func (s *splitInstallation) stop() {
 }
 
 func newSplitInstallation(t *testing.T) *splitInstallation {
+	return newSplitInstallationWith(t, func(in *installation) { mcodeEngine(in, "1") })
+}
+
+// newSplitInstallationWith builds a three-process installation whose engine is installed by setup.
+func newSplitInstallationWith(t *testing.T, setup func(*installation)) *splitInstallation {
 	t.Helper()
 	base := newInstallation(t) // builds the oac-server binary and the harness dir
-	mcodeEngine(base, "1")
+	setup(base)
 	s := &splitInstallation{t: t, bin: base.bin, dir: base.dir, dsn: base.dsn}
 	t.Cleanup(s.stop)
 
