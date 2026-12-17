@@ -376,7 +376,7 @@ func (p *Proxy) serveIntercepted(client *bufferedConn, name, host, port string, 
 			return
 		}
 		if refused := substituteBearer(r, host, port, secrets, func(envVar string) string { return p.Placeholder(name, envVar) }); refused != "" {
-			http.Error(w, "this host takes no Authorization here but the session's own "+refused, http.StatusForbidden)
+			http.Error(w, "this host takes no Authorization from this sandbox but its "+refused, http.StatusForbidden)
 			return
 		}
 		if err := substitute(r, host, port, secrets, func(envVar string) string { return p.Placeholder(name, envVar) }); err != nil {
