@@ -41,6 +41,8 @@ type fakeEngine struct {
 	existing     map[string]bool // guest paths the stat endpoint reports as present
 	missingImage bool            // first create answers 404 until the image is pulled
 	pullReply    string
+	volumeScopes map[string]string // the oac.scope label of each volume GET /volumes lists
+	archives     map[string][]byte // what GET archive of /workspace returns, by the volume mounted there
 }
 
 func (e *fakeEngine) handler() http.Handler {
@@ -85,6 +87,25 @@ func (e *fakeEngine) handler() http.Handler {
 			data, _ := io.ReadAll(tr)
 			e.uploaded[hdr.Name], e.contents[hdr.Name] = *hdr, string(data)
 		}
+	})
+	mux.HandleFunc("GET /volumes", func(w http.ResponseWriter, r *http.Request) {
+		var filters struct{ Label []string }
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+		list := []map[string]any{}
+		for name, scope := range e.volumeScopes {
+			if slices.Equal(filters.Label, []string{"oac.scope=" + scope}) {
+				list = append(list, map[string]any{"Name": name, "Labels": map[string]string{"oac.scope": scope}})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Volumes": list})
+	})
+	mux.HandleFunc("GET /containers/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		i := slices.Index(e.names, r.PathValue("id"))
+		if i < 0 || r.URL.Query().Get("path") != "/workspace" || len(e.created[i].HostConfig.Mounts) != 1 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write(e.archives[e.created[i].HostConfig.Mounts[0].Source])
 	})
 	mux.HandleFunc("POST /containers/{id}/start", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
