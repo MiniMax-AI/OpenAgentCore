@@ -296,7 +296,20 @@ export function endpointLlm(cfg) {
       if (req.system) body.system = req.system;
       if (Array.isArray(req.tools) && req.tools.length > 0) body.tools = req.tools;
       if (reasoning || this.thinkingLevel) {
-        body.thinking = { type: 'enabled', budget_tokens: Math.min(4096, Math.max(1024, Math.floor(maxTokens / 2))) };
+        const minimumBudget = 1024;
+        const isDirectAnthropic = URL.canParse(endpoint)
+          && new URL(endpoint).origin === 'https://api.anthropic.com';
+        if (maxTokens <= minimumBudget && isDirectAnthropic) {
+          const beta = new Headers(customHeaders).get('anthropic-beta');
+          const interleaved = beta?.split(',').some((name) => name.trim() === 'interleaved-thinking-2025-05-14');
+          if (!interleaved) {
+            const err = new Error('Manual thinking requires max_tokens greater than 1024. Increase the model output limit or turn off thinking.');
+            err.statusCode = 400;
+            err.retryable = false;
+            throw err;
+          }
+        }
+        body.thinking = { type: 'enabled', budget_tokens: Math.min(4096, Math.max(minimumBudget, Math.floor(maxTokens / 2))) };
       }
 
       const headers = {
