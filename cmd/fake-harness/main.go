@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -545,6 +546,102 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 				return finishWithText(ctx, p, ref, rev, "brief hold completed")
 			}
 		}
+	}
+
+	// A stand-in for an engine whose tools are built from fine-grained operations: it requests a
+	// sandbox_ops call, issues a few operations over runner.sandbox.op (timing each), writes the
+	// call's result, and reports the measured per-operation latency in its reply. It is the U4
+	// probe that measures the sandbox_ops.v1 channel end to end.
+	if strings.Contains(promptText, "[directive:sandbox_ops_probe]") && !hasAssistantToolCall(ctxHead.Records) {
+		callID := "call_probe_" + p.ScopeID
+		tuBody, _ := json.Marshal(map[string]any{
+			"tool_use_id":          callID,
+			"name":                 "probe",
+			"input":                map[string]any{},
+			"evaluated_permission": "allow",
+			"dispatch":             map[string]any{"kind": "sandbox_ops", "idempotent": false, "result_timeout_ms": 60000},
+		})
+		if err := callHost(ctx, "runner.writer.requestTool", map[string]any{
+			"scope_id": p.ScopeID, "ref": ref,
+			"event": contracts.NewEvent{Type: "agent.tool_use", DedupeKey: contracts.DedupeToolUse(callID), ToolUseID: callID, Body: contracts.RawJSON(tuBody)},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		_ = callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID, "ref": ref,
+			"events": []contracts.NewEvent{{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}},
+			"opts":   contracts.AppendOptions{},
+		}, nil)
+
+		seq := 0
+		issue := func(kind string, args map[string]any) (contracts.SandboxOpReply, time.Duration, error) {
+			start := time.Now()
+			mySeq := seq
+			seq++
+			for {
+				if isCancelled() {
+					return contracts.SandboxOpReply{}, time.Since(start), context.Canceled
+				}
+				var reply contracts.SandboxOpReply
+				err := callHost(ctx, "runner.sandbox.op", map[string]any{
+					"scope_id": p.ScopeID, "ref": ref,
+					"op":      map[string]any{"tool_use_id": callID, "seq": mySeq, "kind": kind, "args": args},
+					"wait_ms": 20000,
+				}, &reply)
+				if err != nil {
+					return contracts.SandboxOpReply{}, time.Since(start), err
+				}
+				if reply.State != "pending" {
+					return reply, time.Since(start), nil
+				}
+			}
+		}
+
+		marker := "mcode-probe-42"
+		type opTiming struct {
+			Kind string `json:"kind"`
+			Ms   int64  `json:"ms"`
+		}
+		var timings []opTiming
+		run := func(kind string, args map[string]any) (contracts.SandboxOpReply, error) {
+			reply, took, err := issue(kind, args)
+			if err != nil {
+				return reply, err
+			}
+			timings = append(timings, opTiming{Kind: kind, Ms: took.Milliseconds()})
+			fmt.Fprintf(os.Stderr, "[probe] op %s state=%s %dms\n", kind, reply.State, took.Milliseconds())
+			return reply, nil
+		}
+
+		if _, err := run("writeFile", map[string]any{"path": "/workspace/probe.txt", "data": base64.StdEncoding.EncodeToString([]byte(marker)), "opts": map[string]any{"mkdirp": true}}); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if _, err := run("readFileChunk", map[string]any{"path": "/workspace/probe.txt"}); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		execReply, err := run("exec", map[string]any{"command": "cat probe.txt; printf ' ran-in '; pwd", "timeoutMs": 30000})
+		if err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if _, err := run("stat", map[string]any{"path": "/workspace/probe.txt", "opts": map[string]any{"sha256": true}}); err != nil {
+			return contracts.DriveResult{}, err
+		}
+
+		var execResult struct {
+			Stdout string `json:"stdout"`
+		}
+		_ = json.Unmarshal(execReply.Result, &execResult)
+		resultBody, _ := json.Marshal(map[string]any{
+			"content":  []map[string]any{{"type": "text", "text": execResult.Stdout}},
+			"is_error": false,
+		})
+		if err := callHost(ctx, "runner.writer.putToolResult", map[string]any{
+			"scope_id": p.ScopeID, "ref": ref, "toolUseId": callID, "result": contracts.RawJSON(resultBody),
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		summary, _ := json.Marshal(map[string]any{"marker_seen": strings.Contains(execResult.Stdout, marker), "stdout": execResult.Stdout, "ops": timings})
+		return finishWithText(ctx, p, ref, rev, "sandbox ops probe completed "+string(summary))
 	}
 
 	if strings.Contains(promptText, "[directive:sandbox_ask]") && !hasAssistantToolCall(ctxHead.Records) {

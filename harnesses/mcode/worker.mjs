@@ -49,6 +49,24 @@ function codedError(code, message) {
   return e;
 }
 
+// resolveTarget maps the sandbox paths the core uses (/workspace, /root) to where they actually
+// live. In a real sandbox these are identity (workspaceRoot === '/workspace'); under the fake
+// provider, which has no container, they point into this session's directory on the host.
+function resolveTarget(workspaceRoot, home, rawPath) {
+  const root = path.resolve(workspaceRoot || '/workspace');
+  if (!rawPath || rawPath === '.') return root;
+  const p = String(rawPath);
+  if (p === '/workspace') return root;
+  if (p.startsWith('/workspace/')) return path.resolve(root, p.slice('/workspace/'.length));
+  if (home) {
+    const h = path.resolve(home);
+    if (p === '/root') return h;
+    if (p.startsWith('/root/')) return path.resolve(h, p.slice('/root/'.length));
+  }
+  if (path.isAbsolute(p)) return path.resolve(p);
+  return path.resolve(root, p);
+}
+
 async function statOf(p, withSha) {
   let st;
   try {
@@ -104,60 +122,68 @@ async function readRange(p, range) {
   return { slice, eof };
 }
 
-// runFsOp runs one file operation and returns its JSON-serialisable result (bytes as base64).
-async function runFsOp(op) {
+// runFsOp runs one file operation and returns its JSON-serialisable result (bytes as base64). The
+// result reports the original sandbox path, while the operation runs on the resolved one.
+async function runFsOp(op, { workspaceRoot, home }) {
   const a = op.args ?? {};
+  const r = (p) => resolveTarget(workspaceRoot, home, p);
   switch (op.kind) {
-    case 'stat':
-      return statOf(a.path, a.opts?.sha256 === true);
+    case 'stat': {
+      const st = await statOf(r(a.path), a.opts?.sha256 === true);
+      return st ? { ...st, path: a.path } : null;
+    }
     case 'readFile': {
-      const { slice } = await readRange(a.path, a.opts?.range);
+      const { slice } = await readRange(r(a.path), a.opts?.range);
       return { data: slice.toString('base64') };
     }
     case 'readFileChunk': {
-      const { slice, eof } = await readRange(a.path, a.opts?.range);
-      const stat = await statOf(a.path, false);
-      return { content: slice.toString('base64'), eof, ...(stat ? { stat } : {}) };
+      const { slice, eof } = await readRange(r(a.path), a.opts?.range);
+      const stat = await statOf(r(a.path), false);
+      return { content: slice.toString('base64'), eof, ...(stat ? { stat: { ...stat, path: a.path } } : {}) };
     }
     case 'writeFile': {
+      const p = r(a.path);
       const buf = Buffer.from(a.data ?? '', 'base64');
-      if (a.opts?.mkdirp) await fsp.mkdir(path.dirname(a.path), { recursive: true });
+      if (a.opts?.mkdirp) await fsp.mkdir(path.dirname(p), { recursive: true });
       if (a.opts?.ifMatchSha256) {
-        const cur = await fsp.readFile(a.path).catch(() => null);
+        const cur = await fsp.readFile(p).catch(() => null);
         if (!cur || sha256(cur) !== a.opts.ifMatchSha256) {
           throw codedError('ESHA_MISMATCH', `sha256 precondition failed for ${a.path}`);
         }
       }
       // Write through a temp file and rename, so a reader never sees a half-written file.
-      const tmp = `${a.path}.mcode-tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+      const tmp = `${p}.mcode-tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
       await fsp.writeFile(tmp, buf, a.opts?.mode ? { mode: a.opts.mode } : undefined);
-      await fsp.rename(tmp, a.path);
-      return statOf(a.path, true);
+      await fsp.rename(tmp, p);
+      const st = await statOf(p, true);
+      return { ...st, path: a.path };
     }
     case 'readdir': {
       const out = [];
-      const truncated = await walkDir(a.path, a.opts?.recursive === true, a.opts?.maxEntries ?? 10_000, a.opts?.exclude ?? [], out);
+      const truncated = await walkDir(r(a.path), a.opts?.recursive === true, a.opts?.maxEntries ?? 10_000, a.opts?.exclude ?? [], out);
       return { entries: out, truncated };
     }
     case 'mkdir':
-      await fsp.mkdir(a.path, { recursive: a.opts?.recursive === true });
+      await fsp.mkdir(r(a.path), { recursive: a.opts?.recursive === true });
       return null;
-    case 'rename':
-      if (a.opts?.overwrite === false && fs.existsSync(a.to)) {
+    case 'rename': {
+      const to = r(a.to);
+      if (a.opts?.overwrite === false && fs.existsSync(to)) {
         throw codedError('EEXIST', `rename target exists: ${a.to}`);
       }
-      await fsp.rename(a.from, a.to);
+      await fsp.rename(r(a.from), to);
       return null;
+    }
     case 'realpath':
-      return fsp.realpath(a.path);
+      return fsp.realpath(r(a.path));
     case 'remove':
-      await fsp.rm(a.path, { recursive: a.opts?.recursive === true, force: false });
+      await fsp.rm(r(a.path), { recursive: a.opts?.recursive === true, force: false });
       return null;
     case 'digest': {
       const out = [];
       for (const p of a.paths ?? []) {
         try {
-          const b = await fsp.readFile(p);
+          const b = await fsp.readFile(r(p));
           out.push({ path: p, size: b.length, sha256: sha256(b), md5: md5(b) });
         } catch (e) {
           out.push({ path: p, error: e.code || String(e) });
@@ -170,10 +196,10 @@ async function runFsOp(op) {
   }
 }
 
-function runExec(op, { workspaceRoot, baseEnv, signal }) {
+function runExec(op, { workspaceRoot, home, baseEnv, signal }) {
   const a = op.args ?? {};
   const started = Date.now();
-  const cwd = a.cwd || workspaceRoot;
+  const cwd = a.cwd ? resolveTarget(workspaceRoot, home, a.cwd) : path.resolve(workspaceRoot || '/workspace');
   const timeoutMs = Number(a.timeoutMs) > 0 ? Number(a.timeoutMs) : DEFAULT_EXEC_TIMEOUT_MS;
   return new Promise((resolve) => {
     let child;
@@ -263,7 +289,7 @@ export async function executeOp(op, ctx) {
     return runExec(op, ctx);
   }
   try {
-    const result = await runFsOp(op);
+    const result = await runFsOp(op, ctx);
     return { ok: true, result };
   } catch (e) {
     return { ok: false, error: { code: e.code || 'EIO', message: e.message } };
