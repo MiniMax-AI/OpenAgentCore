@@ -31,7 +31,7 @@ func TestMySQLWorkQueueLifecycleReclaimAndDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ag.PutAgent(ctx, "g1", "ag1", 1, contracts.RawJSON(`{"id":"ag1","version":1,"name":"a1","harness":{"id":"minimax-code","version":"0.2.0-beta.7"},"model":{"id":"default"}}`)); err != nil {
+	if err := ag.PutAgent(ctx, "g1", "ag1", 1, contracts.RawJSON(`{"id":"ag1","version":1,"name":"a1","harness":{"id":"builtin","version":"0.2.0-beta.7"},"model":{"id":"default"}}`)); err != nil {
 		t.Fatal(err)
 	}
 

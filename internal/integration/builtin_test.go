@@ -286,8 +286,8 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 	return s
 }
 
-func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
-	decl, err := repoHarness(t, "minimax-code")
+func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
-		ModelAlias:    "mcode-mock",
+		ModelAlias:    "builtin-mock",
 		ProviderType:  "anthropic-messages",
 		UpstreamModel: "claude-test",
 		BaseURL:       llm.srv.URL,
@@ -330,7 +330,7 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 		body := map[string]any{
 			"name":    name,
 			"harness": map[string]any{"id": decl.ID, "version": decl.Version},
-			"model":   map[string]any{"id": "mcode-mock"},
+			"model":   map[string]any{"id": "builtin-mock"},
 			"tools": []map[string]any{
 				{"type": "agent_toolset_20260401"},
 				{
@@ -354,8 +354,8 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 		}
 		return resp["id"].(string)
 	}
-	agID := createAgent("mcode-agent", nil)
-	askConfirmAgID := createAgent("mcode-ask-agent", map[string]any{
+	agID := createAgent("builtin-agent", nil)
+	askConfirmAgID := createAgent("builtin-ask-agent", map[string]any{
 		"tools": []map[string]any{{
 			"type":           "agent_toolset_20260401",
 			"default_config": map[string]any{"enabled": true, "permission_policy": map[string]any{"type": "always_ask"}},
@@ -788,7 +788,7 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 	// 6. OpenAI-Completions protocol parity.
 	t.Run("OpenAICompletionsProtocol", func(t *testing.T) {
 		if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
-			ModelAlias:    "mcode-openai",
+			ModelAlias:    "builtin-openai",
 			ProviderType:  "openai-completions",
 			UpstreamModel: "gpt-test",
 			BaseURL:       llm.srv.URL,
@@ -796,8 +796,8 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		oaiAgID := createAgent("mcode-openai-agent", map[string]any{
-			"model": map[string]any{"id": "mcode-openai"},
+		oaiAgID := createAgent("builtin-openai-agent", map[string]any{
+			"model": map[string]any{"id": "builtin-openai"},
 		})
 		sidOAI := createSession(oaiAgID, "openai-protocol")
 		oSeq := headSeq(sidOAI)
@@ -888,9 +888,9 @@ func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
 			b, err := json.Marshal(map[string]any{
 				"id":      agentID,
 				"version": version,
-				"name":    "mcode-skill-agent",
+				"name":    "builtin-skill-agent",
 				"harness": map[string]any{"id": decl.ID, "version": decl.Version},
-				"model":   map[string]any{"id": "mcode-mock"},
+				"model":   map[string]any{"id": "builtin-mock"},
 				"tools":   []map[string]any{{"type": "agent_toolset_20260401"}},
 				"skills":  []map[string]any{{"name": "g2-demo-skill", "version": "1"}},
 			})
@@ -930,7 +930,7 @@ func TestRealModelSmoke(t *testing.T) {
 		t.Fatalf("missing MA_INFERENCE__BASE_URL / API_KEY / DEFAULT_MODEL in env")
 	}
 
-	decl, err := repoHarness(t, "minimax-code")
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}

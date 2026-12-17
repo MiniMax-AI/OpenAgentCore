@@ -30,7 +30,7 @@ type setupTestQueue struct {
 // what the waiting command is answered with. A name the sandbox sets is refused.
 func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	ctx := context.Background()
-	decl, err := repoHarness(t, "minimax-code")
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}

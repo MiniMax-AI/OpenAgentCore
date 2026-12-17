@@ -3,8 +3,8 @@
 
 Fails when the files under the directory of an entry in harnesses/harnesses.json differ
 from the latest release tag while the entry's version is the one it had there, or when the
-directory's package.json gives another version than the entry. Run from the repository's
-root.
+directory's package.json gives another version than the entry. An id the tag's manifest
+does not list is new: no release has files under its name. Run from the repository's root.
 """
 import json
 import os
@@ -40,8 +40,7 @@ for e in entries:
             failed = True
     if git("diff", "--quiet", tag, "--", path).returncode == 0:
         continue
-    # A release before the manifest kept the version in package.json only.
-    was = before.get(e["id"]) or (at(tag, package) or {}).get("version")
+    was = before.get(e["id"])
     if was == e["version"]:
         print(f"FAIL: the files under {path} differ from {tag}, and {e['id']} is still version {was}; give it a new version", file=sys.stderr)
         failed = True

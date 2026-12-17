@@ -29,7 +29,7 @@ func TestSessionTraceEndpointAndTopology(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBuiltinAuthProvider: %v", err)
 	}
-	hr := installed(t, testBuild("minimax-code", "1", contracts.HarnessCapabilities...))
+	hr := installed(t, testBuild("builtin", "1", contracts.HarnessCapabilities...))
 	sessions.SetHarnessResolver(hr.Resolve)
 
 	tel := telemetry.New(telemetry.Config{ServiceName: "oac-server", MetricsEnabled: false})

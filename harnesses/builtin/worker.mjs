@@ -111,12 +111,12 @@ async function main() {
   const heartbeatMs = args['heartbeat-ms'] !== undefined ? Number(args['heartbeat-ms']) : undefined;
 
   if (!url || !sessionId) {
-    console.error('[minimax-code-worker] --url and --session-id are required');
+    console.error('[builtin-worker] --url and --session-id are required');
     process.exit(2);
   }
   const generation = generationRaw !== undefined ? Number(generationRaw) : undefined;
   if (generationRaw !== undefined && (!Number.isFinite(generation) || generation < 1)) {
-    console.error(`[minimax-code-worker] invalid --generation: ${generationRaw}`);
+    console.error(`[builtin-worker] invalid --generation: ${generationRaw}`);
     process.exit(2);
   }
 
@@ -156,7 +156,7 @@ async function main() {
     table: SANDBOX_METHODS,
     send,
     onRetry(method, err) {
-      console.error(`[minimax-code-worker] rpc retry ${method}:`, scrubText(err?.message ?? String(err), secretPlaceholders));
+      console.error(`[builtin-worker] rpc retry ${method}:`, scrubText(err?.message ?? String(err), secretPlaceholders));
     },
   });
   const ports = clientOf(SANDBOX_METHODS, rpcClient, () => stopController.signal);
@@ -223,7 +223,7 @@ async function main() {
           content: [{ type: 'text', text: summary }, ...nonTextBlocks],
         };
       } catch (extErr) {
-        console.error('[minimax-code-worker] failed to externalize tool output:', scrubText(extErr?.message ?? String(extErr), secretPlaceholders));
+        console.error('[builtin-worker] failed to externalize tool output:', scrubText(extErr?.message ?? String(extErr), secretPlaceholders));
         return res;
       }
     },
@@ -255,17 +255,17 @@ async function main() {
     ...(Number.isFinite(heartbeatMs) ? { heartbeatMs } : {}),
     signal: stopController.signal,
     onError(err) {
-      console.error('[minimax-code-worker] error:', scrubText(err?.message ?? String(err), secretPlaceholders));
+      console.error('[builtin-worker] error:', scrubText(err?.message ?? String(err), secretPlaceholders));
     },
   });
 
   process.removeListener('SIGTERM', onSig);
   process.removeListener('SIGINT', onSig);
-  console.error(`[minimax-code-worker] exited: ${reason}`);
+  console.error(`[builtin-worker] exited: ${reason}`);
   process.exit(0);
 }
 
 main().catch((err) => {
-  console.error('[minimax-code-worker] fatal:', err?.stack ?? err);
+  console.error('[builtin-worker] fatal:', err?.stack ?? err);
   process.exit(1);
 });

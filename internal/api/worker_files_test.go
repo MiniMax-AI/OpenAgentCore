@@ -41,7 +41,7 @@ func TestWorkerReadsTheFilesAttachedToItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := agents.PutAgent(ctx, "g1", "ag_files", 1, contracts.RawJSON(`{"id":"ag_files","version":1,"name":"a1","harness":{"id":"minimax-code","version":"1"},"model":{"id":"default"}}`)); err != nil {
+	if err := agents.PutAgent(ctx, "g1", "ag_files", 1, contracts.RawJSON(`{"id":"ag_files","version":1,"name":"a1","harness":{"id":"builtin","version":"1"},"model":{"id":"default"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	sess, err := sessions.CreateSession(ctx, store.CreateSessionInput{GroupID: "g1", AgentRef: contracts.AgentRef{ID: "ag_files"}, EnvironmentID: env.EnvID, ModelAlias: "default"})

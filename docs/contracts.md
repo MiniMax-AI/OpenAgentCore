@@ -375,10 +375,10 @@ harness it bundles:
 
 ```json
 {"harnesses": [{
-  "id": "minimax-code",
+  "id": "builtin",
   "version": "0.2.0-beta.8",
   "default": true,
-  "dir": "minimax-code",
+  "dir": "builtin",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
   "worker": "dist/worker.bundle.mjs",
   "protocol": 1,
@@ -416,7 +416,7 @@ entry that fails is not available: the reason is logged, and administrators see 
 | Setting | Flag | |
 |---|---|---|
 | `OAC_HARNESS_MANIFEST` | `-harness-manifest` | The manifest. Without it no harness is installed. |
-| `OAC_DEFAULT_HARNESS` | `-default-harness` | `id` or `id@version`: the harness of an agent that names none. The image sets `minimax-code`. |
+| `OAC_DEFAULT_HARNESS` | `-default-harness` | `id` or `id@version`: the harness of an agent that names none. The image and the Mode A control script set `builtin`. |
 
 When the default is not set, not installed or not available, a session of an agent that
 names no harness is refused at creation with the reason. No other harness takes its place.

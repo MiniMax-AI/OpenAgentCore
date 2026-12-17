@@ -21,7 +21,7 @@ import (
 // TestAgainstARealServer runs the plugin against a real oac-server: the server is built from
 // this tree and started with -plugin, a scripted model and the fake sandbox; only Feishu is
 // faked. It needs MySQL (see internal/testmysql), node, and the harness of this tree built
-// (node harnesses/minimax-code/build.mjs):
+// (node harnesses/builtin/build.mjs):
 //
 //	OAC_FEISHU_E2E=1 go test ./plugins/feishu -run RealServer -v
 //
@@ -31,7 +31,7 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Skip("set OAC_FEISHU_E2E=1 to run against a real oac-server")
 	}
 	root, _ := filepath.Abs("../..")
-	if _, err := os.Stat(filepath.Join(root, "harnesses", "minimax-code", "dist")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "builtin", "dist")); err != nil {
 		t.Fatalf("build the harness first: %v", err)
 	}
 	node, err := exec.LookPath("node")
@@ -77,7 +77,7 @@ func TestAgainstARealServer(t *testing.T) {
 	if err := os.WriteFile(manifest, listed, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(root, "harnesses", "minimax-code"), filepath.Join(filepath.Dir(manifest), "minimax-code")); err != nil {
+	if err := os.Symlink(filepath.Join(root, "harnesses", "builtin"), filepath.Join(filepath.Dir(manifest), "builtin")); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command(serverBin, "-seal-harness-manifest", manifest).CombinedOutput(); err != nil {
@@ -86,7 +86,7 @@ func TestAgainstARealServer(t *testing.T) {
 	run("model", []string{"HOST=127.0.0.1", "PORT=" + strconv.Itoa(port+3)}, node, "scripts/scripted-llm.mjs")
 	run("server", []string{"OAC_PLUGIN_TOKEN=" + testToken, "OAC_MASTER_KEY=e2e-master", "OAC_TOKEN_SECRET=e2e-token", "OAC_WORK_SECRET=e2e-work", "OAC_INTERNAL_RPC_KEY=e2e-rpc"},
 		serverBin, "-role=all", "-sandbox-provider=fake", "-addr="+addr(0), "-rpc-addr="+addr(1), "-worker-addr="+addr(2), "-worker-public-url=http://"+addr(2)+"/rpc",
-		"-dsn", dsn, "-harness-manifest", manifest, "-default-harness", "minimax-code", "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
+		"-dsn", dsn, "-harness-manifest", manifest, "-default-harness", "builtin", "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
 	base := "http://" + addr(0)
 	waitFor(t, "the server to start", func() bool {
 		resp, err := http.Get(base + "/healthz")

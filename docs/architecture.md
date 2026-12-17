@@ -6,9 +6,9 @@
 |---|---|---|
 | Control plane | `internal/api`, `internal/policy`, `internal/webhooks` | Serves the API, the Console and two RPC listeners; authenticates callers; appends their events to the log |
 | Runner | `internal/runner`, `internal/harness` | Claims a thread that has work and runs one turn of it through a harness |
-| Harness driver | `harnesses/minimax-code/driver.mjs` | The agent loop: calls the model and decides on tool calls |
+| Harness driver | `harnesses/builtin/driver.mjs` | The agent loop: calls the model and decides on tool calls |
 | Dispatcher | `internal/dispatcher`, `internal/sandbox` | Creates a sandbox for a session with tool calls waiting, starts a worker in it, and removes sandboxes nobody owns |
-| Worker | `harnesses/minimax-code/worker.mjs` | Runs inside the sandbox, executes tool calls and reports the results |
+| Worker | `harnesses/builtin/worker.mjs` | Runs inside the sandbox, executes tool calls and reports the results |
 | Store | `internal/store`, `internal/contracts/schema.sql` | MySQL 8 tables and the queries on them |
 | Console | `apps/ma-console` | Web UI, served at `/ma/` |
 

@@ -290,7 +290,7 @@ func TestSessionTakesItsBuildAndWaitsForIt(t *testing.T) {
 	sm.SetHarnessResolver(testHarness)
 	builds := NewEnvironmentBuildStore(db, nil)
 	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef")})
-	if err := ag.PutAgent(ctx, "g1", "ag1", 1, contracts.RawJSON(`{"id":"ag1","version":1,"name":"a1","harness":{"id":"minimax-code","version":"0.2.0-beta.7"},"model":{"id":"default"}}`)); err != nil {
+	if err := ag.PutAgent(ctx, "g1", "ag1", 1, contracts.RawJSON(`{"id":"ag1","version":1,"name":"a1","harness":{"id":"builtin","version":"0.2.0-beta.7"},"model":{"id":"default"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	env, err := envs.Create(ctx, "g1", "env", "", "cloud", contracts.RawJSON(`{"type":"cloud","packages":{"npm":["semver"]}}`), contracts.RawJSON(`{"type":"unrestricted"}`), nil)
