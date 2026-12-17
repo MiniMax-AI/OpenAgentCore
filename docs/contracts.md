@@ -468,7 +468,8 @@ default gets it. At start the server deletes such a copy when no session that is
 archived is bound to it. So an upgrade leaves every session running with its build. A
 session from before bindings were stored, which ran what was installed at each turn, is
 bound at its next turn to its `version` if that is installed, else to the default version
-of its `id`. The one-click install keeps the copies in its `data` volume. A dispatcher
+of its `id`, else, once the manifest no longer lists its `id`, to the highest version of it
+that a copy holds. The one-click install keeps the copies in its `data` volume. A dispatcher
 keeps none: on another host it cannot start the worker of a build that only a copy holds.
 Without `-data-dir`, a build the manifest no longer lists is gone. `scripts/ci-check.sh`
 fails when the files of a bundled harness differ from the latest release tag while its

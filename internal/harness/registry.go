@@ -206,7 +206,7 @@ func (r *Registry) Resolve(ref *contracts.HarnessRef) (contracts.HarnessDeclarat
 }
 
 func (r *Registry) resolveLocked(id, version string) (contracts.HarnessDeclaration, error) {
-	versions := r.versionsLocked(id)
+	versions := r.versionsLocked(id, false)
 	if len(versions) == 0 {
 		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %q is not installed. %s", id, r.installedLocked())
 	}
@@ -222,11 +222,12 @@ func (r *Registry) resolveLocked(id, version string) (contracts.HarnessDeclarati
 	return pick.Decl, nil
 }
 
-// versionsLocked gives the builds the manifest lists for an id.
-func (r *Registry) versionsLocked(id string) []*Entry {
+// versionsLocked gives the builds the manifest lists for an id, or with kept the ones the
+// installation kept for their sessions.
+func (r *Registry) versionsLocked(id string, kept bool) []*Entry {
 	var versions []*Entry
 	for _, e := range r.entries {
-		if e.Decl.ID == id && !e.kept {
+		if e.Decl.ID == id && e.kept == kept {
 			versions = append(versions, e)
 		}
 	}
@@ -261,15 +262,22 @@ func (r *Registry) installedLocked() string {
 // Bound gives the build a session is bound to, and only that build: an error says why it
 // cannot run. A session from before bindings were stored, which has no digests, always
 // ran what was installed at each turn: it gets its version when that is installed, else
-// the default version of its harness.
+// the default version of its harness, else, when the manifest no longer lists its
+// harness, the highest version of it the installation kept.
 func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	name := keyOf(b.ID, b.Version)
 	e := r.bound(b)
-	if versions := r.versionsLocked(b.ID); e == nil && b.DriverDigest == "" && len(versions) > 0 {
-		e = defaultVersion(versions)
-		name = keyOf(b.ID, e.Decl.Version)
+	if e == nil && b.DriverDigest == "" {
+		versions := r.versionsLocked(b.ID, false)
+		if len(versions) == 0 {
+			versions = r.versionsLocked(b.ID, true)
+		}
+		if len(versions) > 0 {
+			e = defaultVersion(versions)
+			name = keyOf(b.ID, e.Decl.Version)
+		}
 	}
 	switch {
 	case e == nil:
@@ -314,7 +322,7 @@ func (r *Registry) Entries() ([]Entry, []string) {
 func (r *Registry) DefaultVersionOf(id string) string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	versions := r.versionsLocked(id)
+	versions := r.versionsLocked(id, false)
 	if len(versions) == 0 {
 		return ""
 	}

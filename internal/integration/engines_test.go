@@ -553,8 +553,9 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 
 // The release that renamed the bundled harness from minimax-code to builtin stops nothing.
 // A session bound to minimax-code@0.2.0-beta.8 runs, its sandbox too, from the copy the
-// installation kept, and a new session of the same agent runs on builtin, the image's
-// default. An agent that names minimax-code is refused with what is installed.
+// installation kept, and so does a session from before bindings; a new session of the same
+// agent runs on builtin, the image's default. An agent that names minimax-code is refused
+// with what is installed.
 func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
 	in := newInstallation(t)
 	llm := newScriptedAnthropicServer(t)
@@ -585,10 +586,21 @@ func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
 	if got := harnessOf(bound); !reflect.DeepEqual(got, former8) {
 		t.Fatalf("the session before the rename: %v", got)
 	}
+	early := session(plain, "early")
+	in.waitFor(early, "minimax-code reply: early")
 
 	// This release: the image's manifest, which lists only builtin, and its default. The
-	// former build's files are gone.
+	// former build's files are gone. The session early is as a server before bindings left
+	// it: no digests, and the version that server had.
 	in.stop()
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.2.0-beta.7', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.RemoveAll(in.dir); err != nil {
 		t.Fatal(err)
 	}
@@ -608,6 +620,12 @@ func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(filepath.Join(in.data, "harnesses", "minimax-code", "0.2.0-beta.8")); len(files) == 0 {
 		t.Errorf("no copy of the former build is kept")
+	}
+	in.send(early, message("later"))
+	in.waitFor(early, "minimax-code reply: later")
+	var digest string
+	if err := db.QueryRow(`SELECT harness_driver_digest FROM session_metadata WHERE session_id = ?`, early).Scan(&digest); err != nil || digest == "" || !reflect.DeepEqual(harnessOf(early), former8) {
+		t.Errorf("a session from before bindings after the rename: %v %q %v", harnessOf(early), digest, err)
 	}
 
 	fresh := session(plain, "new")

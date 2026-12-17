@@ -39,6 +39,7 @@ func (r *Registry) Keep(dir string, bound []contracts.HarnessBinding, nodeBin st
 	node := sync.OnceValues(func() (string, error) { return ResolveNodeBinary(nodeBin) })
 	ids, _ := os.ReadDir(dir)
 	for _, id := range ids {
+		unlisted := len(r.versionsLocked(id.Name(), false)) == 0
 		versions, _ := os.ReadDir(filepath.Join(dir, id.Name()))
 		for _, v := range versions {
 			at := filepath.Join(dir, id.Name(), v.Name())
@@ -52,8 +53,10 @@ func (r *Registry) Keep(dir string, bound []contracts.HarnessBinding, nodeBin st
 				case listed[filepath.Join(b.ID, b.Version, digest)]:
 					keep[digest] = true
 				case slices.ContainsFunc(bound, func(s contracts.HarnessBinding) bool {
-					// A session from before bindings were stored has no digests.
-					return s.ID == b.ID && s.Version == b.Version && (s.DriverDigest == digest || s.DriverDigest == "")
+					// A session from before bindings were stored has no digests. It runs its
+					// version, or any kept one once the manifest no longer lists its harness.
+					return s.ID == b.ID && (s.Version == b.Version && s.DriverDigest == digest ||
+						s.DriverDigest == "" && (s.Version == b.Version || unlisted))
 				}):
 					keep[digest] = true
 					r.entries = append(r.entries, r.kept(at, b, node))
