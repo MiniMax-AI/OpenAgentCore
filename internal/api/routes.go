@@ -170,6 +170,7 @@ var routes = []Route{
 	{Method: "POST", Path: "/channels/bindings"},
 	{Method: "DELETE", Path: "/channels/bindings/{binding_id}"},
 
+	{Method: "GET", Path: "/harnesses"},
 	{Method: "GET", Path: "/cluster"},
 	{Method: "GET", Path: "/edge_dispatchers"},
 	{Method: "POST", Path: "/edge_dispatchers"},

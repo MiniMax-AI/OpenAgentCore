@@ -510,8 +510,6 @@ func ValidateAgentSnapshot(raw contracts.RawJSON) (ParsedAgentSummary, error) {
 		}
 	}
 
-	summary.HarnessID = "default"
-	summary.HarnessVersion = ""
 	if hRaw, exists := agent["harness"]; exists && hRaw != nil {
 		hObj, ok := hRaw.(map[string]any)
 		if !ok {
@@ -2055,6 +2053,8 @@ type SessionMetadataRecord struct {
 	AgentVersion            int64
 	HarnessID               string
 	HarnessVersion          string
+	HarnessDriverDigest     string
+	HarnessWorkerSHA256     string
 	EnvironmentID           string
 	EnvironmentBuildID      string
 	EnvironmentSnapshotJSON contracts.RawJSON
@@ -2073,6 +2073,11 @@ type SessionMetadataRecord struct {
 	MainHead                contracts.ThreadHead
 	ExternalStatus          string
 	Usage                   SessionUsageSnapshot
+}
+
+// HarnessBinding is the harness build the session runs with.
+func (r *SessionMetadataRecord) HarnessBinding() contracts.HarnessBinding {
+	return contracts.HarnessBinding{ID: r.HarnessID, Version: r.HarnessVersion, DriverDigest: r.HarnessDriverDigest, WorkerSHA256: r.HarnessWorkerSHA256}
 }
 
 type CreateSessionInput struct {
@@ -2123,7 +2128,7 @@ type SessionMetadataStore struct {
 	masterKey      []byte
 	doorbell       contracts.Doorbell
 	clock          func() int64
-	resolveHarness func(id, version string) (string, string, error)
+	resolveHarness func(ref *contracts.HarnessRef) (contracts.HarnessDeclaration, error)
 	sandboxKinds   func(ctx context.Context) []string
 }
 
@@ -2138,8 +2143,9 @@ func NewSessionMetadataStore(db *sql.DB, events *EventStore, agents *MySQLAgentR
 	return &SessionMetadataStore{db: db, events: events, agents: agents, envs: envs, doorbell: doorbell, clock: clock}
 }
 
-// SetHarnessResolver configures concrete (harness_id, harness_version) validation & resolution at session freeze time.
-func (s *SessionMetadataStore) SetHarnessResolver(fn func(id, version string) (string, string, error)) {
+// SetHarnessResolver gives the store the harness build an agent's harness names, which a
+// new session is bound to.
+func (s *SessionMetadataStore) SetHarnessResolver(fn func(ref *contracts.HarnessRef) (contracts.HarnessDeclaration, error)) {
 	s.resolveHarness = fn
 }
 
@@ -2310,6 +2316,74 @@ func (s *SessionMetadataStore) nowMs(ctx context.Context) (int64, error) {
 	return queryDBNowMs(ctx, s.db)
 }
 
+// HarnessNeeds gives the capabilities an agent needs a harness to have: its own, and
+// those of the agents its multiagent block hands work to.
+func (r *MySQLAgentRegistry) HarnessNeeds(ctx context.Context, groupID string, agent contracts.RawJSON) ([]string, error) {
+	needs := contracts.AgentNeeds(agent)
+	refs, _, _ := extractPredefinedRefsFromRaw(agent)
+	for _, ref := range refs {
+		rm, ok := ref.(map[string]any)
+		if !ok || rm["type"] != "agent" {
+			continue
+		}
+		id, _ := rm["id"].(string)
+		var ver *int64
+		if v, ok := safePositiveInt(rm["version"]); ok {
+			ver = &v
+		}
+		sub, err := r.GetAgent(ctx, groupID, contracts.AgentRef{ID: id, Version: ver})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range contracts.AgentNeeds(sub) {
+			if !slices.Contains(needs, c) {
+				needs = append(needs, c)
+			}
+		}
+	}
+	slices.Sort(needs)
+	return needs, nil
+}
+
+// HarnessLacks refuses a harness build that lacks what an agent needs, naming the build
+// and the capabilities.
+func HarnessLacks(build contracts.HarnessDeclaration, agentName string, needs []string) error {
+	if missing := build.Missing(needs); len(missing) > 0 {
+		return &InvalidInputError{Message: fmt.Sprintf("the harness %s@%s lacks %s, which the agent %q needs", build.ID, build.Version, strings.Join(missing, ", "), agentName)}
+	}
+	return nil
+}
+
+// checkHarnessFits refuses a new session whose harness build lacks what its agent needs,
+// or does not speak its model's protocol.
+func (s *SessionMetadataStore) checkHarnessFits(ctx context.Context, groupID string, build contracts.HarnessDeclaration, agent contracts.RawJSON, modelAlias string) error {
+	needs, err := s.agents.HarnessNeeds(ctx, groupID, agent)
+	if err != nil {
+		return err
+	}
+	var named struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(agent, &named)
+	if err := HarnessLacks(build, named.Name, needs); err != nil {
+		return err
+	}
+	if modelAlias == "" {
+		modelAlias = agentModelID(agent)
+	}
+	if s.models == nil || modelAlias == "" {
+		return nil
+	}
+	m, err := s.models.Get(ctx, groupID, modelAlias)
+	if err != nil {
+		return nil // The turn says what is wrong with the model.
+	}
+	if !slices.Contains(build.SupportedProtocols, contracts.ModelProtocol(m.ProviderType)) {
+		return &InvalidInputError{Message: fmt.Sprintf("the harness %s@%s does not speak %s, the protocol of the model %q", build.ID, build.Version, m.ProviderType, modelAlias)}
+	}
+	return nil
+}
+
 func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessionInput) (*SessionMetadataRecord, error) {
 	groupID := normGroup(in.GroupID)
 	sessionID := in.SessionID
@@ -2328,14 +2402,15 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 	if err != nil {
 		return nil, err
 	}
-	frozenHID, frozenHVer := summary.HarnessID, summary.HarnessVersion
-	if s.resolveHarness != nil {
-		frozenHID, frozenHVer, err = s.resolveHarness(frozenHID, frozenHVer)
-		if err != nil {
-			return nil, &InvalidInputError{Message: err.Error()}
-		}
-	} else if frozenHVer == "" {
-		frozenHVer = "1"
+	if s.resolveHarness == nil {
+		return nil, &InvalidInputError{Message: "no harness is installed"}
+	}
+	build, err := s.resolveHarness(&contracts.HarnessRef{ID: summary.HarnessID, Version: summary.HarnessVersion})
+	if err != nil {
+		return nil, &InvalidInputError{Message: err.Error()}
+	}
+	if err := s.checkHarnessFits(ctx, groupID, build, agentRaw, in.ModelAlias); err != nil {
+		return nil, err
 	}
 
 	env, err := s.envs.Get(ctx, groupID, in.EnvironmentID)
@@ -2438,10 +2513,12 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO session_metadata
 			 (session_id, group_id, parent_session_id, principal_id, agent_id, agent_version, harness_id, harness_version,
+			  harness_driver_digest, harness_worker_sha256,
 			  environment_id, environment_build_id, environment_snapshot_json, model_alias, title,
 			  metadata_json, resources_json, budget_json, budget_webhook_armed, vault_ids_json, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sessionID, groupID, parentSessionID, in.PrincipalID, summary.ID, summary.Version, frozenHID, frozenHVer,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, groupID, parentSessionID, in.PrincipalID, summary.ID, summary.Version, build.ID, build.Version,
+			build.DriverDigest, build.WorkerArtifactSHA256,
 			env.EnvID, buildID, string(envSnap), in.ModelAlias, in.Title,
 			string(metaJSON), string(resJSON), budgetVal, budgetArmed, string(vaultIDsBytes), now, now,
 		); err != nil {
@@ -2488,6 +2565,7 @@ func scanSessionMetadataRow(scanner interface{ Scan(...any) error }) (*SessionMe
 	err := scanner.Scan(
 		&rec.SessionID, &rec.GroupID, &rec.ParentSessionID, &rec.PrincipalID,
 		&rec.AgentID, &rec.AgentVersion, &rec.HarnessID, &rec.HarnessVersion,
+		&rec.HarnessDriverDigest, &rec.HarnessWorkerSHA256,
 		&rec.EnvironmentID, &rec.EnvironmentBuildID, &envSnap, &rec.ModelAlias, &rec.Title,
 		&meta, &attr, &res, &budget, &vaultIDs, &arch, &del, &volDel, &rec.CreatedAt, &rec.UpdatedAt,
 		&rec.MainHead.LastSeq, &rec.MainHead.LastCreatedAt, &rec.MainHead.ContextSeq,
@@ -2548,6 +2626,7 @@ func scanSessionMetadataRow(scanner interface{ Scan(...any) error }) (*SessionMe
 const sessionSelectCols = `
 	sm.session_id, sm.group_id, sm.parent_session_id, sm.principal_id,
 	sm.agent_id, sm.agent_version, sm.harness_id, sm.harness_version,
+	sm.harness_driver_digest, sm.harness_worker_sha256,
 	sm.environment_id, sm.environment_build_id, sm.environment_snapshot_json, sm.model_alias, sm.title,
 	sm.metadata_json, sm.attributes_json, sm.resources_json, sm.budget_json, sm.vault_ids_json,
 	sm.archived_at, sm.deleted_at, sm.volume_deleted_at, sm.created_at, sm.updated_at,
@@ -3505,24 +3584,25 @@ func newValidationErr(status int, errType contracts.APIErrorType, msg string) *c
 	}
 }
 
-// SessionRoutingInfo holds group, model_alias, and pinned harness metadata for Runner/HostCallbacks.
+// SessionRoutingInfo holds group, model_alias, and the harness build the session is bound
+// to, for Runner/HostCallbacks.
 type SessionRoutingInfo struct {
-	GroupID        string
-	AgentID        string
-	AgentVersion   int64
-	HarnessID      string
-	HarnessVersion string
-	ModelAlias     string
+	GroupID      string
+	AgentID      string
+	AgentVersion int64
+	Harness      contracts.HarnessBinding
+	ModelAlias   string
 }
 
 func (s *SessionMetadataStore) GetSessionRouting(ctx context.Context, sessionID string) (*SessionRoutingInfo, error) {
 	var info SessionRoutingInfo
 	var del sql.NullInt64
+	h := &info.Harness
 	err := s.db.QueryRowContext(ctx,
-		`SELECT group_id, agent_id, agent_version, harness_id, harness_version, model_alias, deleted_at
+		`SELECT group_id, agent_id, agent_version, harness_id, harness_version, harness_driver_digest, harness_worker_sha256, model_alias, deleted_at
 		 FROM session_metadata WHERE session_id = ?`,
 		sessionID,
-	).Scan(&info.GroupID, &info.AgentID, &info.AgentVersion, &info.HarnessID, &info.HarnessVersion, &info.ModelAlias, &del)
+	).Scan(&info.GroupID, &info.AgentID, &info.AgentVersion, &h.ID, &h.Version, &h.DriverDigest, &h.WorkerSHA256, &info.ModelAlias, &del)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && del.Valid) {
 		return nil, &ThreadNotFoundError{Ref: contracts.ThreadRef{SessionID: sessionID, ThreadID: contracts.MainThreadID}}
 	}
@@ -3530,6 +3610,17 @@ func (s *SessionMetadataStore) GetSessionRouting(ctx context.Context, sessionID 
 		return nil, err
 	}
 	return &info, nil
+}
+
+// BindHarness stores the digests of the build a session created before bindings were
+// stored runs with, the first time it runs. A session that has them keeps them.
+func (s *SessionMetadataStore) BindHarness(ctx context.Context, sessionID string, build contracts.HarnessDeclaration) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE session_metadata SET harness_driver_digest = ?, harness_worker_sha256 = ?
+		 WHERE session_id = ? AND harness_id = ? AND harness_version = ? AND harness_driver_digest = ''`,
+		build.DriverDigest, build.WorkerArtifactSHA256, sessionID, build.ID, build.Version,
+	)
+	return err
 }
 
 // SessionNetworkingPolicy is the parsed environment networking policy exposed to runners.

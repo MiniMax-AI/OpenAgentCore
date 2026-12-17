@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -52,8 +49,6 @@ func main() {
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary (for fake sandbox provider)")
-	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional harnesses/minimax-code directory for pre-staging worker.bundle.mjs")
-	workerBundlePath := flag.String("worker-bundle-path", os.Getenv("OAC_WORKER_BUNDLE_PATH"), "optional explicit path to worker.bundle.mjs")
 	ownerID := flag.String("owner-id", os.Getenv("OAC_DISPATCHER_OWNER_ID"), "optional explicit dispatcher owner ID")
 	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id scope filter")
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted)")
@@ -97,13 +92,11 @@ func main() {
 		defer fp.Close()
 		prov = fp
 	case "microsandbox":
-		arts := discoverWorkerArtifacts(*harnessDir, *workerBundlePath)
 		mp, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 			MSBHome:           *msbHome,
 			RuntimeDir:        *msbRuntime,
 			DefaultImage:      *msbImage,
 			OutboundProxyAddr: *msbProxy,
-			WorkerArtifacts:   arts,
 		})
 		if err != nil {
 			log.Fatalf("init microsandbox provider: %v", err)
@@ -179,7 +172,7 @@ func main() {
 		WorkerRPCURL:        workerRPCURL,
 		WorkerPort:          *workerPort,
 		ImageRef:            imageRef,
-		SkipWorkerPatch:     provMode == "microsandbox",
+		CopyWorkerFile:      provMode == "microsandbox",
 		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
 		ProviderName:        provMode,
 		PollScope:           scope,
@@ -274,49 +267,6 @@ func startDispatcherHealthServer(addr string, tel *telemetry.Telemetry) *http.Se
 		}
 	}()
 	return srv
-}
-
-func discoverWorkerArtifacts(harnessDir, explicitBundle string) map[string]string {
-	out := map[string]string{}
-	add := func(p string) {
-		if p == "" {
-			return
-		}
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return
-		}
-		sum := sha256.Sum256(raw)
-		out[hex.EncodeToString(sum[:])] = p
-	}
-	if p := strings.TrimSpace(explicitBundle); p != "" {
-		add(p)
-		return out
-	}
-	if hd := strings.TrimSpace(harnessDir); hd != "" {
-		add(filepath.Join(hd, "dist", "worker.bundle.mjs"))
-		return out
-	}
-	cwd, err := os.Getwd()
-	if err == nil {
-		dir := cwd
-		for {
-			cand := filepath.Join(dir, "harnesses", "minimax-code", "dist", "worker.bundle.mjs")
-			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
-				add(cand)
-				break
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-	}
-	if len(out) == 0 {
-		log.Printf("WARNING: worker.bundle.mjs not found locally; set -harness-dir or -worker-bundle-path if pre-staging microsandbox image fails")
-	}
-	return out
 }
 
 func envOr(k, def string) string {

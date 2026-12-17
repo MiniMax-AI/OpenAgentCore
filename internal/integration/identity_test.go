@@ -38,7 +38,7 @@ func TestUserWorkspaceRunsOnTheInstallationModel(t *testing.T) {
 
 	_, _, env, raw := httpJSON(t, "POST", st.srv.URL+"/v1/environments", key, nil, map[string]any{"name": "env"})
 	_, _, agent, agRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
-		"name": "UserAgent", "model": map[string]any{"id": "fake-model"}, "harness": map[string]any{"id": "default", "version": "1"},
+		"name": "UserAgent", "model": map[string]any{"id": "fake-model"},
 	})
 	if env["id"] == nil || agent["id"] == nil {
 		t.Fatalf("create environment and agent: %s / %s", raw, agRaw)

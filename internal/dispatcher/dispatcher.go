@@ -59,8 +59,8 @@ type Config struct {
 	ImageRef           string
 	VolumeQuotaMiB     uint32
 	OutboundProxyAddr  string
-	// SkipWorkerPatch omits inline PatchText when Provider already pre-stages the SHA via CopyFile.
-	SkipWorkerPatch     bool
+	// CopyWorkerFile stages the worker as a copy of its file instead of inline text.
+	CopyWorkerFile      bool
 	AllowPrivateGitURLs bool
 	ProviderName    string
 	PollScope       contracts.WorkPollScope
@@ -392,6 +392,10 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		d.startFailed(work, errors.New(work.Spec.ResourcesRefused), true)
 		return
 	}
+	if work.Spec.HarnessRefused != "" {
+		d.startFailed(work, errors.New(work.Spec.HarnessRefused), true)
+		return
+	}
 
 	// Step 1: Write `sandboxes` desired-state row BEFORE calling Provider.Create.
 	row, err := d.table.UpsertCreating(
@@ -421,24 +425,36 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		mCancel()
 	}
 
-	// Verify worker artifact integrity if specified and optionally stage via PatchText.
+	// The worker starts only as the build the session is bound to: its file must have the
+	// digest the session holds.
 	var patches []contracts.RootfsPatch
 	if work.Spec.WorkerEntrypoint != "" && work.Spec.WorkerArtifactSHA != "" {
 		bundleBytes, rErr := os.ReadFile(work.Spec.WorkerEntrypoint)
 		if rErr != nil {
 			d.reportErr(fmt.Errorf("read worker artifact %s: %w", work.Spec.WorkerEntrypoint, rErr))
 			cleanupVM("", "failed", rErr.Error())
+			d.startFailed(work, fmt.Errorf("the harness worker %s cannot be read: %w", work.Spec.WorkerEntrypoint, rErr), true)
 			return
 		}
 		sum := sha256.Sum256(bundleBytes)
 		gotSHA := hex.EncodeToString(sum[:])
 		if !strings.EqualFold(gotSHA, work.Spec.WorkerArtifactSHA) {
-			err := fmt.Errorf("worker artifact sha256 mismatch: got %s want %s", gotSHA, work.Spec.WorkerArtifactSHA)
+			err := fmt.Errorf("the worker of the harness %s@%s has changed since the session started: its sha256 is %s, and the session runs with %s",
+				work.Spec.HarnessID, work.Spec.HarnessVersion, gotSHA, work.Spec.WorkerArtifactSHA)
 			d.reportErr(err)
 			cleanupVM("", "failed", err.Error())
+			d.startFailed(work, err, true)
 			return
 		}
-		if !d.cfg.SkipWorkerPatch {
+		if d.cfg.CopyWorkerFile {
+			patches = append(patches, contracts.RootfsPatch{
+				Kind:    contracts.PatchCopyFile,
+				Src:     work.Spec.WorkerEntrypoint,
+				Path:    "/opt/oac/worker.mjs",
+				Mode:    0o644,
+				Replace: true,
+			})
+		} else {
 			patches = append(patches, contracts.RootfsPatch{
 				Kind:    contracts.PatchText,
 				Path:    "/opt/oac/worker.mjs",

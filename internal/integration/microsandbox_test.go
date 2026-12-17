@@ -28,9 +28,9 @@ import (
 )
 
 func TestMicroSandboxLiveKVME2E(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -69,10 +69,7 @@ func TestMicroSandboxLiveKVME2E(t *testing.T) {
 		Clock:          clock,
 	})
 	sessions := store.NewSessionMetadataStore(st.db, es, st.agents, st.envs, st.bell, clock)
-	sessions.SetHarnessResolver(func(id, ver string) (string, string, error) {
-		d, err := st.harnesses.MustGet(id, ver)
-		return d.ID, d.Version, err
-	})
+	sessions.SetHarnessResolver(st.harnesses.Resolve)
 
 	workSecret := []byte("g3-kvm-work-secret-0123456789abc")
 	wq := store.NewWorkQueue(st.db, es, sl, st.bell, store.WorkQueueOptions{
@@ -81,9 +78,7 @@ func TestMicroSandboxLiveKVME2E(t *testing.T) {
 		HandoffWaitMs:      30_000,
 		LeaseMs:            30_000,
 		Clock:              clock,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
-			return st.harnesses.Get(id, ver)
-		},
+		HarnessResolver:    st.harnesses.Bound,
 	})
 
 	cb := harness.HostCallbacks{
@@ -137,9 +132,6 @@ func TestMicroSandboxLiveKVME2E(t *testing.T) {
 	msbProv, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 		MSBHome:      os.Getenv("MSB_HOME"),
 		DefaultImage: envOrDefault("MSB_PROBE_IMAGE", "node:22-bookworm-slim"),
-		WorkerArtifacts: map[string]string{
-			decl.WorkerArtifactSHA256: decl.WorkerArtifactPath,
-		},
 	})
 	if err != nil {
 		t.Fatalf("NewMicroSandboxProvider: %v", err)
@@ -173,7 +165,7 @@ func TestMicroSandboxLiveKVME2E(t *testing.T) {
 		WorkerWaitMs:    1_000,
 		WorkerBusyWaitMs: 150,
 		ImageRef:        envOrDefault("MSB_PROBE_IMAGE", "node:22-bookworm-slim"),
-		SkipWorkerPatch: true,
+		CopyWorkerFile:   true,
 		RebuildReporter: wq.ReportDegradedRebuild,
 		WorkerStderr:    &safeBuilderWriter{mu: &errMu, sb: &workerErrBuf},
 		OnError:         func(e error) { t.Logf("msb dispatcher error: %v", e) },

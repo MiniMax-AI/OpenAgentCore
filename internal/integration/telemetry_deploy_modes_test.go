@@ -15,7 +15,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/dispatcher"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/runner"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
@@ -160,9 +159,9 @@ func TestOTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
 }
 
 func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	ctx := context.Background()
 
@@ -216,9 +215,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 		HandoffWaitMs:      15_000,
 		LeaseMs:            5_000,
 		PollFallback:       40 * time.Millisecond,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
-			return st.harnesses.Get(id, ver)
-		},
+		HarnessResolver:    st.harnesses.Bound,
 	})
 	tel := telemetry.New(telemetry.Config{ServiceName: "mode-c-test", MetricsEnabled: true, TraceSampleRatio: 1.0})
 
@@ -375,9 +372,9 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 }
 
 func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	ctx := context.Background()
 
@@ -424,9 +421,7 @@ func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
 		HandoffWaitMs:      15_000,
 		LeaseMs:            5_000,
 		PollFallback:       40 * time.Millisecond,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
-			return st.harnesses.Get(id, ver)
-		},
+		HarnessResolver:    st.harnesses.Bound,
 	})
 
 	st.cp.DB = st.db

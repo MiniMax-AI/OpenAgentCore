@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -225,33 +224,6 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if ap := cp.effectiveAuthProvider(); ap != nil {
 			authMode = ap.Name()
 		}
-		type harnessSummary struct {
-			ID                 string                    `json:"id"`
-			Version            string                    `json:"version"`
-			SupportedProtocols []contracts.ModelProtocol `json:"supported_protocols"`
-			SupportsThinking   bool                      `json:"supports_thinking"`
-		}
-		var harnessList []harnessSummary
-		var defaultHarness string
-		if cp.Harnesses != nil {
-			defaultHarness = cp.Harnesses.Default().ID
-			decls := cp.Harnesses.List()
-			sort.Slice(decls, func(i, j int) bool {
-				if decls[i].ID != decls[j].ID {
-					return decls[i].ID < decls[j].ID
-				}
-				return decls[i].Version < decls[j].Version
-			})
-			harnessList = make([]harnessSummary, 0, len(decls))
-			for _, d := range decls {
-				harnessList = append(harnessList, harnessSummary{
-					ID:                 d.ID,
-					Version:            d.Version,
-					SupportedProtocols: d.SupportedProtocols,
-					SupportsThinking:   d.SupportsThinking,
-				})
-			}
-		}
 		authenticated := false
 		if ck, cErr := r.Cookie("oac_session"); cErr == nil && strings.TrimSpace(ck.Value) != "" {
 			if ap := cp.effectiveAuthProvider(); ap != nil {
@@ -280,8 +252,6 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 			"allow_signup":        cp.signupOpen(r.Context()),
 			"authenticated":       authenticated,
 			"brand":               "OpenAgentCore",
-			"harnesses":           harnessList,
-			"default_harness":     defaultHarness,
 			"automations_enabled": cp.Automations != nil,
 		}
 		if cp.BuiltinAuth != nil && !authenticated {
@@ -714,6 +684,8 @@ func (cp *ControlPlane) routeDialectAPI(w http.ResponseWriter, r *http.Request) 
 		cp.handlePlugins(w, r, segs[1:])
 	case "models":
 		cp.handleModels(w, r, dialect, segs[1:])
+	case "harnesses":
+		cp.handleHarnesses(w, r, dialect, segs[1:])
 	case "templates":
 		cp.handleTemplates(w, r, dialect, segs[1:])
 	case "model_catalog":
@@ -808,44 +780,6 @@ func (cp *ControlPlane) normalizeAgentModelField(ctx context.Context, groupID st
 	if err != nil || !v.Enabled {
 		return &store.InvalidInputError{Message: fmt.Sprintf("model %q is not connected, or is switched off", model.ID)}
 	}
-	return nil
-}
-
-func (cp *ControlPlane) validateAndPinAgentHarness(obj *store.OrderedObject) error {
-	if cp.Harnesses == nil {
-		return nil
-	}
-	var hid, hver string
-	if rawH, hasH := obj.Fields["harness"]; hasH && len(rawH) > 0 && string(rawH) != "null" {
-		var hObj map[string]any
-		if err := json.Unmarshal(rawH, &hObj); err != nil || hObj == nil {
-			return &store.InvalidInputError{Message: "harness must be a JSON object"}
-		}
-		idVal, ok := hObj["id"].(string)
-		if !ok || strings.TrimSpace(idVal) == "" {
-			return &store.InvalidInputError{Message: "harness.id must be a non-empty string"}
-		}
-		hid = strings.TrimSpace(idVal)
-		if vRaw, hasV := hObj["version"]; hasV && vRaw != nil {
-			vStr, ok := vRaw.(string)
-			if !ok || strings.TrimSpace(vStr) == "" {
-				return &store.InvalidInputError{Message: "harness.version must be a non-empty string"}
-			}
-			hver = strings.TrimSpace(vStr)
-		}
-	}
-	decl, ok := cp.Harnesses.Get(hid, hver)
-	if !ok {
-		return &store.InvalidInputError{Message: fmt.Sprintf("unknown harness %q version %q", hid, hver)}
-	}
-	pinned, err := json.Marshal(struct {
-		ID      string `json:"id"`
-		Version string `json:"version"`
-	}{ID: decl.ID, Version: decl.Version})
-	if err != nil {
-		return err
-	}
-	obj.Set("harness", contracts.RawJSON(pinned))
 	return nil
 }
 
@@ -1018,7 +952,7 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				if err := cp.normalizeAgentModelField(r.Context(), p.GroupID, obj); err != nil {
 					return nil, err
 				}
-				if err := cp.validateAndPinAgentHarness(obj); err != nil {
+				if err := cp.checkAgentHarness(r.Context(), p.GroupID, obj, true); err != nil {
 					return nil, err
 				}
 				if err := cp.normalizeAndPinAgentSkills(r.Context(), p.GroupID, obj); err != nil {
@@ -1112,7 +1046,8 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 			if err := cp.normalizeAgentModelField(r.Context(), p.GroupID, baseObj); err != nil {
 				return nil, err
 			}
-			if err := cp.validateAndPinAgentHarness(baseObj); err != nil {
+			_, statesHarness := updObj.Fields["harness"]
+			if err := cp.checkAgentHarness(r.Context(), p.GroupID, baseObj, statesHarness); err != nil {
 				return nil, err
 			}
 			if err := cp.normalizeAndPinAgentSkills(r.Context(), p.GroupID, baseObj); err != nil {
@@ -1595,6 +1530,9 @@ func (cp *ControlPlane) presentSession(ctx context.Context, rec *store.SessionMe
 	}
 	if dialect == contracts.DialectMA && rec.ModelAlias != "" {
 		out["model_alias"] = rec.ModelAlias
+	}
+	if dialect == contracts.DialectMA {
+		out["harness"] = contracts.HarnessRef{ID: rec.HarnessID, Version: rec.HarnessVersion}
 	}
 	return out
 }

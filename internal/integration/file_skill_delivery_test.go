@@ -128,13 +128,13 @@ func TestEndToEndDispatcherFileMountAndMiniMaxSkillDelivery(t *testing.T) {
 	workSecret := []byte("g6-work-secret-32bytes-012345678")
 	wq := store.NewWorkQueue(st.db, st.es, st.sl, st.bell, store.WorkQueueOptions{
 		WorkSecret: workSecret,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
+		HarnessResolver: func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
 			return contracts.HarnessDeclaration{
-				ID:                   id,
-				Version:              ver,
+				ID:                   b.ID,
+				Version:              b.Version,
 				WorkerArtifactPath:   workerScript,
 				WorkerArtifactSHA256: hex.EncodeToString(wSum[:]),
-			}, true
+			}, nil
 		},
 	})
 	// Cleanly test Dispatcher materializing FileMounts via FakeSandboxProvider History + instDir.

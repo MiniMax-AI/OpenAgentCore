@@ -154,6 +154,7 @@ func TestSessionMemoryMountWorkQueueAndSyncFromSession(t *testing.T) {
 	envs := NewEnvironmentStore(db, nil)
 	ms := NewMemoryStore(db, nil)
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetMemoryStore(ms)
 	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef")})
 
@@ -271,6 +272,7 @@ func TestMemoryNFCValidationDefaultAccessAndOversizedPreserve(t *testing.T) {
 	envs := NewEnvironmentStore(db, nil)
 	ms := NewMemoryStore(db, nil)
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetMemoryStore(ms)
 
 	_, err := ar.CreateOrUpdateAgent(ctx, "grp_nfc", "agt_nfc", nil, func(id string, ver int64) (contracts.RawJSON, error) {

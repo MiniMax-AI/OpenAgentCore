@@ -25,6 +25,7 @@ func TestMySQLWorkQueueLifecycleReclaimAndDeletes(t *testing.T) {
 	ag := NewAgentRegistry(db, clk)
 	envs := NewEnvironmentStore(db, clk)
 	sm := NewSessionMetadataStore(db, es, ag, envs, bell, clk)
+	sm.SetHarnessResolver(testHarness)
 
 	envRec, err := envs.Create(ctx, "g1", "env-wq", "", "cloud", nil, contracts.RawJSON(`{"type":"limited","allowed_hosts":["example.com"]}`), nil)
 	if err != nil {

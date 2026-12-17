@@ -15,7 +15,6 @@ import (
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
@@ -146,17 +145,8 @@ func TestHTTPResourcesSkillsFilesVaultsAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	harnesses, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                   "fake-harness",
-		Version:              "1",
-		DriverCommand:        []string{"/bin/true"},
-		WorkerArtifactPath:   "/bin/true",
-		WorkerArtifactSHA256: strings.Repeat("0", 64),
-		SupportedProtocols:   []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	harnesses := installed(t, testBuild("fake-harness", "1", contracts.HarnessCapabilities...))
+	sessions.SetHarnessResolver(harnesses.Resolve)
 
 	cp := &api.ControlPlane{
 		Events:      es,

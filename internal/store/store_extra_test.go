@@ -171,6 +171,7 @@ func TestRegistriesAndSessionLifecycle(t *testing.T) {
 	skills := NewSkillRegistry(db, nil)
 	envs := NewEnvironmentStore(db, nil)
 	sessions := NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(testHarness)
 
 	grp := "grp_" + newRandomID("r")
 	subID := "sub_" + newRandomID("a")

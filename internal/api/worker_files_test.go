@@ -26,6 +26,7 @@ func TestWorkerReadsTheFilesAttachedToItsSession(t *testing.T) {
 	agents := store.NewAgentRegistry(db, nil)
 	envs := store.NewEnvironmentStore(db, nil)
 	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(anyHarness)
 	files, err := store.NewFileStore(db, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)

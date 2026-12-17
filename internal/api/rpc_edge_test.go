@@ -26,6 +26,7 @@ func TestRPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
 	envs := store.NewEnvironmentStore(db, nil)
 	memStore := store.NewMemoryStore(db, nil)
 	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(anyHarness)
 	sessions.SetMemoryStore(memStore)
 	idem := store.NewIdempotencyStore(db, nil)
 	rq := store.NewRunQueue(db, es, bell, store.RunQueueOptions{})

@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -40,7 +39,6 @@ type MicroSandboxConfig struct {
 	DNSNameservers          []string
 	DisableRebindProtection bool
 	OutboundProxyAddr       string
-	WorkerArtifacts         map[string]string // sha256 -> host file path
 }
 
 type msbVMRecord struct {
@@ -55,10 +53,9 @@ type msbVMRecord struct {
 
 // MicroSandboxProvider implements L0 contracts.SandboxProvider on top of microsandbox/sdk/go.
 type MicroSandboxProvider struct {
-	cfg       MicroSandboxConfig
-	mu        sync.Mutex
-	vms       map[string]*msbVMRecord // instanceRef (name) -> live VM record
-	artifacts map[string]string       // lowercase sha256 -> host file path
+	cfg MicroSandboxConfig
+	mu  sync.Mutex
+	vms map[string]*msbVMRecord // instanceRef (name) -> live VM record
 }
 
 var (
@@ -102,14 +99,9 @@ func NewMicroSandboxProvider(cfg MicroSandboxConfig) (*MicroSandboxProvider, err
 		}
 	}
 
-	arts := make(map[string]string, len(cfg.WorkerArtifacts))
-	for k, v := range cfg.WorkerArtifacts {
-		arts[strings.ToLower(strings.TrimSpace(k))] = v
-	}
 	return &MicroSandboxProvider{
-		cfg:       cfg,
-		vms:       make(map[string]*msbVMRecord),
-		artifacts: arts,
+		cfg: cfg,
+		vms: make(map[string]*msbVMRecord),
 	}, nil
 }
 
@@ -171,14 +163,6 @@ func (m *MicroSandboxProvider) Home(context.Context) (string, error) {
 
 func (m *MicroSandboxProvider) Capabilities() Capabilities {
 	return Capabilities{PersistentVolume: true, InstallAtStart: true, ImageRef: true}
-}
-
-// RegisterWorkerArtifact maps a 64-char SHA-256 digest to a host bundle file so Create
-// can stage it zero-copy via Patch.CopyFile.
-func (m *MicroSandboxProvider) RegisterWorkerArtifact(sha256Hex, hostPath string) {
-	m.mu.Lock()
-	m.artifacts[strings.ToLower(strings.TrimSpace(sha256Hex))] = hostPath
-	m.mu.Unlock()
 }
 
 func isAlreadyExistsError(err error) bool {
@@ -328,7 +312,6 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 		microsandbox.Patch.Symlink("/workspace/.ma/events/"+opts.SessionID, "/mnt/session/events", microsandbox.PatchOptions{Replace: true}),
 	}
 
-	workerStaged := false
 	for _, p := range opts.Patches {
 		switch p.Kind {
 		case contracts.PatchMkdir:
@@ -343,9 +326,6 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 			mode := p.Mode
 			if mode == 0 {
 				mode = fileMode
-			}
-			if p.Path == "/opt/oac/worker.mjs" {
-				workerStaged = true
 			}
 			if len(p.RawBytes) > 0 || len(p.Content) > patchCopyThresholdBytes {
 				f, err := os.CreateTemp("", "oac-patch-*")
@@ -375,25 +355,6 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 				mode = fileMode
 			}
 			msbPatches = append(msbPatches, microsandbox.Patch.CopyFile(p.Src, p.Path, microsandbox.PatchOptions{Mode: &mode, Replace: p.Replace}))
-		}
-	}
-
-	if !workerStaged && opts.Labels != nil {
-		if shaHex := strings.ToLower(strings.TrimSpace(opts.Labels["oac.worker_artifact_sha256"])); shaHex != "" {
-			m.mu.Lock()
-			hostPath := m.artifacts[shaHex]
-			m.mu.Unlock()
-			if hostPath != "" {
-				data, err := os.ReadFile(hostPath)
-				if err != nil {
-					return nil, fmt.Errorf("read worker artifact %s: %w", hostPath, err)
-				}
-				sum := sha256.Sum256(data)
-				if hex.EncodeToString(sum[:]) != shaHex {
-					return nil, fmt.Errorf("worker artifact %s sha256 mismatch", hostPath)
-				}
-				msbPatches = append(msbPatches, microsandbox.Patch.CopyFile(hostPath, "/opt/oac/worker.mjs", microsandbox.PatchOptions{Mode: &fileMode, Replace: true}))
-			}
 		}
 	}
 

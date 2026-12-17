@@ -117,6 +117,9 @@ func (cp *ControlPlane) applyTemplateWrite(ctx context.Context, groupID string, 
 		case "skills":
 			doc.Skills = nil
 			err = strictJSON(v, &doc.Skills)
+		case "requires":
+			doc.Requires = nil
+			err = json.Unmarshal(v, &doc.Requires)
 		case "agent_id":
 			err = json.Unmarshal(v, &agentID)
 		case "environment_id":
@@ -306,6 +309,17 @@ func checkTemplate(doc *store.TemplateDocument) error {
 	}
 	if len(doc.Agent) == 0 && doc.Environment == nil {
 		return templateInvalid("a template holds an agent, an environment, or both: give agent or agent_id, environment or environment_id")
+	}
+	if len(doc.Requires) > 0 && len(doc.Agent) == 0 {
+		return templateInvalid("requires names what a harness needs to run the template's agent, and the template holds no agent")
+	}
+	for i, c := range doc.Requires {
+		if !slices.Contains(contracts.HarnessCapabilities, c) {
+			return templateInvalid("requires[%d] %q is not a capability; the capabilities are %s", i, c, strings.Join(contracts.HarnessCapabilities, ", "))
+		}
+		if slices.Contains(doc.Requires[:i], c) {
+			return templateInvalid("requires lists %q twice", c)
+		}
 	}
 	var named []string
 	if len(doc.Agent) > 0 {
@@ -673,6 +687,10 @@ func (cp *ControlPlane) useTemplate(w http.ResponseWriter, r *http.Request, grou
 			writeStoreError(w, err)
 			return
 		}
+		if err := cp.checkTemplateHarness(agent, doc.Requires); err != nil {
+			writeStoreError(w, err)
+			return
+		}
 		_ = json.Unmarshal(agent.Fields["name"], &use.AgentName)
 		use.BuildAgent = func(agentID string, version int64, skills []store.TemplateSkillUsed) (contracts.RawJSON, error) {
 			if len(skills) > 0 {
@@ -723,8 +741,36 @@ func (cp *ControlPlane) useTemplate(w http.ResponseWriter, r *http.Request, grou
 	writeJSON(w, http.StatusOK, out)
 }
 
+// checkTemplateHarness refuses to use a template whose agent would run with a harness that
+// lacks what the agent needs or what the template requires.
+func (cp *ControlPlane) checkTemplateHarness(agent *store.OrderedObject, requires []string) error {
+	if cp.Harnesses == nil {
+		return nil
+	}
+	var ref *contracts.HarnessRef
+	_ = json.Unmarshal(agent.Fields["harness"], &ref)
+	build, err := cp.Harnesses.Resolve(ref)
+	if err != nil {
+		return nil // A session of the agent is refused with the reason when it is created.
+	}
+	raw, err := agent.MarshalRaw()
+	if err != nil {
+		return err
+	}
+	needs := contracts.AgentNeeds(raw)
+	for _, c := range requires {
+		if !slices.Contains(needs, c) {
+			needs = append(needs, c)
+		}
+	}
+	slices.Sort(needs)
+	var name string
+	_ = json.Unmarshal(agent.Fields["name"], &name)
+	return store.HarnessLacks(build, name, needs)
+}
+
 // templateAgentFor prepares the agent of a template for a space: its name, a model that
-// is connected here, the installation's harness, and where it came from.
+// is connected here, the harness it names if it is installed, and where it came from.
 func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, raw contracts.RawJSON, rec *store.TemplateRecord, name, model string) (*store.OrderedObject, error) {
 	agent, err := store.ParseOrderedObject(raw)
 	if err != nil {
@@ -760,7 +806,7 @@ func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, ra
 		}
 		return nil, templateInvalid(`the template's model %q is not connected here. Choose one with "model": %s`, theirs.ID, strings.Join(names, ", "))
 	}
-	if err := cp.validateAndPinAgentHarness(agent); err != nil {
+	if err := cp.checkAgentHarness(ctx, groupID, agent, true); err != nil {
 		return nil, err
 	}
 	meta, err := withTemplateKeys(agent.Fields["metadata"], rec)

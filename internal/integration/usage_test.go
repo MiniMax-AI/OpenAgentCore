@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
@@ -43,7 +42,7 @@ func usageEndpoint(t *testing.T) string {
 // What the model's endpoint says a request used is what the session reports, what its
 // budget is held to, what its cost is priced from and what its usage segment carries.
 func TestModelUsageReachesSessionBudgetCostAndSegments(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
 		t.Fatal(err)
 	}

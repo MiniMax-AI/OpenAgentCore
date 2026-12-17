@@ -199,7 +199,7 @@ func TestTemplateSaveExportImportUse(t *testing.T) {
 	}
 	doc := saved["agent"].(map[string]any)
 	if !reflect.DeepEqual(doc["credentials"], agent["credentials"]) || !reflect.DeepEqual(doc["skills"], []any{map[string]any{"name": "greet"}}) ||
-		!reflect.DeepEqual(doc["harness"], map[string]any{"id": "fake-harness"}) || !reflect.DeepEqual(doc["model"], map[string]any{"id": "fast"}) ||
+		doc["harness"] != nil || !reflect.DeepEqual(doc["model"], map[string]any{"id": "fast"}) ||
 		doc["system"] != "You write <short> reports." {
 		t.Errorf("the agent of the template: %v", doc)
 	}
@@ -252,7 +252,7 @@ func TestTemplateSaveExportImportUse(t *testing.T) {
 	}
 	if _, has := madeAgent["vault_ids"]; has || !reflect.DeepEqual(madeAgent["metadata"], map[string]any{"owner": "blue", "template_id": importedID, "template_version": "1"}) ||
 		!reflect.DeepEqual(madeAgent["skills"], []any{map[string]any{"type": "custom", "skill_id": madeSkill["id"], "version": "1"}}) ||
-		!reflect.DeepEqual(madeAgent["harness"], map[string]any{"id": "fake-harness", "version": "7"}) {
+		madeAgent["harness"] != nil {
 		t.Errorf("the agent made: %v", madeAgent)
 	}
 	if !reflect.DeepEqual(without(madeEnv, "id", "created_at", "updated_at", "latest_build_id", "metadata"), without(env, "id", "created_at", "updated_at", "latest_build_id", "metadata")) ||

@@ -108,7 +108,7 @@ func TestIdempotencyKeyOnWrites(t *testing.T) {
 // An agent keeps every version it had: they can be listed, and each can be read.
 func TestAgentVersionHistory(t *testing.T) {
 	st := newTestStack(t, nil)
-	key, _, agentID := seedGroupAndEnvAgent(t, st, "grp_ver", "ver@example.com", "fake-model", "")
+	key, _, agentID := seedGroupAndEnvAgent(t, st, "grp_ver", "ver@example.com", "fake-model", "fake-harness")
 	other, _, _ := seedGroupAndEnvAgent(t, st, "grp_ver_other", "ver-other@example.com", "fake-model", "")
 	for _, name := range []string{"Second", "Third"} {
 		if code, _, _, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents/"+agentID, key, nil, map[string]any{"name": name}); code != 200 {

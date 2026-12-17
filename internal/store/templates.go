@@ -28,6 +28,9 @@ type TemplateDocument struct {
 	Agent       contracts.RawJSON    `json:"agent,omitempty"`
 	Environment *TemplateEnvironment `json:"environment,omitempty"`
 	Skills      []TemplateSkill      `json:"skills,omitempty"`
+	// Requires names capabilities a harness must have to run the agent, beyond those the
+	// agent's definition implies.
+	Requires []string `json:"requires,omitempty"`
 }
 
 // TemplateEnvironment is an environment as a create request states it.

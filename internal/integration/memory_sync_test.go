@@ -178,13 +178,13 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 	wSum := sha256.Sum256([]byte(workerScript))
 	wq := store.NewWorkQueue(st.db, st.es, st.sl, st.bell, store.WorkQueueOptions{
 		WorkSecret: workSecret,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
+		HarnessResolver: func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
 			return contracts.HarnessDeclaration{
-				ID:                   id,
-				Version:              ver,
+				ID:                   b.ID,
+				Version:              b.Version,
 				WorkerArtifactPath:   workerPath,
 				WorkerArtifactSHA256: hex.EncodeToString(wSum[:]),
-			}, true
+			}, nil
 		},
 	})
 	// Attach WorkerArtifactSHA? Better yet: register tiny worker via FakeSandboxOptions.WorkerPath and let WorkSpec point to workerPath via HarnessResolver!

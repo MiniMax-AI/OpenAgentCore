@@ -33,6 +33,7 @@ func TestOutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
 	agents := NewAgentRegistry(db, nil)
 	envs := NewEnvironmentStore(db, nil)
 	sessions := NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(testHarness)
 	sessions.SetOutbox(outbox)
 	segs := NewUsageSegmentStore(db)
 	segs.SetOutbox(outbox)
@@ -166,6 +167,7 @@ func TestGitHubResourceEncryptionVaultFallbackAndCascadeDelete(t *testing.T) {
 		t.Fatalf("NewVaultStore: %v", err)
 	}
 	sessions := NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(testHarness)
 	sessions.SetVaultStore(vaults)
 	if err := sessions.SetMasterKey(mk[:]); err != nil {
 		t.Fatalf("SetMasterKey: %v", err)

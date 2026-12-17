@@ -30,7 +30,7 @@ type WorkQueueOptions struct {
 	LeaseMs            int64
 	PollFallback       time.Duration
 	Clock              func() int64
-	HarnessResolver    func(id, version string) (contracts.HarnessDeclaration, bool)
+	HarnessResolver    func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error)
 	Vaults             *VaultStore
 	Skills             *MySQLSkillRegistry
 	MasterKey          []byte
@@ -66,7 +66,7 @@ type MySQLWorkQueue struct {
 	leaseMs            int64
 	pollFallback       time.Duration
 	clock              func() int64
-	harnessResolver    func(id, version string) (contracts.HarnessDeclaration, bool)
+	harnessResolver    func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error)
 	vaults             *VaultStore
 	skills             *MySQLSkillRegistry
 	masterKey          []byte
@@ -334,17 +334,19 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 
 		// Canonical Lock Order Step 1: session_metadata(session_id) FOR UPDATE
 		var (
-			groupID, envID, envBuildID, harnessID, harnessVer string
-			envSnap, resSnap, vaultSnap                       sql.NullString
-			archivedAt, deletedAt                             sql.NullInt64
+			groupID, envID, envBuildID  string
+			bound                       contracts.HarnessBinding
+			envSnap, resSnap, vaultSnap sql.NullString
+			archivedAt, deletedAt       sql.NullInt64
 		)
 		err = tx.QueryRowContext(ctx,
 			`SELECT group_id, environment_id, environment_build_id, environment_snapshot_json,
-			        resources_json, vault_ids_json, harness_id, harness_version, archived_at, deleted_at
+			        resources_json, vault_ids_json, harness_id, harness_version, harness_driver_digest, harness_worker_sha256,
+			        archived_at, deleted_at
 			 FROM session_metadata
 			 WHERE session_id = ? FOR UPDATE`,
 			sessionID,
-		).Scan(&groupID, &envID, &envBuildID, &envSnap, &resSnap, &vaultSnap, &harnessID, &harnessVer, &archivedAt, &deletedAt)
+		).Scan(&groupID, &envID, &envBuildID, &envSnap, &resSnap, &vaultSnap, &bound.ID, &bound.Version, &bound.DriverDigest, &bound.WorkerSHA256, &archivedAt, &deletedAt)
 		if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid || archivedAt.Valid {
 			return nil
 		}
@@ -479,9 +481,8 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			Generation:         newGen,
 			EnvironmentID:      envID,
 			EnvironmentBuildID: envBuildID,
-			HarnessID:          harnessID,
-			HarnessVersion:     harnessVer,
 		}
+		q.bindWorker(&spec, bound)
 		if resSnap.Valid && strings.TrimSpace(resSnap.String) != "" {
 			var items []struct {
 				Type          string `json:"type"`
@@ -666,14 +667,6 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 		}
 		if len(spec.NetworkingJSON) == 0 {
 			spec.NetworkingJSON = contracts.RawJSON(`{"type":"limited"}`)
-		}
-		if q.harnessResolver != nil {
-			if decl, ok := q.harnessResolver(harnessID, harnessVer); ok {
-				spec.HarnessID = decl.ID
-				spec.HarnessVersion = decl.Version
-				spec.WorkerEntrypoint = decl.WorkerArtifactPath
-				spec.WorkerArtifactSHA = decl.WorkerArtifactSHA256
-			}
 		}
 
 		token, err := SignWorkToken(q.workSecret, sessionID, newGen, DefaultWorkTokenTTL)
@@ -1448,6 +1441,29 @@ func (q *MySQLWorkQueue) SessionEnvironmentScope(ctx context.Context, sessionOrW
 	return groupID, envType, nil
 }
 
+// bindWorker puts the worker of the session's harness build into a spec, with the digest
+// the session is bound to, or says why the worker must not start.
+func (q *MySQLWorkQueue) bindWorker(spec *contracts.SandboxSpec, bound contracts.HarnessBinding) {
+	spec.HarnessID, spec.HarnessVersion = bound.ID, bound.Version
+	if q.harnessResolver == nil {
+		return
+	}
+	decl, err := q.harnessResolver(bound)
+	if err != nil {
+		spec.HarnessRefused = err.Error()
+		return
+	}
+	if decl.WorkerArtifactPath == "" {
+		spec.HarnessRefused = fmt.Sprintf("the harness %s@%s has no sandbox worker", decl.ID, decl.Version)
+		return
+	}
+	spec.WorkerEntrypoint = decl.WorkerArtifactPath
+	spec.WorkerArtifactSHA = decl.WorkerArtifactSHA256
+	if bound.DriverDigest != "" {
+		spec.WorkerArtifactSHA = bound.WorkerSHA256
+	}
+}
+
 // GetSandboxSpecReadOnly reads the frozen SandboxSpec for a session without altering work queue state.
 func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID string) (*contracts.SandboxSpec, string, error) {
 	tx, err := q.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -1455,18 +1471,20 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 		return nil, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var groupID, envID, envBuildID, harnessID, harnessVer string
+	var groupID, envID, envBuildID string
+	var bound contracts.HarnessBinding
 	var resSnap, envSnap, vaultSnap sql.NullString
 	var gen sql.NullInt64
 	err = tx.QueryRowContext(ctx,
 		`SELECT sm.group_id, sm.environment_id, COALESCE(sm.environment_build_id, ''),
-		        sm.harness_id, sm.harness_version, sm.resources_json, sm.environment_snapshot_json, sm.vault_ids_json,
+		        sm.harness_id, sm.harness_version, sm.harness_driver_digest, sm.harness_worker_sha256,
+		        sm.resources_json, sm.environment_snapshot_json, sm.vault_ids_json,
 		        w.generation
 		 FROM session_metadata sm
 		 LEFT JOIN work w ON w.session_id = sm.session_id
 		 WHERE sm.session_id = ? AND sm.deleted_at IS NULL`,
 		sessionID,
-	).Scan(&groupID, &envID, &envBuildID, &harnessID, &harnessVer, &resSnap, &envSnap, &vaultSnap, &gen)
+	).Scan(&groupID, &envID, &envBuildID, &bound.ID, &bound.Version, &bound.DriverDigest, &bound.WorkerSHA256, &resSnap, &envSnap, &vaultSnap, &gen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", &ResourceNotFoundError{Kind: "session", ID: sessionID}
 	}
@@ -1479,9 +1497,8 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 		Generation:         gen.Int64,
 		EnvironmentID:      envID,
 		EnvironmentBuildID: envBuildID,
-		HarnessID:          harnessID,
-		HarnessVersion:     harnessVer,
 	}
+	q.bindWorker(&spec, bound)
 	if envSnap.Valid && strings.TrimSpace(envSnap.String) != "" {
 		var snap struct {
 			Networking    contracts.RawJSON `json:"networking"`
@@ -1506,14 +1523,6 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 	}
 	if len(spec.NetworkingJSON) == 0 {
 		spec.NetworkingJSON = contracts.RawJSON(`{"type":"limited"}`)
-	}
-	if q.harnessResolver != nil {
-		if decl, ok := q.harnessResolver(harnessID, harnessVer); ok {
-			spec.HarnessID = decl.ID
-			spec.HarnessVersion = decl.Version
-			spec.WorkerEntrypoint = decl.WorkerArtifactPath
-			spec.WorkerArtifactSHA = decl.WorkerArtifactSHA256
-		}
 	}
 	var parsedVaultIDs []string
 	if vaultSnap.Valid && strings.TrimSpace(vaultSnap.String) != "" {

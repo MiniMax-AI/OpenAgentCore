@@ -309,21 +309,10 @@ func TestAllGoldenOTelMetricsOnHotPaths(t *testing.T) {
 
 	key, envID, _ := seedGroupAndEnvAgent(t, st, "grp_g8_otel", "g8otel@example.com", "fake-model", "")
 
-	// Helper to create an agent (default resumable or non-resumable sandbox-mode)
-	createAgent := func(name string, resumable bool) string {
-		decl := contracts.HarnessDeclaration{
-			ID:                    "fake-harness",
-			Version:               "1.0.0",
-			SupportsResumeByCallID: resumable,
-		}
-		_ = decl
+	createAgent := func(name string) string {
 		code, _, obj, raw := httpJSON(t, "POST", cpSrv.URL+"/v1/agents", key, nil, map[string]any{
 			"name":  name,
 			"model": map[string]any{"id": "fake-model"},
-			"harness": map[string]any{
-				"id":      "default",
-				"version": "1",
-			},
 			"tools": []map[string]any{
 				{"type": "agent_toolset_20260401"},
 				{"type": "custom", "name": "ask_user", "description": "ask user", "input_schema": map[string]any{"type": "object"}},
@@ -334,7 +323,7 @@ func TestAllGoldenOTelMetricsOnHotPaths(t *testing.T) {
 		}
 		return obj["id"].(string)
 	}
-	resumableAgentID := createAgent("g8-agent", true)
+	resumableAgentID := createAgent("g8-agent")
 
 	// 1. Outbox backlog gauge via webhooks dispatcher DrainDueOnce
 	_, _, _, whRaw := httpJSON(t, "POST", cpSrv.URL+"/v1/webhook_endpoints", key, nil, map[string]any{

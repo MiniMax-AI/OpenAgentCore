@@ -12,7 +12,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/dispatcher"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
@@ -31,9 +30,9 @@ type setupTestQueue struct {
 // what the waiting command is answered with. A name the sandbox sets is refused.
 func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	ctx := context.Background()
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	st := newTestStack(t, nil)
 	u, _, err := st.builtin.CreateUser(ctx, "setup@example.com", "pass1234", "grp_setup")
@@ -99,8 +98,8 @@ func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	wq := store.NewWorkQueue(st.db, st.es, st.sl, st.bell, store.WorkQueueOptions{
 		WorkSecret: workSecret,
 		Vaults:     st.vaults,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
-			return contracts.HarnessDeclaration{ID: id, Version: ver, WorkerArtifactPath: decl.WorkerArtifactPath, WorkerArtifactSHA256: decl.WorkerArtifactSHA256}, true
+		HarnessResolver: func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
+			return contracts.HarnessDeclaration{ID: b.ID, Version: b.Version, WorkerArtifactPath: decl.WorkerArtifactPath, WorkerArtifactSHA256: decl.WorkerArtifactSHA256}, nil
 		},
 	})
 	fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{})

@@ -690,7 +690,12 @@ async function dispatchRequest(msg) {
     let result;
     switch (method) {
       case 'ping':
-        result = { ok: true, active_drives: drives.size };
+        // The handshake: the protocol this driver speaks and what it can do.
+        result = {
+          protocol: 1,
+          capabilities: ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'skills.v1', 'subagents.v1', 'submit_custom_tool_result.v1'],
+          active_drives: drives.size,
+        };
         break;
       case 'drive':
         result = await handleDrive(params);

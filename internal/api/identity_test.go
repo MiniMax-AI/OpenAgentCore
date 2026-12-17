@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,13 +14,13 @@ import (
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 // identityStack is a control plane with one administrator and one user workspace: the
 // first account, and a workspace that account made with its first key.
 type identityStack struct {
+	db      *sql.DB
 	url     string
 	auth    *store.BuiltinAuthProvider
 	models  *store.ModelConfigStore
@@ -54,13 +55,7 @@ func newIdentityStack(t *testing.T, also ...func(*api.ControlPlane)) *identitySt
 	if err != nil {
 		t.Fatal(err)
 	}
-	harnesses, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID: "fake-harness", Version: "7", DriverCommand: []string{"/bin/true"}, WorkerArtifactPath: "/bin/true",
-		WorkerArtifactSHA256: strings.Repeat("0", 64), SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	harnesses := installed(t, testBuild("fake-harness", "7", contracts.HarnessCapabilities...))
 	cp := &api.ControlPlane{
 		Events:          es,
 		Log:             store.NewSessionLog(es, store.SessionLogOptions{Doorbell: bell}),
@@ -87,10 +82,11 @@ func newIdentityStack(t *testing.T, also ...func(*api.ControlPlane)) *identitySt
 	for _, f := range also {
 		f(cp)
 	}
+	sessions.SetHarnessResolver(cp.Harnesses.Resolve)
 	srv := httptest.NewServer(cp.Handler())
 	t.Cleanup(srv.Close)
 
-	st := &identityStack{url: srv.URL, auth: auth, models: models}
+	st := &identityStack{db: db, url: srv.URL, auth: auth, models: models}
 	resp, body, raw := doReq(t, http.DefaultClient, "POST", st.url+"/v1/console/signup", "", "", nil, map[string]any{"email": "admin@example.com", "password": "password123"})
 	if resp.StatusCode != 200 {
 		t.Fatalf("sign-up: %d %s", resp.StatusCode, raw)

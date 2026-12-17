@@ -48,8 +48,9 @@ func main() {
 	workerAddr := flag.String("worker-addr", "127.0.0.1:8082", "dedicated sandbox worker RPC listen address")
 	workerPublicURL := flag.String("worker-public-url", "", "worker RPC URL passed to sandbox workers (defaults to http://<worker-addr>/rpc)")
 	dsn := flag.String("dsn", os.Getenv("OAC_MYSQL_DSN"), "MySQL 8.0 DSN")
-	fakeHarnessBin := flag.String("fake-harness-bin", "", "the fake-harness binary, for tests: registers the harness \"fake-harness\" for agents that name it")
-	harnessDir := flag.String("harness-dir", os.Getenv("OAC_MINIMAX_CODE_DIR"), "optional path to harnesses/minimax-code directory")
+	harnessManifest := flag.String("harness-manifest", os.Getenv("OAC_HARNESS_MANIFEST"), "the manifest that lists the harnesses this installation runs")
+	defaultHarness := flag.String("default-harness", os.Getenv("OAC_DEFAULT_HARNESS"), "the harness of an agent that names none, as id or id@version")
+	sealManifest := flag.String("seal-harness-manifest", "", "write into this manifest the digests of the files its entries name, and exit")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary")
 	sandboxProvider := flag.String("sandbox-provider", envOr("OAC_SANDBOX_PROVIDER", "none"), "sandbox provider for Mode A dispatcher: none | fake | microsandbox | docker | e2b")
 	msbRuntime := flag.String("msb-runtime", os.Getenv("OAC_MSB_RUNTIME"), "optional directory with bin/msb and lib/libkrunfw.so* to link into -msb-home")
@@ -87,6 +88,12 @@ func main() {
 	modelCatalogURL := flag.String("model-catalog-url", modelCatalogDefault(), "public catalog read for the limits and prices a model's endpoint does not state; it is downloaded whole and searched here (empty = no catalog)")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
 	flag.Parse()
+	if *sealManifest != "" {
+		if err := harness.Seal(*sealManifest); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *sandboxMaxCPUs < 1 || *sandboxMaxCPUs > math.MaxUint8 || *sandboxMaxMemory < 1 || *sandboxMaxMemory > math.MaxUint32 {
 		log.Fatalf("-sandbox-max-cpus must be from 1 to %d and -sandbox-max-memory-mib at least 1", math.MaxUint8)
 	}
@@ -144,7 +151,6 @@ func main() {
 			E2B:              e2bCfg,
 			SandboxIdle:      *sandboxIdle,
 			NodeBin:          *nodeBin,
-			HarnessDir:       *harnessDir,
 			PollScopeGroup:   *pollScopeGroup,
 			PollScopeEnvType: *pollScopeEnvType,
 			Telemetry:        tel,
@@ -176,10 +182,8 @@ func main() {
 	bell := store.NewLocalDoorbell()
 	previews := store.NewMemoryPreviewChannel()
 
-	harnesses, err := loadHarnesses(*harnessDir, *nodeBin, *fakeHarnessBin)
-	if err != nil {
-		log.Fatal(err)
-	}
+	harnesses := harness.Load(*harnessManifest, *nodeBin)
+	harnesses.SetDefault(*defaultHarness)
 
 	agents := store.NewAgentRegistry(db, nil)
 	skills := store.NewSkillRegistry(db, nil)
@@ -197,8 +201,8 @@ func main() {
 			if err != nil {
 				return nil
 			}
-			decl, ok := harnesses.Get(routing.HarnessID, routing.HarnessVersion)
-			if !ok {
+			decl, err := harnesses.Bound(routing.Harness)
+			if err != nil {
 				return nil
 			}
 			return decl.IdempotentSandboxTools
@@ -233,21 +237,16 @@ func main() {
 	sessions.SetVaultStore(vaultStore)
 	sessions.SetMemoryStore(memStore)
 	sessions.SetSkillRegistry(skills)
-	sessions.SetHarnessResolver(func(id, ver string) (string, string, error) {
-		d, err := harnesses.MustGet(id, ver)
-		return d.ID, d.Version, err
-	})
+	sessions.SetHarnessResolver(harnesses.Resolve)
 
 	rq := store.NewRunQueue(db, es, bell, store.RunQueueOptions{})
 	wq := store.NewWorkQueue(db, es, sl, bell, store.WorkQueueOptions{
-		WorkSecret: workSecret,
-		Vaults:     vaultStore,
-		MasterKey:  masterKey,
-		Skills:     skills,
-		Telemetry:  tel,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
-			return harnesses.Get(id, ver)
-		},
+		WorkSecret:          workSecret,
+		Vaults:              vaultStore,
+		MasterKey:           masterKey,
+		Skills:              skills,
+		Telemetry:           tel,
+		HarnessResolver:     harnesses.Bound,
 		SandboxMaxResources: sandboxMax,
 	})
 
@@ -333,17 +332,18 @@ func main() {
 			return policy.ReviewOutputEvents(c, safetyRev, groupID, sessionID, evs)
 		}
 	}
+	// Each driver answers the handshake before the server takes requests: a build whose
+	// driver does not start or does not match its declaration is not available.
 	var driverPool *harness.DriverPool
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if rMode == "all" || rMode == "runner" {
 		driverPool = harness.NewDriverPool(harnesses, cb, nil)
 		defer driverPool.CloseAll()
-		warmCtx, warmCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := driverPool.Warmup(warmCtx, harnesses.List()...); err != nil {
-			warmCancel()
-			log.Fatalf("warmup driver pool: %v", err)
-		}
-		warmCancel()
+		driverPool.Warmup(warmCtx)
+	} else {
+		harnesses.Probe(warmCtx, nil)
 	}
+	warmCancel()
 	answerPool := harness.NewAnswerPool(harnesses, cb, nil)
 
 	edgeDispatchers := store.NewEdgeDispatcherStore(db)
@@ -596,16 +596,11 @@ func main() {
 			defer fp.Close()
 			prov = fp
 		case "microsandbox":
-			arts := map[string]string{}
-			if d, ok := harnesses.Get(harness.MiniMaxCodeHarnessID, ""); ok {
-				arts[d.WorkerArtifactSHA256] = d.WorkerArtifactPath
-			}
 			mp, mErr := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 				MSBHome:           *msbHome,
 				RuntimeDir:        *msbRuntime,
 				DefaultImage:      *msbImage,
 				OutboundProxyAddr: *msbProxy,
-				WorkerArtifacts:   arts,
 			})
 			if mErr != nil {
 				log.Fatalf("init microsandbox provider: %v", mErr)
@@ -652,7 +647,7 @@ func main() {
 			WorkerRPCURL:    workerURLInSandbox(provMode, pubURL),
 			WorkerPort:      wPort,
 			ImageRef:        imageRef,
-			SkipWorkerPatch:     provMode == "microsandbox",
+			CopyWorkerFile:      provMode == "microsandbox",
 		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
 			ProviderName:    provMode,
 			PollScope:       contracts.WorkPollScope{GroupID: strings.TrimSpace(*pollScopeGroup), EnvironmentType: strings.TrimSpace(*pollScopeEnvType)},
@@ -772,64 +767,6 @@ func main() {
 	_ = tel.Shutdown(telCtx)
 	telCancel()
 	_ = fmt.Sprintf("") // keep fmt import used if conditional branches change
-}
-
-// loadHarnesses registers the harnesses this process can run agents with. minimax-code
-// is the default, the harness of an agent that names none, and a server that cannot load
-// it does not start. The others run only the agents that name them.
-func loadHarnesses(harnessDir, nodeBin, fakeHarnessBin string) (*harness.Registry, error) {
-	mcodeDecl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
-		HarnessDir: harnessDir,
-		NodeBinary: nodeBin,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load the minimax-code harness: %w. Set OAC_MINIMAX_CODE_DIR, or -harness-dir, to the harnesses/minimax-code directory", err)
-	}
-	harnesses, err := harness.NewRegistry(mcodeDecl)
-	if err != nil {
-		return nil, fmt.Errorf("register minimax-code harness: %w", err)
-	}
-	log.Printf("registered harness %s@%s, the default", mcodeDecl.ID, mcodeDecl.Version)
-	// minimax-code-cli runs its turns on this host, not in a sandbox, so finding the mcode
-	// command on the machine does not bring it: the administrator switches it on.
-	if os.Getenv("OAC_ENABLE_MINIMAX_CODE_CLI") == "1" {
-		mcodeBin, err := harness.ResolveMcodeBinary("")
-		if err != nil {
-			return nil, fmt.Errorf("load minimax-code-cli harness: %w", err)
-		}
-		cliDecl, err := harness.MiniMaxCodeCLIDeclaration(harness.MiniMaxCodeCLIOptions{
-			NodeBinary: nodeBin,
-			McodeBin:   mcodeBin,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("load minimax-code-cli harness: %w", err)
-		}
-		if err := harnesses.Register(cliDecl); err != nil {
-			return nil, fmt.Errorf("register minimax-code-cli harness: %w", err)
-		}
-		log.Printf("registered harness %s@%s", cliDecl.ID, cliDecl.Version)
-	}
-	if fakeHarnessBin != "" {
-		fakeSHA, err := harness.FileSHA256(fakeHarnessBin)
-		if err != nil {
-			return nil, fmt.Errorf("load fake-harness: %w", err)
-		}
-		if err := harnesses.Register(contracts.HarnessDeclaration{
-			ID:                              "fake-harness",
-			Version:                         "1",
-			DriverCommand:                   []string{fakeHarnessBin},
-			WorkerArtifactPath:              fakeHarnessBin,
-			WorkerArtifactSHA256:            fakeSHA,
-			SupportedProtocols:              []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-			SupportsResumeByCallID:          true,
-			HarnessHandledCustomToolResults: true,
-			SupportsThinking:                true,
-		}); err != nil {
-			return nil, fmt.Errorf("register fake harness: %w", err)
-		}
-		log.Printf("registered harness fake-harness@1, for tests")
-	}
-	return harnesses, nil
 }
 
 // workerURLInSandbox is the worker RPC URL a worker is started with. An E2B sandbox has no
@@ -1062,7 +999,6 @@ type dispatcherRoleConfig struct {
 	E2B              sandbox.E2BConfig
 	SandboxIdle      time.Duration
 	NodeBin          string
-	HarnessDir       string
 	PollScopeGroup   string
 	PollScopeEnvType string
 	Telemetry        *telemetry.Telemetry
@@ -1084,19 +1020,11 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		defer fp.Close()
 		prov = fp
 	case "microsandbox":
-		arts := map[string]string{}
-		if d, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{
-			HarnessDir: cfg.HarnessDir,
-			NodeBinary: cfg.NodeBin,
-		}); err == nil {
-			arts[d.WorkerArtifactSHA256] = d.WorkerArtifactPath
-		}
 		mp, err := sandbox.NewMicroSandboxProvider(sandbox.MicroSandboxConfig{
 			MSBHome:           cfg.MSBHome,
 			RuntimeDir:        cfg.MSBRuntime,
 			DefaultImage:      cfg.MSBImage,
 			OutboundProxyAddr: cfg.MSBProxy,
-			WorkerArtifacts:   arts,
 		})
 		if err != nil {
 			log.Fatalf("init microsandbox provider: %v", err)
@@ -1169,7 +1097,7 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		WorkerRPCURL:        workerURLInSandbox(provMode, pubURL),
 		WorkerPort:          wPort,
 		ImageRef:            imageRef,
-		SkipWorkerPatch:     provMode == "microsandbox",
+		CopyWorkerFile:      provMode == "microsandbox",
 		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
 		ProviderName:        provMode,
 		PollScope:           scope,

@@ -23,13 +23,15 @@ func TestClusterEndpoint(t *testing.T) {
 		t.Fatalf("NewBuiltinAuthProvider: %v", err)
 	}
 	reg := store.NewClusterRegistry(db)
+	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(anyHarness)
 	cp := &api.ControlPlane{
 		Events:      es,
 		Log:         store.NewSessionLog(es, store.SessionLogOptions{Doorbell: bell}),
 		Doorbell:    bell,
 		Agents:      agents,
 		Envs:        envs,
-		Sessions:    store.NewSessionMetadataStore(db, es, agents, envs, bell, nil),
+		Sessions:    sessions,
 		BuiltinAuth: builtinAuth,
 		Auth:        builtinAuth,
 		Cluster:     reg,

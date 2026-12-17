@@ -105,6 +105,8 @@ func applyAdditiveMigrations(ctx context.Context, db *sql.DB) error {
 		{"environment_builds", "heartbeat_at", "ALTER TABLE environment_builds ADD COLUMN heartbeat_at BIGINT NOT NULL DEFAULT 0 AFTER owner"},
 		{"environment_builds", "installed_json", "ALTER TABLE environment_builds ADD COLUMN installed_json LONGTEXT NULL AFTER logs_text"},
 		{"vault_audit", "session_id", "ALTER TABLE vault_audit ADD COLUMN session_id VARCHAR(64) NOT NULL DEFAULT '' AFTER credential_id"},
+		{"session_metadata", "harness_driver_digest", "ALTER TABLE session_metadata ADD COLUMN harness_driver_digest VARCHAR(64) NOT NULL DEFAULT '' AFTER harness_version"},
+		{"session_metadata", "harness_worker_sha256", "ALTER TABLE session_metadata ADD COLUMN harness_worker_sha256 VARCHAR(64) NOT NULL DEFAULT '' AFTER harness_driver_digest"},
 	}
 	for _, c := range checks {
 		var cnt int

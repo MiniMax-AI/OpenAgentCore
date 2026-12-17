@@ -13,50 +13,67 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-func TestMiniMaxCodeDeclarationAndDriverPing(t *testing.T) {
-	decl, err := MiniMaxCodeDeclaration(MiniMaxCodeOptions{})
+// repoManifest gives a sealed copy of the repository's manifest, next to links to the
+// harnesses it lists, with the given entries added.
+func repoManifest(t *testing.T, extra ...ManifestEntry) string {
+	t.Helper()
+	repo, err := filepath.Abs("../../harnesses")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
-	if len(decl.WorkerArtifactSHA256) != 64 {
-		t.Fatalf("unexpected sha256: %q", decl.WorkerArtifactSHA256)
+	m, err := ReadManifest(filepath.Join(repo, "harnesses.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Harnesses = append(m.Harnesses, extra...)
+	dir := t.TempDir()
+	for _, e := range m.Harnesses {
+		if _, err := os.Lstat(filepath.Join(dir, e.Dir)); err == nil {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(repo, e.Dir), filepath.Join(dir, e.Dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "harnesses.json")
+	raw, _ := json.Marshal(m)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Seal(path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The repository's manifest, sealed, loads its harness, whose driver answers the handshake.
+func TestRepoManifestLoadsAndItsDriverAnswersTheHandshake(t *testing.T) {
+	reg := Load(repoManifest(t), "")
+	builds := reg.Available()
+	if len(builds) != 1 {
+		entries, problems := reg.Entries()
+		t.Fatalf("available %v; entries %+v; problems %v", builds, entries, problems)
+	}
+	decl := builds[0]
+	if len(decl.WorkerArtifactSHA256) != 64 || len(decl.DriverDigest) != 64 {
+		t.Fatalf("digests %q %q", decl.WorkerArtifactSHA256, decl.DriverDigest)
 	}
 	if !decl.IsToolIdempotent("read", nil) || decl.IsToolIdempotent("bash", nil) {
 		t.Fatalf("unexpected idempotent tool defaults")
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{}, nil)
-	if err != nil {
-		t.Fatalf("SpawnDriverProcess: %v", err)
-	}
-	defer dp.Close()
-	if !dp.IsAlive() {
-		t.Fatalf("expected live driver process after ping")
-	}
-}
-
-func TestDriverPoolWarmupReusesSharedProcess(t *testing.T) {
-	decl, err := MiniMaxCodeDeclaration(MiniMaxCodeOptions{})
-	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
-	}
-	reg, err := NewRegistry(decl)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
+	if !decl.SupportsResumeByCallID || !decl.HarnessHandledCustomToolResults {
+		t.Fatalf("the capabilities do not set what the runner and the API decide with: %+v", decl)
 	}
 	pool := NewDriverPool(reg, HostCallbacks{}, nil)
 	defer pool.CloseAll()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := pool.Warmup(ctx, reg.List()...); err != nil {
-		t.Fatalf("Warmup: %v", err)
+	pool.Warmup(ctx)
+	if len(reg.Available()) != 1 {
+		entries, _ := reg.Entries()
+		t.Fatalf("the handshake failed: %+v", entries)
 	}
 	dp1, err := pool.Acquire(ctx, decl, "sess_a", false)
 	if err != nil {
@@ -71,39 +88,31 @@ func TestDriverPoolWarmupReusesSharedProcess(t *testing.T) {
 	}
 }
 
-// node and mcode come from the flags, the environment or PATH, never from a version
-// manager's directory under the home of whoever runs the server.
-func TestNodeAndMcodeAreNotLookedUpUnderHome(t *testing.T) {
+// node comes from the flag, the environment or PATH, never from a version manager's
+// directory under the home of whoever runs the server.
+func TestNodeIsNotLookedUpUnderHome(t *testing.T) {
 	home := t.TempDir()
-	for path, script := range map[string]string{
-		".local/share/fnm/node-versions/v24.0.0/installation/bin/node":  "#!/bin/sh\necho 24.0.0\n",
-		".local/share/fnm/node-versions/v24.0.0/installation/bin/mcode": "#!/bin/sh\n",
-		".local/share/fnm/aliases/default/bin/mcode":                    "#!/bin/sh\n",
-	} {
-		full := filepath.Join(home, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	full := filepath.Join(home, ".local/share/fnm/node-versions/v24.0.0/installation/bin/node")
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("#!/bin/sh\necho 24.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("OAC_NODE_BIN", "")
-	t.Setenv("OAC_MCODE_BIN", "")
 	if got, err := ResolveNodeBinary(""); err == nil {
 		t.Errorf("node found at %s", got)
 	}
-	if got, err := ResolveMcodeBinary(""); err == nil {
-		t.Errorf("mcode found at %s", got)
-	}
 }
+
+const minimaxCodeDir = "../../harnesses/minimax-code"
 
 // A model config that names no model is an error in the harness; it does not call the
 // endpoint with a name of its own.
 func TestHarnessRefusesAConfigWithoutAModelName(t *testing.T) {
-	dir, err := DefaultMiniMaxCodeDir()
+	dir, err := filepath.Abs(minimaxCodeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +132,7 @@ try { console.log('model=' + endpointLlm({ baseUrl: 'http://127.0.0.1:1' }).mode
 // read from a cache nor written to it, output tokens (reasoning included, once), and the
 // tokens read from and written to a cache. Each protocol's response says this its own way.
 func TestHarnessReadsUsageFromBothProtocols(t *testing.T) {
-	dir, err := DefaultMiniMaxCodeDir()
+	dir, err := filepath.Abs(minimaxCodeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +210,7 @@ console.log(JSON.stringify(res.usage));`
 
 // An image in a user message reaches the model in the way its protocol takes images.
 func TestHarnessPassesAUsersImageInBothProtocols(t *testing.T) {
-	dir, err := DefaultMiniMaxCodeDir()
+	dir, err := filepath.Abs(minimaxCodeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +254,7 @@ await endpointLlm({ baseUrl: ` + strconv.Quote(srv.URL) + `, model: 'm', api: ` 
 // A file attached to the session after the sandbox started is in place before the next tool
 // call runs, and a file the agent has changed since is not fetched over.
 func TestWorkerFetchesAFileAttachedAfterItStarted(t *testing.T) {
-	dir, err := DefaultMiniMaxCodeDir()
+	dir, err := filepath.Abs(minimaxCodeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,38 +297,5 @@ console.log(JSON.stringify(seen));`
 	out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
 	if got, want := strings.TrimSpace(string(out)), `["hello world","changed by the agent"]`; err != nil || got != want {
 		t.Fatalf("the tool calls read %s, want %s (%v)", got, want, err)
-	}
-}
-
-// An agent that names no harness, or names "default", gets the harness the registry was
-// given as its default, whatever else is registered and in whatever order.
-func TestRegistryHasOneStatedDefault(t *testing.T) {
-	decl := func(id string) contracts.HarnessDeclaration {
-		return contracts.HarnessDeclaration{
-			ID: id, Version: "1", DriverCommand: []string{"/bin/true"}, WorkerArtifactPath: "/bin/true",
-			WorkerArtifactSHA256: strings.Repeat("0", 64), SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-		}
-	}
-	reg, err := NewRegistry(decl("main"), decl("aaa"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.Register(decl("zzz")); err != nil {
-		t.Fatal(err)
-	}
-	for id, want := range map[string]string{"": "main", "default": "main", "main": "main", "aaa": "aaa", "zzz": "zzz"} {
-		if got, ok := reg.Get(id, ""); !ok || got.ID != want {
-			t.Errorf("harness %q is %q, want %q", id, got.ID, want)
-		}
-	}
-	if _, ok := reg.Get("missing", ""); ok {
-		t.Error("a harness that is not registered was found")
-	}
-	// No harness can take the name that stands for the default.
-	if err := reg.Register(decl("default")); err == nil {
-		t.Error(`a harness with the id "default" was registered`)
-	}
-	if _, err := NewRegistry(decl("default")); err == nil {
-		t.Error(`a harness with the id "default" became the default`)
 	}
 }

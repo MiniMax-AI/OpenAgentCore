@@ -221,13 +221,13 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 		WorkSecret: workSecret,
 		Vaults:     st.vaults,
 		Skills:     st.skills,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
+		HarnessResolver: func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
 			return contracts.HarnessDeclaration{
-				ID:                   id,
-				Version:              ver,
+				ID:                   b.ID,
+				Version:              b.Version,
 				WorkerArtifactPath:   workerPath,
 				WorkerArtifactSHA256: hex.EncodeToString(wSum[:]),
-			}, true
+			}, nil
 		},
 	})
 	fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{WorkerPath: workerPath})
