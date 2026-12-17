@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/egress"
 )
 
 const fakeE2BKey = "test-key"
@@ -66,11 +67,14 @@ type fakeE2B struct {
 	created  []e2bCreateBody
 	networks []e2bNetwork
 	uploads  []map[string]fakeE2BFile
+	files    map[string][]byte // uploads to any other path, as sent
 	started  []*fakeE2BProc
 	procs    map[uint32]*fakeE2BProc
 	pageSize int
 	// run is what a started process does; nil reads its stdin and exits 0.
 	run func(p *fakeE2BProc) int
+	// maxUpload, when set, refuses a larger upload as a proxy in front of a service does.
+	maxUpload int
 }
 
 func (f *fakeE2B) count(call string) int {
@@ -131,7 +135,7 @@ func (f *fakeE2B) handler() http.Handler {
 			h(w, r)
 		})
 	}
-	api("POST /v2/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+	api("POST /sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		var body e2bCreateBody
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.created = append(f.created, body)
@@ -150,7 +154,14 @@ func (f *fakeE2B) handler() http.Handler {
 			k, _ = url.QueryUnescape(k)
 			filter[k], _ = url.QueryUnescape(v)
 		}
-		states := strings.Split(r.URL.Query().Get("state"), ",")
+		// One state per value, as some compatible services take it.
+		states := r.URL.Query()["state"]
+		for _, st := range states {
+			if st != "running" && st != "paused" {
+				fakeE2BError(w, http.StatusBadRequest, "unknown state "+st)
+				return
+			}
+		}
 		var ids []string
 		for id, b := range f.boxes {
 			ok := slices.Contains(states, b.state)
@@ -174,7 +185,7 @@ func (f *fakeE2B) handler() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	})
-	api("POST /v2/sandboxes/{id}/connect", func(w http.ResponseWriter, r *http.Request) {
+	api("POST /sandboxes/{id}/connect", func(w http.ResponseWriter, r *http.Request) {
 		b := f.boxes[r.PathValue("id")]
 		if b.state == "paused" {
 			w.WriteHeader(http.StatusCreated)
@@ -242,6 +253,22 @@ func (f *fakeE2B) handler() http.Handler {
 		return p
 	}
 	envd("POST /files", func(w http.ResponseWriter, r *http.Request, _ string) {
+		if guest := r.URL.Query().Get("path"); guest != e2bPatchTar && r.URL.Query().Get("username") == "root" {
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				fakeE2BError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if f.maxUpload > 0 && len(data) > f.maxUpload {
+				fakeE2BError(w, http.StatusRequestEntityTooLarge, "Request Entity Too Large")
+				return
+			}
+			f.mu.Lock()
+			f.files[guest] = data
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		if r.Header.Get("Content-Type") != "application/octet-stream" || r.URL.Query().Get("path") != e2bPatchTar || r.URL.Query().Get("username") != "root" {
 			fakeE2BError(w, http.StatusBadRequest, "unexpected upload "+r.URL.RawQuery)
 			return
@@ -364,7 +391,7 @@ func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 func newTestE2B(t *testing.T, cfg E2BConfig) (*E2BProvider, *fakeE2B) {
 	t.Helper()
-	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}}
+	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}, files: map[string][]byte{}}
 	srv := httptest.NewServer(f.handler())
 	t.Cleanup(srv.Close)
 	// Runs before srv.Close, which waits for the streams of processes still running.
@@ -593,15 +620,16 @@ func TestE2BCreateResumesTheSandboxOfTheVolume(t *testing.T) {
 	if second.InstanceRef != first.InstanceRef || f.box(first.InstanceRef).state != "running" {
 		t.Fatalf("second Create returned %+v, want %s resumed", second, first.InstanceRef)
 	}
-	if n := f.count("POST /v2/sandboxes"); n != 1 {
+	if n := f.count("POST /sandboxes"); n != 1 {
 		t.Errorf("created %d sandboxes, want 1", n)
 	}
-	if n := f.count("POST /v2/sandboxes/sbx1/connect"); n != 1 {
+	if n := f.count("POST /sandboxes/sbx1/connect"); n != 1 {
 		t.Errorf("connect called %d times, want 1", n)
 	}
 	// The policy of this Create replaces the one the sandbox was created with.
-	if len(f.networks) != 1 || len(f.networks[0].DenyOut) != 0 {
-		t.Errorf("network updates = %+v, want one that clears the rules", f.networks)
+	// An empty policy is not taken everywhere as one that allows everything.
+	if len(f.networks) != 1 || len(f.networks[0].DenyOut) != 0 || !slices.Equal(f.networks[0].AllowOut, []string{"0.0.0.0/0"}) {
+		t.Errorf("network updates = %+v, want one that allows all traffic", f.networks)
 	}
 	if len(f.uploads) != 1 || f.uploads[0]["opt/oac/worker.mjs"].Content != "v2" {
 		t.Errorf("patches on resume = %v", f.uploads)
@@ -971,9 +999,10 @@ func TestE2BNeedsAKey(t *testing.T) {
 func newRealE2B(t *testing.T, cfg E2BConfig) *E2BProvider {
 	t.Helper()
 	if os.Getenv("OAC_E2B_TEST") != "1" || os.Getenv("E2B_API_KEY") == "" {
-		t.Skip("set OAC_E2B_TEST=1, E2B_API_KEY and OAC_E2B_TEMPLATE to run against the real E2B API")
+		t.Skip("set OAC_E2B_TEST=1, E2B_API_KEY and OAC_E2B_TEMPLATE to run against the real E2B API; E2B_API_URL, E2B_SANDBOX_URL and E2B_DOMAIN name another E2B service")
 	}
 	cfg.APIKey, cfg.Template, cfg.Domain = os.Getenv("E2B_API_KEY"), os.Getenv("OAC_E2B_TEMPLATE"), os.Getenv("E2B_DOMAIN")
+	cfg.APIURL, cfg.SandboxURL, cfg.AccessToken = os.Getenv("E2B_API_URL"), os.Getenv("E2B_SANDBOX_URL"), os.Getenv("E2B_ACCESS_TOKEN")
 	p, err := NewE2BProvider(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1128,7 +1157,8 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	})
 	fetch := func(ref, target string) int {
 		t.Helper()
-		const js = `fetch(process.argv[1],{signal:AbortSignal.timeout(20000)}).then(()=>process.exit(0),()=>process.exit(7))`
+		// A service may refuse a host by answering for it, with an error status.
+		const js = `fetch(process.argv[1],{signal:AbortSignal.timeout(20000)}).then((r)=>process.exit(r.ok?0:7),()=>process.exit(7))`
 		_, _, code := runRealE2B(t, p, ref, "", "-c", `node -e "$1" "$2"`, "sh", js, target)
 		return code
 	}
@@ -1142,7 +1172,7 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	if code := fetch(inst.InstanceRef, "https://example.com"); code != 0 {
 		t.Fatalf("an allowed host is unreachable (exit %d)", code)
 	}
-	if code := fetch(inst.InstanceRef, "https://www.wikipedia.org"); code != 7 {
+	if code := fetch(inst.InstanceRef, "https://example.org"); code != 7 {
 		t.Fatalf("a host outside the allow-list answered (exit %d)", code)
 	}
 
@@ -1153,7 +1183,218 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	if inst, err = p.Create(ctx, opts); err != nil {
 		t.Fatalf("second Create: %v", err)
 	}
-	if code := fetch(inst.InstanceRef, "https://www.wikipedia.org"); code != 0 {
+	if code := fetch(inst.InstanceRef, "https://example.org"); code != 0 {
 		t.Fatalf("the unrestricted policy did not replace the limited one (exit %d)", code)
+	}
+}
+
+// A service named by its API URL is a home of its own; E2B's own keep the home they had,
+// since a changed home empties every session's workspace.
+func TestE2BHomeAndAccessToken(t *testing.T) {
+	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}}
+	var bearer []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearer = append(bearer, r.Header.Get("Authorization"))
+		f.handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	p, err := NewE2BProvider(E2BConfig{APIKey: fakeE2BKey, AccessToken: "tok", APIURL: srv.URL + "/", Scope: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home, _ := p.Home(context.Background()); home != "e2b:"+srv.URL+":s1" {
+		t.Errorf("home of a named service = %q", home)
+	}
+	if len(bearer) == 0 || bearer[0] != "Bearer tok" {
+		t.Errorf("Authorization = %q, want the access token", bearer)
+	}
+	// E2B itself, reached here through the fake.
+	fake, _ := url.Parse(srv.URL)
+	toFake := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		r.URL.Scheme, r.URL.Host = fake.Scheme, fake.Host
+		return http.DefaultTransport.RoundTrip(r)
+	})
+	p, err = NewE2BProvider(E2BConfig{APIKey: fakeE2BKey, Scope: "s1", HTTPClient: &http.Client{Transport: toFake}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home, _ := p.Home(context.Background()); home != "e2b:e2b.app:s1" {
+		t.Errorf("home of E2B = %q", home)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// An E2B sandbox with secrets holds placeholders and sends its requests through this
+// server's proxy, which it reaches at the address the server is given.
+func TestE2BSandboxWithSecretsUsesTheProxy(t *testing.T) {
+	const secret = "s3cret-value-that-must-stay-out"
+	proxy, err := egress.New(egress.Options{Seed: []byte("an installation secret for tests"), AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer upstream.Close()
+	live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: secret, Allow: []string{"api.example.com"}, InjectHeader: true}}}
+	p, f := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: "10.0.0.5:18083", NoProxy: []string{"10.0.0.0/8"}, Secrets: live}})
+	opts := e2bOpts("sess_1", 2)
+	opts.Secrets = live.secrets
+	inst, err := p.Create(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	name := opts.SandboxName
+	h, err := p.ExecStream(context.Background(), inst.InstanceRef, contracts.ExecStreamSpec{Cmd: "node", Env: map[string]string{"OWN": "1", "HTTPS_PROXY": "http://elsewhere:1"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.Wait(context.Background())
+	f.mu.Lock()
+	env := f.started[len(f.started)-1].Start.Process.Envs
+	given := fmt.Sprint(f.started) + fmt.Sprint(f.uploads)
+	ca := f.uploads[0]["opt/oac/egress-ca.pem"].Content
+	f.mu.Unlock()
+	proxyURL := "http://" + name + ":" + proxy.Password(name) + "@10.0.0.5:18083"
+	for k, v := range map[string]string{
+		"HTTPS_PROXY": proxyURL, "https_proxy": proxyURL, "NODE_USE_ENV_PROXY": "1", "SSL_CERT_FILE": "/opt/oac/ca-bundle.crt",
+		"NODE_EXTRA_CA_CERTS": "/opt/oac/egress-ca.pem", "API_KEY": proxy.Placeholder(name, "API_KEY"), "OWN": "1",
+	} {
+		if env[k] != v {
+			t.Errorf("the command's %s = %q, want %q", k, env[k], v)
+		}
+	}
+	if !strings.Contains(env["NO_PROXY"], "10.0.0.0/8") {
+		t.Errorf("NO_PROXY = %q", env["NO_PROXY"])
+	}
+	if ca != string(proxy.CACertPEM()) {
+		t.Error("the proxy's certificate was not written into the sandbox")
+	}
+	if strings.Contains(given, secret) || strings.Contains(given, "PRIVATE KEY") {
+		t.Fatal("the sandbox was given a secret value or a private key")
+	}
+	if code := viaProxy(t, proxy, name, upstream.URL); code != http.StatusOK {
+		t.Fatalf("the sandbox's request through the proxy answered %d", code)
+	}
+	if err := p.Stop(context.Background(), inst.InstanceRef); err != nil {
+		t.Fatal(err)
+	}
+	if code := viaProxy(t, proxy, name, upstream.URL); code != http.StatusProxyAuthRequired {
+		t.Fatalf("a paused sandbox's request answered %d", code)
+	}
+}
+
+// Without the proxy, or with a network the proxy would open, a sandbox with secrets is
+// refused rather than given them.
+func TestE2BRefusesSecretsItCannotKeepOut(t *testing.T) {
+	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
+	secrets := []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "v", Allow: []string{"api.example.com"}, InjectHeader: true}}
+	for name, tc := range map[string]struct {
+		cfg     E2BConfig
+		network contracts.RawJSON
+		want    string
+	}{
+		"no proxy":        {E2BConfig{}, unrestrictedNet, "egress"},
+		"limited network": {E2BConfig{Egress: &Egress{Proxy: proxy, Addr: "10.0.0.5:18083"}}, contracts.RawJSON(`{"type":"limited","allowed_hosts":["api.example.com"]}`), "limited"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, f := newTestE2B(t, tc.cfg)
+			opts := e2bOpts("sess_1", 1)
+			opts.Secrets, opts.NetworkingJSON = secrets, tc.network
+			if _, err := p.Create(context.Background(), opts); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Create err = %v, want a refusal that names %q", err, tc.want)
+			}
+			if n := f.count("POST /sandboxes"); n != 0 {
+				t.Fatalf("a refused Create created %d sandboxes", n)
+			}
+		})
+	}
+}
+
+// After a restart the server has a new proxy on the same seed, which knows no sandbox: the
+// previous generation's processes are shut out, and the next generation, on the same
+// sandbox, gets in.
+func TestE2BSecretsAfterARestart(t *testing.T) {
+	seed := []byte("an installation secret for tests")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer upstream.Close()
+	live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "v", Allow: []string{"api.example.com"}, InjectHeader: true}}}
+	before, _ := egress.New(egress.Options{Seed: seed, AllowPrivate: true})
+	p, f := newTestE2B(t, E2BConfig{Scope: "s", Egress: &Egress{Proxy: before, Addr: "10.0.0.5:18083", Secrets: live}})
+	opts := e2bOpts("sess_1", 1)
+	opts.Secrets = live.secrets
+	inst, err := p.Create(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after, _ := egress.New(egress.Options{Seed: seed, AllowPrivate: true})
+	restarted := newTestE2BOn(t, E2BConfig{Scope: "s", Egress: &Egress{Proxy: after, Addr: "10.0.0.5:18083", Secrets: live}}, p.cfg.APIURL)
+	if code := viaProxy(t, after, opts.SandboxName, upstream.URL); code != http.StatusProxyAuthRequired {
+		t.Fatalf("the previous generation through the new proxy answered %d", code)
+	}
+	opts2 := e2bOpts("sess_1", 2)
+	opts2.Secrets = live.secrets
+	inst2, err := restarted.Create(context.Background(), opts2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst2.InstanceRef != inst.InstanceRef || f.count("POST /sandboxes") != 1 {
+		t.Fatalf("the next generation got sandbox %s, want %s again", inst2.InstanceRef, inst.InstanceRef)
+	}
+	if code := viaProxy(t, after, opts2.SandboxName, upstream.URL); code != http.StatusOK {
+		t.Fatalf("the next generation through the new proxy answered %d", code)
+	}
+	h, err := restarted.ExecStream(context.Background(), inst2.InstanceRef, contracts.ExecStreamSpec{Cmd: "true"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.Wait(context.Background())
+	f.mu.Lock()
+	env := f.started[len(f.started)-1].Start.Process.Envs
+	f.mu.Unlock()
+	if env["API_KEY"] != after.Placeholder(opts2.SandboxName, "API_KEY") || !strings.Contains(env["HTTPS_PROXY"], opts2.SandboxName+":") {
+		t.Fatalf("the next generation's command has API_KEY=%q HTTPS_PROXY=%q", env["API_KEY"], env["HTTPS_PROXY"])
+	}
+}
+
+// A sandbox that holds a bearer token reaches nothing but the proxy, which refuses any
+// other identity on that token's hosts: a request that skips the proxy goes nowhere. It
+// keeps that when it is reclaimed, and loses it with the token.
+func TestE2BSandboxWithABearerTokenReachesOnlyTheProxy(t *testing.T) {
+	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
+	bearer := []contracts.SandboxSecretSpec{{EnvVar: "BOT_TOKEN", Value: "t", Allow: []string{"open.feishu.cn"}, Bearer: true}}
+	// The service matches a host name on ports 80 and 443 only, so the proxy is named by
+	// its address.
+	named, _ := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: "proxy.example.net:18083"}})
+	byName := e2bOpts("sess_0", 1)
+	byName.Secrets = bearer
+	if _, err := named.Create(context.Background(), byName); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "OAC_EGRESS_PUBLIC_ADDR") {
+		t.Fatalf("a proxy named by host name: %v", err)
+	}
+	for addr, want := range map[string]string{"10.0.0.5:18083": "10.0.0.5/32", "[fd00::5]:18083": "fd00::5/128"} {
+		p, f := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: addr}})
+		opts := e2bOpts("sess_1", 1)
+		opts.Secrets = bearer
+		if _, err := p.Create(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		locked := e2bNetwork{AllowOut: []string{want}, DenyOut: []string{"0.0.0.0/0"}}
+		if got := f.created[0].Network; got == nil || fmt.Sprint(*got) != fmt.Sprint(locked) {
+			t.Fatalf("proxy at %s: network = %+v, want %+v", addr, got, locked)
+		}
+		opts2 := e2bOpts("sess_1", 2)
+		opts2.Secrets = bearer
+		if _, err := p.Create(context.Background(), opts2); err != nil {
+			t.Fatal(err)
+		}
+		opts3 := e2bOpts("sess_1", 3)
+		if _, err := p.Create(context.Background(), opts3); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.networks) != 2 || fmt.Sprint(f.networks[0]) != fmt.Sprint(locked) || fmt.Sprint(f.networks[1]) != fmt.Sprint(e2bNetwork{AllowOut: []string{"0.0.0.0/0"}}) {
+			t.Fatalf("network updates = %+v, want the lock kept, then lifted", f.networks)
+		}
 	}
 }

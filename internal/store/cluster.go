@@ -1,7 +1,6 @@
 package store
 
 import (
-	"slices"
 	"context"
 	"database/sql"
 	"os"
@@ -160,22 +159,6 @@ func (c *ClusterRegistry) Run(ctx context.Context, role, id, kind, addr string) 
 // List returns every registered instance with its current load. An instance counts as up
 // while its heartbeat is fresh or it still holds an unexpired lease: runners and dispatchers
 // stop polling the queue when all their slots are busy, and only their leases keep moving.
-// SandboxKinds returns the sandbox providers of the dispatchers that are up, each once.
-// It is empty when none is up or the list cannot be read.
-func (c *ClusterRegistry) SandboxKinds(ctx context.Context) []string {
-	instances, _, err := c.List(ctx)
-	if err != nil {
-		return nil
-	}
-	var kinds []string
-	for _, in := range instances {
-		if in.Role == ClusterRoleDispatcher && in.Status == "up" && in.Provider != "" && !slices.Contains(kinds, in.Provider) {
-			kinds = append(kinds, in.Provider)
-		}
-	}
-	return kinds
-}
-
 func (c *ClusterRegistry) List(ctx context.Context) ([]ClusterInstance, int64, error) {
 	var nowMs int64
 	if err := c.db.QueryRowContext(ctx, `SELECT `+nowMsSQL).Scan(&nowMs); err != nil {

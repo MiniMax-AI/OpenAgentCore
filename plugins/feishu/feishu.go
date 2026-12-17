@@ -68,6 +68,9 @@ type Operations interface {
 	// Resource downloads what a message carries under key: kind is "image" for an image
 	// and "file" for a file, a recording or a video.
 	Resource(ctx context.Context, messageID, key, kind string) ([]byte, error)
+	// TenantToken exchanges the app's secret for a tenant token, which Feishu renews when
+	// less than half an hour of it is left.
+	TenantToken(ctx context.Context) (string, error)
 }
 
 // ErrRefused wraps an error of an operation when Feishu has answered and the answer will not
@@ -99,9 +102,12 @@ type Service struct {
 	oac     *oacClient
 	reg     registrar
 
-	// How often a running card is updated, unfinished work is looked at again, and pending
-	// registrations are checked for being due.
-	cardEvery, sweepEvery, pollEvery time.Duration
+	// How often a running card is updated, unfinished work is looked at again, pending
+	// registrations are checked for being due, and the tenant tokens of the Feishu CLI are
+	// exchanged again.
+	cardEvery, sweepEvery, pollEvery, cliEvery time.Duration
+	// cliMu makes one change to the Feishu CLI at a time.
+	cliMu sync.Mutex
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -116,6 +122,7 @@ type Service struct {
 	convLocks map[int64]*sync.Mutex        // one conversation is advanced by one goroutine at a time
 	following map[int64]context.CancelFunc // turns being followed, by message row
 	composed  map[int64]*outbound          // messages composed and not yet posted, by message row
+	cliTokens map[string]string            // the tenant token last written to a bot's vault, by bot ID
 }
 
 // runtime is one connected bot.
@@ -152,11 +159,13 @@ func New(cfg Config) (*Service, error) {
 		cardEvery:  3 * time.Second,
 		sweepEvery: 5 * time.Second,
 		pollEvery:  time.Second,
+		cliEvery:   10 * time.Minute,
 		downloads:  make(chan struct{}, 2),
 		bots:       map[string]*runtime{},
 		convLocks:  map[int64]*sync.Mutex{},
 		following:  map[int64]context.CancelFunc{},
 		composed:   map[int64]*outbound{},
+		cliTokens:  map[string]string{},
 	}, nil
 }
 
@@ -170,6 +179,9 @@ func (s *Service) Start(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
+	}
+	if err := s.addColumns(ctx); err != nil {
+		return err
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	active, err := s.listBots(ctx, "status = ?", botActive)
@@ -197,6 +209,7 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	every(s.sweepEvery, s.sweep)
 	every(s.pollEvery, func() { s.pollRegistrations(s.ctx) })
+	every(s.cliEvery, s.cliSweep)
 	return nil
 }
 

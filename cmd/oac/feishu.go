@@ -29,6 +29,7 @@ type feishuBot struct {
 	EnvironmentID   string `json:"environment_id"`
 	Direct          bool   `json:"direct"`
 	Groups          bool   `json:"groups"`
+	CLI             bool   `json:"cli"`
 	VerificationURL string `json:"verification_url"`
 	ExpiresAt       string `json:"expires_at"`
 	Interval        int    `json:"interval"`
@@ -59,6 +60,7 @@ func feishuAdd(args []string) error {
 	env := fs.String("env", "", "the environment its sessions run in, by name or id (default: the space's only environment)")
 	appID := fs.String("app-id", "", "use an existing Feishu app instead of creating one by scanning; its secret is read from stdin")
 	lark := fs.Bool("lark", false, "with --app-id: the app is on Lark, not Feishu")
+	cli := fs.Bool("cli", false, "let the agent use the Feishu CLI (lark-cli) as this bot")
 	noWait := fs.Bool("no-wait", false, "print the link to open and return, without waiting for the scan")
 	asJSON := fs.Bool("json", false, "print the bot as JSON")
 	if _, err := words(fs, args, 0, 0); err != nil {
@@ -74,6 +76,9 @@ func feishuAdd(args []string) error {
 	}
 	if *env != "" {
 		body["environment_id"] = *env
+	}
+	if *cli {
+		body["cli"] = true
 	}
 	if *appID != "" {
 		secret, err := io.ReadAll(stdin)
@@ -169,7 +174,7 @@ func feishuList(args []string) error {
 		return printJSON(out.Data)
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tAGENT\tCHATS")
+	fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tAGENT\tCHATS\tCLI")
 	for _, b := range out.Data {
 		status := b.Status
 		switch {
@@ -196,7 +201,11 @@ func feishuList(args []string) error {
 		if name == "" {
 			name = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", b.ID, name, status, b.Agent, strings.Join(chats, ", "))
+		cli := "off"
+		if b.CLI {
+			cli = "on"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, name, status, b.Agent, strings.Join(chats, ", "), cli)
 	}
 	return tw.Flush()
 }
@@ -221,6 +230,7 @@ func feishuSet(args []string) error {
 	onOff("direct", "answer private chats")
 	onOff("groups", "answer in groups where it is mentioned")
 	onOff("enabled", "connected to Feishu at all")
+	onOff("cli", "let the agent use the Feishu CLI (lark-cli) as this bot")
 	arg, err := words(fs, args, 1, 1)
 	if err != nil {
 		return err

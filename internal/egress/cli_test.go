@@ -4,14 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,64 +20,53 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-// TestARealCLIGetsItsTokenThroughTheProxy runs the Feishu command-line tool the way a
-// sandbox would: its app secret is a placeholder, its requests go through the proxy, and
-// it trusts the proxy's CA. A stand-in for Feishu, reached in place of open.feishu.cn,
-// gives a token only for the real secret. Nothing leaves this machine.
+// TestARealCLIActsAsItsOwnBot runs the Feishu command-line tool the way a sandbox does:
+// it holds a placeholder for its bot's short-lived token, its requests go through the
+// proxy, and it trusts the proxy's CA. Two sandboxes stand for two bots. A personal profile
+// and a user token are planted where the tool would find them. A stand-in for Feishu, reached
+// in place of open.feishu.cn, records what it receives. Nothing leaves this machine.
 //
 //	OAC_LARK_CLI=<path to the lark-cli binary> go test ./internal/egress -run RealCLI -v
-func TestARealCLIGetsItsTokenThroughTheProxy(t *testing.T) {
+func TestARealCLIActsAsItsOwnBot(t *testing.T) {
 	cli := os.Getenv("OAC_LARK_CLI")
 	if cli == "" {
 		t.Skip("set OAC_LARK_CLI to the lark-cli binary")
 	}
-	const appID, realSecret, token = "cli_a0000000000000ff", "the-real-app-secret-0123456789", "t-issued-by-the-stand-in"
+	const personalToken = "u-a-personal-user-token"
+	bots := []struct{ name, appID, token, botName string }{
+		{"oac-sess_one-g1-a1", "cli_a0000000000000a1", "t-bot-one-token", "Bot one"},
+		{"oac-sess_two-g1-a1", "cli_a0000000000000a2", "t-bot-two-token", "Bot two"},
+	}
 
 	var mu sync.Mutex
 	var calls []string
-	var secretSeen string
 	feishu := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		_, _ = io.ReadAll(r.Body)
+		auth := r.Header.Get("Authorization")
 		mu.Lock()
-		calls = append(calls, r.Method+" "+r.Host+r.URL.Path+" "+r.Header.Get("Content-Type")+" DPoP="+fmt.Sprint(r.Header.Get("DPoP") != ""))
+		calls = append(calls, r.Host+r.URL.Path+" "+auth)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		switch r.URL.Path {
-		case "/open-apis/auth/v3/tenant_access_token/internal":
-			var req struct {
-				AppID     string `json:"app_id"`
-				AppSecret string `json:"app_secret"`
+		for _, b := range bots {
+			if auth != "Bearer "+b.token {
+				continue
 			}
-			_ = json.Unmarshal(body, &req)
-			mu.Lock()
-			secretSeen = req.AppSecret
-			mu.Unlock()
-			if req.AppID != appID || req.AppSecret != realSecret {
-				io.WriteString(w, `{"code":10014,"msg":"app secret invalid"}`)
-				return
+			switch {
+			case r.URL.Path == "/open-apis/bot/v3/info":
+				fmt.Fprintf(w, `{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":%q,"open_id":"ou_%s"}}`, b.botName, b.appID)
+			case strings.HasSuffix(r.URL.Path, "/calendars/primary"):
+				_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"calendars":[{"calendar":{"calendar_id":"cal_bot","summary":"Bot","type":"primary","role":"owner"}}]}}`)
+			case strings.Contains(r.URL.Path, "/calendar/"):
+				_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"items":[{"event_id":"ev_1","summary":"Weekly sync","start_time":{"timestamp":"1797490800"},"end_time":{"timestamp":"1797494400"}}],"has_more":false}}`)
+			case strings.Contains(r.URL.Path, "/wiki/"):
+				_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"items":[{"space_id":"sp_1","name":"Team handbook"}],"has_more":false}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"code":404,"msg":"not simulated"}`)
 			}
-			fmt.Fprintf(w, `{"code":0,"msg":"ok","tenant_access_token":%q,"expire":7200}`, token)
-		case "/oauth/v3/token":
-			form, _ := url.ParseQuery(string(body))
-			mu.Lock()
-			secretSeen = form.Get("client_secret")
-			mu.Unlock()
-			if form.Get("client_id") != appID || form.Get("client_secret") != realSecret {
-				w.WriteHeader(http.StatusBadRequest)
-				io.WriteString(w, `{"code":20002,"error":"invalid_client","error_description":"The client secret is invalid."}`)
-				return
-			}
-			fmt.Fprintf(w, `{"code":0,"access_token":%q,"expires_in":7200,"token_type":"Bearer"}`, token)
-		case "/open-apis/bot/v3/info":
-			if r.Header.Get("Authorization") != "Bearer "+token {
-				io.WriteString(w, `{"code":99991663,"msg":"Invalid access token for authorization."}`)
-				return
-			}
-			io.WriteString(w, `{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":"Stand-in bot","open_id":"ou_stand_in"}}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			io.WriteString(w, `{"code":404,"msg":"not simulated"}`)
+			return
 		}
+		_, _ = io.WriteString(w, `{"code":99991663,"msg":"Invalid access token for authorization."}`)
 	})
 	// The stand-in answers TLS for whatever name it is asked for, signed by a CA of its own.
 	simCA, err := newAuthority([]byte("the stand-in's own authority...."))
@@ -103,10 +90,6 @@ func TestARealCLIGetsItsTokenThroughTheProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const name = "oac-sess_cli-g1-a1"
-	proxy.Register(name, func(context.Context) ([]contracts.SandboxSecretSpec, error) {
-		return []contracts.SandboxSecretSpec{{EnvVar: "FEISHU_APP_SECRET", Value: realSecret, Allow: []string{"accounts.feishu.cn"}, InjectHeader: true, InjectBody: true}}, nil
-	})
 	front := httptest.NewServer(proxy)
 	defer front.Close()
 
@@ -118,62 +101,82 @@ func TestARealCLIGetsItsTokenThroughTheProxy(t *testing.T) {
 	if err := os.WriteFile(caFile, bundle, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	placeholder := proxy.Placeholder(name, "FEISHU_APP_SECRET")
-	proxyURL := "http://" + name + ":" + proxy.Password(name) + "@" + front.Listener.Addr().String()
-	// Nothing of this machine's own environment or profile reaches the tool.
-	env := []string{
-		"PATH=/usr/bin:/bin",
-		"HOME=" + filepath.Join(dir, "home"),
-		"LARKSUITE_CLI_CONFIG_DIR=" + filepath.Join(dir, "config"),
-		"LARKSUITE_CLI_DATA_DIR=" + filepath.Join(dir, "data"),
-		"LARKSUITE_CLI_LOG_DIR=" + filepath.Join(dir, "logs"),
-		"LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1",
-		"LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1",
-		"HTTPS_PROXY=" + proxyURL,
-		"https_proxy=" + proxyURL,
-		"SSL_CERT_FILE=" + caFile,
-	}
-	run := func(stdin string, args ...string) ([]byte, error) {
+	home := filepath.Join(dir, "home")
+	run := func(env []string, stdin string, args ...string) (string, error) {
 		cmd := exec.Command(cli, args...)
-		cmd.Env, cmd.Dir, cmd.Stdin = env, dir, strings.NewReader(stdin)
-		return cmd.CombinedOutput()
+		cmd.Env, cmd.Dir, cmd.Stdin = append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, "LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1", "LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1"}, env...), dir, strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
 	}
-	// The tool is told its app the way a sandbox would do it: the secret it stores is the
-	// placeholder from the environment.
-	if out, err := run(placeholder, "config", "init", "--app-id", appID, "--app-secret-stdin", "--brand", "feishu"); err != nil {
-		t.Fatalf("config init: %v\n%s", err, out)
-	} else {
-		t.Logf("config init printed:\n%s", out)
+	// Someone planted a personal profile in the sandbox's home, as a person would make one.
+	if out, err := run(nil, "a-personal-app-secret", "config", "init", "--app-id", "cli_a00000000000personal", "--app-secret-stdin", "--brand", "feishu"); err != nil {
+		t.Fatalf("plant a personal profile: %v\n%s", err, out)
 	}
-	out, runErr := run("", "api", "GET", "/open-apis/bot/v3/info")
-	// The tool's own variable names would not do for the vault: with them in the
-	// environment it expects a ready token there and asks for none, whatever it has stored.
-	env = append(env, "LARKSUITE_CLI_APP_ID="+appID, "LARKSUITE_CLI_APP_SECRET="+placeholder)
-	if blocked, err := run("", "api", "GET", "/open-apis/bot/v3/info"); err == nil || !strings.Contains(string(blocked), "token_missing") {
-		t.Errorf("with its own variable names in the environment the tool printed (err=%v):\n%s", err, blocked)
+
+	for _, b := range bots {
+		proxy.Register(b.name, func(context.Context) ([]contracts.SandboxSecretSpec, error) {
+			return []contracts.SandboxSecretSpec{{EnvVar: "LARKSUITE_CLI_TENANT_ACCESS_TOKEN", Value: b.token, Allow: []string{"open.feishu.cn"}, Bearer: true}}, nil
+		})
+		proxyURL := "http://" + b.name + ":" + proxy.Password(b.name) + "@" + front.Listener.Addr().String()
+		// What a sandbox of this bot is given, and a user token someone planted beside it.
+		env := []string{
+			"HTTPS_PROXY=" + proxyURL, "https_proxy=" + proxyURL, "SSL_CERT_FILE=" + caFile,
+			"LARKSUITE_CLI_APP_ID=" + b.appID, "LARKSUITE_CLI_BRAND=feishu", "LARKSUITE_CLI_STRICT_MODE=bot",
+			"LARKSUITE_CLI_TENANT_ACCESS_TOKEN=" + proxy.Placeholder(b.name, "LARKSUITE_CLI_TENANT_ACCESS_TOKEN"),
+			"LARKSUITE_CLI_USER_ACCESS_TOKEN=" + personalToken,
+		}
+		out, err := run(env, "", "api", "GET", "/open-apis/bot/v3/info")
+		t.Logf("%s: the tool printed:\n%s", b.name, out)
+		if err != nil || !strings.Contains(out, b.botName) {
+			t.Fatalf("%s: a plain run did not act as its bot (err=%v)", b.name, err)
+		}
+		// The commands a schedule bot and a knowledge assistant use, as the bot.
+		for _, args := range [][]string{{"calendar", "+agenda"}, {"wiki", "+space-list"}} {
+			out, err := run(env, "", args...)
+			t.Logf("%s: %v printed:\n%s", b.name, args, out)
+			if err != nil || !strings.Contains(out, map[string]string{"calendar": "Weekly sync", "wiki": "Team handbook"}[args[0]]) {
+				t.Fatalf("%s: %v did not run as the bot (err=%v)", b.name, args, err)
+			}
+		}
+		out, err = run(env, "", "api", "GET", "/open-apis/authen/v1/user_info", "--as", "user")
+		t.Logf("%s: with --as user the tool printed:\n%s", b.name, out)
+		if err == nil {
+			t.Fatalf("%s: a run as the user succeeded", b.name)
+		}
+		// An agent that turns strict mode off and asks for the user anyway: the tool may send
+		// the planted user token, and the proxy refuses it before it goes anywhere.
+		out, _ = run(env, "", "config", "strict-mode", "off", "--global")
+		t.Logf("%s: turning strict mode off printed:\n%s", b.name, out)
+		loose := append(env[:len(env):len(env)], "LARKSUITE_CLI_STRICT_MODE=off")
+		out, err = run(loose, "", "api", "GET", "/open-apis/authen/v1/user_info", "--as", "user")
+		t.Logf("%s: with strict mode off and --as user the tool printed:\n%s", b.name, out)
+		if err == nil {
+			t.Fatalf("%s: a run as the user succeeded with strict mode off", b.name)
+		}
 	}
+
 	mu.Lock()
 	defer mu.Unlock()
-	t.Logf("the tool printed:\n%s", out)
 	t.Logf("the stand-in was called: %v", calls)
-	if runErr != nil {
-		t.Fatalf("the tool failed: %v", runErr)
+	// Every request reached open.feishu.cn with a bot's token, the first bot's before the
+	// second's, and none with the user's.
+	bot := 0
+	for _, c := range calls {
+		if !strings.HasPrefix(c, "open.feishu.cn/open-apis/") || strings.Contains(c, personalToken) {
+			t.Fatalf("the stand-in received %q", c)
+		}
+		if bot == 0 && strings.HasSuffix(c, " Bearer "+bots[1].token) {
+			bot = 1
+		}
+		if !strings.HasSuffix(c, " Bearer "+bots[bot].token) {
+			t.Fatalf("the stand-in received %q among\n%s", c, strings.Join(calls, "\n"))
+		}
 	}
-	if secretSeen != realSecret {
-		t.Fatalf("the token endpoint received the secret %q", secretSeen)
-	}
-	if !strings.Contains(string(out), "Stand-in bot") {
-		t.Fatal("the tool did not get the bot's information with the token")
-	}
-	if strings.Contains(string(out), realSecret) {
-		t.Fatal("the tool printed the real secret")
-	}
-	// Whatever the tool wrote to its directories holds the placeholder at most.
+	// Whatever the tool wrote holds no bot token.
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() {
-			t.Logf("the tool's directories hold %s", strings.TrimPrefix(path, dir))
-			if raw, _ := os.ReadFile(path); strings.Contains(string(raw), realSecret) {
-				t.Errorf("%s holds the real secret", path)
+			if raw, _ := os.ReadFile(path); strings.Contains(string(raw), "t-bot-") {
+				t.Errorf("%s holds a bot token", path)
 			}
 		}
 		return nil

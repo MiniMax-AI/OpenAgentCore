@@ -2129,14 +2129,6 @@ type SessionMetadataStore struct {
 	doorbell       contracts.Doorbell
 	clock          func() int64
 	resolveHarness func(ref *contracts.HarnessRef) (contracts.HarnessDeclaration, error)
-	sandboxKinds   func(ctx context.Context) []string
-}
-
-// SetSandboxKinds tells the store which kinds of sandbox the installation runs now
-// ("docker", "e2b", ...), so that a session with secrets is refused when it is created if
-// none of them can keep a secret out of the sandbox.
-func (s *SessionMetadataStore) SetSandboxKinds(fn func(ctx context.Context) []string) {
-	s.sandboxKinds = fn
 }
 
 func NewSessionMetadataStore(db *sql.DB, events *EventStore, agents *MySQLAgentRegistry, envs *EnvironmentStore, doorbell contracts.Doorbell, clock func() int64) *SessionMetadataStore {

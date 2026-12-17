@@ -54,6 +54,8 @@ Install and manage a server on this Docker host:
   status      Show the containers and the Console address
   logs        Follow the logs
   prune       Delete the workspaces of a sandbox kind this install no longer runs
+  migrate     Move all data to another install and check it arrived:
+              ssh <old host> <dir>/oac migrate export | oac migrate import
   uninstall   Stop and remove the containers (--purge also deletes data and settings)
   plugin      List the plugins; "plugin enable feishu" and "plugin disable feishu" switch one
 
@@ -172,6 +174,8 @@ func run(args []string) error {
 		}
 	case "plugin":
 		return plugin(args[1:])
+	case "migrate":
+		return migrateCommand(args[1:])
 	case "version", "--version":
 		fmt.Println(version)
 		return nil
@@ -272,7 +276,11 @@ func install(args []string) error {
 			if os.Getenv("E2B_API_KEY") == "" {
 				return errors.New("--sandbox e2b needs the API key of your E2B account: run this command with E2B_API_KEY set")
 			}
-			env.set("E2B_API_KEY", os.Getenv("E2B_API_KEY"))
+			for _, key := range e2bSettings {
+				if v := os.Getenv(key); v != "" {
+					env.set(key, v)
+				}
+			}
 		}
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return err
@@ -363,7 +371,7 @@ func apply(home string) error {
 	}
 	if env.get("OAC_SANDBOX") != "docker" {
 		// Nothing manages the sandboxes of a setting that was just turned off.
-		if err := removeSandboxes(false); err != nil {
+		if err := removeSandboxes(false, true); err != nil {
 			return err
 		}
 	}
@@ -400,6 +408,9 @@ func oldWorkspaces(env *envSet) []string {
 	return kinds
 }
 
+// e2bSettings are what `--sandbox e2b` takes from the environment it runs in.
+var e2bSettings = []string{"E2B_API_KEY", "E2B_API_URL", "E2B_SANDBOX_URL", "E2B_ACCESS_TOKEN", "OAC_SANDBOX_IMAGE", "OAC_EGRESS_PUBLIC_ADDR"}
+
 // e2bScope names this install's sandboxes in the E2B account, which other installs may
 // share. It follows from a secret of the install, so it needs no setting of its own.
 func e2bScope(env *envSet) string {
@@ -413,7 +424,10 @@ func e2bSandboxes(env *envSet, remove bool) (int, error) {
 	if env.get("E2B_API_KEY") == "" {
 		return 0, nil
 	}
-	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{APIKey: env.get("E2B_API_KEY"), Scope: e2bScope(env)})
+	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{
+		APIKey: env.get("E2B_API_KEY"), AccessToken: env.get("E2B_ACCESS_TOKEN"),
+		APIURL: env.get("E2B_API_URL"), SandboxURL: env.get("E2B_SANDBOX_URL"), Scope: e2bScope(env),
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -437,7 +451,7 @@ func prune(home string) error {
 		return nil
 	}
 	if env.get("OAC_SANDBOX") != "docker" {
-		if err := removeSandboxes(true); err != nil {
+		if err := removeSandboxes(true, true); err != nil {
 			return err
 		}
 	}
@@ -469,7 +483,9 @@ func removeMicroVMFiles() error {
 // workspaces also the files of every session and the images built for environments. The
 // server must not be running the Docker provider while this runs, or it would start them
 // again.
-func removeSandboxes(workspaces bool) error {
+// removeSandboxes removes the sandbox containers; with network, their network, which a
+// stopped server still joins; with workspaces, their volumes and images.
+func removeSandboxes(workspaces, network bool) error {
 	remove := func(kind string, list, rm []string) error {
 		// The layers of an image are images too, and one that another is built on cannot
 		// be removed before it. So what is listed is removed, and the list read again,
@@ -496,8 +512,10 @@ func removeSandboxes(workspaces bool) error {
 	if err := remove("container", []string{"ps", "-a"}, []string{"rm", "-f"}); err != nil {
 		return err
 	}
-	// Absent when the sandbox was never on.
-	_ = exec.Command("docker", "network", "rm", project+"_sandbox").Run()
+	if network {
+		// Absent when the sandbox was never on.
+		_ = exec.Command("docker", "network", "rm", project+"_sandbox").Run()
+	}
 	if !workspaces {
 		return nil
 	}
@@ -516,7 +534,7 @@ func uninstall(home string, purge bool) error {
 	if err := compose(home, "stop"); err != nil {
 		return err
 	}
-	if err := removeSandboxes(purge); err != nil {
+	if err := removeSandboxes(purge, true); err != nil {
 		return err
 	}
 	args := []string{"down"}
@@ -568,6 +586,15 @@ func renderCompose(env *envSet) (string, error) {
 	if env.get("OAC_RPC_PORT") != "" {
 		rpcAddr = ":${OAC_RPC_PORT}"
 	}
+	// E2B sandboxes reach the egress proxy at this address, whose port is published.
+	egressPort := ""
+	if addr := env.get("OAC_EGRESS_PUBLIC_ADDR"); addr != "" && env.get("OAC_SANDBOX") == "e2b" {
+		_, port, err := net.SplitHostPort(addr)
+		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("OAC_EGRESS_PUBLIC_ADDR must be host:port, got %q", addr)
+		}
+		egressPort = port
+	}
 	err = tmpl.Execute(&out, map[string]any{
 		"Project":       project,
 		"DockerSandbox": env.get("OAC_SANDBOX") == "docker",
@@ -581,6 +608,7 @@ func renderCompose(env *envSet) (string, error) {
 		"RPCAddr":       rpcAddr,
 		"WorkerPort":    env.get("OAC_WORKER_PORT") != "",
 		"Feishu":        enabled(env, "feishu"),
+		"EgressPort":    egressPort,
 	})
 	return out.String(), err
 }
@@ -642,6 +670,13 @@ func checkDocker() error {
 }
 
 func compose(home string, args ...string) error {
+	cmd := composeCmd(home, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// composeCmd is a docker compose command for the install in home.
+func composeCmd(home string, args ...string) *exec.Cmd {
 	cmd := exec.Command("docker", append([]string{"compose", "-p", project, "-f", composeFile}, args...)...)
 	cmd.Dir = home
 	// Compose lets a shell variable win over .env. A leftover OAC_MASTER_KEY or
@@ -654,8 +689,7 @@ func compose(home string, args ...string) error {
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
+	return cmd
 }
 
 // findInstall returns the directory of an existing install: the given one, the one this
@@ -867,6 +901,14 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_SANDBOX_IMAGE=",
 		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
 		"E2B_API_KEY=",
+		"# With e2b: ip:port at which the sandboxes reach this host. The proxy that puts",
+		"# vault secrets into their requests listens on that port. Empty: no vault secrets.",
+		"OAC_EGRESS_PUBLIC_ADDR=",
+		"# Another E2B-compatible service: its API, the address of the daemons in its",
+		"# sandboxes when it routes to them by header, and a token it asks for beside the key.",
+		"E2B_API_URL=",
+		"E2B_SANDBOX_URL=",
+		"E2B_ACCESS_TOKEN=",
 		"# The most CPUs and memory (MiB) an environment may give a sandbox. Empty: " + strconv.Itoa(contracts.SandboxDefaultCPUs) + " and",
 		"# " + strconv.Itoa(contracts.SandboxDefaultMemoryMiB) + ", what a sandbox has when its environment sets none.",
 		"OAC_SANDBOX_MAX_CPUS=",

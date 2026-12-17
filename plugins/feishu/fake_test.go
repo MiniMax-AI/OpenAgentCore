@@ -37,6 +37,7 @@ type fakeFeishu struct {
 	resources map[string][]byte      // what Resource returns, by "message ID/key/kind"
 	failures  map[string]error       // what Fetch (by message ID) or Resource (by key) fails with
 	asked     map[string]int         // how often each resource or message was asked for
+	tokens    map[string]string      // the tenant token each app is given, by app ID
 }
 
 type fakeReply struct {
@@ -47,7 +48,7 @@ type fakeReply struct {
 
 func newFakeFeishu() *fakeFeishu {
 	return &fakeFeishu{apps: map[string]string{}, handlers: map[string]func(context.Context, Message) error{}, byUUID: map[string]string{}, cards: map[string][]string{}, recalled: map[string]bool{},
-		messages: map[string]Message{}, resources: map[string][]byte{}, failures: map[string]error{}, asked: map[string]int{}}
+		messages: map[string]Message{}, resources: map[string][]byte{}, failures: map[string]error{}, asked: map[string]int{}, tokens: map[string]string{}}
 }
 
 // has gives a message an image or a file to serve; kind is "image" or "file".
@@ -80,6 +81,18 @@ func (b *fakeBot) BotInfo(context.Context) (string, string, error) {
 		return "", "", errors.New("app access denied")
 	}
 	return "Bot of " + b.appID, "ou_bot_" + b.appID, nil
+}
+
+func (b *fakeBot) TenantToken(context.Context) (string, error) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	if want, ok := b.f.apps[b.appID]; !ok || want != b.secret {
+		return "", errors.New("app access denied")
+	}
+	if t := b.f.tokens[b.appID]; t != "" {
+		return t, nil
+	}
+	return "t-" + b.appID, nil
 }
 
 func (b *fakeBot) ReplyCard(_ context.Context, messageID string, inThread bool, card, uuid string) (string, error) {

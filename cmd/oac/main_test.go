@@ -289,11 +289,11 @@ exit 0`)
 // What docker will not remove is an error with docker's own words, not an endless loop.
 func TestRemovingSandboxesStopsWhenDockerRemovesNothing(t *testing.T) {
 	fakeDocker(t, `[ "$1" = ps ] && echo abc123; [ "$1" = rm ] && { echo "container abc123 is locked"; exit 1; }; exit 0`)
-	if err := removeSandboxes(false); err == nil || err.Error() != "remove sandbox containers: container abc123 is locked" {
+	if err := removeSandboxes(false, true); err == nil || err.Error() != "remove sandbox containers: container abc123 is locked" {
 		t.Fatalf("err = %v", err)
 	}
 	fakeDocker(t, `[ "$1" = ps ] && echo abc123; exit 0`)
-	if err := removeSandboxes(false); err == nil || !strings.Contains(err.Error(), "docker removed abc123 and still lists them") {
+	if err := removeSandboxes(false, true); err == nil || !strings.Contains(err.Error(), "docker removed abc123 and still lists them") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -462,7 +462,7 @@ func TestE2BInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope=" + e2bScope(env), `E2B_API_KEY: "${E2B_API_KEY}"`} {
+	for _, want := range []string{"-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope=" + e2bScope(env), `E2B_API_KEY: "${E2B_API_KEY}"`, `E2B_API_URL: "${E2B_API_URL:-}"`, `E2B_SANDBOX_URL: "${E2B_SANDBOX_URL:-}"`, `E2B_ACCESS_TOKEN: "${E2B_ACCESS_TOKEN:-}"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compose file lacks %q:\n%s", want, text)
 		}
@@ -474,6 +474,24 @@ func TestE2BInstall(t *testing.T) {
 	other, _ := newEnv("example/core:1", "127.0.0.1", "8080", "")
 	if a, b := e2bScope(env), e2bScope(other); a == b || !strings.HasPrefix(a, "oac-core-") {
 		t.Errorf("scopes %q and %q: want distinct names of this install", a, b)
+	}
+	if strings.Contains(text, "-egress-addr") || strings.Contains(text, ":8083\"") {
+		t.Errorf("an E2B install without a proxy address publishes the proxy:\n%s", text)
+	}
+	// With the address at which its sandboxes reach this host, the proxy listens there.
+	env.set("OAC_EGRESS_PUBLIC_ADDR", "10.0.0.5:18083")
+	text, err = renderCompose(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-egress-addr=:8083", "-egress-public-addr=${OAC_EGRESS_PUBLIC_ADDR}", `"${OAC_HOST}:18083:8083"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compose file lacks %q:\n%s", want, text)
+		}
+	}
+	env.set("OAC_EGRESS_PUBLIC_ADDR", "no-port")
+	if _, err := renderCompose(env); err == nil || !strings.Contains(err.Error(), "OAC_EGRESS_PUBLIC_ADDR") {
+		t.Errorf("an address without a port: err = %v", err)
 	}
 	env.set("OAC_SANDBOX", "")
 	if text, _ := renderCompose(env); strings.Contains(text, "E2B_API_KEY") {

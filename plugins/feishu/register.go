@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -205,7 +206,13 @@ func (s *Service) pollRegistration(ctx context.Context, b *bot) {
 			// The bot works from here on, with no further step. No row means the
 			// registration was deleted while this poll was on its way.
 			if n, _ := res.RowsAffected(); n == 1 {
+				b.Status = botActive
 				s.startBot(b)
+				if b.CLI {
+					if err := s.cliSync(ctx, b); err != nil {
+						log.Printf("feishu: bot %s: the Feishu CLI for its Agent: %v", b.ID, err)
+					}
+				}
 			}
 		}
 	case v.Error == "slow_down":

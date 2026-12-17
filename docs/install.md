@@ -67,7 +67,7 @@ install with `--sandbox`:
 | Starts from | the core image: Debian with Python 3, Node.js and npm, git and curl | the core image, pulled from its registry: the first session waits for the download | E2B's `base` template |
 | `OAC_SANDBOX_IMAGE` names | another image, with Node.js 22 | another image, with Node.js 22 | another template of your account, with Node.js, `sh` and `tar` |
 | Limited networking (`allowed_hosts`) | no | yes | yes |
-| [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | no |
+| [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | yes, with `OAC_EGRESS_PUBLIC_ADDR`, for programs that use the proxy variables |
 | When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
 | An environment's [`resources`](#an-environments-resources-and-variables) | the container's limits; without them 1 CPU and 1 GiB | the microVM's CPUs and memory; without them 1 CPU and 1 GiB | asked of E2B for a new sandbox, which gives them only if the template allows that size (a template of a fixed size takes only its own); without them the template's |
 
@@ -94,9 +94,18 @@ for limited networking on its first command.
 ### E2B
 
 The key goes in `.env` as `E2B_API_KEY`. To install with it, put `E2B_API_KEY=<your key>`
-in front of `bash -s -- --sandbox e2b`.
+in front of `bash -s -- --sandbox e2b`. The other settings below can be put there too.
 
-- The sandboxes do not connect to this server, so it can stay on a private network.
+For another E2B-compatible service, `E2B_API_URL` is its API, `E2B_SANDBOX_URL` the address
+of the daemons in its sandboxes when it routes to them by header, and `E2B_ACCESS_TOKEN` a
+token it asks for beside the key. Such a service may have no `base` template: set
+`OAC_SANDBOX_IMAGE` to one of its own.
+
+- The sandboxes do not connect to this server, so it can stay on a private network. The
+  exception is [vault secrets](credentials.md#what-reaches-the-sandbox): a sandbox that has
+  them sends its requests through this server's proxy. Set `OAC_EGRESS_PUBLIC_ADDR` to the
+  `ip:port` at which the sandboxes reach this host; the proxy listens on that port, on
+  `OAC_HOST`, and answers only a running sandbox, by a password of its own.
 - Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
   install's sandboxes; other sandboxes in the account are never touched.
 - E2B ends a sandbox that has run without a pause for longer than your plan allows.
@@ -223,6 +232,43 @@ oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=week
   until `OAC_SANDBOX_MAX_CPUS` and `OAC_SANDBOX_MAX_MEMORY_MIB` in `.env` say more. An
   environment that asks for more is refused; one saved before they were lowered starts no
   sandbox, and its sessions are told why.
+
+## Move to another install
+
+`oac migrate` moves all of an install to another one: the database, the data directory, the
+secrets and plugins in `.env`, and, from Docker to E2B, each session's `/workspace`, which
+goes into the sandbox the session resumes.
+
+1. Upgrade the source by running the install command on it again.
+2. Install the target with the same release. For E2B, set `OAC_EGRESS_PUBLIC_ADDR` (see
+   [E2B](#e2b)), or sessions with vault secrets cannot start.
+3. Run on the target:
+
+```bash
+ssh <old host> '~/.oac/core/oac migrate export' | ~/.oac/core/oac migrate import
+```
+
+- The export stops the source's server, Feishu plugin and Docker sandboxes and leaves
+  them stopped. The two installs share secrets and Feishu bots once the import is done, so
+  only one of them runs: `oac uninstall` on one stops it and keeps its data, and `oac apply`
+  starts the other.
+- The import makes the target hold what was sent and nothing else. It prints the row count
+  and checksum of each table, the sha256 of each file, and a last line
+  `checked: ... N mismatches`. On a mismatch or an error it exits non-zero, `.env` stays as
+  it was and the server stays stopped. Otherwise it writes the secrets into `.env` and
+  starts the server.
+- Running the command again is safe and copies only what changed.
+- The import refuses, before it writes anything, a stream from another release, and a
+  stream with the files of sessions when the target does not run E2B. An install with its
+  own MySQL (`OAC_MYSQL_DSN`) is refused.
+- A session whose files are not on the source is listed as `not copied`; it starts with an
+  empty `/workspace` and a notice.
+
+To go back, run the command the other way. It moves the database, the data directory and
+the secrets; the files of sessions are not moved from E2B. A session that has not run on the
+target finds its Docker files again; one that has starts with an empty `/workspace` and a
+notice. Until the target has been used, `oac uninstall` on the target and `oac apply` on the
+source are enough.
 
 ## Scale out
 

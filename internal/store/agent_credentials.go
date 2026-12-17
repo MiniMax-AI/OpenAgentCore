@@ -136,30 +136,5 @@ func (s *SessionMetadataStore) sessionVaults(ctx context.Context, groupID string
 			"agent %s needs credentials that its vaults do not have: %s. Run `oac agents connect %s` and open the link to enter them, or add them to one of the agent's vaults.",
 			summary.Name, strings.Join(names, ", "), summary.ID)}
 	}
-	// With sandboxes of several kinds the session may land on one that can keep a secret;
-	// the one that cannot still refuses when asked to start.
-	if s.sandboxKinds == nil {
-		return vaultIDs, nil
-	}
-	kinds := s.sandboxKinds(ctx)
-	for _, kind := range kinds {
-		if kind != "e2b" {
-			return vaultIDs, nil
-		}
-	}
-	if len(kinds) == 0 {
-		return vaultIDs, nil
-	}
-	creds, err := s.vaults.ResolveEnvCredentialsTx(ctx, s.db, groupID, vaultIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range creds {
-		if c.Secret {
-			return nil, &InvalidInputError{Message: fmt.Sprintf(
-				"vault %s holds the secret %s (credential %s), and this installation's sandboxes are e2b: they run outside this server, so a secret could only be used by putting its real value into the sandbox. Start the session without that vault, or run sandboxes with docker or microsandbox.",
-				c.VaultID, c.EnvVar, c.CredentialID)}
-		}
-	}
 	return vaultIDs, nil
 }

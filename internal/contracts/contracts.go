@@ -1699,6 +1699,10 @@ type SandboxSecretSpec struct {
 	Allow        []string `json:"allow,omitempty"`
 	InjectHeader bool     `json:"injectHeader,omitempty"`
 	InjectBody   bool     `json:"injectBody,omitempty"`
+	// Bearer: the secret is put only where an HTTPS request to one of its hosts on port 443
+	// says "Authorization: Bearer <placeholder>", and those hosts refuse any other
+	// Authorization. InjectHeader and InjectBody do not apply.
+	Bearer bool `json:"bearer,omitempty"`
 }
 
 type SandboxSkillFile struct {
