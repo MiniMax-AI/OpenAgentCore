@@ -148,6 +148,8 @@ cp "$REPO_ROOT/harnesses/minimax-code/package.json" "$INSTALL_DIR/harnesses/mini
 cp "$REPO_ROOT/harnesses/minimax-code/dist/worker.bundle.mjs" "$INSTALL_DIR/harnesses/minimax-code/dist/worker.bundle.mjs"
 rm -rf "$INSTALL_DIR/harnesses/minimax-code/runtime" "$INSTALL_DIR/harnesses/minimax-code/node_modules"
 cp -r "$REPO_ROOT/harnesses/minimax-code/runtime" "$INSTALL_DIR/harnesses/minimax-code/runtime"
+cp "$REPO_ROOT/harnesses/harnesses.json" "$INSTALL_DIR/harnesses/harnesses.json"
+"$INSTALL_DIR/bin/oac-server" -seal-harness-manifest "$INSTALL_DIR/harnesses/harnesses.json"
 
 cp "$REPO_ROOT/deploy/mode-a/oac-mode-a.sh" "$INSTALL_DIR/bin/oac-ctl"
 chmod 755 "$INSTALL_DIR/bin/oac-ctl" "$INSTALL_DIR/bin/oac-server" "$INSTALL_DIR/bin/oac-dispatcher"
@@ -196,11 +198,13 @@ if [ ! -f "$INSTALL_DIR/config.env" ]; then
     printf 'OAC_NODE_BIN=%q\n' "$NODE_BIN"
     printf 'OAC_DATA_DIR=%q\n' "${INSTALL_DIR}/data"
     printf 'OAC_CONSOLE_DIR=%q\n' "${INSTALL_DIR}/console"
-    printf 'OAC_MINIMAX_CODE_DIR=%q\n' "${INSTALL_DIR}/harnesses/minimax-code"
+    printf 'OAC_HARNESS_MANIFEST=%q\n' "${INSTALL_DIR}/harnesses/harnesses.json"
     printf 'NODE_USE_ENV_PROXY=%q\n' "${NODE_USE_ENV_PROXY:-1}"
   } > "$INSTALL_DIR/config.env"
   chmod 600 "$INSTALL_DIR/config.env"
 fi
+# The harness that agents naming none run with; an install from before this setting gets it too.
+grep -q '^OAC_DEFAULT_HARNESS=' "$INSTALL_DIR/config.env" || printf 'OAC_DEFAULT_HARNESS=minimax-code\n' >> "$INSTALL_DIR/config.env"
 
 echo "Mode-A installation complete at: $INSTALL_DIR"
 echo "  Control CLI : $INSTALL_DIR/bin/oac-ctl {start|stop|restart|status|health|logs}"

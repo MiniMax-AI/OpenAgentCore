@@ -16,7 +16,7 @@ PID_FILE="${OAC_PID_FILE:-$DATA_DIR/oac-server.pid}"
 LOG_FILE="${OAC_LOG_FILE:-$DATA_DIR/oac-server.log}"
 BIN_PATH="${OAC_SERVER_BIN:-$INSTALL_DIR/bin/oac-server}"
 CONSOLE_DIR="${OAC_CONSOLE_DIR:-$INSTALL_DIR/console}"
-HARNESS_DIR="${OAC_MINIMAX_CODE_DIR:-$INSTALL_DIR/harnesses/minimax-code}"
+HARNESS_MANIFEST="${OAC_HARNESS_MANIFEST:-$INSTALL_DIR/harnesses/harnesses.json}"
 SANDBOX_PROVIDER="${OAC_SANDBOX_PROVIDER:-microsandbox}"
 MSB_HOME_DIR="${OAC_MSB_HOME:-$INSTALL_DIR/msb-home}"
 MSB_IMAGE="${OAC_MSB_IMAGE:-node:22-bookworm-slim}"
@@ -86,7 +86,6 @@ cmd_start() {
 
   export OAC_DATA_DIR="$DATA_DIR"
   export OAC_CONSOLE_DIR="$CONSOLE_DIR"
-  export OAC_MINIMAX_CODE_DIR="$HARNESS_DIR"
   if [ -n "$OAC_NODE_BIN" ]; then
     export OAC_NODE_BIN
   fi
@@ -107,7 +106,7 @@ cmd_start() {
     -worker-addr "$OAC_WORKER_ADDR"
     -data-dir "$DATA_DIR"
     -console-dir "$CONSOLE_DIR"
-    -harness-dir "$HARNESS_DIR"
+    -harness-manifest "$HARNESS_MANIFEST"
     -sandbox-provider "$SANDBOX_PROVIDER"
   )
   if [ -n "${OAC_WORKER_PUBLIC_URL:-}" ]; then

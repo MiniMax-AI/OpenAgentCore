@@ -71,8 +71,12 @@ COPY --from=go-builder /out/oac-feishu /usr/local/bin/oac-feishu
 COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
 COPY --from=console-builder /src/harnesses/minimax-code /opt/oac/harnesses/minimax-code
+# The harness manifest lists what the image bundles, sealed with the digests of these files.
+COPY harnesses/harnesses.json /opt/oac/harnesses/harnesses.json
+RUN oac-server -seal-harness-manifest /opt/oac/harnesses/harnesses.json
 ENV OAC_CONSOLE_DIR=/opt/oac/console \
-    OAC_MINIMAX_CODE_DIR=/opt/oac/harnesses/minimax-code \
+    OAC_HARNESS_MANIFEST=/opt/oac/harnesses/harnesses.json \
+    OAC_DEFAULT_HARNESS=minimax-code \
     OAC_MSB_RUNTIME=/opt/oac/msb \
     MICROSANDBOX_FFI_PATH=/opt/oac/msb/ffi/libmicrosandbox_go_ffi.so
 # Runs as a normal user. The state directories exist so that the volumes mounted there,

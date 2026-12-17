@@ -2,7 +2,8 @@
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox, give an
 # environment a package, a setup script, variables and memory, save an agent and an
-# environment as a template and use it, give an agent a vault secret. Then removes it.
+# environment as a template and use it, give an agent a vault secret, and run the test
+# harness from a manifest of its own. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -236,6 +237,34 @@ grep -qx "$secret" "$seen"
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("echo-ok") and contains("holds [REDACTED_SECRET:SMOKE_TOKEN]"))' <<<"$events" >/dev/null
 if grep -q "$secret" <<<"$events"; then exit 1; fi
 api "/v1/vaults/$vault/audit" | jq -e --arg s "$kept" '[.data[] | select(.action == "deliver" and .session_id == $s)] | length > 0' >/dev/null
+
+if [[ "$sandbox" == docker ]]; then
+  echo "A core whose manifest lists only the test harness runs an approved command in a sandbox"
+  harnesses=$(mktemp -d)
+  mkdir "$harnesses/fake"
+  (cd "$(dirname "$0")/.." && CGO_ENABLED=0 go build -o "$harnesses/fake/fake-harness" ./cmd/fake-harness)
+  docker cp oac-core-server-1:/opt/oac/harnesses/minimax-code/dist/worker.bundle.mjs "$harnesses/fake/worker.mjs"
+  echo '{"harnesses":[{"id":"fake-harness","version":"1","dir":"fake","driver":{"command":["fake-harness"]},"worker":"worker.mjs","protocol":1,"capabilities":[],"model_protocols":["anthropic-messages"]}]}' >"$harnesses/harnesses.json"
+  chmod -R a+rX "$harnesses"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$harnesses:/h" "$image" oac-server -seal-harness-manifest /h/harnesses.json
+  printf 'services:\n  server:\n    environment:\n      OAC_HARNESS_MANIFEST: /harnesses/harnesses.json\n      OAC_DEFAULT_HARNESS: fake-harness\n    volumes:\n      - %s:/harnesses:ro\n' "$harnesses" >"$harnesses/override.yaml"
+  (cd "$home" && docker compose -p oac-core -f compose.yaml -f "$harnesses/override.yaml" up -d server >/dev/null 2>&1)
+  for _ in $(seq 1 60); do curl -fsS -o /dev/null "$base/readyz" && break; sleep 2; done
+  api /v1/harnesses | jq -e '[.data[] | "\(.id)@\(.version) \(.status)"] == ["fake-harness@1 available"] and .default_harness.status == "available"' >/dev/null
+  env_id=$environment
+  ask '[directive:sandbox_ask]'
+  for _ in $(seq 1 60); do
+    call=$(api "/v1/sessions/$asked/events?limit=100" | jq -r '[.data[] | select(.type == "agent.tool_use")][0].id // empty')
+    [[ -n "$call" ]] && break
+    sleep 1
+  done
+  api "/v1/sessions/$asked/events" "${json[@]}" -d '{"events":[{"type":"user.tool_confirmation","tool_use_id":"'"$call"'","result":"allow"}]}' >/dev/null
+  reply "$asked" 1 120
+  jq -e '[.data[] | select(.type == "agent.tool_result") | .content[0].text] | any(startswith("hi"))' <<<"$events" >/dev/null
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(. == "sandbox ask completed")' <<<"$events" >/dev/null
+  [[ -n "$(docker ps -q --filter "label=oac.session_id=$asked")" ]]
+  "$home/oac" apply >/dev/null
+fi
 
 echo "The Feishu plugin runs beside the server once it is turned on, and is reached through it"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/v1/plugins/feishu/bots" -H "x-api-key: $key")" == 404 ]]
