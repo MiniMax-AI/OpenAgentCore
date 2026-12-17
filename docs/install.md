@@ -96,6 +96,11 @@ for limited networking on its first command.
 The key goes in `.env` as `E2B_API_KEY`. To install with it, put `E2B_API_KEY=<your key>`
 in front of `bash -s -- --sandbox e2b`.
 
+Another E2B-compatible service is named in `.env` too, or in front of the install command:
+`E2B_API_URL` is its API, `E2B_SANDBOX_URL` the address of the daemons in its sandboxes
+when it routes to them by header, and `E2B_ACCESS_TOKEN` a token it asks for beside the
+key. Such a service may have no `base` template: set `OAC_SANDBOX_IMAGE` to one of its own.
+
 - The sandboxes do not connect to this server, so it can stay on a private network.
 - Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
   install's sandboxes; other sandboxes in the account are never touched.

@@ -84,6 +84,8 @@ func main() {
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
 	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
+	e2bAPIURL := flag.String("e2b-api-url", os.Getenv("E2B_API_URL"), "e2b provider: API of another E2B-compatible service (default https://api.<e2b-domain>); E2B_ACCESS_TOKEN, when set, is sent with the key")
+	e2bSandboxURL := flag.String("e2b-sandbox-url", os.Getenv("E2B_SANDBOX_URL"), "e2b provider: address of the daemons inside its sandboxes, for a service that routes to them by header (default https://49983-<sandbox>.<e2b-domain>)")
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
 	modelCatalogURL := flag.String("model-catalog-url", modelCatalogDefault(), "public catalog read for the limits and prices a model's endpoint does not state; it is downloaded whole and searched here (empty = no catalog)")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
@@ -99,10 +101,13 @@ func main() {
 	}
 	sandboxMax := contracts.EnvironmentResources{CPUs: *sandboxMaxCPUs, MemoryMiB: *sandboxMaxMemory}
 	e2bCfg := sandbox.E2BConfig{
-		APIKey:   os.Getenv("E2B_API_KEY"),
-		Template: strings.TrimSpace(*e2bTemplate),
-		Domain:   strings.TrimSpace(*e2bDomain),
-		Scope:    strings.TrimSpace(*e2bScope),
+		APIKey:      os.Getenv("E2B_API_KEY"),
+		AccessToken: os.Getenv("E2B_ACCESS_TOKEN"),
+		Template:    strings.TrimSpace(*e2bTemplate),
+		Domain:      strings.TrimSpace(*e2bDomain),
+		APIURL:      strings.TrimSpace(*e2bAPIURL),
+		SandboxURL:  strings.TrimSpace(*e2bSandboxURL),
+		Scope:       strings.TrimSpace(*e2bScope),
 	}
 	dockerCfg := sandbox.DockerConfig{
 		Socket:       *dockerSocket,

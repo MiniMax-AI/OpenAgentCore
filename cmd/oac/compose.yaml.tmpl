@@ -79,6 +79,9 @@ services:
       OAC_MODEL_CATALOG_URL: "${OAC_MODEL_CATALOG_URL-https://models.dev/api.json}"
 {{- if .E2B}}
       E2B_API_KEY: "${E2B_API_KEY}"
+      E2B_API_URL: "${E2B_API_URL:-}"
+      E2B_SANDBOX_URL: "${E2B_SANDBOX_URL:-}"
+      E2B_ACCESS_TOKEN: "${E2B_ACCESS_TOKEN:-}"
 {{- end}}
 {{- if .Feishu}}
       OAC_PLUGIN_URLS: "feishu=http://feishu:8090"

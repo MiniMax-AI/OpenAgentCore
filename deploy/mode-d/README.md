@@ -13,7 +13,8 @@ docker compose -f deploy/mode-d/docker-compose.edge.yml up -d
 What each `OAC_SANDBOX_PROVIDER` needs here:
 
 - `docker`: uncomment `group_add` and the Docker socket in the Compose file.
-- `e2b`: add `E2B_API_KEY` to the env file.
+- `e2b`: add `E2B_API_KEY` to the env file, and for another E2B-compatible service
+  `E2B_API_URL`, `E2B_SANDBOX_URL` and `E2B_ACCESS_TOKEN`.
 - `microsandbox`: give the container the
   [device and security options](../../docs/install.md#microsandbox-on-the-same-machine)
   an installed server gets.

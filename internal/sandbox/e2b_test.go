@@ -131,7 +131,7 @@ func (f *fakeE2B) handler() http.Handler {
 			h(w, r)
 		})
 	}
-	api("POST /v2/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+	api("POST /sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		var body e2bCreateBody
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.created = append(f.created, body)
@@ -150,7 +150,14 @@ func (f *fakeE2B) handler() http.Handler {
 			k, _ = url.QueryUnescape(k)
 			filter[k], _ = url.QueryUnescape(v)
 		}
-		states := strings.Split(r.URL.Query().Get("state"), ",")
+		// One state per value, as some compatible services take it.
+		states := r.URL.Query()["state"]
+		for _, st := range states {
+			if st != "running" && st != "paused" {
+				fakeE2BError(w, http.StatusBadRequest, "unknown state "+st)
+				return
+			}
+		}
 		var ids []string
 		for id, b := range f.boxes {
 			ok := slices.Contains(states, b.state)
@@ -174,7 +181,7 @@ func (f *fakeE2B) handler() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	})
-	api("POST /v2/sandboxes/{id}/connect", func(w http.ResponseWriter, r *http.Request) {
+	api("POST /sandboxes/{id}/connect", func(w http.ResponseWriter, r *http.Request) {
 		b := f.boxes[r.PathValue("id")]
 		if b.state == "paused" {
 			w.WriteHeader(http.StatusCreated)
@@ -593,15 +600,16 @@ func TestE2BCreateResumesTheSandboxOfTheVolume(t *testing.T) {
 	if second.InstanceRef != first.InstanceRef || f.box(first.InstanceRef).state != "running" {
 		t.Fatalf("second Create returned %+v, want %s resumed", second, first.InstanceRef)
 	}
-	if n := f.count("POST /v2/sandboxes"); n != 1 {
+	if n := f.count("POST /sandboxes"); n != 1 {
 		t.Errorf("created %d sandboxes, want 1", n)
 	}
-	if n := f.count("POST /v2/sandboxes/sbx1/connect"); n != 1 {
+	if n := f.count("POST /sandboxes/sbx1/connect"); n != 1 {
 		t.Errorf("connect called %d times, want 1", n)
 	}
 	// The policy of this Create replaces the one the sandbox was created with.
-	if len(f.networks) != 1 || len(f.networks[0].DenyOut) != 0 {
-		t.Errorf("network updates = %+v, want one that clears the rules", f.networks)
+	// An empty policy is not taken everywhere as one that allows everything.
+	if len(f.networks) != 1 || len(f.networks[0].DenyOut) != 0 || !slices.Equal(f.networks[0].AllowOut, []string{"0.0.0.0/0"}) {
+		t.Errorf("network updates = %+v, want one that allows all traffic", f.networks)
 	}
 	if len(f.uploads) != 1 || f.uploads[0]["opt/oac/worker.mjs"].Content != "v2" {
 		t.Errorf("patches on resume = %v", f.uploads)
@@ -971,9 +979,10 @@ func TestE2BNeedsAKey(t *testing.T) {
 func newRealE2B(t *testing.T, cfg E2BConfig) *E2BProvider {
 	t.Helper()
 	if os.Getenv("OAC_E2B_TEST") != "1" || os.Getenv("E2B_API_KEY") == "" {
-		t.Skip("set OAC_E2B_TEST=1, E2B_API_KEY and OAC_E2B_TEMPLATE to run against the real E2B API")
+		t.Skip("set OAC_E2B_TEST=1, E2B_API_KEY and OAC_E2B_TEMPLATE to run against the real E2B API; E2B_API_URL, E2B_SANDBOX_URL and E2B_DOMAIN name another E2B service")
 	}
 	cfg.APIKey, cfg.Template, cfg.Domain = os.Getenv("E2B_API_KEY"), os.Getenv("OAC_E2B_TEMPLATE"), os.Getenv("E2B_DOMAIN")
+	cfg.APIURL, cfg.SandboxURL, cfg.AccessToken = os.Getenv("E2B_API_URL"), os.Getenv("E2B_SANDBOX_URL"), os.Getenv("E2B_ACCESS_TOKEN")
 	p, err := NewE2BProvider(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1128,7 +1137,8 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	})
 	fetch := func(ref, target string) int {
 		t.Helper()
-		const js = `fetch(process.argv[1],{signal:AbortSignal.timeout(20000)}).then(()=>process.exit(0),()=>process.exit(7))`
+		// A service may refuse a host by answering for it, with an error status.
+		const js = `fetch(process.argv[1],{signal:AbortSignal.timeout(20000)}).then((r)=>process.exit(r.ok?0:7),()=>process.exit(7))`
 		_, _, code := runRealE2B(t, p, ref, "", "-c", `node -e "$1" "$2"`, "sh", js, target)
 		return code
 	}
@@ -1142,7 +1152,7 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	if code := fetch(inst.InstanceRef, "https://example.com"); code != 0 {
 		t.Fatalf("an allowed host is unreachable (exit %d)", code)
 	}
-	if code := fetch(inst.InstanceRef, "https://www.wikipedia.org"); code != 7 {
+	if code := fetch(inst.InstanceRef, "https://example.org"); code != 7 {
 		t.Fatalf("a host outside the allow-list answered (exit %d)", code)
 	}
 
@@ -1153,7 +1163,46 @@ func TestE2BRealLimitedNetwork(t *testing.T) {
 	if inst, err = p.Create(ctx, opts); err != nil {
 		t.Fatalf("second Create: %v", err)
 	}
-	if code := fetch(inst.InstanceRef, "https://www.wikipedia.org"); code != 0 {
+	if code := fetch(inst.InstanceRef, "https://example.org"); code != 0 {
 		t.Fatalf("the unrestricted policy did not replace the limited one (exit %d)", code)
 	}
 }
+
+// A service named by its API URL is a home of its own; E2B's own keep the home they had,
+// since a changed home empties every session's workspace.
+func TestE2BHomeAndAccessToken(t *testing.T) {
+	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}}
+	var bearer []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearer = append(bearer, r.Header.Get("Authorization"))
+		f.handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	p, err := NewE2BProvider(E2BConfig{APIKey: fakeE2BKey, AccessToken: "tok", APIURL: srv.URL + "/", Scope: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home, _ := p.Home(context.Background()); home != "e2b:"+srv.URL+":s1" {
+		t.Errorf("home of a named service = %q", home)
+	}
+	if len(bearer) == 0 || bearer[0] != "Bearer tok" {
+		t.Errorf("Authorization = %q, want the access token", bearer)
+	}
+	// E2B itself, reached here through the fake.
+	fake, _ := url.Parse(srv.URL)
+	toFake := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		r.URL.Scheme, r.URL.Host = fake.Scheme, fake.Host
+		return http.DefaultTransport.RoundTrip(r)
+	})
+	p, err = NewE2BProvider(E2BConfig{APIKey: fakeE2BKey, Scope: "s1", HTTPClient: &http.Client{Transport: toFake}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home, _ := p.Home(context.Background()); home != "e2b:e2b.app:s1" {
+		t.Errorf("home of E2B = %q", home)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

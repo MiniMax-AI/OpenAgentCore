@@ -65,7 +65,10 @@ Back the secrets up together with the database: stored model keys cannot be read
   deployments sharing a Docker host.
 - `microsandbox` in a build from source needs the `microsandbox` tag; see
   [`mode-a-install.md`](./mode-a-install.md#microsandbox).
-- `e2b` reads `E2B_API_KEY`. The dispatcher carries the worker's calls to the control plane.
+- `e2b` reads `E2B_API_KEY`. For another E2B-compatible service, `-e2b-api-url` and
+  `-e2b-sandbox-url` (`E2B_API_URL`, `E2B_SANDBOX_URL`) name its API and the daemons in its
+  sandboxes, and `E2B_ACCESS_TOKEN` is sent with the key. The dispatcher carries the
+  worker's calls to the control plane.
 - `-sandbox-idle` stops a sandbox after that long without a command. The default `0` never
   stops it.
 - `-sandbox-max-cpus` and `-sandbox-max-memory-mib` (`OAC_SANDBOX_MAX_CPUS`,

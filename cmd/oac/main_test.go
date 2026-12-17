@@ -462,7 +462,7 @@ func TestE2BInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope=" + e2bScope(env), `E2B_API_KEY: "${E2B_API_KEY}"`} {
+	for _, want := range []string{"-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope=" + e2bScope(env), `E2B_API_KEY: "${E2B_API_KEY}"`, `E2B_API_URL: "${E2B_API_URL:-}"`, `E2B_SANDBOX_URL: "${E2B_SANDBOX_URL:-}"`, `E2B_ACCESS_TOKEN: "${E2B_ACCESS_TOKEN:-}"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compose file lacks %q:\n%s", want, text)
 		}

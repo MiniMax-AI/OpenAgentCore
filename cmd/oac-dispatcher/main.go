@@ -39,6 +39,8 @@ func main() {
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
 	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
+	e2bAPIURL := flag.String("e2b-api-url", os.Getenv("E2B_API_URL"), "e2b provider: API of another E2B-compatible service (default https://api.<e2b-domain>); E2B_ACCESS_TOKEN, when set, is sent with the key")
+	e2bSandboxURL := flag.String("e2b-sandbox-url", os.Getenv("E2B_SANDBOX_URL"), "e2b provider: address of the daemons inside its sandboxes, for a service that routes to them by header (default https://49983-<sandbox>.<e2b-domain>)")
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
 	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
 	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
@@ -138,10 +140,13 @@ func main() {
 		imageRef = *dockerImage
 	case "e2b":
 		ep, err := sandbox.NewE2BProvider(sandbox.E2BConfig{
-			APIKey:   os.Getenv("E2B_API_KEY"),
-			Template: strings.TrimSpace(*e2bTemplate),
-			Domain:   strings.TrimSpace(*e2bDomain),
-			Scope:    strings.TrimSpace(*e2bScope),
+			APIKey:      os.Getenv("E2B_API_KEY"),
+			AccessToken: os.Getenv("E2B_ACCESS_TOKEN"),
+			Template:    strings.TrimSpace(*e2bTemplate),
+			Domain:      strings.TrimSpace(*e2bDomain),
+			APIURL:      strings.TrimSpace(*e2bAPIURL),
+			SandboxURL:  strings.TrimSpace(*e2bSandboxURL),
+			Scope:       strings.TrimSpace(*e2bScope),
 			// The worker's calls come back through this process, so this is the control
 			// plane as the dispatcher reaches it.
 			ControlPlaneURL: pubURL,

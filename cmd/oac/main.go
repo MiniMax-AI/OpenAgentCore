@@ -272,7 +272,11 @@ func install(args []string) error {
 			if os.Getenv("E2B_API_KEY") == "" {
 				return errors.New("--sandbox e2b needs the API key of your E2B account: run this command with E2B_API_KEY set")
 			}
-			env.set("E2B_API_KEY", os.Getenv("E2B_API_KEY"))
+			for _, key := range e2bSettings {
+				if v := os.Getenv(key); v != "" {
+					env.set(key, v)
+				}
+			}
 		}
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return err
@@ -400,6 +404,9 @@ func oldWorkspaces(env *envSet) []string {
 	return kinds
 }
 
+// e2bSettings are what `--sandbox e2b` takes from the environment it runs in.
+var e2bSettings = []string{"E2B_API_KEY", "E2B_API_URL", "E2B_SANDBOX_URL", "E2B_ACCESS_TOKEN"}
+
 // e2bScope names this install's sandboxes in the E2B account, which other installs may
 // share. It follows from a secret of the install, so it needs no setting of its own.
 func e2bScope(env *envSet) string {
@@ -413,7 +420,10 @@ func e2bSandboxes(env *envSet, remove bool) (int, error) {
 	if env.get("E2B_API_KEY") == "" {
 		return 0, nil
 	}
-	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{APIKey: env.get("E2B_API_KEY"), Scope: e2bScope(env)})
+	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{
+		APIKey: env.get("E2B_API_KEY"), AccessToken: env.get("E2B_ACCESS_TOKEN"),
+		APIURL: env.get("E2B_API_URL"), SandboxURL: env.get("E2B_SANDBOX_URL"), Scope: e2bScope(env),
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -867,6 +877,11 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_SANDBOX_IMAGE=",
 		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
 		"E2B_API_KEY=",
+		"# Another E2B-compatible service: its API, the address of the daemons in its",
+		"# sandboxes when it routes to them by header, and a token it asks for beside the key.",
+		"E2B_API_URL=",
+		"E2B_SANDBOX_URL=",
+		"E2B_ACCESS_TOKEN=",
 		"# The most CPUs and memory (MiB) an environment may give a sandbox. Empty: " + strconv.Itoa(contracts.SandboxDefaultCPUs) + " and",
 		"# " + strconv.Itoa(contracts.SandboxDefaultMemoryMiB) + ", what a sandbox has when its environment sets none.",
 		"OAC_SANDBOX_MAX_CPUS=",

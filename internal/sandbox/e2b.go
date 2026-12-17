@@ -51,6 +51,9 @@ var e2bStreamIdle = 5 * time.Minute
 // E2BConfig configures E2BProvider (one E2B sandbox per session volume).
 type E2BConfig struct {
 	APIKey string
+	// AccessToken is sent as a bearer token beside the key, as E2B's own tools do, for a
+	// service that asks for one.
+	AccessToken string
 	// Template is the E2B template ID or name every sandbox starts from. It needs sh,
 	// tar and the Node.js the worker runs on. Empty means E2B's base template.
 	// SandboxCreateOptions.ImageRef is not used: on E2B the template is the image.
@@ -85,6 +88,7 @@ type E2BConfig struct {
 // exists: Stop pauses it and the next Create for the same volume resumes it.
 type E2BProvider struct {
 	cfg  E2BConfig
+	home string
 	http *http.Client
 	// keepAlive is how often a running exec renews the sandbox timeout.
 	keepAlive time.Duration
@@ -111,8 +115,12 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 	if cfg.Domain == "" {
 		cfg.Domain = defaultE2BDomain
 	}
+	// A service named by its API URL is told apart by it; E2B's own keep the home they had.
+	home := "e2b:" + cfg.Domain
 	if cfg.APIURL == "" {
 		cfg.APIURL = "https://api." + cfg.Domain
+	} else {
+		home = "e2b:" + strings.TrimRight(cfg.APIURL, "/")
 	}
 	cfg.APIURL = strings.TrimRight(cfg.APIURL, "/")
 	cfg.SandboxURL = strings.TrimRight(cfg.SandboxURL, "/")
@@ -125,13 +133,13 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 	if cfg.PausedRetention != 0 && cfg.PausedRetention < time.Hour {
 		return nil, errors.New("E2B keeps a paused sandbox for at least one hour; set a longer retention or none")
 	}
-	p := &E2BProvider{cfg: cfg, http: cfg.HTTPClient, keepAlive: cfg.Timeout / 3}
+	p := &E2BProvider{cfg: cfg, home: home + ":" + cfg.Scope, http: cfg.HTTPClient, keepAlive: cfg.Timeout / 3}
 	if p.http == nil {
 		p.http = &http.Client{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := p.find(ctx, "running", nil); err != nil {
+	if _, err := p.find(ctx, []string{"running"}, nil); err != nil {
 		return nil, fmt.Errorf("reach E2B API: %w", err)
 	}
 	return p, nil
@@ -142,7 +150,7 @@ func (p *E2BProvider) Name() string { return "e2b" }
 // Home is the E2B deployment and scope: every dispatcher that uses them can resume the
 // same sandboxes, so a session is not tied to one dispatcher.
 func (p *E2BProvider) Home(context.Context) (string, error) {
-	return "e2b:" + p.cfg.Domain + ":" + p.cfg.Scope, nil
+	return p.home, nil
 }
 
 // PauseResume is true because a resumed sandbox still has its processes and memory.
@@ -214,6 +222,9 @@ func (p *E2BProvider) api(ctx context.Context, method, apiPath string, body, out
 		return nil, err
 	}
 	req.Header.Set("X-API-Key", p.cfg.APIKey)
+	if p.cfg.AccessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+p.cfg.AccessToken)
+	}
 	if rd != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -266,36 +277,46 @@ func (p *E2BProvider) timeoutBody() e2bTimeoutBody {
 	return e2bTimeoutBody{Timeout: int(p.cfg.Timeout.Seconds())}
 }
 
-// find lists this deployment's sandboxes in the given states ("running", "paused" or
-// both, comma-separated), narrowed by more metadata.
-func (p *E2BProvider) find(ctx context.Context, states string, match map[string]string) ([]e2bListed, error) {
+// find lists this deployment's sandboxes in the given states, narrowed by more metadata.
+// Each state is asked for on its own: E2B takes several as one comma-separated value and
+// other services as repeated values, and one value reads the same to both.
+func (p *E2BProvider) find(ctx context.Context, states []string, match map[string]string) ([]e2bListed, error) {
 	// The API takes the filter as one query value that is itself a query string.
 	filter := url.Values{dockerManagedLabel: {"true"}, dockerScopeLabel: {p.cfg.Scope}}
 	for k, v := range match {
 		filter.Set(k, v)
 	}
-	q := url.Values{"metadata": {filter.Encode()}, "state": {states}, "limit": {"100"}}
 	var all []e2bListed
-	for {
-		var page []e2bListed
-		hdr, err := p.api(ctx, http.MethodGet, "/v2/sandboxes?"+q.Encode(), nil, &page)
-		if err != nil {
-			return nil, err
-		}
-		// The account may be shared and callers kill what this returns, so the filter is
-		// not left to the server alone.
-		for _, sb := range page {
-			if sb.Metadata[dockerManagedLabel] == "true" && sb.Metadata[dockerScopeLabel] == p.cfg.Scope {
-				all = append(all, sb)
+	seen := map[string]bool{}
+	for _, state := range states {
+		q := url.Values{"metadata": {filter.Encode()}, "state": {state}, "limit": {"100"}}
+		for {
+			var page []e2bListed
+			hdr, err := p.api(ctx, http.MethodGet, "/v2/sandboxes?"+q.Encode(), nil, &page)
+			if err != nil {
+				return nil, err
 			}
+			// The account may be shared and callers kill what this returns, so the filter is
+			// not left to the server alone. A sandbox that changed state between two pages
+			// or two states is listed once.
+			for _, sb := range page {
+				if sb.Metadata[dockerManagedLabel] == "true" && sb.Metadata[dockerScopeLabel] == p.cfg.Scope && !seen[sb.ID] {
+					seen[sb.ID] = true
+					all = append(all, sb)
+				}
+			}
+			next := hdr.Get("X-Next-Token")
+			if next == "" {
+				break
+			}
+			q.Set("nextToken", next)
 		}
-		next := hdr.Get("X-Next-Token")
-		if next == "" {
-			return all, nil
-		}
-		q.Set("nextToken", next)
 	}
+	return all, nil
 }
+
+// e2bAnyState is every state a sandbox of this deployment can be found in.
+var e2bAnyState = []string{"running", "paused"}
 
 func (p *E2BProvider) network(opts contracts.SandboxCreateOptions) (e2bNetwork, error) {
 	pol, err := ParseNetworkPolicy(opts.NetworkingJSON)
@@ -303,7 +324,8 @@ func (p *E2BProvider) network(opts contracts.SandboxCreateOptions) (e2bNetwork, 
 		return e2bNetwork{}, err
 	}
 	if pol.Type == NetworkModeUnrestricted {
-		return e2bNetwork{}, nil
+		// Said in so many words: a service may keep the previous rules when given none.
+		return e2bNetwork{AllowOut: []string{e2bAllTraffic}}, nil
 	}
 	// A host name is matched on ports 80 and 443 only, by HTTP Host and TLS SNI.
 	return e2bNetwork{
@@ -333,7 +355,7 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		volName = "vol-" + opts.SessionID
 	}
 	volName = sanitizeSandboxName(volName)
-	existing, err := p.find(ctx, "running,paused", map[string]string{dockerVolumeLabel: volName})
+	existing, err := p.find(ctx, e2bAnyState, map[string]string{dockerVolumeLabel: volName})
 	if err != nil {
 		return nil, fmt.Errorf("look up sandbox for %s: %w", volName, err)
 	}
@@ -372,7 +394,7 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		if len(network.DenyOut) > 0 {
 			body.Network = &network
 		}
-		_, err = p.api(ctx, http.MethodPost, "/v2/sandboxes", body, &sb)
+		_, err = p.api(ctx, http.MethodPost, "/sandboxes", body, &sb)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("start sandbox for %s: %w", volName, err)
@@ -405,7 +427,7 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 // connect resumes a paused sandbox, or extends the timeout of a running one.
 func (p *E2BProvider) connect(ctx context.Context, id string) (e2bSandbox, error) {
 	var sb e2bSandbox
-	apiPath := "/v2/sandboxes/" + id + "/connect"
+	apiPath := "/sandboxes/" + id + "/connect"
 	_, err := p.api(ctx, http.MethodPost, apiPath, p.timeoutBody(), &sb)
 	var ee *e2bError
 	if errors.As(err, &ee) && ee.Code == "sandbox_snapshot_guest_agent_unresponsive" {
@@ -418,8 +440,7 @@ func (p *E2BProvider) connect(ctx context.Context, id string) (e2bSandbox, error
 
 // reclaim readies a sandbox an earlier Create left behind for this one.
 func (p *E2BProvider) reclaim(ctx context.Context, sb e2bSandbox, network e2bNetwork) error {
-	// The environment may have changed since the sandbox was created. An empty body
-	// clears the rules.
+	// The environment may have changed since the sandbox was created.
 	if _, err := p.api(ctx, http.MethodPut, "/sandboxes/"+sb.ID+"/network", network, nil); err != nil {
 		return fmt.Errorf("set network policy: %w", err)
 	}
@@ -931,7 +952,7 @@ func (p *E2BProvider) kill(ctx context.Context, id string) error {
 // Purge kills every sandbox of this scope, paused ones and their files included, and
 // reports how many there were.
 func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
-	found, err := p.find(ctx, "running,paused", nil)
+	found, err := p.find(ctx, e2bAnyState, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -945,12 +966,12 @@ func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
 
 // Count is how many sandboxes this scope has, paused ones included.
 func (p *E2BProvider) Count(ctx context.Context) (int, error) {
-	found, err := p.find(ctx, "running,paused", nil)
+	found, err := p.find(ctx, e2bAnyState, nil)
 	return len(found), err
 }
 
 func (p *E2BProvider) RemoveVolume(ctx context.Context, volumeRef string) error {
-	found, err := p.find(ctx, "running,paused", map[string]string{dockerVolumeLabel: sanitizeSandboxName(volumeRef)})
+	found, err := p.find(ctx, e2bAnyState, map[string]string{dockerVolumeLabel: sanitizeSandboxName(volumeRef)})
 	if err != nil {
 		return err
 	}
@@ -985,7 +1006,7 @@ func (p *E2BProvider) Inspect(ctx context.Context, instanceRef string) (*contrac
 // List reports running sandboxes only. A paused one is a volume at rest: there is
 // nothing for reconciliation to stop, and RemoveVolume finds it without this list.
 func (p *E2BProvider) List(ctx context.Context) ([]ListedSandbox, error) {
-	found, err := p.find(ctx, "running", nil)
+	found, err := p.find(ctx, []string{"running"}, nil)
 	if err != nil {
 		return nil, err
 	}
