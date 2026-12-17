@@ -19,22 +19,27 @@ type leftSession struct {
 	Home    string `json:"home"`
 }
 
-// findWorkspaces sorts the sessions that are not deleted: those whose volume ws has, and
-// those whose files are somewhere else.
+// findWorkspaces sorts the sessions that are not deleted: those whose files are in a volume
+// ws has, and those whose files are somewhere else. The files are where the dispatcher
+// looks for them (see ClaimWork); a volume of a session that has run elsewhere since is out
+// of date.
 func findWorkspaces(ctx context.Context, q querier, ws WorkspaceReader) (moved []string, left []leftSession, err error) {
-	vols := map[string]bool{}
+	vols, home := map[string]bool{}, ""
 	if ws != nil {
 		if vols, err = ws.WorkspaceVolumes(ctx); err != nil {
 			return nil, nil, fmt.Errorf("list the workspaces: %w", err)
 		}
+		if home, err = ws.Home(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
-	err = scanEach(ctx, q, `SELECT w.session_id, w.home FROM work w JOIN session_metadata sm ON sm.session_id = w.session_id
-		WHERE sm.deleted_at IS NULL ORDER BY w.session_id`, func(s ...string) {
-		switch {
-		case vols[sandbox.WorkspaceVolume(s[0])]:
+	err = scanEach(ctx, q, `SELECT w.session_id, IF(w.moved_from <> '', w.moved_from, w.home) FROM work w
+		JOIN session_metadata sm ON sm.session_id = w.session_id WHERE sm.deleted_at IS NULL ORDER BY w.session_id`, func(s ...string) {
+		switch filesAt := s[1]; {
+		case vols[sandbox.WorkspaceVolume(s[0])] && (filesAt == "" || filesAt == home):
 			moved = append(moved, s[0])
-		case s[1] != "":
-			left = append(left, leftSession{Session: s[0], Home: s[1]})
+		case filesAt != "":
+			left = append(left, leftSession{Session: s[0], Home: filesAt})
 		}
 	})
 	return moved, left, err

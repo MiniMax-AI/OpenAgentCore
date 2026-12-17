@@ -326,6 +326,8 @@ func (v dockerVolumes) WorkspaceVolumes(context.Context) (map[string]bool, error
 	return vols, nil
 }
 
+func (v dockerVolumes) Home(context.Context) (string, error) { return "docker:d1:oac-core", nil }
+
 func (v dockerVolumes) ReadWorkspace(_ context.Context, sid string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(v[sid])), nil
 }
@@ -377,19 +379,22 @@ func dockerArchive(t *testing.T, files map[string]string) []byte {
 }
 
 // Sessions that ran in Docker sandboxes: one with its volume and an environment that sizes
-// it, one from before files had a home, one whose volume is gone, and a deleted one.
+// it, one from before files had a home, one whose volume is gone, a deleted one, and one
+// whose files are no longer in its volume: it ran elsewhere since.
 func workspaceSource(t *testing.T) (*sql.DB, dockerVolumes) {
 	db := newDB(t, "oac_e2b_mig_src_",
 		`INSERT INTO environments (env_id, group_id, name, config_json, networking_json, created_at, updated_at) VALUES ('env_1', 'default', 'sized', '{"resources":{"cpus":2,"memory_mib":2048}}', '{}', 1, 1)`,
 		`INSERT INTO session_metadata (session_id, group_id, agent_id, agent_version, harness_id, harness_version, environment_id, deleted_at, created_at, updated_at) VALUES
 		  ('sesn_a', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', NULL, 1, 1), ('sesn_old', 'default', 'agent_1', 1, 'builtin', '1', 'env_2', NULL, 1, 1),
-		  ('sesn_gone', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', NULL, 1, 1), ('sesn_del', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', 5, 1, 1)`,
-		`INSERT INTO work (session_id, home, moved_from) VALUES ('sesn_a', 'docker:d1:oac-core', ''), ('sesn_old', '', ''), ('sesn_gone', 'docker:d1:oac-core', 'docker:d0:oac-core'), ('sesn_del', 'docker:d1:oac-core', '')`,
+		  ('sesn_gone', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', NULL, 1, 1), ('sesn_del', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', 5, 1, 1),
+		  ('sesn_ran', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', NULL, 1, 1)`,
+		`INSERT INTO work (session_id, home, moved_from) VALUES ('sesn_a', 'docker:d1:oac-core', ''), ('sesn_old', '', ''), ('sesn_gone', 'docker:d1:oac-core', 'docker:d0:oac-core'), ('sesn_del', 'docker:d1:oac-core', ''), ('sesn_ran', 'e2b:svc:scope', '')`,
 	)
 	return db, dockerVolumes{
 		"sesn_a":   dockerArchive(t, map[string]string{"notes.txt": "kept", ".home/.bashrc": "alias ll=ls"}),
 		"sesn_old": dockerArchive(t, map[string]string{"old.txt": "older"}),
 		"sesn_del": dockerArchive(t, map[string]string{"del.txt": "deleted"}),
+		"sesn_ran": dockerArchive(t, map[string]string{"old.txt": "out of date"}),
 	}
 }
 
@@ -430,11 +435,12 @@ func TestWorkspacesMoveToTheSandboxTheSessionResumes(t *testing.T) {
 	}
 	// The sessions whose files moved are told nothing: their files are where they run now.
 	// One whose volume is gone moves as it would have on its own host, and is told.
-	if got := homes(t, dst); got != "sesn_a=e2b:svc:scope< sesn_del=docker:d1:oac-core< sesn_gone=docker:d1:oac-core<docker:d0:oac-core sesn_old=e2b:svc:scope<" {
+	if got := homes(t, dst); got != "sesn_a=e2b:svc:scope< sesn_del=docker:d1:oac-core< sesn_gone=docker:d1:oac-core<docker:d0:oac-core sesn_old=e2b:svc:scope< sesn_ran=e2b:svc:scope<" {
 		t.Fatalf("homes: %s", got)
 	}
-	if totals.Workspaces != 2 || totals.WorkspacePaths != 5 || totals.Left != 1 || totals.Mismatches != 0 ||
-		!strings.Contains(out.String(), "not copied  sesn_gone  its files are at docker:d1:oac-core") {
+	if totals.Workspaces != 2 || totals.WorkspacePaths != 5 || totals.Left != 2 || totals.Mismatches != 0 ||
+		!strings.Contains(out.String(), "not copied  sesn_gone  its files are at docker:d0:oac-core") ||
+		!strings.Contains(out.String(), "not copied  sesn_ran  its files are at e2b:svc:scope") {
 		t.Fatalf("totals %+v\n%s", totals, out.String())
 	}
 

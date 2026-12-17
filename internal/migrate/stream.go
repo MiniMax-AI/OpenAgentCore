@@ -71,6 +71,7 @@ func (s *streamWriter) putJSON(name string, v any) error {
 
 // WorkspaceReader is where an export reads sessions' workspaces from.
 type WorkspaceReader interface {
+	Home(ctx context.Context) (string, error)
 	WorkspaceVolumes(ctx context.Context) (map[string]bool, error)
 	ReadWorkspace(ctx context.Context, sessionID string) (io.ReadCloser, error)
 }
