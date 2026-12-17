@@ -190,7 +190,12 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 		var n int
 		n, err = io.ReadFull(pr, buf)
 		if n > 0 {
-			if uErr := p.upload(ctx, ref, fmt.Sprintf("%s.%06d", e2bWorkspaceTar, part), bytes.NewReader(buf[:n])); uErr != nil {
+			// An upload is not a command, which is what keeps a sandbox from being paused.
+			_, uErr := p.api(ctx, http.MethodPost, "/sandboxes/"+ref+"/timeout", p.timeoutBody(), nil)
+			if uErr == nil {
+				uErr = p.upload(ctx, ref, fmt.Sprintf("%s.%06d", e2bWorkspaceTar, part), bytes.NewReader(buf[:n]))
+			}
+			if uErr != nil {
 				err = uErr
 			}
 		}

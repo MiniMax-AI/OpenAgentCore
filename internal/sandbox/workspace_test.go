@@ -245,6 +245,11 @@ func TestE2BWriteWorkspaceLeavesExactlyTheArchive(t *testing.T) {
 	if b := f.box("sbx1"); b.state != "paused" {
 		t.Fatalf("the sandbox is %s, want paused", b.state)
 	}
+	// An upload runs no command, so nothing else keeps the sandbox from being paused under
+	// it: each of the three parts renews its timeout.
+	if n := f.count("POST /sandboxes/sbx1/timeout"); n < 3 {
+		t.Fatalf("the timeout was renewed %d times for an upload of 3 parts", n)
+	}
 
 	kept := inode(t, filepath.Join(ws, "a.txt"))
 	before, after, err = p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
