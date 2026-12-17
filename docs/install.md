@@ -71,6 +71,10 @@ install with `--sandbox`:
 | When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
 | An environment's [`resources`](#an-environments-resources-and-variables) | the container's limits; without them 1 CPU and 1 GiB | the microVM's CPUs and memory; without them 1 CPU and 1 GiB | asked of E2B for a new sandbox, which gives them only if the template allows that size (a template of a fixed size takes only its own); without them the template's |
 
+A custom `OAC_SANDBOX_IMAGE` for an agent on the `mcode` engine needs `bash` and `rg`
+(ripgrep) on its `PATH`: the engine runs its `bash` tool through `bash` and its `grep` and
+`glob` through `rg`. The core image has both. Without `rg`, those two tools return an error.
+
 An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
 and 443 and nothing else. Where the table says no, the Console says so where the setting
 is made, and a session that needs it gets an error: for a vault secret when it is created,

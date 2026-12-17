@@ -72,6 +72,11 @@ jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(con
 # The session reports the tokens the model said its requests used.
 api "/v1/sessions/$session" | jq -e '.usage.input_tokens > 0 and .usage.output_tokens > 0' >/dev/null
 
+echo "The sandbox image carries ripgrep and bash, which the mcode engine runs its grep, glob and bash through"
+tools_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `rg --version | head -1; bash -c true && echo rgbash-ok`"}]}]}' | jq -er .id)
+reply "$tools_session" 1 240
+jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("ripgrep") and contains("rgbash-ok"))' <<<"$events" >/dev/null
+
 say() { api "/v1/sessions/$1/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"'"$2"'"}]}]}' >/dev/null; }
 
 echo "Files in /workspace survive a restart of the server"
