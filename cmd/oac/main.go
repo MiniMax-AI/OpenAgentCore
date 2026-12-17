@@ -405,7 +405,7 @@ func oldWorkspaces(env *envSet) []string {
 }
 
 // e2bSettings are what `--sandbox e2b` takes from the environment it runs in.
-var e2bSettings = []string{"E2B_API_KEY", "E2B_API_URL", "E2B_SANDBOX_URL", "E2B_ACCESS_TOKEN"}
+var e2bSettings = []string{"E2B_API_KEY", "E2B_API_URL", "E2B_SANDBOX_URL", "E2B_ACCESS_TOKEN", "OAC_SANDBOX_IMAGE", "OAC_EGRESS_PUBLIC_ADDR"}
 
 // e2bScope names this install's sandboxes in the E2B account, which other installs may
 // share. It follows from a secret of the install, so it needs no setting of its own.

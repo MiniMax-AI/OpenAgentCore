@@ -94,12 +94,12 @@ for limited networking on its first command.
 ### E2B
 
 The key goes in `.env` as `E2B_API_KEY`. To install with it, put `E2B_API_KEY=<your key>`
-in front of `bash -s -- --sandbox e2b`.
+in front of `bash -s -- --sandbox e2b`. The other settings below can be put there too.
 
-Another E2B-compatible service is named in `.env` too, or in front of the install command:
-`E2B_API_URL` is its API, `E2B_SANDBOX_URL` the address of the daemons in its sandboxes
-when it routes to them by header, and `E2B_ACCESS_TOKEN` a token it asks for beside the
-key. Such a service may have no `base` template: set `OAC_SANDBOX_IMAGE` to one of its own.
+For another E2B-compatible service, `E2B_API_URL` is its API, `E2B_SANDBOX_URL` the address
+of the daemons in its sandboxes when it routes to them by header, and `E2B_ACCESS_TOKEN` a
+token it asks for beside the key. Such a service may have no `base` template: set
+`OAC_SANDBOX_IMAGE` to one of its own.
 
 - The sandboxes do not connect to this server, so it can stay on a private network. The
   exception is [vault secrets](credentials.md#what-reaches-the-sandbox): a sandbox that has
