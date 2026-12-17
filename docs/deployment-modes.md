@@ -23,7 +23,7 @@ Bind the last two to a reachable address when dispatchers or sandboxes run elsew
 example `-rpc-addr=:8081 -worker-addr=:8082`, and keep them off the public internet. A core
 set up by `oac install` opens them [from `.env`](./install.md#somewhere-else).
 
-A process that runs Docker sandboxes opens one more, for those that hold
+A process that runs Docker or E2B sandboxes opens one more, for those that hold
 [vault secrets](./credentials.md#what-reaches-the-sandbox):
 
 | Flag | Default | Who connects |
@@ -33,8 +33,10 @@ A process that runs Docker sandboxes opens one more, for those that hold
 Only sandboxes need to reach it, and it answers only a sandbox that is running, by a
 password of its own. `-egress-public-addr` is the host and port the sandboxes are told:
 by default the host they reach the worker RPC at, and `host.docker.internal` from a
-dispatcher. `-egress-addr=off` closes it; a session with a vault secret then fails on its
-first command.
+dispatcher. E2B sandboxes run elsewhere and have no default: without
+`-egress-public-addr` (`OAC_EGRESS_PUBLIC_ADDR`) the proxy does not start for them.
+`-egress-addr=off` closes it; a session with a vault secret then fails on its first
+command.
 
 It connects to public addresses only. `OAC_EGRESS_ALLOW_PRIVATE=true` lets it reach
 private ones too, for a secret whose host is inside your network; sandboxes then reach,
