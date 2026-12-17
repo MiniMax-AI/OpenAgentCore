@@ -46,6 +46,7 @@ import type {
   VaultCredential,
   VaultOAuthConnectResult,
   ClusterView,
+  HarnessList,
   WorkspaceSummary,
 } from './types';
 
@@ -457,6 +458,10 @@ export class ConsoleAPI {
 
   listSessionOutcomes(sessionId: string): Promise<{ data: OutcomeEvaluation[] }> {
     return this.http.request('GET', `${this.aBase}/sessions/${encodeURIComponent(sessionId)}/outcomes`);
+  }
+
+  listHarnesses(): Promise<HarnessList> {
+    return this.http.request('GET', `${this.aBase}/harnesses`);
   }
 
   getCluster(): Promise<ClusterView> {

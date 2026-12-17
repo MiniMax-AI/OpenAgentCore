@@ -11,7 +11,7 @@ import { AgentCredentials } from './AgentCredentials';
 const POLICY_LABEL: Record<string, string> = { always_allow: t('always_allow'), always_ask: t('always_ask') };
 
 const modelOf = (a: Agent): string => (typeof a.model === 'string' ? a.model : a.model?.id || '—');
-const harnessOf = (a: Agent): string => [a.harness?.id, a.harness?.version].filter(Boolean).join('@') || '—';
+const harnessOf = (a: Agent): string => [a.harness?.id, a.harness?.version].filter(Boolean).join('@') || t('Default');
 
 /** One agent: what it is set to, the versions it has had, and the object as the API returns it. */
 export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: string, replace?: boolean) => void }> = ({ agentId, navigate }) => {

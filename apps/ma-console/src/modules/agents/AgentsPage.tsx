@@ -70,7 +70,7 @@ export const AgentsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
           <tbody>
             {agents.map((a) => {
               const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';
-              const hLabel = [a.harness?.id, a.harness?.version].filter(Boolean).join('@') || '—';
+              const hLabel = [a.harness?.id, a.harness?.version].filter(Boolean).join('@') || t('Default');
               return (
                 <tr key={a.id} data-testid={`agent-row-${a.name}`}>
                   <td>

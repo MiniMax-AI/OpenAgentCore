@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type ModelName, type SkillHead } from '../../core/types';
+import { type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type HarnessList, type ModelName, type SkillHead } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
@@ -9,7 +9,7 @@ import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 
 /** Create an agent, or save a new version of one: a page of numbered cards. */
 export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: string, replace?: boolean) => void }> = ({ agentId, navigate }) => {
-  const { api, config, workspaceEpoch } = useAuth();
+  const { api, workspaceEpoch } = useAuth();
   const workspaceEpochRef = useRef(workspaceEpoch);
   workspaceEpochRef.current = workspaceEpoch;
   const nextRowIdRef = useRef(1);
@@ -20,7 +20,9 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [modelId, setModelId] = useState('');
-  const [harnessId, setHarnessId] = useState('');
+  // The harness as "", "id" or "id@version"; sent only once it is changed here.
+  const [harness, setHarness] = useState('');
+  const [harnessChanged, setHarnessChanged] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [enableToolset, setEnableToolset] = useState(true);
   const [permPolicy, setPermPolicy] = useState<'always_allow' | 'always_ask'>('always_allow');
@@ -40,14 +42,12 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const defaultHarness = config.default_harness || '';
-
   // The form takes the agent's current settings.
   const fill = (a: Agent) => {
     setName(a.name);
     setDescription(a.description || '');
     setModelId(typeof a.model === 'string' ? a.model : a.model?.id || '');
-    setHarnessId(a.harness?.id || defaultHarness);
+    setHarness(a.harness ? [a.harness.id, a.harness.version].filter(Boolean).join('@') : '');
     setSystemPrompt(a.system || '');
     const toolset = (a.tools || []).find((t) => t.type === 'agent_toolset_20260401');
     setEnableToolset(!!toolset);
@@ -85,8 +85,13 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   // What the form offers, and when editing, the agent as it is now.
   const { data: loaded, error: loadError } = useLoad(
     async () => {
-      const [mcRes, skRes, agent] = await Promise.all([api.listModels(), api.listSkills(), agentId ? api.getAgent(agentId) : Promise.resolve(null)]);
-      return { models: (mcRes.data || []) as ModelName[], skills: (skRes.data || []) as SkillHead[], agent };
+      const [mcRes, skRes, harnesses, agent] = await Promise.all([
+        api.listModels(),
+        api.listSkills(),
+        api.listHarnesses().catch((): HarnessList => ({ data: [], default_harness: null })),
+        agentId ? api.getAgent(agentId) : Promise.resolve(null),
+      ]);
+      return { models: (mcRes.data || []) as ModelName[], skills: (skRes.data || []) as SkillHead[], harnesses, agent };
     },
     t('Failed to load agents'),
     [api, agentId],
@@ -94,13 +99,28 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const models = loaded?.models || [];
   const skillsList = loaded?.skills || [];
   const editing = loaded?.agent || null;
+  // What the harness list offers: the default, each harness at its default version, and
+  // each version; and what the agent names now, should it be gone.
+  const builds = (loaded?.harnesses.data || []).filter((h) => h.status === 'available');
+  const def = loaded?.harnesses.default_harness;
+  const harnessOptions: { value: string; label: string }[] = [
+    { value: '', label: def ? t('Default ({name})', { name: [def.id, def.version].filter(Boolean).join('@') }) : t('Default') },
+  ];
+  for (const id of new Set(builds.map((h) => h.id))) {
+    // The id alone runs with its default version, so it is offered when that one can run.
+    const current = builds.find((h) => h.id === id && h.default);
+    if (current) harnessOptions.push({ value: id, label: t('{id} (now {version})', { id, version: current.version }) });
+    for (const h of builds.filter((b) => b.id === id)) harnessOptions.push({ value: `${id}@${h.version}`, label: `${id}@${h.version}` });
+  }
+  if (!harnessOptions.some((o) => o.value === harness)) {
+    harnessOptions.push({ value: harness, label: t('{name} (not available)', { name: harness }) });
+  }
   useEffect(() => {
     if (!loaded) return;
     if (loaded.agent) {
       fill(loaded.agent);
     } else {
       setModelId(loaded.models[0]?.model_alias || '');
-      setHarnessId(defaultHarness);
     }
   }, [loaded]);
 
@@ -224,9 +244,10 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
         tools,
         skills: selectedSkills.map((s) => (s.version ? { type: s.type, skill_id: s.skill_id, version: s.version } : { type: s.type, skill_id: s.skill_id })),
       };
-      if (harnessId.trim()) {
-        const matched = (config.harnesses || []).find((h) => h.id === harnessId.trim());
-        payload.harness = matched ? { id: matched.id, version: matched.version } : { id: harnessId.trim() };
+      if (harnessChanged) {
+        const at = harness.indexOf('@');
+        const [id, version] = at < 0 ? [harness, ''] : [harness.slice(0, at), harness.slice(at + 1)];
+        payload.harness = id ? (version ? { id, version } : { id }) : null;
       }
 
       if (editing) {
@@ -291,17 +312,17 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
             data-testid="agent-harness"
             className="select"
             style={{ maxWidth: 320 }}
-            value={harnessId}
-            onChange={(e) => setHarnessId(e.target.value)}
+            value={harness}
+            onChange={(e) => {
+              setHarness(e.target.value);
+              setHarnessChanged(true);
+            }}
           >
-            {(config.harnesses || []).map((h) => (
-              <option key={`${h.id}@${h.version}`} value={h.id}>
-                {h.id}@{h.version}
+            {harnessOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
               </option>
             ))}
-            {!(config.harnesses || []).some((h) => h.id === harnessId) && harnessId && (
-              <option value={harnessId}>{harnessId}</option>
-            )}
           </select>
         </FormRow>
         <FormRow label={t('System Prompt')} htmlFor="ag-system">

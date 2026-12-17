@@ -1,5 +1,5 @@
 import { t } from '../../core/i18n';
-import type { Agent, ClusterView, Environment, SessionTrace, TraceSpan } from '../../core/types';
+import type { Agent, ClusterView, Environment, HarnessBuild, SessionTrace, TraceSpan } from '../../core/types';
 
 // The boxes on the cluster map, left to right, top row then bottom row.
 export type GroupId = 'app' | 'cp' | 'log' | 'runner' | 'model' | 'disp' | 'sandbox' | 'tools' | 'obs';
@@ -32,7 +32,7 @@ export interface MapInstance {
 
 export interface ClusterModel {
   groups: Record<InstanceGroup, MapInstance[]>;
-  harnesses: { id: string; version: string }[];
+  harnesses: HarnessBuild[];
   environments: { id: string; name: string; kind: string }[];
   storeUp: boolean;
   metricsEnabled: boolean;
@@ -126,6 +126,7 @@ export function buildClusterModel(
   traces: Record<string, SessionTrace>,
   agents: Agent[],
   environments: Environment[],
+  harnesses: HarnessBuild[],
 ): ClusterModel {
   const groups: Record<InstanceGroup, MapInstance[]> = { cp: [], log: [], runner: [], model: [], disp: [], sandbox: [], tools: [] };
   const index = new Map<string, MapInstance>();
@@ -184,7 +185,7 @@ export function buildClusterModel(
 
   return {
     groups,
-    harnesses: cluster?.harnesses || [],
+    harnesses,
     environments: environments
       .filter((e) => !e.archived_at)
       .map((e) => ({ id: e.id, name: e.name, kind: e.config?.type || e.kind || '' })),

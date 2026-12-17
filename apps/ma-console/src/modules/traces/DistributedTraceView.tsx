@@ -406,7 +406,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
   const traceIDs = trace?.trace_ids || [];
 
   const ownTrace = useMemo(() => (trace ? { [sessionId]: trace } : {}), [trace, sessionId]);
-  const clusterModel = useMemo(() => buildClusterModel(cluster, ownTrace, [], []), [cluster, ownTrace]);
+  const clusterModel = useMemo(() => buildClusterModel(cluster, ownTrace, [], [], []), [cluster, ownTrace]);
   const usage = useMemo(() => sessionUsage(trace), [trace]);
   const live = useMemo(() => liveWires(ownTrace), [ownTrace]);
 

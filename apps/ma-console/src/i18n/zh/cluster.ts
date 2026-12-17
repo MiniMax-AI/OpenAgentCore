@@ -8,6 +8,16 @@ const cluster: Record<string, string> = {
   '{n} processes, {down} unreachable': '{n} 个进程，{down} 个无法连接',
   'Highlight a session': '高亮会话',
   '{name} (running)': '{name}（运行中）',
+  // installed harnesses
+  Harnesses: 'Harness',
+  'None set': '未设置',
+  Manifest: '清单',
+  Capabilities: '能力',
+  'Model protocols': '模型协议',
+  '{version} (default)': '{version}（默认）',
+  Available: '可用',
+  'Not available': '不可用',
+  'No harness is installed.': '没有安装 Harness。',
   // the highlighted session's path
   '{name}: {duration}, {models}, {commands}, {mcp}{failed}. ': '{name}：{duration}，{models}，{commands}，{mcp}{failed}。',
   '{name}: no trace yet. ': '{name}：还没有轨迹数据。',

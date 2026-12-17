@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t, tn } from '../../core/i18n';
-import type { Agent, ClusterView, Environment, Session, SessionTrace } from '../../core/types';
+import type { Agent, ClusterView, Environment, HarnessList, Session, SessionTrace } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { PageHead, Toolbar } from '../ui/controls';
 import { ClusterMap } from './ClusterMap';
@@ -45,6 +45,7 @@ export const ClusterPage: React.FC<{
   const [traces, setTraces] = useState<Record<string, SessionTrace>>({});
   const [agents, setAgents] = useState<Agent[]>([]);
   const [environments, setEnvironments] = useState<Environment[]>([]);
+  const [harnesses, setHarnesses] = useState<HarnessList | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const sessionId = parseSessionParam(route);
 
@@ -61,6 +62,12 @@ export const ClusterPage: React.FC<{
       } catch (err) {
         if (!alive()) return;
         setError(err instanceof Error ? err.message : t('Failed to load the cluster map'));
+      }
+      try {
+        const list = await api.listHarnesses();
+        if (alive()) setHarnesses(list);
+      } catch {
+        // The map is drawn without them.
       }
       try {
         const list = (await api.listSessions(false, undefined, TRACED_SESSIONS)).data || [];
@@ -115,7 +122,10 @@ export const ClusterPage: React.FC<{
     };
   }, [api, refresh, workspaceEpoch]);
 
-  const model = useMemo(() => buildClusterModel(cluster, traces, agents, environments), [cluster, traces, agents, environments]);
+  const model = useMemo(
+    () => buildClusterModel(cluster, traces, agents, environments, harnesses?.data || []),
+    [cluster, traces, agents, environments, harnesses],
+  );
   const usage = useMemo(() => sessionUsage(sessionId ? traces[sessionId] : null), [sessionId, traces]);
   const live = useMemo(() => liveWires(traces), [traces]);
 
@@ -279,6 +289,62 @@ export const ClusterPage: React.FC<{
       <section className="cl-panel">
         <div className="cl-detail">{detail}</div>
       </section>
+      {harnesses && (
+        <section className="cl-panel" data-testid="cluster-harnesses">
+          <div className="cl-detail">
+            <h2>{t('Harnesses')}</h2>
+            <dl className="cl-kv">
+              <dt>{t('Default')}</dt>
+              <dd className={harnesses.default_harness?.status === 'available' ? '' : 'is-bad'}>
+                {harnesses.default_harness
+                  ? [harnesses.default_harness.id, harnesses.default_harness.version].filter(Boolean).join('@') +
+                    (harnesses.default_harness.reason ? ` · ${harnesses.default_harness.reason}` : '')
+                  : t('None set')}
+              </dd>
+              {(harnesses.problems || []).map((p, i) => (
+                <React.Fragment key={i}>
+                  <dt>{t('Manifest')}</dt>
+                  <dd className="is-bad">{p}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+            {harnesses.data.length > 0 ? (
+              <div className="cl-table is-static">
+                <table data-testid="cluster-harnesses-table">
+                  <thead>
+                    <tr>
+                      <th>{t('Harness')}</th>
+                      <th>{t('Version')}</th>
+                      <th>{t('Status')}</th>
+                      <th>{t('Capabilities')}</th>
+                      <th>{t('Model protocols')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {harnesses.data.map((h) => (
+                      <tr key={`${h.id}@${h.version}`}>
+                        <td className="mono">{h.id}</td>
+                        <td className="mono">{h.default ? t('{version} (default)', { version: h.version }) : h.version}</td>
+                        <td>
+                          <span className="cl-status">
+                            <span className={`cl-dot is-${h.status === 'available' ? 'up' : 'down'}`} />
+                            {h.status === 'available' ? t('Available') : t('Not available')}
+                          </span>
+                          {h.reason && <div className="cl-reason">{h.reason}</div>}
+                        </td>
+                        <td className="mono">{h.capabilities.join(', ') || '—'}</td>
+                        <td className="mono">{h.model_protocols.join(', ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="empty-state">{t('No harness is installed.')}</div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

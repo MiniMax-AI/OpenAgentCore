@@ -1,8 +1,23 @@
-export interface HarnessSummary {
+/** One installed harness build, from GET /v1/harnesses. */
+export interface HarnessBuild {
   id: string;
   version: string;
-  supported_protocols: string[];
-  supports_thinking: boolean;
+  // The version an agent naming only the id runs with.
+  default: boolean;
+  status: 'available' | 'failed';
+  reason?: string;
+  protocol: number;
+  capabilities: string[];
+  model_protocols: string[];
+  thinking: boolean;
+}
+
+export interface HarnessList {
+  data: HarnessBuild[];
+  // The harness of an agent that names none.
+  default_harness: { id: string; version: string | null; status: 'available' | 'unavailable'; reason?: string } | null;
+  // Administrators only: what kept the manifest or the default from naming a build.
+  problems?: string[];
 }
 
 export interface BootstrapConfig {
@@ -16,9 +31,6 @@ export interface BootstrapConfig {
   first_run?: boolean;
   authenticated?: boolean;
   brand: string;
-  harnesses?: HarnessSummary[];
-  // The harness of an agent that names none.
-  default_harness?: string;
   automations_enabled?: boolean;
   trace_ui_url?: string;
 }
@@ -872,5 +884,4 @@ export interface ClusterView {
   metrics_enabled: boolean;
   instances: ClusterInstance[];
   sandboxes: ClusterSandbox[];
-  harnesses: { id: string; version: string }[];
 }
