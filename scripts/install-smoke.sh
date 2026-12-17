@@ -89,6 +89,25 @@ else
   jq -e '[.data[] | select(.type == "system.message") | .content[0].text] | any(contains("unchanged")) and (any(contains("is empty")) | not)' <<<"$events" >/dev/null
 fi
 
+if [[ "$sandbox" == docker ]]; then
+  echo "oac migrate export stops the core and sends the tables, the data directory and the files the session wrote"
+  stream=$(mktemp)
+  "$home/oac" migrate export >"$stream" 2>"$stream.err"
+  cat "$stream.err"
+  if grep -qF "$(sed -n 's/^OAC_MASTER_KEY=//p' "$home/.env")" "$stream.err"; then exit 1; fi
+  [[ -z "$(docker ps -q --filter label=com.docker.compose.project=oac-core --filter label=com.docker.compose.service=server)$(docker ps -q --filter label=oac.scope=oac-core)" ]]
+  entries=$(tar -tf "$stream")
+  [[ "$(head -1 <<<"$entries")" == settings.env && "$(tail -1 <<<"$entries")" == end ]]
+  grep -q '^db/events/' <<<"$entries"
+  grep -qx data.sums <<<"$entries"
+  tar -xOf "$stream" manifest.json | jq -e --arg s "$session" '.workspaces | index($s) != null' >/dev/null
+  tar -xOf "$stream" "workspaces/$session.sums" | jq -e --arg kept "f644 $(printf 'kept-1337\n' | sha256sum | cut -d' ' -f1)" '.["keep.txt"] == $kept' >/dev/null
+  "$home/oac" apply >/dev/null
+  say "$session" 'Run `cat /workspace/keep.txt`'
+  reply "$session" 4 240
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | last | contains("printed: kept-1337")' <<<"$events" >/dev/null
+fi
+
 echo "An environment's software is installed by a build, and its sessions have it"
 cli() { OAC_API_URL=$base OAC_API_KEY=$key "$home/oac" "$@"; }
 # Creates an environment with the packages in $2 and leaves its id in $env_id and its build in $build.
