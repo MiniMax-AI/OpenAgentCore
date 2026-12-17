@@ -18,7 +18,6 @@
 | `internal/telemetry` | Metrics, traces and log redaction |
 | `internal/conformance`, `internal/integration` | Conformance and end-to-end tests |
 | `internal/testmysql` | Gives a test its own database |
-| `harnesses/minimax-code-cli` | A harness that wraps the `mcode` command |
 | `deploy/` | `install.sh`, files for each deployment mode, an observability stack, a config example |
 | `scripts/` | Release build, CI checks, the install smoke test and its scripted model, the from-source installer |
 | `website/` | The landing page published at openagentcore.dev |

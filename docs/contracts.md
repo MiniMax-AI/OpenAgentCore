@@ -421,10 +421,6 @@ entry that fails is not available: the reason is logged, and administrators see 
 When the default is not set, not installed or not available, a session of an agent that
 names no harness is refused at creation with the reason. No other harness takes its place.
 
-`minimax-code-cli` runs `mcode` on the server's host, not in a sandbox. It is installed
-only by an entry the operator adds; its [README](../harnesses/minimax-code-cli/README.md)
-gives one.
-
 ### Handshake
 
 The runner starts a driver with `ping {"protocol": 1}`, and the driver answers
