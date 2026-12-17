@@ -36,9 +36,33 @@ scanning has them.
 
 ```bash
 oac feishu ls                              # the bots and whether they are connected
-oac feishu set <bot> --agent Other         # also --env, --direct on|off, --groups on|off, --enabled on|off
+oac feishu set <bot> --agent Other         # also --env, --direct on|off, --groups on|off, --enabled on|off, --cli on|off
 oac feishu rm <bot>                        # forget the bot; its app stays in Feishu
 ```
+
+## The Feishu CLI
+
+`oac feishu set <bot> --cli on` (or `oac feishu add --cli`) lets the bot's agent use the
+official Feishu command-line tool, `lark-cli`, as the bot, in every session of the agent:
+those started from Feishu, from the API or the Console, and by schedules.
+
+- The plugin keeps a vault for the bot and adds it to the agent's vaults. It holds the
+  app's ID and a tenant token, which the plugin gets for the app's secret and renews before
+  it runs out. The app secret stays with the plugin.
+- The token never enters the sandbox: the sandbox holds a placeholder, which the proxy
+  replaces only in `Authorization: Bearer` of HTTPS requests to `open.feishu.cn`
+  (`open.larksuite.com` for an app on Lark). A request there with any other
+  `Authorization` is refused, so the sandbox acts as the bot and as no one else.
+  The sandboxes need to [keep secrets out](credentials.md#what-reaches-the-sandbox).
+- The tool runs in strict mode for the bot: `--as user` fails, and a profile or user
+  token found in the sandbox is not used.
+- The bot's environment gets a step that installs the tool with npm, unless the image
+  already has `lark-cli` or the environment lists `@larksuite/cli`.
+- An agent acts as one bot: a second bot with the CLI on for the same agent is refused.
+- `--cli off`, `--enabled off` or `oac feishu rm` take the vault from the agent and archive
+  it. Sessions that had it lose the token from their next request.
+- What the bot may do is what the app's scopes allow; add the scopes the agent needs to
+  the app in the Feishu developer console.
 
 ## In Feishu
 
