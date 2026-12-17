@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -246,8 +247,8 @@ func TestBuildOnAnInstallAtStartProviderInstallsInItsOwnSandbox(t *testing.T) {
 		t.Fatalf("build sandbox = %+v", c)
 	}
 	plan := sandbox.EnvPlan(job.Spec)
-	if len(p.execs) != 1 || p.execs[0].Cmd != "sh" || len(p.execs[0].Args) != 2 || p.execs[0].Args[1] != sandbox.EnvScript(plan, "") {
-		t.Fatalf("ran in the sandbox: %+v, want the plan's script once", p.execs)
+	if len(p.execs) != 1 || p.execs[0].Cmd != "sh" || len(p.execs[0].Args) != 2 || p.execs[0].Args[1] != sandbox.EnvScript(plan, "")+sandbox.EnvAboutScript+"\n" {
+		t.Fatalf("ran in the sandbox: %+v, want the plan's script once, ending by naming the system", p.execs)
 	}
 	// The sandbox's own user may not be allowed to install anything.
 	if p.execs[0].User != "root" || p.execs[0].Cwd != "/" {
@@ -540,5 +541,51 @@ func TestSandboxesAreGivenTheEnvironmentsResources(t *testing.T) {
 	}
 	if want := "oac-sess_s-g1-a1 1536 MiB 2 CPUs, oac-envb_1 0 MiB 4 CPUs, oac-sess_s-g1-a2 0 MiB 0 CPUs"; strings.Join(got, ", ") != want {
 		t.Fatalf("sandboxes = %s\n    want %s", strings.Join(got, ", "), want)
+	}
+}
+
+// A build that succeeds reports what it found installed, whether the provider built an
+// image or installed in a sandbox; a build that fails reports nothing found.
+func TestBuildReportsWhatItFound(t *testing.T) {
+	const out = "==> [4/4] check the installed packages\n  npm   semver 7.6.3\nOperating system: Debian GNU/Linux 12 (bookworm)\n"
+	const want = `{"os":"Debian GNU/Linux 12 (bookworm)","packages":[{"manager":"npm","name":"semver","version":"7.6.3"}]}`
+	found := func(q *softwareQueue) string {
+		t.Helper()
+		last, _ := q.outcome(t)
+		raw, _ := json.Marshal(last.Installed)
+		return string(raw)
+	}
+
+	q := &softwareQueue{}
+	img := &imageProvider{}
+	img.build = func(_ context.Context, _ sandbox.EnvImageRequest, log io.Writer) (*sandbox.EnvImage, error) {
+		fmt.Fprint(log, out)
+		return &sandbox.EnvImage{Ref: "oac-env/s/env-1:abc", ID: "sha256:1"}, nil
+	}
+	job := semverJob
+	softwareDispatcher(t, q, img).runBuild(context.Background(), q, &job)
+	if got := found(q); got != want {
+		t.Fatalf("an image build found %s, want %s", got, want)
+	}
+
+	q = &softwareQueue{}
+	p := &softwareProvider{caps: sandbox.Capabilities{InstallAtStart: true}}
+	p.exec = func(_ contracts.ExecStreamSpec, w io.Writer) (int, error) {
+		fmt.Fprint(w, out)
+		return 0, nil
+	}
+	softwareDispatcher(t, q, p).runBuild(context.Background(), q, &job)
+	if got := found(q); got != want {
+		t.Fatalf("a build in a sandbox found %s, want %s", got, want)
+	}
+
+	q = &softwareQueue{}
+	p.exec = func(_ contracts.ExecStreamSpec, w io.Writer) (int, error) {
+		fmt.Fprint(w, out+"Not installed after the steps: npm tsx\n")
+		return 1, nil
+	}
+	softwareDispatcher(t, q, p).runBuild(context.Background(), q, &job)
+	if got := found(q); got != "null" {
+		t.Fatalf("a failed build found %s", got)
 	}
 }

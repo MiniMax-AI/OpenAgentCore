@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -87,8 +88,8 @@ func TestEnvDockerfileAndDigest(t *testing.T) {
 	}
 	plan := EnvPlan(spec)
 	lines := strings.Split(strings.TrimSpace(envDockerfile("img:1", `my"$scope`, plan, "envb_7")), "\n")
-	if len(lines) != envDockerfilePreamble+len(plan) {
-		t.Fatalf("%d instructions for %d steps: every step must be exactly one line", len(lines), len(plan))
+	if len(lines) != envDockerfilePreamble+len(plan)+1 {
+		t.Fatalf("%d instructions for %d steps: every step must be exactly one line, and the build adds one", len(lines), len(plan))
 	}
 	want := map[int]string{
 		0: "FROM img:1",
@@ -107,6 +108,12 @@ func TestEnvDockerfileAndDigest(t *testing.T) {
 	if !strings.HasPrefix(lines[9], `RUN ["/bin/sh","-c",": envb_7\n`) {
 		t.Errorf("the last check does not carry the build, so a cached layer would hide the versions: %s", lines[9])
 	}
+	if !strings.HasPrefix(lines[10], `RUN ["/bin/sh","-c",": envb_7\n[ -r /etc/os-release ] && `) {
+		t.Errorf("the build does not end by naming the operating system: %s", lines[10])
+	}
+	if strings.Contains(envDockerfile("img:1", "", plan, ""), "os-release") {
+		t.Error("a Dockerfile without a build names the operating system: it would change the digest")
+	}
 
 	digest := EnvDigest("img:1", plan)
 	if digest != EnvDigest("img:1", EnvPlan(spec)) {
@@ -123,6 +130,63 @@ func TestEnvDockerfileAndDigest(t *testing.T) {
 	spec.Packages = &contracts.EnvironmentPackagesSpec{Npm: []string{"semver", "tsx"}}
 	if digest == EnvDigest("img:1", EnvPlan(spec)) {
 		t.Fatal("another package list has the same digest")
+	}
+
+	// A digest names an image a host keeps and a mark a sandbox keeps: the same software
+	// has the same digest it had in earlier releases.
+	known := contracts.EnvironmentBuildSpec{
+		Packages: &contracts.EnvironmentPackagesSpec{Apt: []string{"jq"}, Npm: []string{"semver@7.6.3"}},
+		Steps:    []contracts.EnvironmentBuildStepSpec{{Type: "ENV", Args: []string{"GREETING=hello"}}},
+	}
+	if got := EnvDigest("node:22-bookworm-slim", EnvPlan(known)); got != "f70e555b4cefd5aa0a7db1c847f9fedb496476c4d53159be028fd4a43047bbd6" {
+		t.Fatalf("the digest of unchanged software changed: %s", got)
+	}
+}
+
+// A build's log tells what it found: the version the check printed for each package, and
+// the operating system. Lines of other steps, or a check that found nothing, tell nothing.
+func TestEnvFoundReadsTheCheckAndTheSystem(t *testing.T) {
+	plan := EnvPlan(contracts.EnvironmentBuildSpec{
+		Packages: &contracts.EnvironmentPackagesSpec{
+			Apt: []string{"jq"},
+			Npm: []string{"@larksuite/cli@1.0.92", "https://example.com/pkg.tgz"},
+			Gem: []string{"rake"},
+		},
+		Steps: []contracts.EnvironmentBuildStepSpec{{Type: "RUN", Args: []string{"echo"}}},
+	})
+	found := NewEnvFound(plan)
+	if found.Installed() != nil {
+		t.Fatal("found something in an empty log")
+	}
+	log := strings.Join([]string{
+		envMarker(0, len(plan), plan[0]),
+		"Node.js 22.11.0",
+		envMarker(1, len(plan), plan[1]),
+		"  apt   jq 9.9-fake",
+		envMarker(4, len(plan), plan[4]),
+		"  npm   @larksuite/cli printed by a step",
+		envMarker(5, len(plan), plan[5]),
+		"  apt   jq 1.6-2.1",
+		"  npm   @larksuite/cli 1.0.92",
+		"  npm   https://example.com/pkg.tgz: installed from an address, so there is no name to look up",
+		"  gem   rake 13.2.1, 13.0.6",
+		"Operating system: Debian GNU/Linux 12 (bookworm)",
+		"",
+	}, "\n")
+	// Written in pieces that cut lines, as a stream arrives.
+	for len(log) > 0 {
+		n := min(7, len(log))
+		_, _ = found.Write([]byte(log[:n]))
+		log = log[n:]
+	}
+	got := found.Installed()
+	want := &contracts.EnvironmentInstalled{OS: "Debian GNU/Linux 12 (bookworm)", Packages: []contracts.EnvironmentInstalledPackage{
+		{Manager: "apt", Name: "jq", Version: "1.6-2.1"},
+		{Manager: "npm", Name: "@larksuite/cli", Version: "1.0.92"},
+		{Manager: "gem", Name: "rake", Version: "13.2.1, 13.0.6"},
+	}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("found %+v\n want %+v", got, want)
 	}
 }
 
@@ -269,8 +333,16 @@ func TestEnvCheckAgainstRealPackageManagers(t *testing.T) {
 		}
 
 		plan = EnvPlan(contracts.EnvironmentBuildSpec{Packages: c.pkgs(c.present)})
-		if out, err := exec.Command("/bin/sh", "-c", plan[len(plan)-1].Run).CombinedOutput(); err != nil {
+		out, err = exec.Command("/bin/sh", "-c", plan[len(plan)-1].Run).CombinedOutput()
+		if err != nil {
 			t.Errorf("%s: the check failed with every package installed: %v\n%s", c.mgr, err, out)
+		}
+		// What the build records is what the check printed.
+		found := NewEnvFound(plan)
+		fmt.Fprintln(found, envMarker(len(plan)-1, len(plan), plan[len(plan)-1]))
+		_, _ = found.Write(out)
+		if got := found.Installed(); got == nil || len(got.Packages) != 1 || got.Packages[0].Name != c.present || got.Packages[0].Version != strings.Fields(string(out))[2] {
+			t.Errorf("%s: found %+v in %q", c.mgr, got, out)
 		}
 	}
 	if ran == 0 {

@@ -495,6 +495,24 @@ type EnvironmentBuildReport struct {
 	ProviderRef RawJSON `json:"providerRef,omitempty"`
 	FailedStep  string  `json:"failedStep,omitempty"`
 	Error       string  `json:"error,omitempty"`
+	// Installed is what a build that succeeded found once it had installed the software.
+	Installed *EnvironmentInstalled `json:"installed,omitempty"`
+}
+
+// EnvironmentInstalled is what a build found in the sandbox once it had installed the
+// software: the operating system, and the version of each listed package that has a name
+// to look up.
+type EnvironmentInstalled struct {
+	OS       string                        `json:"os,omitempty"`
+	Packages []EnvironmentInstalledPackage `json:"packages,omitempty"`
+}
+
+// EnvironmentInstalledPackage is one package a build found: its manager (apt, pip, npm,
+// gem, cargo, go), its name and the version that manager reports.
+type EnvironmentInstalledPackage struct {
+	Manager string `json:"manager"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 // EnvironmentBuildQueue is an optional extension of WorkQueue: how environment builds reach

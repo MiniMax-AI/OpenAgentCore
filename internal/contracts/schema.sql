@@ -484,6 +484,7 @@ CREATE TABLE IF NOT EXISTS `environment_builds` (
   `provider_ref_json`   LONGTEXT NOT NULL,
   `status_reason_json`  LONGTEXT NOT NULL,
   `logs_text`           LONGTEXT NOT NULL,
+  `installed_json`      LONGTEXT NULL,
   `owner`               VARCHAR(128) NOT NULL DEFAULT '',
   `heartbeat_at`        BIGINT NOT NULL DEFAULT 0,
   `started_at`          BIGINT NOT NULL DEFAULT 0,

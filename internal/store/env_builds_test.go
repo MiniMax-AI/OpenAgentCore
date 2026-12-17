@@ -391,3 +391,41 @@ func TestSessionTakesItsBuildAndWaitsForIt(t *testing.T) {
 		t.Fatalf("work of the session that waited for build %s = %+v", b3.BuildID, item)
 	}
 }
+
+// A build is given the environment's resources, and keeps what it found installed. A
+// build that found its image already built keeps what the build that made it found.
+func TestBuildRecordsWhatItFound(t *testing.T) {
+	f := newBuildFixture(t)
+	env := f.env(`{"type":"cloud","packages":{"npm":["semver"]},"resources":{"cpus":2,"memory_mib":1536},"env":{"REGION":"cn"}}`)
+	finish := func(r contracts.EnvironmentBuildReport) *EnvironmentBuildRecord {
+		t.Helper()
+		b := f.create(env.EnvID)
+		if job := f.claim("disp-a"); job == nil || job.Resources == nil || *job.Resources != (contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}) {
+			t.Fatalf("claimed job = %+v", job)
+		}
+		r.BuildID, r.Owner, r.Done = b.BuildID, "disp-a", true
+		f.report(r)
+		return f.get(env.EnvID, b.BuildID)
+	}
+	const made = `{"image":"oac-env/x:1","image_id":"sha256:1"}`
+	const found = `{"os":"Debian GNU/Linux 12 (bookworm)","packages":[{"manager":"npm","name":"semver","version":"7.6.3"}]}`
+	installed := &contracts.EnvironmentInstalled{OS: "Debian GNU/Linux 12 (bookworm)", Packages: []contracts.EnvironmentInstalledPackage{{Manager: "npm", Name: "semver", Version: "7.6.3"}}}
+
+	first := finish(contracts.EnvironmentBuildReport{Provider: "docker", ProviderRef: contracts.RawJSON(made), Installed: installed})
+	if string(first.Installed) != found {
+		t.Fatalf("found = %s, want %s", first.Installed, found)
+	}
+	if again := finish(contracts.EnvironmentBuildReport{Provider: "docker", ProviderRef: contracts.RawJSON(made)}); string(again.Installed) != found {
+		t.Fatalf("a build of an image already built found %s, want what the first found", again.Installed)
+	}
+	if other := finish(contracts.EnvironmentBuildReport{Provider: "docker", ProviderRef: contracts.RawJSON(`{"image_id":"sha256:2"}`)}); other.Installed != nil {
+		t.Fatalf("a build of another image found %s", other.Installed)
+	}
+	if failed := finish(contracts.EnvironmentBuildReport{FailedStep: "verify", Error: "Not installed", Installed: installed}); failed.Installed != nil || failed.Status != BuildStatusError {
+		t.Fatalf("a failed build = %s found %s", failed.Status, failed.Installed)
+	}
+	list, err := f.builds.ListBuilds(f.ctx, f.group, env.EnvID, 10)
+	if err != nil || len(list) != 4 || string(list[3].Installed) != found {
+		t.Fatalf("list = %+v %v", list, err)
+	}
+}

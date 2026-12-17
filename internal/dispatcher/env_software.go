@@ -294,7 +294,8 @@ func (d *Dispatcher) runBuild(ctx context.Context, bq contracts.EnvironmentBuild
 		}
 	}()
 
-	ref, err := d.buildEnvironment(buildCtx, job, log)
+	found := sandbox.NewEnvFound(sandbox.EnvPlan(job.Spec))
+	ref, err := d.buildEnvironment(buildCtx, job, io.MultiWriter(log, found))
 	timedOut := errors.Is(buildCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	<-reporterDone
@@ -311,6 +312,7 @@ func (d *Dispatcher) runBuild(ctx context.Context, bq contracts.EnvironmentBuild
 	var be *sandbox.EnvBuildError
 	switch {
 	case err == nil:
+		report.Installed = found.Installed()
 	case timedOut:
 		report.Error = fmt.Sprintf("The build did not finish in %s.", envInstallTimeout)
 	case errors.As(err, &be):
@@ -392,7 +394,7 @@ func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.Enviro
 	}
 	defer cleanup(inst.InstanceRef)
 	plan := sandbox.EnvPlan(job.Spec)
-	if err := d.install(ctx, inst.InstanceRef, plan, sandbox.EnvScript(plan, ""), log); err != nil {
+	if err := d.install(ctx, inst.InstanceRef, plan, sandbox.EnvScript(plan, "")+sandbox.EnvAboutScript+"\n", log); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]string{"base_image": image, "digest": sandbox.EnvDigest(image, plan)})

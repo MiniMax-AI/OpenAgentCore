@@ -156,7 +156,8 @@ An environment can list packages (`apt`, `pip`, `npm`, `gem`, `cargo`, `go`), st
 `ENV`, `WORKDIR`) and a base image (`from_image`) to use in place of the installation's.
 Saving a change to any of them starts a build, and so does `oac environments builds create`.
 A build installs the software and then checks that every listed package is there; its log
-shows each step and the versions found.
+shows each step and the versions found, and the build keeps those versions and the
+operating system, which the environment's page shows for the build new sessions use.
 
 | | `docker` | `microsandbox`, `e2b` |
 |---|---|---|

@@ -89,6 +89,9 @@ func presentEnvironmentBuild(rec *store.EnvironmentBuildRecord) map[string]any {
 	if reasonAny != nil {
 		out["status_reason"] = reasonAny
 	}
+	if len(rec.Installed) > 0 {
+		out["installed"] = json.RawMessage(rec.Installed)
+	}
 	if rec.StartedAt > 0 {
 		out["started_at"] = isoMs(rec.StartedAt)
 	}
