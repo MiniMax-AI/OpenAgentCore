@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -149,37 +152,41 @@ func TestDockerReadWorkspaceStartsNothing(t *testing.T) {
 	}
 }
 
-// localSandbox makes the fake daemon run, on this machine, the commands that name
-// /workspace: that directory is ws, and an uploaded file is a file under up.
+// localSandbox makes the fake daemon run on this machine the commands that the workspace
+// is written with: /workspace is ws, and a file uploaded to /tmp is a file in a directory
+// of its own. Uploads larger than e2bUploadPart are refused, as a proxy can.
 func localSandbox(t *testing.T, f *fakeE2B, ws string) {
-	for _, tool := range []string{"sh", "tar", "find", "node"} {
+	for _, tool := range []string{"sh", "tar", "find", "cat", "node"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not available", tool)
 		}
 	}
-	up := t.TempDir()
+	tmp := t.TempDir()
+	local := func(guest string) string {
+		if guest == "/workspace" {
+			return ws
+		}
+		if strings.HasPrefix(guest, "/tmp/") {
+			return filepath.Join(tmp, filepath.Base(guest))
+		}
+		return guest
+	}
+	f.maxUpload = e2bUploadPart
 	f.run = func(proc *fakeE2BProc) int {
 		args := slices.Clone(proc.Start.Process.Args)
-		if !slices.Contains(args, "/workspace") {
+		if slices.Contains(args, e2bPatchTar) {
 			return 0
 		}
 		f.mu.Lock()
 		for guest, data := range f.files {
-			if err := os.WriteFile(filepath.Join(up, filepath.Base(guest)), data, 0o600); err != nil {
+			if err := os.WriteFile(local(guest), data, 0o600); err != nil {
 				t.Error(err)
-			}
-			for i, a := range args {
-				if a == guest {
-					args[i] = filepath.Join(up, filepath.Base(guest))
-				}
 			}
 		}
 		f.files = map[string][]byte{}
 		f.mu.Unlock()
 		for i, a := range args {
-			if a == "/workspace" {
-				args[i] = ws
-			}
+			args[i] = local(a)
 		}
 		cmd := exec.Command(proc.Start.Process.Cmd, args...)
 		cmd.Stdout, cmd.Stderr = proc.Stdout, proc.Stderr
@@ -216,13 +223,16 @@ func TestE2BWriteWorkspaceLeavesExactlyTheArchive(t *testing.T) {
 	}
 	ctx := context.Background()
 	opts := contracts.SandboxCreateOptions{SessionID: "sesn_A", CPUs: 2, MemoryMiB: 2048}
-	archive := testTar(t, edgeWorkspace...)
+	big := strings.Repeat("0123456789abcdef", 2*e2bUploadPart/16+1)
+	archive := testTar(t, append(slices.Clone(edgeWorkspace), tarEntry{Name: "big.bin", Body: big, Mode: 0o644})...)
+	want := maps.Clone(edgeListing)
+	want["big.bin"] = "f644 " + sum(big)
 
 	before, after, err := p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(before) != fmt.Sprint(Listing{"stray.txt": "f644 " + sum("left from before")}) || fmt.Sprint(after) != fmt.Sprint(edgeListing) {
+	if fmt.Sprint(before) != fmt.Sprint(Listing{"stray.txt": "f644 " + sum("left from before")}) || fmt.Sprint(after) != fmt.Sprint(want) {
 		t.Fatalf("before = %q\nafter = %q", before, after)
 	}
 	f.mu.Lock()
@@ -238,7 +248,7 @@ func TestE2BWriteWorkspaceLeavesExactlyTheArchive(t *testing.T) {
 
 	kept := inode(t, filepath.Join(ws, "a.txt"))
 	before, after, err = p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
-	if err != nil || fmt.Sprint(before) != fmt.Sprint(edgeListing) || fmt.Sprint(after) != fmt.Sprint(edgeListing) {
+	if err != nil || fmt.Sprint(before) != fmt.Sprint(want) || fmt.Sprint(after) != fmt.Sprint(want) {
 		t.Fatalf("second write: before = %q, after = %q, %v", before, after, err)
 	}
 	f.mu.Lock()
@@ -254,5 +264,53 @@ func TestE2BWriteWorkspaceLeavesExactlyTheArchive(t *testing.T) {
 	}
 	if inode(t, filepath.Join(ws, "a.txt")) != kept || f.box("sbx1").state != "paused" {
 		t.Fatal("a cut-off archive changed the workspace")
+	}
+}
+
+// TestE2BRealWriteWorkspace writes a workspace with every case a listing can trip on and a
+// file of tens of MB into a real sandbox, and reads it back after a resume.
+func TestE2BRealWriteWorkspace(t *testing.T) {
+	sid := fmt.Sprintf("e2bws%d", time.Now().UnixNano())
+	p := newRealE2B(t, E2BConfig{Scope: sid})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	opts := contracts.SandboxCreateOptions{SessionID: sid}
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), time.Minute)
+		defer ccancel()
+		_ = p.RemoveVolume(cctx, WorkspaceVolume(sid))
+	})
+
+	big := make([]byte, 9<<20)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(big)
+	files := append(slices.Clone(edgeWorkspace), tarEntry{Name: "big.bin", Body: string(big), Mode: 0o644})
+	want := maps.Clone(edgeListing)
+	want["big.bin"] = "f644 " + sum(string(big))
+	// What every sandbox makes in /workspace, so a workspace from one of them has it too.
+	for _, dir := range []string{".home", ".tmp", ".ma", ".ma/events", ".ma/events/" + sid, ".ma/exec-log", ".ma/exec-log/" + sid} {
+		files = append(files, tarEntry{Name: dir + "/", Mode: 0o755})
+		want[dir] = "d755"
+	}
+	archive := testTar(t, files...)
+
+	_, after, err := p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := Diff(after, want); len(diff) > 0 {
+		t.Fatalf("after the write these differ: %q", diff)
+	}
+	inst, err := p.Create(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _, code := runRealE2B(t, p, inst.InstanceRef, "", "-c", "cd /workspace && sha256sum a.txt big.bin && readlink dangling"); code != 0 ||
+		out != sum("alpha")+"  a.txt\n"+sum(string(big))+"  big.bin\n../nowhere\n" {
+		t.Fatalf("after a resume: %q, exit %d", out, code)
+	}
+	// The resume left the workspace as it was, so writing it again finds nothing to change.
+	before, after, err := p.WriteWorkspace(ctx, opts, bytes.NewReader(archive))
+	if err != nil || len(Diff(before, want)) > 0 || len(Diff(after, want)) > 0 {
+		t.Fatalf("second write: before differs in %q, after in %q, %v", Diff(before, want), Diff(after, want), err)
 	}
 }

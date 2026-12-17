@@ -72,6 +72,8 @@ type fakeE2B struct {
 	pageSize int
 	// run is what a started process does; nil reads its stdin and exits 0.
 	run func(p *fakeE2BProc) int
+	// maxUpload, when set, refuses a larger upload as a proxy in front of a service does.
+	maxUpload int
 }
 
 func (f *fakeE2B) count(call string) int {
@@ -254,6 +256,10 @@ func (f *fakeE2B) handler() http.Handler {
 			data, err := io.ReadAll(r.Body)
 			if err != nil {
 				fakeE2BError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if f.maxUpload > 0 && len(data) > f.maxUpload {
+				fakeE2BError(w, http.StatusRequestEntityTooLarge, "Request Entity Too Large")
 				return
 			}
 			f.mu.Lock()

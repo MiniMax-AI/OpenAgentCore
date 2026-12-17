@@ -125,8 +125,13 @@ func (r *workspaceReader) Close() error {
 	return errors.Join(r.ReadCloser.Close(), r.close())
 }
 
-// e2bWorkspaceTar is where a workspace's archive waits inside the sandbox to be unpacked.
+// e2bWorkspaceTar is where a workspace's archive is put together inside the sandbox, from
+// parts of e2bUploadPart bytes, to be unpacked.
 const e2bWorkspaceTar = "/tmp/oac-workspace.tar"
+
+// e2bUploadPart is the most one upload sends: a proxy in front of a service can refuse a
+// larger body. One refused 30 MB and took 4 MiB.
+var e2bUploadPart = 4 << 20
 
 // e2bListJS prints, as JSON, the Listing of the directory named by its argument.
 const e2bListJS = `const fs = require("fs"), crypto = require("crypto"), buf = Buffer.alloc(1 << 20), out = {};
@@ -166,6 +171,10 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 	if before, err = p.listWorkspace(ctx, ref); err != nil {
 		return nil, nil, err
 	}
+	// Parts an earlier run left would be joined to this run's.
+	if _, err = p.output(ctx, ref, "sh", "-c", `rm -f "$1".*`, "sh", e2bWorkspaceTar); err != nil {
+		return nil, nil, err
+	}
 
 	// The archive is uploaded as it is read, and read for what it holds.
 	sent := Listing{}
@@ -176,18 +185,27 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 		pw.CloseWithError(err)
 		read <- err
 	}()
-	err = p.upload(ctx, ref, e2bWorkspaceTar, pr)
+	buf := make([]byte, e2bUploadPart)
+	for part := 0; err == nil; part++ {
+		var n int
+		n, err = io.ReadFull(pr, buf)
+		if n > 0 {
+			if uErr := p.upload(ctx, ref, fmt.Sprintf("%s.%06d", e2bWorkspaceTar, part), bytes.NewReader(buf[:n])); uErr != nil {
+				err = uErr
+			}
+		}
+	}
 	pr.CloseWithError(errors.New("upload ended"))
-	if rErr := <-read; err == nil {
+	if rErr := <-read; err == io.EOF || err == io.ErrUnexpectedEOF {
 		err = rErr
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("upload the workspace: %w", err)
 	}
 
-	script, after := `rm -f "$2"`, before
+	script, after := `rm -f "$2".*`, before
 	if !maps.Equal(before, sent) {
-		script, after = `find "$1" -mindepth 1 -delete && tar -xpf "$2" -C "$1" && rm -f "$2"`, nil
+		script, after = `cat "$2".* > "$2" && rm -f "$2".* && find "$1" -mindepth 1 -delete && tar -xpf "$2" -C "$1" && rm -f "$2"`, nil
 	}
 	if _, err = p.output(ctx, ref, "sh", "-c", script, "sh", "/workspace", e2bWorkspaceTar); err != nil {
 		return nil, nil, fmt.Errorf("unpack the workspace: %w", err)
