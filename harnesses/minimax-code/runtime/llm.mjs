@@ -4,6 +4,8 @@ function normalizeBaseUrl(raw) {
 
 async function* iterSSE(bodyStream) {
   const decoder = new TextDecoder();
+  const lineEnding = /\r\n|[\r\n]/;
+  let skipLeadingLF = false;
   let buf = '';
   let curEvent = '';
   let dataLines = [];
@@ -17,11 +19,17 @@ async function* iterSSE(bodyStream) {
   };
 
   for await (const chunk of bodyStream) {
-    buf += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf('\n')) !== -1) {
-      const line = buf.slice(0, idx).replace(/\r$/, '');
-      buf = buf.slice(idx + 1);
+    let text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+    if (!text) continue;
+    // A CR already ended the line, so consume its LF even across chunks.
+    if (skipLeadingLF && text.startsWith('\n')) text = text.slice(1);
+    skipLeadingLF = false;
+    buf += text;
+    let ending;
+    while ((ending = lineEnding.exec(buf)) !== null) {
+      const line = buf.slice(0, ending.index);
+      buf = buf.slice(ending.index + ending[0].length);
+      skipLeadingLF = ending[0] === '\r' && buf.length === 0;
       if (line === '') {
         const out = flush();
         if (out) yield out;

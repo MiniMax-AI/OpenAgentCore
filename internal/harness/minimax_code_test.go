@@ -323,3 +323,65 @@ func TestRegistryHasOneStatedDefault(t *testing.T) {
 		t.Error(`a harness with the id "default" became the default`)
 	}
 }
+
+// SSE accepts CR, LF, and CRLF. A CRLF pair can straddle response chunks.
+func TestHarnessReadsSSELineEndings(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, ending string
+		chunkSize    int
+	}{
+		{"LF", "\n", 10000},
+		{"CR", "\r", 10000},
+		{"fragmented CR", "\r", 1},
+		{"fragmented CRLF", "\r\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := `import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const { endpointLlm } = await import(pathToFileURL(` + strconv.Quote(filepath.Join(dir, "runtime", "llm.mjs")) + `));
+const ending = ` + strconv.Quote(tc.ending) + `;
+const chunkSize = ` + strconv.Itoa(tc.chunkSize) + `;
+const fixtures = [
+  ['openai-completions', [
+    ': keepalive', 'data: {"model":"m",',
+    'data: "choices":[{"index":0,"delta":{"content":"hi 🌍"},"finish_reason":"stop"}]}', '',
+    'data: [DONE]', '', '',
+  ]],
+  ['anthropic-messages', [
+    'event: content_block_start', 'data: {"index":0,',
+    'data: "content_block":{"type":"text","text":"hi 🌍"}}', '',
+    'event: message_delta', 'data: {"delta":{"stop_reason":"end_turn"}}', '', '',
+  ]],
+];
+for (const [api, lines] of fixtures) {
+  const encoded = Buffer.from(lines.join(ending));
+  const model = endpointLlm({ baseUrl: 'http://localhost', model: 'm', api });
+  model.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < encoded.length; i += chunkSize) {
+        controller.enqueue(encoded.subarray(i, i + chunkSize));
+      }
+      controller.close();
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const textDeltas = [];
+  const result = await model.request({ messages: [] }, { onTextDelta: text => textDeltas.push(text) });
+  assert.deepEqual(textDeltas, ['hi 🌍'], api);
+  assert.deepEqual(result.content, [{ type: 'text', text: 'hi 🌍' }], api);
+}
+`
+			out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
+			if err != nil {
+				t.Fatalf("node: %v: %s", err, out)
+			}
+		})
+	}
+}
