@@ -457,8 +457,7 @@ are stored with it, and `/v1` shows `harness: {"id", "version"}` on the session.
 turn, sub-agent thread and sandbox of the session uses that build, whatever the default
 becomes. When the build is gone or its digests differ, the turn stops with the reason and
 runs nowhere else, and the dispatcher does not start a worker whose SHA-256 is not the
-bound one. A session from before bindings were stored is bound on its next turn to the
-installed build of its `id` and `version`.
+bound one.
 
 ### Upgrades
 
@@ -466,11 +465,13 @@ With `-data-dir` (`OAC_DATA_DIR`), the server keeps a copy of each available bui
 manifest there, in `harnesses/<id>/<version>/<driver_digest>`. A copy of a build the
 manifest no longer lists runs the sessions bound to it and nothing else: no agent or
 default gets it. At start the server deletes such a copy when no session that is not
-archived is bound to it. So an upgrade leaves every session running with its build. The
-one-click install keeps the copies in its `data` volume. A dispatcher keeps none: on
-another host it cannot start the worker of a build that only a copy holds. Without
-`-data-dir`, a build the manifest no longer lists is gone. `scripts/ci-check.sh` fails
-when the files of a bundled harness differ from the latest release tag while its
+archived is bound to it. So an upgrade leaves every session running with its build. A
+session from before bindings were stored, which ran what was installed at each turn, is
+bound at its next turn to its `version` if that is installed, else to the default version
+of its `id`. The one-click install keeps the copies in its `data` volume. A dispatcher
+keeps none: on another host it cannot start the worker of a build that only a copy holds.
+Without `-data-dir`, a build the manifest no longer lists is gone. `scripts/ci-check.sh`
+fails when the files of a bundled harness differ from the latest release tag while its
 `version` does not.
 
 ### Tokens

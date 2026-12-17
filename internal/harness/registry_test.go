@@ -204,8 +204,17 @@ func TestASessionRunsOnlyWithItsBuild(t *testing.T) {
 	if _, err := r.Bound(other); err == nil || !strings.Contains(err.Error(), "has changed since the session started") {
 		t.Errorf("another build of eng@1: %v", err)
 	}
-	if _, err := r.Bound(contracts.HarnessBinding{ID: "eng", Version: "2"}); err == nil || !strings.Contains(err.Error(), "no longer installed") {
+	gone := d.Binding()
+	gone.Version = "2"
+	if _, err := r.Bound(gone); err == nil || !strings.Contains(err.Error(), "eng@2 this session runs with is no longer installed") {
 		t.Errorf("a version that is not installed: %v", err)
+	}
+	// A session from before bindings ran what was installed: it gets the default version.
+	if got, err := r.Bound(contracts.HarnessBinding{ID: "eng", Version: "2"}); err != nil || got.Version != "1" {
+		t.Errorf("a session from before bindings, of a version that is not installed: %+v %v", got.Version, err)
+	}
+	if _, err := r.Bound(contracts.HarnessBinding{ID: "other", Version: "1"}); err == nil || !strings.Contains(err.Error(), "other@1 this session runs with is no longer installed") {
+		t.Errorf("a session from before bindings, of a harness that is not installed: %v", err)
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "eng", "driver.cjs"), []byte(pingDriver+"\n// changed"), 0o644); err != nil {

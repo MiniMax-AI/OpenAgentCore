@@ -3612,13 +3612,14 @@ func (s *SessionMetadataStore) GetSessionRouting(ctx context.Context, sessionID 
 	return &info, nil
 }
 
-// BindHarness stores the digests of the build a session created before bindings were
-// stored runs with, the first time it runs. A session that has them keeps them.
+// BindHarness binds a session created before bindings were stored to the build it runs
+// with the first time it runs: its version and digests. A session that has digests keeps
+// them.
 func (s *SessionMetadataStore) BindHarness(ctx context.Context, sessionID string, build contracts.HarnessDeclaration) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE session_metadata SET harness_driver_digest = ?, harness_worker_sha256 = ?
-		 WHERE session_id = ? AND harness_id = ? AND harness_version = ? AND harness_driver_digest = ''`,
-		build.DriverDigest, build.WorkerArtifactSHA256, sessionID, build.ID, build.Version,
+		`UPDATE session_metadata SET harness_version = ?, harness_driver_digest = ?, harness_worker_sha256 = ?
+		 WHERE session_id = ? AND harness_id = ? AND harness_driver_digest = ''`,
+		build.Version, build.DriverDigest, build.WorkerArtifactSHA256, sessionID, build.ID,
 	)
 	return err
 }

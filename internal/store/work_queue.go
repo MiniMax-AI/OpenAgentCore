@@ -1457,6 +1457,7 @@ func (q *MySQLWorkQueue) bindWorker(spec *contracts.SandboxSpec, bound contracts
 		spec.HarnessRefused = fmt.Sprintf("the harness %s@%s has no sandbox worker", decl.ID, decl.Version)
 		return
 	}
+	spec.HarnessVersion = decl.Version
 	spec.WorkerEntrypoint = decl.WorkerArtifactPath
 	spec.WorkerArtifactSHA = decl.WorkerArtifactSHA256
 	if bound.DriverDigest != "" {

@@ -439,7 +439,8 @@ func TestAnInstallationRunsTheHarnessesOfItsManifest(t *testing.T) {
 // of a session runs the session, its sandbox too, from the copy the installation kept, and
 // offers that build to nothing else; a copy that no session that is not archived is bound
 // to is deleted at start. The agents a server before harness manifests saved with its one
-// build follow the default.
+// build follow the default, and a session from before bindings is bound to the build it
+// runs with next.
 func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	in := newInstallation(t)
 	in.build("v1", "fake-harness")
@@ -490,9 +491,15 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	archived := session(older, "zero")
 	in.waitFor(archived, "old-harness reply: zero")
 	in.call("POST", "/v1/sessions/"+archived+"/archive", nil, 200)
+	early := session(plain, "early")
+	in.waitFor(early, "fake-harness reply: early")
 
-	// The next release lists only version 2, its default.
+	// The next release lists only version 2, its default. The session early is as a server
+	// before bindings left it: no digests, and a version the release does not have.
 	in.stop()
+	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.5', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
+		t.Fatal(err)
+	}
 	for _, dir := range []string{"v0", "v1"} {
 		if err := os.RemoveAll(filepath.Join(in.dir, dir)); err != nil {
 			t.Fatal(err)
@@ -508,10 +515,18 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	if got := harnessOf(kept); !reflect.DeepEqual(got, v1) {
 		t.Errorf("the session's harness after the upgrade: %v", got)
 	}
+	v2 := map[string]any{"id": "fake-harness", "version": "2"}
 	fresh := session(plain, "three")
 	in.waitFor(fresh, "fake-harness-2 reply: three")
-	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "fake-harness", "version": "2"}) {
+	if got := harnessOf(fresh); !reflect.DeepEqual(got, v2) {
 		t.Errorf("a new session of the migrated agent: %v", got)
+	}
+	// It ran what was installed at each turn: now the default version, which it is bound to.
+	in.send(early, message("later"))
+	in.waitFor(early, "fake-harness-2 reply: later")
+	var digest string
+	if err := db.QueryRow(`SELECT harness_driver_digest FROM session_metadata WHERE session_id = ?`, early).Scan(&digest); err != nil || digest == "" || !reflect.DeepEqual(harnessOf(early), v2) {
+		t.Errorf("a session from before bindings after the upgrade: %v %q %v", harnessOf(early), digest, err)
 	}
 	code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/sessions", in.adminKey, nil, map[string]any{"agent": pinned, "environment_id": env["id"]})
 	if code != 400 || !strings.Contains(raw, `the harness fake-harness has no version \"1\". Installed: fake-harness@2.`) {

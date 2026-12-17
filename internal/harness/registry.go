@@ -259,12 +259,18 @@ func (r *Registry) installedLocked() string {
 }
 
 // Bound gives the build a session is bound to, and only that build: an error says why it
-// cannot run. A session that has no digests yet is bound by id and version.
+// cannot run. A session from before bindings were stored, which has no digests, always
+// ran what was installed at each turn: it gets its version when that is installed, else
+// the default version of its harness.
 func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	name := keyOf(b.ID, b.Version)
 	e := r.bound(b)
+	if versions := r.versionsLocked(b.ID); e == nil && b.DriverDigest == "" && len(versions) > 0 {
+		e = defaultVersion(versions)
+		name = keyOf(b.ID, e.Decl.Version)
+	}
 	switch {
 	case e == nil:
 		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %s this session runs with is no longer installed", name)
