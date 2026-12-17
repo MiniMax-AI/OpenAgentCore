@@ -295,6 +295,60 @@ func TestSandboxOpsDivergedClosesCallUnknownOutcome(t *testing.T) {
 	}
 }
 
+func TestSandboxOpsAcquireReattachesByCallSeq(t *testing.T) {
+	ctx := context.Background()
+	f := seedSandboxOps(t, "allow", "", true)
+
+	// First acquire of (call_1, 0) creates one row and returns pending.
+	a1, err := f.log.AcquireSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "call_1", Seq: 0, Kind: "exec", Args: contracts.RawJSON(`{"command":"make test"}`)})
+	if err != nil || a1.State != "pending" || a1.OpID == "" {
+		t.Fatalf("first acquire: %+v err=%v", a1, err)
+	}
+	// A re-run issues the same key: it re-attaches to the same row, never a second.
+	a2, err := f.log.AcquireSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "call_1", Seq: 0, Kind: "exec", Args: contracts.RawJSON(`{"command":"make test"}`)})
+	if err != nil || a2.State != "pending" || a2.OpID != a1.OpID {
+		t.Fatalf("re-attach should give the same op: %+v (first %s) err=%v", a2, a1.OpID, err)
+	}
+	rows, err := f.log.FindSandboxOpsByCall(ctx, f.sid, "call_1", 0)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("re-attach must keep one row, got %d err=%v", len(rows), err)
+	}
+
+	// Once the worker claims and results it, a later acquire returns done with the result.
+	if _, err := f.log.ClaimSandboxOps(ctx, f.sid, workOwn(1)); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := f.log.PutSandboxOpResult(ctx, workOwn(1), a1.OpID, contracts.RawJSON(`{"result":{"exitCode":0}}`)); err != nil {
+		t.Fatalf("op result: %v", err)
+	}
+	a3, err := f.log.AcquireSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "call_1", Seq: 0, Kind: "exec", Args: contracts.RawJSON(`{"command":"make test"}`)})
+	if err != nil || a3.State != "done" {
+		t.Fatalf("acquire after result should be done: %+v err=%v", a3, err)
+	}
+	if !strings.Contains(string(a3.Result), "exitCode") {
+		t.Fatalf("done acquire should carry the stored result: %s", a3.Result)
+	}
+}
+
+func TestSandboxOpsAcquireClosedAfterResult(t *testing.T) {
+	ctx := context.Background()
+	f := seedSandboxOps(t, "allow", "", true)
+	if _, err := f.log.AcquireSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "call_1", Seq: 0, Kind: "exec", Args: contracts.RawJSON(`{}`)}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	w := f.log.Bind(f.ref, runOwn(1))
+	if _, err := w.PutToolResult(ctx, "call_1", contracts.RawJSON(`{"content":[{"type":"text","text":"done"}],"is_error":false}`)); err != nil {
+		t.Fatalf("close call: %v", err)
+	}
+	a, err := f.log.AcquireSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "call_1", Seq: 1, Kind: "exec", Args: contracts.RawJSON(`{}`)})
+	if err == nil {
+		t.Fatalf("acquire on a closed call should report closed, got %+v", a)
+	}
+	if _, ok := err.(*ToolCallClosedError); !ok {
+		t.Fatalf("want ToolCallClosedError, got %T: %v", err, err)
+	}
+}
+
 func TestSandboxOpsCancelAndSweep(t *testing.T) {
 	ctx := context.Background()
 	f := seedSandboxOps(t, "allow", "", true)

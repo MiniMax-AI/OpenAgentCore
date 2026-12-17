@@ -101,83 +101,228 @@ func (l *MySQLSessionLog) EnqueueSandboxOp(ctx context.Context, ref contracts.Th
 		if err := l.guardTx(ctx, tx, ref, ownership); err != nil {
 			return err
 		}
+		journal, err := l.checkSandboxCallTx(ctx, tx, ref, req.ToolUseID)
+		if err != nil {
+			return err
+		}
 		nowMs, err := tx.Now(ctx)
 		if err != nil {
 			return err
 		}
-		journal := false
-		if req.ToolUseID == "" {
-			running, err := workIsRunningTx(ctx, tx.SQLTx(), ref.SessionID, nowMs)
-			if err != nil {
-				return err
-			}
-			if !running {
-				return ErrNoSandbox
-			}
-		} else {
-			use, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeToolUse(req.ToolUseID))
-			if err != nil {
-				return err
-			}
-			if use == nil || use.ThreadID != ref.ThreadID {
-				return &InvalidInputError{Message: fmt.Sprintf("Tool call %s is not requested on this thread.", req.ToolUseID)}
-			}
-			res, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeToolResult(req.ToolUseID))
-			if err != nil {
-				return err
-			}
-			if res != nil {
-				return &ToolCallClosedError{Ref: ref, ToolUseID: req.ToolUseID}
-			}
-			b := parseToolUseBody(use.Body)
-			if b.EvaluatedPermission == "deny" {
-				return &ToolCallClosedError{Ref: ref, ToolUseID: req.ToolUseID}
-			}
-			released := b.EvaluatedPermission != "ask"
-			if b.EvaluatedPermission == "ask" {
-				conf, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeConfirmation(ref.ThreadID, req.ToolUseID))
-				if err != nil {
-					return err
-				}
-				if conf != nil {
-					var cb struct {
-						Result string `json:"result"`
-					}
-					_ = json.Unmarshal(conf.Body, &cb)
-					if cb.Result == "deny" {
-						return &ToolCallClosedError{Ref: ref, ToolUseID: req.ToolUseID}
-					}
-					released = cb.Result == "allow"
-				}
-			}
-			if !released {
-				return &InvalidInputError{Message: fmt.Sprintf("Tool call %s is not released for execution.", req.ToolUseID)}
-			}
-			name := b.ToolName
-			if name == "" {
-				name = b.Name
-			}
-			var dispatchIdem *bool
-			if b.Dispatch != nil {
-				dispatchIdem = b.Dispatch.Idempotent
-			}
-			journal = !l.isToolIdempotentForSession(ctx, ref.SessionID, name, dispatchIdem)
-		}
-		args := req.Args
-		if len(args) == 0 {
-			args = contracts.RawJSON("{}")
-		}
-		_, err = tx.SQLTx().ExecContext(ctx,
-			`INSERT INTO sandbox_ops (op_id, session_id, thread_id, tool_use_id, seq, kind, args, journal, state, generation, cancel, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
-			opID, ref.SessionID, ref.ThreadID, req.ToolUseID, req.Seq, req.Kind, string(args), boolToInt(journal), sandboxOpQueued, nowMs, nowMs,
-		)
-		return err
+		return insertSandboxOpTx(ctx, tx.SQLTx(), opID, ref, req, journal, nowMs)
 	})
 	if err != nil {
 		return "", err
 	}
+	l.ringSession(ctx, ref.SessionID)
 	return opID, nil
+}
+
+// checkSandboxCallTx validates that an operation may be enqueued for its call and returns whether
+// the call is journaled (open, not idempotent). A session operation (empty tool_use_id) needs a
+// running work item. A tool operation needs the call requested on this thread, released and not
+// closed; otherwise ToolCallClosedError (closed or denied) or InvalidInputError.
+func (l *MySQLSessionLog) checkSandboxCallTx(ctx context.Context, tx *EventTx, ref contracts.ThreadRef, toolUseID string) (bool, error) {
+	if toolUseID == "" {
+		nowMs, err := tx.Now(ctx)
+		if err != nil {
+			return false, err
+		}
+		running, err := workIsRunningTx(ctx, tx.SQLTx(), ref.SessionID, nowMs)
+		if err != nil {
+			return false, err
+		}
+		if !running {
+			return false, ErrNoSandbox
+		}
+		return false, nil
+	}
+	use, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeToolUse(toolUseID))
+	if err != nil {
+		return false, err
+	}
+	if use == nil || use.ThreadID != ref.ThreadID {
+		return false, &InvalidInputError{Message: fmt.Sprintf("Tool call %s is not requested on this thread.", toolUseID)}
+	}
+	res, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeToolResult(toolUseID))
+	if err != nil {
+		return false, err
+	}
+	if res != nil {
+		return false, &ToolCallClosedError{Ref: ref, ToolUseID: toolUseID}
+	}
+	b := parseToolUseBody(use.Body)
+	if b.EvaluatedPermission == "deny" {
+		return false, &ToolCallClosedError{Ref: ref, ToolUseID: toolUseID}
+	}
+	released := b.EvaluatedPermission != "ask"
+	if b.EvaluatedPermission == "ask" {
+		conf, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeConfirmation(ref.ThreadID, toolUseID))
+		if err != nil {
+			return false, err
+		}
+		if conf != nil {
+			var cb struct {
+				Result string `json:"result"`
+			}
+			_ = json.Unmarshal(conf.Body, &cb)
+			if cb.Result == "deny" {
+				return false, &ToolCallClosedError{Ref: ref, ToolUseID: toolUseID}
+			}
+			released = cb.Result == "allow"
+		}
+	}
+	if !released {
+		return false, &InvalidInputError{Message: fmt.Sprintf("Tool call %s is not released for execution.", toolUseID)}
+	}
+	name := b.ToolName
+	if name == "" {
+		name = b.Name
+	}
+	var dispatchIdem *bool
+	if b.Dispatch != nil {
+		dispatchIdem = b.Dispatch.Idempotent
+	}
+	return !l.isToolIdempotentForSession(ctx, ref.SessionID, name, dispatchIdem), nil
+}
+
+func insertSandboxOpTx(ctx context.Context, tx *sql.Tx, opID string, ref contracts.ThreadRef, req SandboxOpRequest, journal bool, nowMs int64) error {
+	args := req.Args
+	if len(args) == 0 {
+		args = contracts.RawJSON("{}")
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO sandbox_ops (op_id, session_id, thread_id, tool_use_id, seq, kind, args, journal, state, generation, cancel, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
+		opID, ref.SessionID, ref.ThreadID, req.ToolUseID, req.Seq, req.Kind, string(args), boolToInt(journal), sandboxOpQueued, nowMs, nowMs,
+	)
+	return err
+}
+
+func (l *MySQLSessionLog) ringSession(ctx context.Context, sessionID string) {
+	if l.doorbell != nil {
+		_ = l.doorbell.Notify(ctx, contracts.Ring{SessionID: sessionID})
+	}
+}
+
+// SandboxOpAcquire is the outcome of acquiring an operation: either it is already done (State done,
+// Result set to the stored {result} or {error} payload), its call is closed (State closed), or it
+// is queued or re-attached and the caller waits on OpID (State pending).
+type SandboxOpAcquire struct {
+	State  string // done | pending | closed
+	OpID   string
+	Result contracts.RawJSON
+}
+
+// AcquireSandboxOp enqueues one operation of a call, or re-attaches to the row the live sandbox
+// already ran or is running for the same (tool_use_id, seq), run-lease guarded. A done row is
+// returned at once. A closed call (res:) returns closed. A row delivered to a generation that is no
+// longer current is re-enqueued when the call is idempotent (journal=0), or kept pending when it is
+// journaled (takeover closes the call). It never creates a second live row for one key.
+func (l *MySQLSessionLog) AcquireSandboxOp(ctx context.Context, ref contracts.ThreadRef, ownership *contracts.Ownership, req SandboxOpRequest) (SandboxOpAcquire, error) {
+	var out SandboxOpAcquire
+	err := l.write(ctx, ref, func(tx *EventTx, _ func([]contracts.NewEvent) ([]contracts.StoredEvent, error)) error {
+		out = SandboxOpAcquire{}
+		if err := l.guardTx(ctx, tx, ref, ownership); err != nil {
+			return err
+		}
+		journal, err := l.checkSandboxCallTx(ctx, tx, ref, req.ToolUseID)
+		if err != nil {
+			return err
+		}
+		nowMs, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+		// Session operations are idempotent writes with no re-attach: always a fresh row.
+		if req.ToolUseID == "" {
+			opID := newSandboxOpID()
+			if err := insertSandboxOpTx(ctx, tx.SQLTx(), opID, ref, req, false, nowMs); err != nil {
+				return err
+			}
+			out = SandboxOpAcquire{State: "pending", OpID: opID}
+			return nil
+		}
+		currentGen, _, err := workGenerationTx(ctx, tx.SQLTx(), ref.SessionID)
+		if err != nil {
+			return err
+		}
+		rows, err := lockCallOpsTx(ctx, tx.SQLTx(), ref.SessionID, req.ToolUseID, req.Seq)
+		if err != nil {
+			return err
+		}
+		var staleJournaled *SandboxOp
+		for i := range rows {
+			op := &rows[i]
+			switch {
+			case op.State == sandboxOpDone:
+				out = SandboxOpAcquire{State: sandboxOpDone, OpID: op.OpID, Result: op.Result}
+				return nil
+			case op.State == sandboxOpQueued:
+				out = SandboxOpAcquire{State: "pending", OpID: op.OpID}
+				return nil
+			case op.State == sandboxOpDelivered && op.Generation != nil && *op.Generation == currentGen:
+				out = SandboxOpAcquire{State: "pending", OpID: op.OpID}
+				return nil
+			case op.State == sandboxOpDelivered && op.Journal:
+				staleJournaled = op
+			}
+		}
+		if staleJournaled != nil {
+			// The live execution died with its generation; takeover closes the call. Wait on the
+			// same row rather than running the command again.
+			out = SandboxOpAcquire{State: "pending", OpID: staleJournaled.OpID}
+			return nil
+		}
+		opID := newSandboxOpID()
+		if err := insertSandboxOpTx(ctx, tx.SQLTx(), opID, ref, req, journal, nowMs); err != nil {
+			return err
+		}
+		out = SandboxOpAcquire{State: "pending", OpID: opID}
+		return nil
+	})
+	if err != nil {
+		return SandboxOpAcquire{}, err
+	}
+	if out.State == "pending" {
+		l.ringSession(ctx, ref.SessionID)
+	}
+	return out, nil
+}
+
+func workGenerationTx(ctx context.Context, tx *sql.Tx, sessionID string) (int64, bool, error) {
+	var (
+		gen   int64
+		state string
+	)
+	err := tx.QueryRowContext(ctx, `SELECT generation, state FROM work WHERE session_id = ?`, sessionID).Scan(&gen, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return gen, state != string(contracts.WorkStateStopped), nil
+}
+
+func lockCallOpsTx(ctx context.Context, tx *sql.Tx, sessionID, toolUseID string, seq int) ([]SandboxOp, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT `+sandboxOpCols+` FROM sandbox_ops WHERE session_id = ? AND tool_use_id = ? AND seq = ? ORDER BY created_at, op_id FOR UPDATE`,
+		sessionID, toolUseID, seq,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SandboxOp
+	for rows.Next() {
+		op, err := scanSandboxOp(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
 }
 
 func workIsRunningTx(ctx context.Context, tx *sql.Tx, sessionID string, nowMs int64) (bool, error) {
@@ -413,6 +558,46 @@ func (l *MySQLSessionLog) ReadSandboxOp(ctx context.Context, opID string) (*Sand
 	return &op, nil
 }
 
+// SandboxOpsPeek summarizes a session's transport rows for the worker's long poll, in one read:
+// how many are queued to claim, which delivered rows the current generation should kill (cancel
+// set), and whether any row exists at all (so the poll picks its 50 ms or 200 ms step).
+type SandboxOpsPeek struct {
+	Queued  int
+	Cancels []string
+	Any     bool
+}
+
+// PeekSandboxOps reads a session's transport rows without a lock. It is the worker poll's cheap
+// check before it claims.
+func (l *MySQLSessionLog) PeekSandboxOps(ctx context.Context, sessionID string, generation int64) (SandboxOpsPeek, error) {
+	rows, err := l.events.DB().QueryContext(ctx,
+		`SELECT state, cancel, generation, op_id FROM sandbox_ops WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return SandboxOpsPeek{}, err
+	}
+	defer rows.Close()
+	var out SandboxOpsPeek
+	for rows.Next() {
+		var (
+			state  string
+			cancel int
+			gen    sql.NullInt64
+			opID   string
+		)
+		if err := rows.Scan(&state, &cancel, &gen, &opID); err != nil {
+			return SandboxOpsPeek{}, err
+		}
+		out.Any = true
+		if state == sandboxOpQueued {
+			out.Queued++
+		}
+		if state == sandboxOpDelivered && cancel != 0 && gen.Valid && gen.Int64 == generation {
+			out.Cancels = append(out.Cancels, opID)
+		}
+	}
+	return out, rows.Err()
+}
+
 // FindSandboxOpsByCall returns the rows of one (tool_use_id, seq) of a session, oldest first, so
 // the runner can decide whether to re-attach, re-enqueue or report the call closed.
 func (l *MySQLSessionLog) FindSandboxOpsByCall(ctx context.Context, sessionID, toolUseID string, seq int) ([]SandboxOp, error) {
@@ -438,7 +623,7 @@ func (l *MySQLSessionLog) FindSandboxOpsByCall(ctx context.Context, sessionID, t
 // CancelSandboxOp sets the cancel flag on an operation of a call, guarded by the drive's run
 // lease. The worker reads the flag on its next poll and kills the operation's process group.
 func (l *MySQLSessionLog) CancelSandboxOp(ctx context.Context, ref contracts.ThreadRef, ownership *contracts.Ownership, toolUseID string, seq int) error {
-	return l.write(ctx, ref, func(tx *EventTx, _ func([]contracts.NewEvent) ([]contracts.StoredEvent, error)) error {
+	err := l.write(ctx, ref, func(tx *EventTx, _ func([]contracts.NewEvent) ([]contracts.StoredEvent, error)) error {
 		if err := l.guardTx(ctx, tx, ref, ownership); err != nil {
 			return err
 		}
@@ -452,6 +637,11 @@ func (l *MySQLSessionLog) CancelSandboxOp(ctx context.Context, ref contracts.Thr
 		)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	l.ringSession(ctx, ref.SessionID)
+	return nil
 }
 
 // SweepSandboxOps deletes rows older than olderThanMs and rows of deleted sessions. It changes no

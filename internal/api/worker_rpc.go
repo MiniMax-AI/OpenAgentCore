@@ -55,6 +55,7 @@ type SandboxReadResult struct {
 
 var workerWriteMethods = map[string]bool{
 	"sandbox.submitResult": true,
+	"sandbox.opResult":     true,
 	"work.stop":            true,
 }
 
@@ -71,6 +72,9 @@ type WorkerRPCServer struct {
 	PollWait     time.Duration
 	Telemetry    *telemetry.Telemetry
 	OnToolResult func(ctx context.Context, sessionID string) error
+	// SandboxOpsFor reports whether the session's build serves the sandbox_ops.v1 channel. When
+	// it is nil or returns false, sandbox.ops and sandbox.opResult are not served to that worker.
+	SandboxOpsFor func(ctx context.Context, sessionID string) (bool, error)
 
 	dedupe *rpcDedupeCache
 }
@@ -572,9 +576,168 @@ func (s *WorkerRPCServer) dispatch(ctx context.Context, method string, params []
 			}
 		}
 
+	case "sandbox.ops":
+		if ok, err := s.sandboxOpsAllowed(ctx, claims.SessionID); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, &rpcMethodNotFoundError{Method: method}
+		}
+		opts, _ := decodeArg[struct {
+			WaitMs       int64    `json:"wait_ms"`
+			JournalCalls []string `json:"journal_calls"`
+		}](params, 0, false)
+		waitMs := opts.WaitMs
+		if waitMs < 0 {
+			waitMs = 0
+		}
+		if waitMs > rpcMaxLongPollMs {
+			waitMs = rpcMaxLongPollMs
+		}
+		return s.serveSandboxOps(ctx, claims, own, waitMs, opts.JournalCalls)
+
+	case "sandbox.opResult":
+		if ok, err := s.sandboxOpsAllowed(ctx, claims.SessionID); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, &rpcMethodNotFoundError{Method: method}
+		}
+		in, err := decodeArg[struct {
+			OpID   string                    `json:"op_id"`
+			Result contracts.RawJSON         `json:"result"`
+			Error  *contracts.SandboxOpError `json:"error"`
+		}](params, 0, true)
+		if err != nil {
+			return nil, &store.InvalidInputError{Message: err.Error()}
+		}
+		if strings.TrimSpace(in.OpID) == "" {
+			return nil, &store.InvalidInputError{Message: "sandbox.opResult requires op_id"}
+		}
+		var stored contracts.RawJSON
+		if in.Error != nil {
+			stored, _ = json.Marshal(struct {
+				Error *contracts.SandboxOpError `json:"error"`
+			}{Error: in.Error})
+		} else {
+			result := in.Result
+			if len(bytes.TrimSpace(result)) == 0 {
+				result = contracts.RawJSON("null")
+			}
+			stored, _ = json.Marshal(struct {
+				Result contracts.RawJSON `json:"result"`
+			}{Result: result})
+		}
+		outcome, err := s.Log.PutSandboxOpResult(ctx, own, in.OpID, stored)
+		if err != nil {
+			return nil, err
+		}
+		return outcome, nil
+
 	default:
 		return nil, &rpcMethodNotFoundError{Method: method}
 	}
+}
+
+func (s *WorkerRPCServer) sandboxOpsAllowed(ctx context.Context, sessionID string) (bool, error) {
+	if s.SandboxOpsFor == nil {
+		return false, nil
+	}
+	return s.SandboxOpsFor(ctx, sessionID)
+}
+
+// serveSandboxOps is the long poll of the sandbox_ops.v1 channel. It delivers the session's queued
+// operations (writing dlv:<id> once per call), names the delivered operations whose cancel flag is
+// set, and names the journaled calls that have since closed, waking on the doorbell and otherwise
+// polling (50 ms while the session has operations, PollWait when it has none). It returns
+// current:false when the generation is no longer current, so the worker exits.
+func (s *WorkerRPCServer) serveSandboxOps(ctx context.Context, claims *store.WorkTokenClaims, own *contracts.Ownership, waitMs int64, journalCalls []string) (any, error) {
+	var bellCh <-chan contracts.Ring
+	if waitMs > 0 && s.Doorbell != nil {
+		if c, u, err := s.Doorbell.Subscribe(ctx); err == nil {
+			bellCh = c
+			defer u()
+		}
+	}
+	deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+	for {
+		cur, err := s.verifyWorkCurrent(ctx, claims)
+		if err != nil {
+			return nil, err
+		}
+		if !cur {
+			return map[string]any{"current": false}, nil
+		}
+		peek, err := s.Log.PeekSandboxOps(ctx, claims.SessionID, claims.Generation)
+		if err != nil {
+			return nil, err
+		}
+		var claimed []store.SandboxOp
+		if peek.Queued > 0 {
+			claimed, err = s.Log.ClaimSandboxOps(ctx, claims.SessionID, own)
+			if err != nil {
+				return nil, err
+			}
+		}
+		closed, err := s.closedJournalCalls(ctx, claims.SessionID, journalCalls)
+		if err != nil {
+			return nil, err
+		}
+		if len(claimed) > 0 || len(peek.Cancels) > 0 || len(closed) > 0 || waitMs == 0 || !time.Now().Before(deadline) {
+			ops := make([]map[string]any, 0, len(claimed))
+			for _, op := range claimed {
+				args := op.Args
+				if len(args) == 0 {
+					args = contracts.RawJSON("{}")
+				}
+				ops = append(ops, map[string]any{
+					"op_id": op.OpID, "tool_use_id": op.ToolUseID, "thread_id": op.ThreadID,
+					"seq": op.Seq, "kind": op.Kind, "args": args, "journal": op.Journal,
+				})
+			}
+			return map[string]any{
+				"current": true, "ops": ops, "cancel": peek.Cancels, "closed_calls": closed,
+			}, nil
+		}
+		rem := time.Until(deadline)
+		step := s.PollWait
+		if step <= 0 {
+			step = 200 * time.Millisecond
+		}
+		if peek.Any || len(journalCalls) > 0 {
+			step = 50 * time.Millisecond
+		}
+		if rem < step {
+			step = rem
+		}
+		timer := time.NewTimer(step)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return map[string]any{"current": true, "ops": []any{}, "cancel": []any{}, "closed_calls": []any{}}, nil
+		case ring, ok := <-bellCh:
+			timer.Stop()
+			if ok && ring.SessionID != "" && ring.SessionID != claims.SessionID {
+				continue
+			}
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *WorkerRPCServer) closedJournalCalls(ctx context.Context, sessionID string, journalCalls []string) ([]string, error) {
+	if len(journalCalls) == 0 {
+		return []string{}, nil
+	}
+	closed := make([]string, 0, len(journalCalls))
+	for _, id := range journalCalls {
+		res, err := s.Log.GetToolResult(ctx, sessionID, id)
+		if err != nil {
+			return nil, err
+		}
+		if res != nil {
+			closed = append(closed, id)
+		}
+	}
+	return closed, nil
 }
 
 // Fail implements contracts.WorkFailer for a work item whose sandbox can never be created.

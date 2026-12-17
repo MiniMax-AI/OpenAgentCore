@@ -48,6 +48,11 @@ type HostCallbacks struct {
 	VerifyMainLease     func(ctx context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error)
 	ReviewSafetyEvents  func(ctx context.Context, groupID, sessionID string, events []contracts.NewEvent) ([]contracts.NewEvent, error)
 	SafetyActive        func() bool
+	// SandboxOps serves runner.sandbox.op and runner.sandbox.cancelOp for a build that declares
+	// the sandbox_ops.v1 capability; Doorbell wakes a runner.sandbox.op wait. Both are nil when no
+	// such build is installed, which leaves the builtin engine unaffected.
+	SandboxOps SandboxOpStore
+	Doorbell   contracts.Doorbell
 }
 
 // ScopeBinding ties a drive scope_id to its fenced session/thread/group ownership.
@@ -62,7 +67,18 @@ type ScopeBinding struct {
 	Ref       contracts.ThreadRef
 	Ownership   contracts.Ownership
 	Traceparent string
-	refusal     *scopeRefusalTracker
+	// Capabilities are the build's declared capabilities, so the host can gate the methods a
+	// capability guards (such as runner.sandbox.* for sandbox_ops.v1) to the builds that declare it.
+	Capabilities []string
+	refusal      *scopeRefusalTracker
+}
+
+// SandboxOpStore is the runner's half of the sandbox_ops.v1 channel: enqueue or re-attach to an
+// operation, poll it, and cancel it. It is a subset of *store.MySQLSessionLog.
+type SandboxOpStore interface {
+	AcquireSandboxOp(ctx context.Context, ref contracts.ThreadRef, ownership *contracts.Ownership, req store.SandboxOpRequest) (store.SandboxOpAcquire, error)
+	ReadSandboxOp(ctx context.Context, opID string) (*store.SandboxOp, error)
+	CancelSandboxOp(ctx context.Context, ref contracts.ThreadRef, ownership *contracts.Ownership, toolUseID string, seq int) error
 }
 
 func (s *ScopeBinding) markThreadRefused(threadID string) {
@@ -1492,8 +1508,156 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		}
 		return map[string]any{}, cb.Previews.Append(ctx, p.SessionID, p.Previews)
 
+	case "runner.sandbox.op":
+		if err := requireSandboxOps(scope, cb); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Ref    contracts.ThreadRef            `json:"ref"`
+			Op     contracts.SandboxOpRequestWire `json:"op"`
+			WaitMs int64                          `json:"wait_ms"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := requireScopeThread(scope, p.Ref); err != nil {
+			return nil, err
+		}
+		acq, err := cb.SandboxOps.AcquireSandboxOp(ctx, p.Ref, &scope.Ownership, store.SandboxOpRequest{
+			ToolUseID: p.Op.ToolUseID, Seq: p.Op.Seq, Kind: p.Op.Kind, Args: p.Op.Args,
+		})
+		if err != nil {
+			if errors.Is(err, store.ErrNoSandbox) {
+				return contracts.SandboxOpReply{State: "no_sandbox"}, nil
+			}
+			var tcc *store.ToolCallClosedError
+			if errors.As(err, &tcc) {
+				return contracts.SandboxOpReply{State: "closed"}, nil
+			}
+			return nil, err
+		}
+		switch acq.State {
+		case "done":
+			return sandboxReplyFromResult(acq.Result), nil
+		case "closed":
+			return contracts.SandboxOpReply{State: "closed"}, nil
+		}
+		return waitSandboxOp(ctx, cb, p.Ref.SessionID, acq.OpID, p.WaitMs)
+
+	case "runner.sandbox.cancelOp":
+		if err := requireSandboxOps(scope, cb); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Ref       contracts.ThreadRef `json:"ref"`
+			ToolUseID string              `json:"tool_use_id"`
+			Seq       int                 `json:"seq"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := requireScopeThread(scope, p.Ref); err != nil {
+			return nil, err
+		}
+		if err := cb.SandboxOps.CancelSandboxOp(ctx, p.Ref, &scope.Ownership, p.ToolUseID, p.Seq); err != nil {
+			return nil, err
+		}
+		return "ok", nil
+
 	default:
 		return nil, fmt.Errorf("unknown harness callback method %q", method)
+	}
+}
+
+// requireSandboxOps refuses a sandbox callback unless the build declares the sandbox_ops.v1
+// capability and the host wired the store. The handshake already keeps a driver from offering a
+// capability its entry does not list, so this is the runner half of the same gate.
+func requireSandboxOps(scope *ScopeBinding, cb HostCallbacks) error {
+	if scope == nil {
+		return &store.OwnershipLostError{Detail: "unbound runner scope"}
+	}
+	if !slices.Contains(scope.Capabilities, contracts.CapSandboxOps) {
+		return &store.InvalidInputError{Message: "sandbox operations need the " + contracts.CapSandboxOps + " capability"}
+	}
+	if cb.SandboxOps == nil {
+		return &store.InvalidInputError{Message: "sandbox operations are not configured"}
+	}
+	return nil
+}
+
+func requireScopeThread(scope *ScopeBinding, ref contracts.ThreadRef) error {
+	if scope == nil || ref.SessionID != scope.Ref.SessionID || ref.ThreadID != scope.Ref.ThreadID {
+		return &store.OwnershipLostError{Ref: ref, Detail: "sandbox operation is not for this scope's thread"}
+	}
+	return nil
+}
+
+// sandboxReplyFromResult turns a stored op result ({"result":X} or {"error":{code,message}}) into
+// the channel's done reply.
+func sandboxReplyFromResult(result contracts.RawJSON) contracts.SandboxOpReply {
+	var env struct {
+		Result contracts.RawJSON       `json:"result"`
+		Error  *contracts.SandboxOpError `json:"error"`
+	}
+	_ = json.Unmarshal(result, &env)
+	if env.Error != nil {
+		return contracts.SandboxOpReply{State: "done", Error: env.Error}
+	}
+	return contracts.SandboxOpReply{State: "done", Result: env.Result}
+}
+
+// waitSandboxOp waits up to waitMs for one operation to finish or its call to close, waking on the
+// session doorbell and otherwise polling every 50 ms. It returns pending when the wait runs out, so
+// the driver asks again with the same key.
+func waitSandboxOp(ctx context.Context, cb HostCallbacks, sessionID, opID string, waitMs int64) (contracts.SandboxOpReply, error) {
+	if waitMs < 0 {
+		waitMs = 0
+	}
+	if waitMs > 20_000 {
+		waitMs = 20_000
+	}
+	deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+	var bell <-chan contracts.Ring
+	var unsub func()
+	if cb.Doorbell != nil {
+		if c, u, err := cb.Doorbell.Subscribe(ctx); err == nil {
+			bell = c
+			unsub = u
+			defer unsub()
+		}
+	}
+	for {
+		op, err := cb.SandboxOps.ReadSandboxOp(ctx, opID)
+		if err != nil {
+			return contracts.SandboxOpReply{}, err
+		}
+		if op == nil {
+			// The row is gone: the call closed (res: dropped its transport).
+			return contracts.SandboxOpReply{State: "closed"}, nil
+		}
+		if op.State == "done" {
+			return sandboxReplyFromResult(op.Result), nil
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return contracts.SandboxOpReply{State: "pending"}, nil
+		}
+		step := 50 * time.Millisecond
+		if rem < step {
+			step = rem
+		}
+		timer := time.NewTimer(step)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return contracts.SandboxOpReply{State: "pending"}, nil
+		case ring, ok := <-bell:
+			timer.Stop()
+			if ok && ring.SessionID != "" && ring.SessionID != sessionID {
+				continue
+			}
+		case <-timer.C:
+		}
 	}
 }
 
