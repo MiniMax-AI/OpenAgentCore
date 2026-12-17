@@ -89,6 +89,7 @@ func main() {
 	e2bScope := flag.String("e2b-scope", envOr("OAC_E2B_SCOPE", "default"), "e2b provider: name of this deployment's sandboxes in the E2B account; must differ between deployments that share an account")
 	modelCatalogURL := flag.String("model-catalog-url", modelCatalogDefault(), "public catalog read for the limits and prices a model's endpoint does not state; it is downloaded whole and searched here (empty = no catalog)")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
+	migrateMode := flag.String("migrate", "", "export: write all of this installation's data to stdout; import: make this installation hold the data read from stdin, and print a report that checks it; oac migrate runs these")
 	flag.Parse()
 	if *sealManifest != "" {
 		if err := harness.Seal(*sealManifest); err != nil {
@@ -115,6 +116,12 @@ func main() {
 		Network:      *dockerNetwork,
 		Runtime:      *dockerRuntime,
 		Scope:        *dockerScope,
+	}
+	if *migrateMode != "" {
+		if err := runMigrate(*migrateMode, *dsn, *dataDir, *sandboxProvider, dockerCfg, e2bCfg); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 
 	rMode := strings.ToLower(strings.TrimSpace(*role))

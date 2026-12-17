@@ -232,6 +232,43 @@ oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=week
   environment that asks for more is refused; one saved before they were lowered starts no
   sandbox, and its sessions are told why.
 
+## Move to another install
+
+`oac migrate` moves all of an install to another one: the database, the data directory, the
+secrets and plugins in `.env`, and, from Docker to E2B, each session's `/workspace`, which
+goes into the sandbox the session resumes.
+
+1. Upgrade the source by running the install command on it again.
+2. Install the target with the same release. For E2B, set `OAC_EGRESS_PUBLIC_ADDR` (see
+   [E2B](#e2b)), or sessions with vault secrets cannot start.
+3. Run on the target:
+
+```bash
+ssh <old host> '~/.oac/core/oac migrate export' | ~/.oac/core/oac migrate import
+```
+
+- The export stops the source's server, Feishu plugin and Docker sandboxes and leaves
+  them stopped. The two installs share secrets and Feishu bots once the import is done, so
+  only one of them runs: `oac uninstall` on one stops it and keeps its data, and `oac apply`
+  starts the other.
+- The import makes the target hold what was sent and nothing else. It prints the row count
+  and checksum of each table, the sha256 of each file, and a last line
+  `checked: ... N mismatches`. On a mismatch or an error it exits non-zero, `.env` stays as
+  it was and the server stays stopped. Otherwise it writes the secrets into `.env` and
+  starts the server.
+- Running the command again is safe and copies only what changed.
+- The import refuses, before it writes anything, a stream from another release, and a
+  stream with the files of sessions when the target does not run E2B. An install with its
+  own MySQL (`OAC_MYSQL_DSN`) is refused.
+- A session whose files are not on the source is listed as `not copied`; it starts with an
+  empty `/workspace` and a notice.
+
+To go back, run the command the other way. It moves the database, the data directory and
+the secrets; the files of sessions are not moved from E2B. A session that has not run on the
+target finds its Docker files again; one that has starts with an empty `/workspace` and a
+notice. Until the target has been used, `oac uninstall` on the target and `oac apply` on the
+source are enough.
+
 ## Scale out
 
 Control planes behind a load balancer, runners and dispatchers can each run as more

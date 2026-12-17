@@ -67,11 +67,14 @@ type fakeE2B struct {
 	created  []e2bCreateBody
 	networks []e2bNetwork
 	uploads  []map[string]fakeE2BFile
+	files    map[string][]byte // uploads to any other path, as sent
 	started  []*fakeE2BProc
 	procs    map[uint32]*fakeE2BProc
 	pageSize int
 	// run is what a started process does; nil reads its stdin and exits 0.
 	run func(p *fakeE2BProc) int
+	// maxUpload, when set, refuses a larger upload as a proxy in front of a service does.
+	maxUpload int
 }
 
 func (f *fakeE2B) count(call string) int {
@@ -250,6 +253,22 @@ func (f *fakeE2B) handler() http.Handler {
 		return p
 	}
 	envd("POST /files", func(w http.ResponseWriter, r *http.Request, _ string) {
+		if guest := r.URL.Query().Get("path"); guest != e2bPatchTar && r.URL.Query().Get("username") == "root" {
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				fakeE2BError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if f.maxUpload > 0 && len(data) > f.maxUpload {
+				fakeE2BError(w, http.StatusRequestEntityTooLarge, "Request Entity Too Large")
+				return
+			}
+			f.mu.Lock()
+			f.files[guest] = data
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		if r.Header.Get("Content-Type") != "application/octet-stream" || r.URL.Query().Get("path") != e2bPatchTar || r.URL.Query().Get("username") != "root" {
 			fakeE2BError(w, http.StatusBadRequest, "unexpected upload "+r.URL.RawQuery)
 			return
@@ -372,7 +391,7 @@ func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 func newTestE2B(t *testing.T, cfg E2BConfig) (*E2BProvider, *fakeE2B) {
 	t.Helper()
-	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}}
+	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}, files: map[string][]byte{}}
 	srv := httptest.NewServer(f.handler())
 	t.Cleanup(srv.Close)
 	// Runs before srv.Close, which waits for the streams of processes still running.
