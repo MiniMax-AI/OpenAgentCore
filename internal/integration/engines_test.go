@@ -176,6 +176,13 @@ func (in *installation) start(defaultHarness string) {
 		}
 	}
 	env = append(env, "OAC_HARNESS_MANIFEST="+filepath.Join(in.dir, "harnesses.json"), "OAC_DEFAULT_HARNESS="+defaultHarness)
+	// Forward the mcode fault-injection vars (stripped above with the other OAC_*) so the driver,
+	// which inherits the server's environment, can see them.
+	for _, key := range []string{"OAC_MCODE_CRASH_AT", "OAC_MCODE_CRASH_SENTINEL"} {
+		if v := os.Getenv(key); v != "" {
+			env = append(env, key+"="+v)
+		}
+	}
 	in.log = &bytes.Buffer{}
 	in.cmd = exec.Command(in.bin, "-role=all", "-sandbox-provider=fake", "-dsn", in.dsn, "-data-dir", in.data,
 		"-addr", ports[0], "-rpc-addr", ports[1], "-worker-addr", ports[2], "-worker-public-url", "http://"+ports[2]+"/rpc")

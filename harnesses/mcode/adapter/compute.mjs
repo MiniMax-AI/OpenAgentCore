@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync } from 'node:fs';
 import { CallClosedError } from './rpc.mjs';
+import { maybeCrash } from './crash.mjs';
 
 // A test-only operation log: when MCODE_OP_LOG names a file, each operation issued appends a line.
 // It records only the call id, seq and kind (never bytes or commands), so a test can count the
@@ -58,6 +59,8 @@ export function createOpsCompute(drive, network = 'none') {
       else signal.addEventListener('abort', onAbort, { once: true });
     }
     try {
+      // C6: released, the first operation of the call not yet claimed.
+      if (req.seq === 0 && req.tool_use_id) maybeCrash('C6');
       for (;;) {
         if (drive.fence.state === 'fenced') throw abortError();
         // After a cancel, wait at most 5 s for the killed result before giving up on it.
@@ -70,11 +73,15 @@ export function createOpsCompute(drive, network = 'none') {
           throw err;
         }
         if (r?.state === 'done') {
+          // C8: the operation finished; the driver dies before the core commits the result.
+          if (req.tool_use_id) maybeCrash('C8');
           if (r.error) throw nodeError(r.error);
           return r.result;
         }
         if (r?.state === 'closed') throw new CallClosedError(req.tool_use_id);
         if (r?.state === 'no_sandbox') throw nodeError({ code: 'EUNAVAILABLE', message: 'the session has no running sandbox' });
+        // C7: the operation is running in the live sandbox; the driver dies mid-command.
+        if (req.tool_use_id) maybeCrash('C7');
         // 'pending': poll again with the same (tool_use_id, seq).
       }
     } finally {

@@ -9,6 +9,7 @@ import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
 import { pendingToolCalls, tailOwed, pendingInterrupt } from './pending.mjs';
 import { settleInterrupted } from './settle.mjs';
+import { maybeCrash } from './crash.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
@@ -190,6 +191,8 @@ async function mapOutcome(drive, outcome) {
   const ports = drive.ports;
   const status = outcome?.status;
   if (status === 'completed') {
+    // C11: the final assistant record is committed; the driver dies before the idle status.
+    maybeCrash('C11');
     await ensureIdle(ports, outcome?.waitingForUser ? { type: 'requires_action' } : stopReasonOf(outcome));
     return done(null);
   }

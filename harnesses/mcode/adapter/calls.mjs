@@ -5,6 +5,7 @@
 // call returns the committed result instead of running again. seq restarts at 0 each execution, so
 // a re-run issues the same operation keys and the worker's journal re-attaches it.
 import { callContext } from './compute.mjs';
+import { maybeCrash } from './crash.mjs';
 
 export function createCallLedger(drive) {
   const ports = drive.ports;
@@ -68,6 +69,9 @@ export function gate(tool, drive, ledger) {
         if (f.permission === 'deny' || f.confirmation === 'deny') {
           return denyResult(name);
         }
+        // C4: the assistant record is committed (the core did so before calling execute) but req:
+        // is not written yet; the driver dies here.
+        maybeCrash('C4');
         // An allow tool reaches the gate with no req: yet (an ask tool's req: was written by the
         // approval port before the core called execute). req: precedes the first operation.
         if (!f.requested) await ledger.request(X, name, input, 'allow');

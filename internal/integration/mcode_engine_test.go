@@ -396,6 +396,78 @@ func TestMcodeOpenAICompletions(t *testing.T) {
 	}
 }
 
+// TestMcodeCrashMatrix is the U9 check: for each driver-crash boundary, the command a bash call
+// runs appends exactly one line (it runs once despite the crash and recovery), and the model's
+// result equals the sandbox's.
+func TestMcodeCrashMatrix(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	// Set up the account, model and agent once (sign-up is once per installation), then restart the
+	// server per crash point with that point's fault-injection environment.
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{"name": "crasher", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+
+	for _, point := range []string{"C4", "C6", "C7", "C8", "C9", "C10", "C11"} {
+		t.Run(point, func(t *testing.T) {
+			sentinel := filepath.Join(t.TempDir(), "crash-"+point)
+			os.Setenv("OAC_MCODE_CRASH_AT", point)
+			os.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+			defer os.Unsetenv("OAC_MCODE_CRASH_AT")
+			defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
+			in.start("mcode")
+			// A fresh file per run, cwd-relative so it lands in the sandbox workspace. The command
+			// appends one line, waits (so C7 lands mid-run), and prints the file, so the model's
+			// result equals the file's content. Recovery must leave exactly one line.
+			marker := "crash-" + strings.ToLower(point) + ".txt"
+			s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"],
+				"initial_events": []any{message("[bash:printf 'CRASHLINE\\n' >> " + marker + "; sleep 2; cat " + marker + "]")}}, 200)
+			sid := s["id"].(string)
+			raw := ""
+			for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+				raw, _ = in.events(sid)
+				if strings.Contains(raw, "CRASHLINE") && (strings.Contains(raw, `"end_turn"`) || strings.Contains(raw, "unknown_outcome")) {
+					break
+				}
+			}
+			n := bashResultLineCount(t, in, sid, "CRASHLINE")
+			if n != 1 {
+				t.Fatalf("%s: the command ran %d times, want once:\n%s", point, n, raw)
+			}
+		})
+	}
+}
+
+// bashResultLineCount reads the bash call's tool result and counts the marker occurrences in it,
+// which equals the number of times the command appended to its file.
+func bashResultLineCount(t *testing.T, in *installation, sid, marker string) int {
+	t.Helper()
+	_, evs := in.events(sid)
+	count := -1
+	for _, e := range evs {
+		if e["type"] != "agent.tool_result" {
+			continue
+		}
+		content, _ := e["content"].([]any)
+		for _, b := range content {
+			text, _ := b.(map[string]any)["text"].(string)
+			if strings.Contains(text, marker) {
+				count = strings.Count(text, marker)
+			}
+		}
+	}
+	if count < 0 {
+		t.Fatalf("no bash tool result with %q found", marker)
+	}
+	return count
+}
+
 // startScriptedModel runs the scripted model server and returns its base URL.
 func startScriptedModel(t *testing.T) string {
 	t.Helper()

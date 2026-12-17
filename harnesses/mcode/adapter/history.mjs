@@ -12,6 +12,8 @@
 // context record, builtin's order. The committed result carries the core's own ToolResult in
 // `core`, stashed by the gate (calls.mjs), so a re-run returns the exact object the model saw.
 
+import { maybeCrash } from './crash.mjs';
+
 const USER_MSG_ID = /^msg-user-v1-(\d+)$/;
 
 export function createHistorySink(H, resolve, logEvent = () => {}) {
@@ -60,6 +62,8 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
       } catch (err) {
         throw mapRevisionConflict(H, err);
       }
+      // C10: a toolResult record is committed to the context; the driver dies before the next step.
+      if (events.some((e) => e.type === 'agent.tool_result')) maybeCrash('C10');
       logEvent({ op: 'history.append', sessionId, revision: input.expectedRevision, count: events.length });
     },
 
@@ -99,6 +103,8 @@ async function commitToolResultFact(ports, drive, record) {
     ...(core !== undefined ? { core } : {}),
   };
   await ports.writer.putToolResult(toolUseId, raw);
+  // C9: res:<id> is written; the driver dies before the toolResult context record is appended.
+  maybeCrash('C9');
 }
 
 function mapRevisionConflict(H, err) {
