@@ -2,7 +2,7 @@
   "harnesses": [
     {
       "id": "minimax-code",
-      "version": "0.2.0-beta.7",
+      "version": "0.2.0-beta.8",
       "default": true,
       "dir": "minimax-code",
       "driver": {
