@@ -99,7 +99,7 @@ func TestRouteAndFieldGates(t *testing.T) {
 		[]byte(`{"name":"a1","mcp_servers":[{"type":"url","name":"s1","url":"https://mcp.example.com"}],"tools":[{"type":"mcp_toolset","mcp_server_name":"s1","configs":[{"name":"t","permission_policy":{"type":"never"}}]}]}`),
 		[]byte(`{"name":"a1","multiagent":{"type":"unknown"}}`),
 		[]byte(`{"name":"a1","ptc_enabled":true}`),
-		[]byte(`{"name":"a1","harness":{"id":"minimax-code"}}`), // rejected on CMA
+		[]byte(`{"name":"a1","harness":{"id":"builtin"}}`), // rejected on CMA
 	}
 	for i, body := range rejectedAgents {
 		if err := contracts.ValidateCreateAgentRequest(contracts.DialectCMA, body); err == nil {
@@ -124,7 +124,7 @@ func TestRouteAndFieldGates(t *testing.T) {
 	if err := contracts.ValidateUpdateSessionRequest([]byte(`{"budget":{"max_list_cost":1}}`)); err == nil {
 		t.Fatal("expected invalid budget format to fail")
 	}
-	if err := contracts.ValidateCreateAgentRequest(contracts.DialectMA, []byte(`{"name":"a1","harness":{"id":"minimax-code"}}`)); err != nil {
+	if err := contracts.ValidateCreateAgentRequest(contracts.DialectMA, []byte(`{"name":"a1","harness":{"id":"builtin"}}`)); err != nil {
 		t.Fatalf("expected /v1 agent harness to be allowed: %v", err)
 	}
 	if err := contracts.ValidateCreateAgentRequest(contracts.DialectCMA, []byte(`{"name":"a1","mcp_servers":[{"type":"sse","name":"sse-srv","url":"https://mcp.example.com/sse"}],"tools":[{"type":"mcp_toolset","mcp_server_name":"sse-srv"}]}`)); err != nil {
@@ -204,7 +204,7 @@ func TestRouteAndFieldGates(t *testing.T) {
 
 func TestValidateHarnessDeclaration(t *testing.T) {
 	good := contracts.HarnessDeclaration{
-		ID:                     "minimax-code",
+		ID:                     "builtin",
 		Version:                "0.2.0-beta.7",
 		DriverCommand:          []string{"node", "driver.mjs"},
 		WorkerArtifactPath:     "bin/worker.mjs",

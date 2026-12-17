@@ -13,9 +13,9 @@ import { safeMcpFetch, safeWebFetch } from './web-fetch.mjs';
 
 
 // JSON-RPC 2.0 frames own stdout exclusively; send diagnostics to stderr.
-console.log = (...args) => console.error('[minimax-code-driver]', ...args);
-console.info = (...args) => console.error('[minimax-code-driver]', ...args);
-console.warn = (...args) => console.error('[minimax-code-driver]', ...args);
+console.log = (...args) => console.error('[builtin-driver]', ...args);
+console.info = (...args) => console.error('[builtin-driver]', ...args);
+console.warn = (...args) => console.error('[builtin-driver]', ...args);
 
 let nextId = 1;
 const pendingOutgoing = new Map(); // id -> { resolve, reject, scopeId }
@@ -143,7 +143,7 @@ function createLocalDoorbell() {
         try {
           fn(event);
         } catch (err) {
-          console.error('[minimax-code-driver] doorbell listener error:', err);
+          console.error('[builtin-driver] doorbell listener error:', err);
         }
       }
     },

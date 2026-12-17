@@ -159,7 +159,7 @@ func TestOTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
 }
 
 func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
-	decl, err := repoHarness(t, "minimax-code")
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 }
 
 func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
-	decl, err := repoHarness(t, "minimax-code")
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}

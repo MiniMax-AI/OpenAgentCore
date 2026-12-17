@@ -21,7 +21,7 @@ import (
 // server, and that entry's enabled and permission_policy are applied to them as the
 // built-in toolset's are to the built-in tools.
 func TestMCPToolsFollowTheirToolset(t *testing.T) {
-	decl, err := repoHarness(t, "minimax-code")
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 	})
 
 	// An mcp_toolset that states no policy asks. (The built-in toolset that states none
-	// allows: TestMiniMaxCodeFullBehaviorMatrix runs its tools with such an agent.)
+	// allows: TestBuiltinHarnessFullBehaviorMatrix runs its tools with such an agent.)
 	t.Run("with no policy stated, a call waits for the user", func(t *testing.T) {
 		sid := session("unstated", []map[string]any{{
 			"type": "mcp_toolset", "mcp_server_name": "docs",

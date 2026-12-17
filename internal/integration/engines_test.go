@@ -118,10 +118,10 @@ func newInstallation(t *testing.T) *installation {
 // repository's sandbox worker.
 func (in *installation) build(name, program string) {
 	in.t.Helper()
-	for src, dst := range map[string]string{fakeHarnessBinPath: program, "../../harnesses/minimax-code/dist/worker.bundle.mjs": "worker.mjs"} {
+	for src, dst := range map[string]string{fakeHarnessBinPath: program, "../../harnesses/builtin/dist/worker.bundle.mjs": "worker.mjs"} {
 		raw, err := os.ReadFile(src)
 		if err != nil {
-			in.t.Fatalf("%v (build the sandbox worker with node harnesses/minimax-code/build.mjs)", err)
+			in.t.Fatalf("%v (build the sandbox worker with node harnesses/builtin/build.mjs)", err)
 		}
 		if err := os.MkdirAll(filepath.Join(in.dir, name), 0o755); err != nil {
 			in.t.Fatal(err)
@@ -551,13 +551,104 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	}
 }
 
-// Sessions on two harnesses run at once, and each keeps its own events, replies and usage.
-func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
-	mcode, err := repoHarness(t, "minimax-code")
+// The release that renamed the bundled harness from minimax-code to builtin stops nothing.
+// A session bound to minimax-code@0.2.0-beta.8 runs, its sandbox too, from the copy the
+// installation kept, and so does a session from before bindings; a new session of the same
+// agent runs on builtin, the image's default. An agent that names minimax-code is refused
+// with what is installed.
+func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
+	in := newInstallation(t)
+	llm := newScriptedAnthropicServer(t)
+	// The release before: its bundled build under the former id, and the default naming it.
+	in.build("minimax-code", "minimax-code")
+	former := entry("minimax-code", "0.2.0-beta.8", "minimax-code")
+	former.ID = "minimax-code"
+	in.manifest(true, former)
+	in.start("minimax-code")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "claude-test", "base_url": llm.srv.URL, "api_key": "sk-test"}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := func(name string, harness any) string {
+		body := map[string]any{"name": name, "model": "scripted", "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}
+		if harness != nil {
+			body["harness"] = harness
+		}
+		return in.call("POST", "/v1/agents", body, 200)["id"].(string)
+	}
+	plain, named := agent("plain", nil), agent("named", map[string]any{"id": "minimax-code"})
+	session := func(agent, text string) string {
+		return in.call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env["id"], "initial_events": []any{message(text)}}, 200)["id"].(string)
+	}
+	harnessOf := func(sid string) any { return in.call("GET", "/v1/sessions/"+sid, nil, 200)["harness"] }
+	former8 := map[string]any{"id": "minimax-code", "version": "0.2.0-beta.8"}
+	bound := session(plain, "before")
+	in.waitFor(bound, "minimax-code reply: before")
+	if got := harnessOf(bound); !reflect.DeepEqual(got, former8) {
+		t.Fatalf("the session before the rename: %v", got)
+	}
+	early := session(plain, "early")
+	in.waitFor(early, "minimax-code reply: early")
+
+	// This release: the image's manifest, which lists only builtin, and its default. The
+	// former build's files are gone. The session early is as a server before bindings left
+	// it: no digests, and the version that server had.
+	in.stop()
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := newTestStack(t, nil, mcode)
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.2.0-beta.7', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(in.dir); err != nil {
+		t.Fatal(err)
+	}
+	in.dir = filepath.Dir(sealedManifest(t, "../../harnesses/harnesses.json", nil))
+	in.start("builtin")
+	listed := in.call("GET", "/v1/harnesses", nil, 200)
+	if data := listed["data"].([]any); len(data) != 1 || data[0].(map[string]any)["id"] != "builtin" || data[0].(map[string]any)["status"] != "available" ||
+		!reflect.DeepEqual(listed["default_harness"], map[string]any{"id": "builtin", "version": nil, "status": "available"}) {
+		t.Fatalf("the harnesses after the rename: %v", listed)
+	}
+	in.send(bound, message("after"))
+	in.waitFor(bound, "minimax-code reply: after")
+	in.send(bound, message("[directive:sandbox_ask]"))
+	in.ranInSandbox(bound)
+	if got := harnessOf(bound); !reflect.DeepEqual(got, former8) {
+		t.Errorf("the session after the rename: %v", got)
+	}
+	if files, _ := os.ReadDir(filepath.Join(in.data, "harnesses", "minimax-code", "0.2.0-beta.8")); len(files) == 0 {
+		t.Errorf("no copy of the former build is kept")
+	}
+	in.send(early, message("later"))
+	in.waitFor(early, "minimax-code reply: later")
+	var digest string
+	if err := db.QueryRow(`SELECT harness_driver_digest FROM session_metadata WHERE session_id = ?`, early).Scan(&digest); err != nil || digest == "" || !reflect.DeepEqual(harnessOf(early), former8) {
+		t.Errorf("a session from before bindings after the rename: %v %q %v", harnessOf(early), digest, err)
+	}
+
+	fresh := session(plain, "new")
+	in.waitFor(fresh, "plain text ok")
+	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "builtin", "version": "0.2.0-beta.8"}) {
+		t.Errorf("a new session of the same agent: %v", got)
+	}
+	refused := `the harness \"minimax-code\" is not installed. Installed: builtin@0.2.0-beta.8.`
+	if code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/sessions", in.adminKey, nil, map[string]any{"agent": named, "environment_id": env["id"]}); code != 400 || !strings.Contains(raw, refused) {
+		t.Errorf("a session of an agent that names minimax-code: %d %s", code, raw)
+	}
+	if code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/agents", in.adminKey, nil, map[string]any{"name": "again", "model": "scripted", "harness": map[string]any{"id": "minimax-code"}}); code != 400 || !strings.Contains(raw, refused) {
+		t.Errorf("an agent that names minimax-code: %d %s", code, raw)
+	}
+}
+
+// Sessions on two harnesses run at once, and each keeps its own events, replies and usage.
+func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
+	builtin, err := repoHarness(t, "builtin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newTestStack(t, nil, builtin)
 	llm := newScriptedAnthropicServer(t)
 	key, envID, fakeAgent := seedGroupAndEnvAgent(t, st, "grp_two", "two@example.com", "scripted", "")
 	if _, err := st.models.Put(context.Background(), "grp_two", store.ModelConfigInput{
@@ -565,18 +656,18 @@ func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, mcodeAgent, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
-		"name": "on-mcode", "model": "scripted", "harness": map[string]any{"id": "minimax-code"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+	_, _, builtinAgent, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
+		"name": "on-builtin", "model": "scripted", "harness": map[string]any{"id": "builtin"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
 	})
-	if mcodeAgent["id"] == nil {
-		t.Fatalf("an agent on minimax-code: %s", raw)
+	if builtinAgent["id"] == nil {
+		t.Fatalf("an agent on builtin: %s", raw)
 	}
 
 	type run struct{ sid, agent, prompt, harness string }
 	var runs []run
 	for i := range 3 {
 		runs = append(runs, run{agent: fakeAgent, prompt: fmt.Sprintf("fake turn %d", i), harness: "fake-harness"},
-			run{agent: mcodeAgent["id"].(string), prompt: fmt.Sprintf("mcode turn %d", i), harness: "minimax-code"})
+			run{agent: builtinAgent["id"].(string), prompt: fmt.Sprintf("builtin turn %d", i), harness: "builtin"})
 	}
 	for i := range runs {
 		_, _, s, raw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", key, nil, map[string]any{"agent": runs[i].agent, "environment_id": envID})
@@ -626,7 +717,7 @@ func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
 			if !strings.Contains(raw, reply) || usage["input_tokens"] != float64(1) || usage["output_tokens"] != float64(len(reply)) {
 				t.Errorf("%s: usage %v, events %s", r.prompt, usage, raw)
 			}
-		case "minimax-code":
+		case "builtin":
 			// The scripted model reports 8 tokens in and 4 out for its one reply.
 			if !strings.Contains(raw, "plain text ok") || strings.Contains(raw, "fake-harness reply") || usage["input_tokens"] != float64(8) || usage["output_tokens"] != float64(4) {
 				t.Errorf("%s: usage %v, events %s", r.prompt, usage, raw)

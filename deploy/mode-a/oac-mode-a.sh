@@ -17,6 +17,7 @@ LOG_FILE="${OAC_LOG_FILE:-$DATA_DIR/oac-server.log}"
 BIN_PATH="${OAC_SERVER_BIN:-$INSTALL_DIR/bin/oac-server}"
 CONSOLE_DIR="${OAC_CONSOLE_DIR:-$INSTALL_DIR/console}"
 HARNESS_MANIFEST="${OAC_HARNESS_MANIFEST:-$INSTALL_DIR/harnesses/harnesses.json}"
+DEFAULT_HARNESS="${OAC_DEFAULT_HARNESS:-builtin}"
 SANDBOX_PROVIDER="${OAC_SANDBOX_PROVIDER:-microsandbox}"
 MSB_HOME_DIR="${OAC_MSB_HOME:-$INSTALL_DIR/msb-home}"
 MSB_IMAGE="${OAC_MSB_IMAGE:-node:22-bookworm-slim}"
@@ -107,6 +108,7 @@ cmd_start() {
     -data-dir "$DATA_DIR"
     -console-dir "$CONSOLE_DIR"
     -harness-manifest "$HARNESS_MANIFEST"
+    -default-harness "$DEFAULT_HARNESS"
     -sandbox-provider "$SANDBOX_PROVIDER"
   )
   if [ -n "${OAC_WORKER_PUBLIC_URL:-}" ]; then

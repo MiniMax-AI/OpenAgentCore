@@ -7,8 +7,8 @@ RUN pnpm --dir /src/apps/ma-console install --frozen-lockfile
 COPY apps/ma-console apps/ma-console
 RUN pnpm --dir /src/apps/ma-console typecheck && pnpm --dir /src/apps/ma-console build
 # The worker bundle is built with the console's esbuild.
-COPY harnesses/minimax-code harnesses/minimax-code
-RUN cd harnesses/minimax-code && node build.mjs && rm build.mjs
+COPY harnesses/builtin harnesses/builtin
+RUN cd harnesses/builtin && node build.mjs && rm build.mjs
 
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-builder
 ARG TARGETOS TARGETARCH BUILDARCH
@@ -70,13 +70,13 @@ COPY --from=go-builder /out/oac-dispatcher /usr/local/bin/oac-dispatcher
 COPY --from=go-builder /out/oac-feishu /usr/local/bin/oac-feishu
 COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
-COPY --from=console-builder /src/harnesses/minimax-code /opt/oac/harnesses/minimax-code
+COPY --from=console-builder /src/harnesses/builtin /opt/oac/harnesses/builtin
 # The harness manifest lists what the image bundles, sealed with the digests of these files.
 COPY harnesses/harnesses.json /opt/oac/harnesses/harnesses.json
 RUN oac-server -seal-harness-manifest /opt/oac/harnesses/harnesses.json
 ENV OAC_CONSOLE_DIR=/opt/oac/console \
     OAC_HARNESS_MANIFEST=/opt/oac/harnesses/harnesses.json \
-    OAC_DEFAULT_HARNESS=minimax-code \
+    OAC_DEFAULT_HARNESS=builtin \
     OAC_MSB_RUNTIME=/opt/oac/msb \
     MICROSANDBOX_FFI_PATH=/opt/oac/msb/ffi/libmicrosandbox_go_ffi.so
 # Runs as a normal user. The state directories exist so that the volumes mounted there,

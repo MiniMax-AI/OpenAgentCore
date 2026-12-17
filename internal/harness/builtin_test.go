@@ -107,12 +107,12 @@ func TestNodeIsNotLookedUpUnderHome(t *testing.T) {
 	}
 }
 
-const minimaxCodeDir = "../../harnesses/minimax-code"
+const builtinDir = "../../harnesses/builtin"
 
 // A model config that names no model is an error in the harness; it does not call the
 // endpoint with a name of its own.
 func TestHarnessRefusesAConfigWithoutAModelName(t *testing.T) {
-	dir, err := filepath.Abs(minimaxCodeDir)
+	dir, err := filepath.Abs(builtinDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ try { console.log('model=' + endpointLlm({ baseUrl: 'http://127.0.0.1:1' }).mode
 // read from a cache nor written to it, output tokens (reasoning included, once), and the
 // tokens read from and written to a cache. Each protocol's response says this its own way.
 func TestHarnessReadsUsageFromBothProtocols(t *testing.T) {
-	dir, err := filepath.Abs(minimaxCodeDir)
+	dir, err := filepath.Abs(builtinDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ console.log(JSON.stringify(res.usage));`
 
 // An image in a user message reaches the model in the way its protocol takes images.
 func TestHarnessPassesAUsersImageInBothProtocols(t *testing.T) {
-	dir, err := filepath.Abs(minimaxCodeDir)
+	dir, err := filepath.Abs(builtinDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ await endpointLlm({ baseUrl: ` + strconv.Quote(srv.URL) + `, model: 'm', api: ` 
 // A file attached to the session after the sandbox started is in place before the next tool
 // call runs, and a file the agent has changed since is not fetched over.
 func TestWorkerFetchesAFileAttachedAfterItStarted(t *testing.T) {
-	dir, err := filepath.Abs(minimaxCodeDir)
+	dir, err := filepath.Abs(builtinDir)
 	if err != nil {
 		t.Fatal(err)
 	}

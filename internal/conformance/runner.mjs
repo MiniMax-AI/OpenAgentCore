@@ -6,7 +6,7 @@ import {
   defineMethods,
   fetchSend,
   RUNNER_METHODS,
-} from "../../harnesses/minimax-code/runtime/rpc.mjs";
+} from "../../harnesses/builtin/runtime/rpc.mjs";
 
 const rpcUrl = process.env.OAC_RPC_URL;
 if (!rpcUrl) {

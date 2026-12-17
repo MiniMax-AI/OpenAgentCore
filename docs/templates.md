@@ -25,7 +25,7 @@ their own credentials.
       {"name": "REPORTS_TOKEN", "secret": true, "allowed_hosts": ["api.example.com"]},
       {"name": "REPORTS_APP_ID"}
     ],
-    "harness": {"id": "minimax-code"}
+    "harness": {"id": "builtin"}
   },
   "environment": {
     "name": "reports",

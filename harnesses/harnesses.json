@@ -1,10 +1,10 @@
 {
   "harnesses": [
     {
-      "id": "minimax-code",
+      "id": "builtin",
       "version": "0.2.0-beta.8",
       "default": true,
-      "dir": "minimax-code",
+      "dir": "builtin",
       "driver": {
         "runtime": "node",
         "command": [

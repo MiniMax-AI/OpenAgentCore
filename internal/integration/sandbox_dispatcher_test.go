@@ -174,7 +174,7 @@ func newSandboxToolLLMServer(t *testing.T) *sandboxToolLLMServer {
 }
 
 func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
-	decl, err := repoHarness(t, "minimax-code")
+	decl, err := repoHarness(t, "builtin")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -50,7 +50,7 @@ func setupMultiagentStoreDeps(t *testing.T) (
 		"id": "`+subID+`",
 		"version": 1,
 		"name": "g6-worker",
-		"harness": {"id": "minimax-code", "version": "1"},
+		"harness": {"id": "builtin", "version": "1"},
 		"model": {"id": "claude-sonnet-4-5"}
 	}`)); err != nil {
 		t.Fatalf("PutAgent sub: %v", err)
@@ -60,7 +60,7 @@ func setupMultiagentStoreDeps(t *testing.T) (
 		"id": "` + agentID + `",
 		"version": 1,
 		"name": "g6-coordinator",
-		"harness": {"id": "minimax-code", "version": "1"},
+		"harness": {"id": "builtin", "version": "1"},
 		"model": {"id": "claude-sonnet-4-5"},
 		"tools": [{"type": "agent_toolset_20260401"}],
 		"multiagent": {"type": "coordinator", "agents": ["` + subID + `"]}

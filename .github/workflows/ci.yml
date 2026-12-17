@@ -95,7 +95,7 @@ jobs:
       - name: Go tests of the remaining packages
         run: |
           sudo apt-get install -y --no-install-recommends ripgrep >/dev/null
-          node harnesses/minimax-code/build.mjs
+          node harnesses/builtin/build.mjs
           go test -count=1 \
             ./internal/automation \
             ./internal/config \

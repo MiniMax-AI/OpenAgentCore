@@ -71,13 +71,13 @@ echo "[1/5] Building Console SPA (apps/ma-console)..."
   "$PNPM_BIN" build
 )
 
-# 2. Build minimax-code worker bundle if missing or any source is newer than dist/worker.bundle.mjs.
+# 2. Build the builtin harness's worker bundle if missing or any source is newer than dist/worker.bundle.mjs.
 WORKER_STALE=0
-BUNDLE_PATH="harnesses/minimax-code/dist/worker.bundle.mjs"
+BUNDLE_PATH="harnesses/builtin/dist/worker.bundle.mjs"
 if [ ! -f "$BUNDLE_PATH" ]; then
   WORKER_STALE=1
 else
-  for wf in harnesses/minimax-code/worker.mjs harnesses/minimax-code/build.mjs harnesses/minimax-code/runtime/*.mjs; do
+  for wf in harnesses/builtin/worker.mjs harnesses/builtin/build.mjs harnesses/builtin/runtime/*.mjs; do
     if [ "$wf" -nt "$BUNDLE_PATH" ]; then
       WORKER_STALE=1
       break
@@ -91,14 +91,14 @@ if [ "$WORKER_STALE" -eq 1 ]; then
       export ESBUILD_PATH="$(dirname "$(dirname "$ESBUILD_CAND")")"
     fi
   fi
-  echo "[2/5] Building minimax-code worker bundle..."
-  (cd harnesses/minimax-code && "$NODE_BIN" build.mjs)
+  echo "[2/5] Building the builtin harness's worker bundle..."
+  (cd harnesses/builtin && "$NODE_BIN" build.mjs)
 else
   echo "[2/5] Using existing $BUNDLE_PATH"
 fi
 
 # 3. Build oac-server binary.
-mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/console" "$INSTALL_DIR/harnesses/minimax-code/dist"
+mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/console" "$INSTALL_DIR/harnesses/builtin/dist"
 chmod 700 "$INSTALL_DIR/data"
 
 echo "[3/5] Building oac-server (sandbox_provider=$SANDBOX_PROVIDER)..."
@@ -142,12 +142,12 @@ fi
 mv "$INSTALL_DIR/console.new" "$INSTALL_DIR/console"
 rm -rf "$INSTALL_DIR/console.old"
 
-cp "$REPO_ROOT/harnesses/minimax-code/driver.mjs" "$INSTALL_DIR/harnesses/minimax-code/driver.mjs"
-cp "$REPO_ROOT/harnesses/minimax-code/web-fetch.mjs" "$INSTALL_DIR/harnesses/minimax-code/web-fetch.mjs"
-cp "$REPO_ROOT/harnesses/minimax-code/package.json" "$INSTALL_DIR/harnesses/minimax-code/package.json"
-cp "$REPO_ROOT/harnesses/minimax-code/dist/worker.bundle.mjs" "$INSTALL_DIR/harnesses/minimax-code/dist/worker.bundle.mjs"
-rm -rf "$INSTALL_DIR/harnesses/minimax-code/runtime" "$INSTALL_DIR/harnesses/minimax-code/node_modules"
-cp -r "$REPO_ROOT/harnesses/minimax-code/runtime" "$INSTALL_DIR/harnesses/minimax-code/runtime"
+cp "$REPO_ROOT/harnesses/builtin/driver.mjs" "$INSTALL_DIR/harnesses/builtin/driver.mjs"
+cp "$REPO_ROOT/harnesses/builtin/web-fetch.mjs" "$INSTALL_DIR/harnesses/builtin/web-fetch.mjs"
+cp "$REPO_ROOT/harnesses/builtin/package.json" "$INSTALL_DIR/harnesses/builtin/package.json"
+cp "$REPO_ROOT/harnesses/builtin/dist/worker.bundle.mjs" "$INSTALL_DIR/harnesses/builtin/dist/worker.bundle.mjs"
+rm -rf "$INSTALL_DIR/harnesses/builtin/runtime" "$INSTALL_DIR/harnesses/builtin/node_modules"
+cp -r "$REPO_ROOT/harnesses/builtin/runtime" "$INSTALL_DIR/harnesses/builtin/runtime"
 cp "$REPO_ROOT/harnesses/harnesses.json" "$INSTALL_DIR/harnesses/harnesses.json"
 "$INSTALL_DIR/bin/oac-server" -seal-harness-manifest "$INSTALL_DIR/harnesses/harnesses.json"
 
@@ -203,8 +203,9 @@ if [ ! -f "$INSTALL_DIR/config.env" ]; then
   } > "$INSTALL_DIR/config.env"
   chmod 600 "$INSTALL_DIR/config.env"
 fi
-# The harness that agents naming none run with; an install from before this setting gets it too.
-grep -q '^OAC_DEFAULT_HARNESS=' "$INSTALL_DIR/config.env" || printf 'OAC_DEFAULT_HARNESS=minimax-code\n' >> "$INSTALL_DIR/config.env"
+# oac-ctl sets the harness that agents naming none run with, unless config.env does. The
+# line this script wrote there before named that harness by its former id.
+sed -i '/^OAC_DEFAULT_HARNESS=minimax-code$/d' "$INSTALL_DIR/config.env"
 
 echo "Mode-A installation complete at: $INSTALL_DIR"
 echo "  Control CLI : $INSTALL_DIR/bin/oac-ctl {start|stop|restart|status|health|logs}"

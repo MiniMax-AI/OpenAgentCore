@@ -78,4 +78,12 @@ func TestABundledHarnessChangesOnlyWithItsVersion(t *testing.T) {
 	if out, err := run("python3", check); err != nil {
 		t.Errorf("a new version: %v %s", err, out)
 	}
+	// An id the release does not list is new: its version names no files yet.
+	write(map[string]string{
+		"harnesses/harnesses.json":   `{"harnesses":[{"id":"renamed","version":"1","dir":"eng"}]}`,
+		"harnesses/eng/package.json": `{"version":"1"}`,
+	})
+	if out, err := run("python3", check); err != nil {
+		t.Errorf("a new id: %v %s", err, out)
+	}
 }

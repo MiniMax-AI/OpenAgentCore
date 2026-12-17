@@ -40,7 +40,7 @@ func TestOutboxZeroRowsAndStatusEdgeSuppression(t *testing.T) {
 
 	grp := "grp_ob_" + newRandomID("t")
 	if _, err := agents.CreateOrUpdateAgent(ctx, grp, "ag_ob", nil, func(id string, v int64) (contracts.RawJSON, error) {
-		return contracts.RawJSON(`{"id":"` + id + `","version":1,"name":"ag","model":{"id":"m"},"harness":{"id":"minimax-code","version":"1"}}`), nil
+		return contracts.RawJSON(`{"id":"` + id + `","version":1,"name":"ag","model":{"id":"m"},"harness":{"id":"builtin","version":"1"}}`), nil
 	}); err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestGitHubResourceEncryptionVaultFallbackAndCascadeDelete(t *testing.T) {
 
 	grp := "grp_gh_" + newRandomID("t")
 	if _, err := agents.CreateOrUpdateAgent(ctx, grp, "ag_gh", nil, func(id string, v int64) (contracts.RawJSON, error) {
-		return contracts.RawJSON(`{"id":"` + id + `","version":1,"name":"ag","model":{"id":"m"},"harness":{"id":"minimax-code","version":"1"}}`), nil
+		return contracts.RawJSON(`{"id":"` + id + `","version":1,"name":"ag","model":{"id":"m"},"harness":{"id":"builtin","version":"1"}}`), nil
 	}); err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

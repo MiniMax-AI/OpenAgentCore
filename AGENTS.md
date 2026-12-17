@@ -6,7 +6,7 @@
 
 | Path | Content |
 |---|---|
-| `internal/api`, `internal/policy`, `internal/webhooks`, `internal/runner`, `internal/harness`, `internal/dispatcher`, `internal/sandbox`, `internal/store`, `apps/ma-console`, `harnesses/minimax-code` | The [parts](./docs/architecture.md#parts) |
+| `internal/api`, `internal/policy`, `internal/webhooks`, `internal/runner`, `internal/harness`, `internal/dispatcher`, `internal/sandbox`, `internal/store`, `apps/ma-console`, `harnesses/builtin` | The [parts](./docs/architecture.md#parts) |
 | `cmd/oac-server`, `cmd/oac-dispatcher` | The two [binaries](./docs/deployment-modes.md) |
 | `cmd/oac` | The installer (`oac install`, `apply`, `status`, `logs`, `prune`, `uninstall`, `plugin`) and the client: one command per API operation, from the table in `ops.go` |
 | `cmd/fake-harness` | A minimal harness in Go, used in tests |
@@ -58,7 +58,7 @@ openssl rand -hex 16 > ~/.config/openagentcore/mysql-test.pw
 echo "OAC_MYSQL_ROOT_PASSWORD=$(cat ~/.config/openagentcore/mysql-test.pw)" > deploy/mode-a/.env
 docker compose -f deploy/mode-a/docker-compose.mysql.yml up -d
 
-node harnesses/minimax-code/build.mjs   # the worker bundle the end-to-end tests load
+node harnesses/builtin/build.mjs   # the worker bundle the end-to-end tests load
 go test -count=1 ./...
 ```
 

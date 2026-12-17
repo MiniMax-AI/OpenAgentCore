@@ -244,7 +244,7 @@ if [[ "$sandbox" == docker ]]; then
   harnesses=$(mktemp -d)
   mkdir "$harnesses/fake"
   (cd "$(dirname "$0")/.." && CGO_ENABLED=0 go build -o "$harnesses/fake/fake-harness" ./cmd/fake-harness)
-  docker cp oac-core-server-1:/opt/oac/harnesses/minimax-code/dist/worker.bundle.mjs "$harnesses/fake/worker.mjs"
+  docker cp oac-core-server-1:/opt/oac/harnesses/builtin/dist/worker.bundle.mjs "$harnesses/fake/worker.mjs"
   echo '{"harnesses":[{"id":"fake-harness","version":"1","dir":"fake","driver":{"command":["fake-harness"]},"worker":"worker.mjs","protocol":1,"capabilities":[],"model_protocols":["anthropic-messages"]}]}' >"$harnesses/harnesses.json"
   chmod -R a+rX "$harnesses"
   docker run --rm --user "$(id -u):$(id -g)" -v "$harnesses:/h" "$image" oac-server -seal-harness-manifest /h/harnesses.json
