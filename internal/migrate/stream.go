@@ -45,8 +45,10 @@ var schemaStamp = func() string {
 }()
 
 type manifest struct {
-	Schema string  `json:"schema"`
-	Tables []table `json:"tables"`
+	Schema     string        `json:"schema"`
+	Tables     []table       `json:"tables"`
+	Workspaces []string      `json:"workspaces"`
+	Left       []leftSession `json:"left"`
 }
 
 type streamWriter struct{ tw *tar.Writer }
@@ -91,8 +93,12 @@ func Export(ctx context.Context, w io.Writer, db *sql.DB, dataDir string, ws Wor
 	if err != nil {
 		return err
 	}
+	m := manifest{Schema: schemaStamp, Tables: tables}
+	if m.Workspaces, m.Left, err = findWorkspaces(ctx, tx, ws); err != nil {
+		return err
+	}
 	s := &streamWriter{tw: tar.NewWriter(w)}
-	if err := s.putJSON("manifest.json", manifest{Schema: schemaStamp, Tables: tables}); err != nil {
+	if err := s.putJSON("manifest.json", m); err != nil {
 		return err
 	}
 	for _, t := range tables {
@@ -102,6 +108,11 @@ func Export(ctx context.Context, w io.Writer, db *sql.DB, dataDir string, ws Wor
 	}
 	if err := exportDir(dataDir, s); err != nil {
 		return err
+	}
+	for _, sid := range m.Workspaces {
+		if err := exportWorkspace(ctx, ws, sid, s); err != nil {
+			return err
+		}
 	}
 	if err := s.put("end", nil); err != nil {
 		return err
@@ -118,10 +129,14 @@ var ErrMismatch = errors.New("this installation does not hold what the source he
 
 // Totals is what an import wrote and what it checked.
 type Totals struct {
-	Rows, Files changes
-	Tables      int
-	DataFiles   int
-	Mismatches  int
+	Rows, Files, Workspace changes
+	Tables                 int
+	DataFiles              int
+	Workspaces             int
+	WorkspacePaths         int
+	// Left counts sessions with files somewhere that are not in the stream.
+	Left       int
+	Mismatches int
 }
 
 // entries reads a stream one entry at a time, and can put one back.
@@ -161,6 +176,9 @@ func Import(ctx context.Context, r io.Reader, out io.Writer, db *sql.DB, dataDir
 	if m.Schema != schemaStamp {
 		return Totals{}, ErrRelease
 	}
+	if len(m.Workspaces) > 0 && ws == nil {
+		return Totals{}, fmt.Errorf("the stream has the workspaces of %d sessions, and only an install with OAC_SANDBOX=e2b can take them", len(m.Workspaces))
+	}
 	here, err := readTables(ctx, db)
 	if err != nil {
 		return Totals{}, err
@@ -173,6 +191,9 @@ func Import(ctx context.Context, r io.Reader, out io.Writer, db *sql.DB, dataDir
 		return rep.Totals, err
 	}
 	if err := importDir(in, dataDir, rep); err != nil {
+		return rep.Totals, err
+	}
+	if err := importWorkspaces(ctx, in, db, ws, m, rep); err != nil {
 		return rep.Totals, err
 	}
 	h, err := in.next()
@@ -352,8 +373,34 @@ func (r *report) listing(kind, prefix string, source, here sandbox.Listing) {
 	}
 }
 
+// workspace checks a session's /workspace and reports whether it matches.
+func (r *report) workspace(sid string, source, before, after sandbox.Listing) bool {
+	mismatches := r.Mismatches
+	r.Workspaces++
+	r.WorkspacePaths += len(source)
+	for _, p := range sandbox.Diff(before, after) {
+		switch _, was := before[p]; {
+		case !was:
+			r.Workspace.Added++
+		case after[p] == "":
+			r.Workspace.Removed++
+		default:
+			r.Workspace.Changed++
+		}
+	}
+	r.listing("workspace", sid+"/", source, after)
+	return r.Mismatches == mismatches
+}
+
+func (r *report) left(l leftSession) {
+	r.Left++
+	fmt.Fprintf(r.w, "not copied  %s  its files are at %s\n", l.Session, l.Home)
+}
+
 func (r *report) summary() {
-	fmt.Fprintf(r.w, "\nwritten: %d rows added, %d changed, %d removed; %d data files added, %d changed, %d removed\n",
-		r.Rows.Added, r.Rows.Changed, r.Rows.Removed, r.Files.Added, r.Files.Changed, r.Files.Removed)
-	fmt.Fprintf(r.w, "checked: %d tables, %d data files; %d mismatches\n", r.Tables, r.DataFiles, r.Mismatches)
+	fmt.Fprintf(r.w, "\nwritten: rows +%d ~%d -%d; data files +%d ~%d -%d; workspace paths +%d ~%d -%d\n",
+		r.Rows.Added, r.Rows.Changed, r.Rows.Removed, r.Files.Added, r.Files.Changed, r.Files.Removed,
+		r.Workspace.Added, r.Workspace.Changed, r.Workspace.Removed)
+	fmt.Fprintf(r.w, "checked: %d tables, %d data files, %d workspaces with %d paths; %d sessions not copied; %d mismatches\n",
+		r.Tables, r.DataFiles, r.Workspaces, r.WorkspacePaths, r.Left, r.Mismatches)
 }

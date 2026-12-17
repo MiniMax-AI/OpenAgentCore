@@ -4,16 +4,21 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
@@ -81,6 +86,8 @@ func export(t *testing.T, db *sql.DB) []byte {
 
 // rewrite copies a stream through edit, which may change an entry or, returning false, end
 // the stream there.
+func sum(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
 func rewrite(t *testing.T, stream []byte, edit func(h *tar.Header, body []byte) ([]byte, bool)) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -304,5 +311,180 @@ func TestTheDataDirectoryIsMirrored(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(to, "files/late")); err != nil {
 		t.Fatal("a cut stream removed a file")
+	}
+}
+
+// dockerVolumes stands in for the volumes of Docker sandboxes: what a volume's archive is,
+// by session, with names under workspace/ as the Engine gives them.
+type dockerVolumes map[string][]byte
+
+func (v dockerVolumes) WorkspaceVolumes(context.Context) (map[string]bool, error) {
+	vols := map[string]bool{}
+	for sid := range v {
+		vols[sandbox.WorkspaceVolume(sid)] = true
+	}
+	return vols, nil
+}
+
+func (v dockerVolumes) ReadWorkspace(_ context.Context, sid string) (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(v[sid])), nil
+}
+
+// sandboxes stands in for E2B: the listing each session's /workspace holds, and the size it
+// was created with. drop is a path a write leaves out.
+type sandboxes struct {
+	held  map[string]sandbox.Listing
+	sizes map[string][2]int
+	drop  string
+}
+
+func (s *sandboxes) Home(context.Context) (string, error) { return "e2b:svc:scope", nil }
+
+func (s *sandboxes) WriteWorkspace(_ context.Context, opts contracts.SandboxCreateOptions, files io.Reader) (before, after sandbox.Listing, err error) {
+	sent := sandbox.Listing{}
+	tr := tar.NewReader(files)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err == nil {
+			err = sent.Add(h, tr)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	delete(sent, s.drop)
+	before = s.held[opts.SessionID]
+	s.held[opts.SessionID] = sent
+	s.sizes[opts.SessionID] = [2]int{int(opts.CPUs), int(opts.MemoryMiB)}
+	return before, sent, nil
+}
+
+func dockerArchive(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Name: "workspace/", Typeflag: tar.TypeDir, Mode: 0o755})
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		_ = tw.WriteHeader(&tar.Header{Name: "workspace/" + name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(files[name]))})
+		_, _ = tw.Write([]byte(files[name]))
+	}
+	_ = tw.WriteHeader(&tar.Header{Name: "workspace/again.txt", Typeflag: tar.TypeLink, Linkname: "workspace/" + slices.Sorted(maps.Keys(files))[0]})
+	_ = tw.Close()
+	return buf.Bytes()
+}
+
+// Sessions that ran in Docker sandboxes: one with its volume and an environment that sizes
+// it, one from before files had a home, one whose volume is gone, and a deleted one.
+func workspaceSource(t *testing.T) (*sql.DB, dockerVolumes) {
+	db := newDB(t, "oac_e2b_mig_src_",
+		`INSERT INTO environments (env_id, group_id, name, config_json, networking_json, created_at, updated_at) VALUES ('env_1', 'default', 'sized', '{"resources":{"cpus":2,"memory_mib":2048}}', '{}', 1, 1)`,
+		`INSERT INTO session_metadata (session_id, group_id, agent_id, agent_version, harness_id, harness_version, environment_id, deleted_at, created_at, updated_at) VALUES
+		  ('sesn_a', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', NULL, 1, 1), ('sesn_old', 'default', 'agent_1', 1, 'builtin', '1', 'env_2', NULL, 1, 1),
+		  ('sesn_gone', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', NULL, 1, 1), ('sesn_del', 'default', 'agent_1', 1, 'builtin', '1', 'env_1', 5, 1, 1)`,
+		`INSERT INTO work (session_id, home, moved_from) VALUES ('sesn_a', 'docker:d1:oac-core', ''), ('sesn_old', '', ''), ('sesn_gone', 'docker:d1:oac-core', 'docker:d0:oac-core'), ('sesn_del', 'docker:d1:oac-core', '')`,
+	)
+	return db, dockerVolumes{
+		"sesn_a":   dockerArchive(t, map[string]string{"notes.txt": "kept", ".home/.bashrc": "alias ll=ls"}),
+		"sesn_old": dockerArchive(t, map[string]string{"old.txt": "older"}),
+		"sesn_del": dockerArchive(t, map[string]string{"del.txt": "deleted"}),
+	}
+}
+
+func homes(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var out []string
+	rows, err := db.Query("SELECT CONCAT(session_id, '=', home, '<', moved_from) FROM work ORDER BY session_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h string
+		_ = rows.Scan(&h)
+		out = append(out, h)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestWorkspacesMoveToTheSandboxTheSessionResumes(t *testing.T) {
+	ctx := context.Background()
+	src, vols := workspaceSource(t)
+	var buf bytes.Buffer
+	if err := Export(ctx, &buf, src, t.TempDir(), vols); err != nil {
+		t.Fatal(err)
+	}
+	stream := buf.Bytes()
+	dst := newDB(t, "oac_e2b_mig_dst_")
+	e2b := &sandboxes{held: map[string]sandbox.Listing{}, sizes: map[string][2]int{}}
+	var out bytes.Buffer
+	totals, err := Import(ctx, bytes.NewReader(stream), &out, dst, t.TempDir(), e2b)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	want := sandbox.Listing{"notes.txt": "f644 " + sum("kept"), ".home/.bashrc": "f644 " + sum("alias ll=ls"), "again.txt": "f644 " + sum("alias ll=ls")}
+	if fmt.Sprint(e2b.held["sesn_a"]) != fmt.Sprint(want) || len(e2b.held) != 2 || e2b.sizes["sesn_a"] != [2]int{2, 2048} || e2b.sizes["sesn_old"] != [2]int{} {
+		t.Fatalf("sandboxes hold %v, sized %v", e2b.held, e2b.sizes)
+	}
+	// The sessions whose files moved are told nothing: their files are where they run now.
+	// One whose volume is gone moves as it would have on its own host, and is told.
+	if got := homes(t, dst); got != "sesn_a=e2b:svc:scope< sesn_del=docker:d1:oac-core< sesn_gone=docker:d1:oac-core<docker:d0:oac-core sesn_old=e2b:svc:scope<" {
+		t.Fatalf("homes: %s", got)
+	}
+	if totals.Workspaces != 2 || totals.WorkspacePaths != 5 || totals.Left != 1 || totals.Mismatches != 0 ||
+		!strings.Contains(out.String(), "not copied  sesn_gone  its files are at docker:d1:oac-core") {
+		t.Fatalf("totals %+v\n%s", totals, out.String())
+	}
+
+	totals, err = Import(ctx, bytes.NewReader(stream), io.Discard, dst, t.TempDir(), e2b)
+	if err != nil || totals.Workspace != (changes{}) {
+		t.Fatalf("second run: %+v, %v", totals, err)
+	}
+}
+
+func TestAWorkspaceThatDiffersIsAMismatchAndKeepsItsHome(t *testing.T) {
+	ctx := context.Background()
+	src, vols := workspaceSource(t)
+	var buf bytes.Buffer
+	if err := Export(ctx, &buf, src, t.TempDir(), vols); err != nil {
+		t.Fatal(err)
+	}
+	dst := newDB(t, "oac_e2b_mig_dst_")
+	e2b := &sandboxes{held: map[string]sandbox.Listing{}, sizes: map[string][2]int{}, drop: "notes.txt"}
+	var out bytes.Buffer
+	totals, err := Import(ctx, bytes.NewReader(buf.Bytes()), &out, dst, t.TempDir(), e2b)
+	if !errors.Is(err, ErrMismatch) || totals.Mismatches != 1 || !strings.Contains(out.String(), "MISMATCH  workspace sesn_a/notes.txt  source: f644 ") {
+		t.Fatalf("err %v, totals %+v\n%s", err, totals, out.String())
+	}
+	if !strings.HasPrefix(homes(t, dst), "sesn_a=docker:d1:oac-core<") {
+		t.Fatalf("a session whose files did not arrive was told they are here: %s", homes(t, dst))
+	}
+}
+
+func TestWorkspacesNeedAnInstallThatCanHoldThem(t *testing.T) {
+	ctx := context.Background()
+	src, vols := workspaceSource(t)
+	var buf bytes.Buffer
+	if err := Export(ctx, &buf, src, t.TempDir(), vols); err != nil {
+		t.Fatal(err)
+	}
+	dst := newDB(t, "oac_e2b_mig_dst_", `INSERT INTO work (session_id) VALUES ('sesn_here')`)
+	if _, err := Import(ctx, bytes.NewReader(buf.Bytes()), io.Discard, dst, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "OAC_SANDBOX=e2b") {
+		t.Fatalf("err = %v", err)
+	}
+	if homes(t, dst) != "sesn_here=<" {
+		t.Fatal("a refused stream changed the database")
+	}
+
+	// Cut off inside a workspace, the stream leaves that sandbox alone.
+	cut := rewrite(t, buf.Bytes(), func(h *tar.Header, body []byte) ([]byte, bool) { return body, h.Name != "workspaces/sesn_old.sums" })
+	e2b := &sandboxes{held: map[string]sandbox.Listing{}, sizes: map[string][2]int{}}
+	if _, err := Import(ctx, bytes.NewReader(cut), io.Discard, dst, t.TempDir(), e2b); err == nil {
+		t.Fatal("a cut stream was taken")
+	}
+	if _, wrote := e2b.held["sesn_old"]; wrote {
+		t.Fatal("a workspace cut off was written")
 	}
 }
