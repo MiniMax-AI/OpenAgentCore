@@ -7,4 +7,5 @@ apps/ma-console/node_modules
 apps/ma-console/dist
 harnesses/*/node_modules
 harnesses/*/dist
+harnesses/mcode/core
 *.log
