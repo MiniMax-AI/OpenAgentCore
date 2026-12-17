@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,19 +29,22 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/egress"
 )
 
-// standIns stands in for the hosts a sandbox talks to, on this machine: every request is
-// recorded, as "host:port auth=... key=... query=... body=...", and answered "ok". Port 80
-// is plain HTTP; 443 and 8443 are TLS, with a certificate for the names given.
+// standIns stands in for the hosts named, on this machine: every request is recorded, as
+// "host:port auth=... key=... query=... body=...", and answered "ok" or what answer says.
+// Port 80 is plain HTTP; 443 and 8443 are TLS, with a certificate for the names. Other hosts
+// are reached as they are.
 type standIns struct {
 	mu      sync.Mutex
 	seen    []string
+	names   []string
+	answer  func(*http.Request) string
 	servers map[string]*httptest.Server // by port
 	ca      []byte                      // PEM of the certificate the TLS ports present
 }
 
 func newStandIns(t *testing.T, names ...string) *standIns {
 	t.Helper()
-	s := &standIns{servers: map[string]*httptest.Server{}}
+	s := &standIns{names: names, servers: map[string]*httptest.Server{}}
 	record := func(port string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
@@ -50,6 +55,11 @@ func newStandIns(t *testing.T, names ...string) *standIns {
 			s.mu.Lock()
 			s.seen = append(s.seen, fmt.Sprintf("%s:%s auth=%s key=%s query=%s body=%s", host, port, r.Header.Get("Authorization"), r.Header.Get("X-Key"), r.URL.RawQuery, body))
 			s.mu.Unlock()
+			if s.answer != nil {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_, _ = io.WriteString(w, s.answer(r))
+				return
+			}
 			_, _ = io.WriteString(w, "ok")
 		})
 	}
@@ -77,9 +87,12 @@ func newStandIns(t *testing.T, names ...string) *standIns {
 	return s
 }
 
-// dial reaches every host at the stand-in for its port.
-func (s *standIns) dial(ctx context.Context, _ string, addr string) (net.Conn, error) {
-	_, port, _ := net.SplitHostPort(addr)
+// dial reaches a host named at the stand-in for its port.
+func (s *standIns) dial(ctx context.Context, network string, addr string) (net.Conn, error) {
+	host, port, _ := net.SplitHostPort(addr)
+	if !slices.Contains(s.names, host) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
 	srv, ok := s.servers[port]
 	if !ok {
 		return nil, fmt.Errorf("no stand-in for %s", addr)
@@ -318,4 +331,165 @@ func e2bOptsWith(session string, secrets []contracts.SandboxSecretSpec) contract
 	o := e2bOpts(session, 1)
 	o.Secrets = secrets
 	return o
+}
+
+// bySession reads each session's secrets as they are now.
+type bySession struct {
+	mu sync.Mutex
+	m  map[string][]contracts.SandboxSecretSpec
+}
+
+func (b *bySession) SandboxSecrets(_ context.Context, sessionID string, _ int64) ([]contracts.SandboxSecretSpec, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.m[sessionID], nil
+}
+
+func (b *bySession) set(sessionID string, specs []contracts.SandboxSecretSpec) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.m[sessionID] = specs
+}
+
+// TestE2BRealFeishuCLIActsAsItsBot installs the official Feishu CLI in two real sandboxes the
+// way a bot's environment does, and runs it there as two bots against a stand-in for
+// open.feishu.cn, with a personal profile and a user token planted beside it. Where the
+// sandboxes reach this process is set as for TestE2BRealSecretsThroughTheProxy.
+func TestE2BRealFeishuCLIActsAsItsBot(t *testing.T) {
+	listen, public := os.Getenv("OAC_E2B_EGRESS_LISTEN"), os.Getenv("OAC_E2B_EGRESS_ADDR")
+	if listen == "" || public == "" {
+		t.Skip("set OAC_E2B_EGRESS_LISTEN and OAC_E2B_EGRESS_ADDR, the proxy's address here and as the sandboxes reach it")
+	}
+	const personal = "u-a-personal-user-token"
+	sid := fmt.Sprintf("e2bcli%d", time.Now().UnixNano())
+	names := map[string]string{"t-bot-one": "Bot one", "t-bot-one-renewed": "Bot one", "t-bot-two": "Bot two"}
+	hosts := newStandIns(t, "open.feishu.cn")
+	hosts.answer = func(r *http.Request) string {
+		if name := names[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]; name != "" {
+			return fmt.Sprintf(`{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":%q,"open_id":"ou_stand_in"}}`, name)
+		}
+		return `{"code":99991663,"msg":"Invalid access token for authorization."}`
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(hosts.ca)
+	proxy, err := egress.New(egress.Options{Seed: []byte(sid + " seed of this test only"), Dial: hosts.dial, RootCAs: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: proxy}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	secrets := &bySession{m: map[string][]contracts.SandboxSecretSpec{}}
+	token := func(v string) []contracts.SandboxSecretSpec {
+		return []contracts.SandboxSecretSpec{{EnvVar: "LARKSUITE_CLI_TENANT_ACCESS_TOKEN", Value: v, Allow: []string{"open.feishu.cn"}, Bearer: true}}
+	}
+	p := newRealE2B(t, E2BConfig{Scope: sid, ControlPlaneURL: realE2BControlPlane(t), Egress: &Egress{Proxy: proxy, Addr: public, Secrets: secrets}})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	type bot struct{ session, appID, token, name, ref string }
+	bots := []*bot{{sid + "a", "cli_a0000000000000a1", "t-bot-one", "Bot one", ""}, {sid + "b", "cli_a0000000000000a2", "t-bot-two", "Bot two", ""}}
+	for _, b := range bots {
+		secrets.set(b.session, token(b.token))
+		opts := e2bOpts(b.session, 1)
+		opts.Labels["oac.test"] = "oac-e2b-vault-proof"
+		opts.Secrets = token(b.token)
+		opts.Patches = []contracts.RootfsPatch{{Kind: contracts.PatchText, Path: "/opt/standin.pem", RawBytes: hosts.ca, Replace: true}}
+		t.Cleanup(func() {
+			cctx, ccancel := context.WithTimeout(context.Background(), time.Minute)
+			defer ccancel()
+			_ = p.RemoveVolume(cctx, opts.VolumeName)
+		})
+		inst, err := p.Create(ctx, opts)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		b.ref = inst.InstanceRef
+	}
+	// run runs script as the bot's sessions do: with the bot's values, and a user token
+	// someone planted.
+	run := func(b *bot, script string, env ...string) (string, int) {
+		t.Helper()
+		e := map[string]string{"LARKSUITE_CLI_APP_ID": b.appID, "LARKSUITE_CLI_BRAND": "feishu", "LARKSUITE_CLI_STRICT_MODE": "bot", "LARKSUITE_CLI_USER_ACCESS_TOKEN": personal}
+		for _, kv := range env {
+			k, v, _ := strings.Cut(kv, "=")
+			e[k] = v
+		}
+		var out bytes.Buffer
+		h, err := p.ExecStream(ctx, b.ref, contracts.ExecStreamSpec{Cmd: "sh", Args: []string{"-c", script}, Env: e}, &out, &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		code, err := h.Wait(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), code
+	}
+	for _, b := range bots {
+		start := time.Now()
+		if out, code := run(b, "command -v lark-cli >/dev/null 2>&1 || npm install -g @larksuite/cli >/tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }; lark-cli --version"); code != 0 {
+			t.Fatalf("installing the tool: exit %d: %s", code, out)
+		} else {
+			t.Logf("%s: installed in %s: %s", b.session, time.Since(start).Round(time.Second), strings.TrimSpace(out))
+		}
+	}
+	one, two := bots[0], bots[1]
+	// Once the proxy no longer opens the host, the sandbox meets the stand-in itself, which
+	// it is told to trust as it trusts the real host.
+	for _, b := range bots {
+		if out, code := run(b, "cat /opt/standin.pem >> /opt/oac/ca-bundle.crt"); code != 0 {
+			t.Fatalf("trust the stand-in: %s", out)
+		}
+	}
+	// A personal profile, made the way a person would.
+	if out, code := run(one, "printf personal-secret | env -u LARKSUITE_CLI_APP_ID -u LARKSUITE_CLI_TENANT_ACCESS_TOKEN -u LARKSUITE_CLI_STRICT_MODE -u LARKSUITE_CLI_BRAND -u LARKSUITE_CLI_USER_ACCESS_TOKEN lark-cli config init --app-id cli_a00000000000personal --app-secret-stdin --brand feishu"); !strings.Contains(out, "Configuration saved") {
+		t.Fatalf("plant a personal profile: exit %d: %s", code, out)
+	}
+	asBot := func(b *bot, wantName, wantAuth string) {
+		t.Helper()
+		out, code := run(b, "lark-cli api GET /open-apis/bot/v3/info")
+		seen := hosts.take()
+		if code != 0 || !strings.Contains(out, wantName) || len(seen) != 1 || !strings.Contains(seen[0], "auth="+wantAuth+" ") {
+			t.Fatalf("%s: exit %d, printed %s; the stand-in received %v", b.session, code, out, seen)
+		}
+	}
+	asBot(one, "Bot one", "Bearer t-bot-one")
+	asBot(two, "Bot two", "Bearer t-bot-two")
+	t.Logf("two sandboxes reached the stand-in as two bots, each with its own token")
+	for _, extra := range [][]string{nil, {"LARKSUITE_CLI_STRICT_MODE=off"}} {
+		out, code := run(one, "lark-cli api GET /open-apis/authen/v1/user_info --as user", extra...)
+		if code == 0 {
+			t.Fatalf("a run as the user (%v) succeeded: %s", extra, out)
+		}
+		t.Logf("--as user %v: exit %d: %s", extra, code, strings.Join(strings.Fields(out), " "))
+	}
+	if seen := hosts.take(); len(seen) != 0 {
+		t.Fatalf("a run as the user reached the stand-in: %v", seen)
+	}
+	// Renewed, then taken back: from the next run.
+	secrets.set(one.session, token("t-bot-one-renewed"))
+	asBot(one, "Bot one", "Bearer t-bot-one-renewed")
+	secrets.set(one.session, nil)
+	out, code := run(one, "lark-cli api GET /open-apis/bot/v3/info")
+	seen := hosts.take()
+	// Given a user token, the tool first asks who that user is. While the session has the
+	// bot's token, the proxy refuses that request; once it is taken back, the host is like
+	// any other, and the planted token goes out as it is.
+	if all := strings.Join(seen, "\n"); code == 0 || strings.Contains(all, "t-bot-") || !strings.Contains(all, "auth=Bearer OAC_SECRET_") {
+		t.Fatalf("after the token was taken back: exit %d, %s; the stand-in received %v", code, out, seen)
+	}
+	t.Logf("after the token was taken back the stand-in received %v", seen)
+	asBot(two, "Bot two", "Bearer t-bot-two")
+	t.Logf("renewed and taken back for one bot, from its next run; the other bot unchanged")
+	for _, b := range bots {
+		if out, _ := run(b, `grep -rl -e t-bot- -e personal-user-token /root/ /workspace/ /tmp/ /opt/oac/ 2>/dev/null | grep -v install.log; env | grep -c t-bot- || true`); strings.TrimSpace(out) != "0" {
+			t.Fatalf("%s holds a token: %s", b.session, out)
+		}
+	}
 }
