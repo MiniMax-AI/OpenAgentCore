@@ -475,6 +475,24 @@ func TestE2BInstall(t *testing.T) {
 	if a, b := e2bScope(env), e2bScope(other); a == b || !strings.HasPrefix(a, "oac-core-") {
 		t.Errorf("scopes %q and %q: want distinct names of this install", a, b)
 	}
+	if strings.Contains(text, "-egress-addr") || strings.Contains(text, ":8083\"") {
+		t.Errorf("an E2B install without a proxy address publishes the proxy:\n%s", text)
+	}
+	// With the address at which its sandboxes reach this host, the proxy listens there.
+	env.set("OAC_EGRESS_PUBLIC_ADDR", "10.0.0.5:18083")
+	text, err = renderCompose(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-egress-addr=:8083", "-egress-public-addr=${OAC_EGRESS_PUBLIC_ADDR}", `"${OAC_HOST}:18083:8083"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("compose file lacks %q:\n%s", want, text)
+		}
+	}
+	env.set("OAC_EGRESS_PUBLIC_ADDR", "no-port")
+	if _, err := renderCompose(env); err == nil || !strings.Contains(err.Error(), "OAC_EGRESS_PUBLIC_ADDR") {
+		t.Errorf("an address without a port: err = %v", err)
+	}
 	env.set("OAC_SANDBOX", "")
 	if text, _ := renderCompose(env); strings.Contains(text, "E2B_API_KEY") {
 		t.Errorf("an install without E2B passes the key to the server:\n%s", text)

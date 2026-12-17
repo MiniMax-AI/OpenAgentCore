@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/egress"
 )
 
 const fakeE2BKey = "test-key"
@@ -1206,3 +1207,88 @@ func TestE2BHomeAndAccessToken(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// An E2B sandbox with secrets holds placeholders and sends its requests through this
+// server's proxy, which it reaches at the address the server is given.
+func TestE2BSandboxWithSecretsUsesTheProxy(t *testing.T) {
+	const secret = "s3cret-value-that-must-stay-out"
+	proxy, err := egress.New(egress.Options{Seed: []byte("an installation secret for tests"), AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer upstream.Close()
+	live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: secret, Allow: []string{"api.example.com"}, InjectHeader: true}}}
+	p, f := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: "10.0.0.5:18083", NoProxy: []string{"10.0.0.0/8"}, Secrets: live}})
+	opts := e2bOpts("sess_1", 2)
+	opts.Secrets = live.secrets
+	inst, err := p.Create(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	name := opts.SandboxName
+	h, err := p.ExecStream(context.Background(), inst.InstanceRef, contracts.ExecStreamSpec{Cmd: "node", Env: map[string]string{"OWN": "1", "HTTPS_PROXY": "http://elsewhere:1"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.Wait(context.Background())
+	f.mu.Lock()
+	env := f.started[len(f.started)-1].Start.Process.Envs
+	given := fmt.Sprint(f.started) + fmt.Sprint(f.uploads)
+	ca := f.uploads[0]["opt/oac/egress-ca.pem"].Content
+	f.mu.Unlock()
+	proxyURL := "http://" + name + ":" + proxy.Password(name) + "@10.0.0.5:18083"
+	for k, v := range map[string]string{
+		"HTTPS_PROXY": proxyURL, "https_proxy": proxyURL, "NODE_USE_ENV_PROXY": "1", "SSL_CERT_FILE": "/opt/oac/ca-bundle.crt",
+		"NODE_EXTRA_CA_CERTS": "/opt/oac/egress-ca.pem", "API_KEY": proxy.Placeholder(name, "API_KEY"), "OWN": "1",
+	} {
+		if env[k] != v {
+			t.Errorf("the command's %s = %q, want %q", k, env[k], v)
+		}
+	}
+	if !strings.Contains(env["NO_PROXY"], "10.0.0.0/8") {
+		t.Errorf("NO_PROXY = %q", env["NO_PROXY"])
+	}
+	if ca != string(proxy.CACertPEM()) {
+		t.Error("the proxy's certificate was not written into the sandbox")
+	}
+	if strings.Contains(given, secret) || strings.Contains(given, "PRIVATE KEY") {
+		t.Fatal("the sandbox was given a secret value or a private key")
+	}
+	if code := viaProxy(t, proxy, name, upstream.URL); code != http.StatusOK {
+		t.Fatalf("the sandbox's request through the proxy answered %d", code)
+	}
+	if err := p.Stop(context.Background(), inst.InstanceRef); err != nil {
+		t.Fatal(err)
+	}
+	if code := viaProxy(t, proxy, name, upstream.URL); code != http.StatusProxyAuthRequired {
+		t.Fatalf("a paused sandbox's request answered %d", code)
+	}
+}
+
+// Without the proxy, or with a network the proxy would open, a sandbox with secrets is
+// refused rather than given them.
+func TestE2BRefusesSecretsItCannotKeepOut(t *testing.T) {
+	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
+	secrets := []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "v", Allow: []string{"api.example.com"}, InjectHeader: true}}
+	for name, tc := range map[string]struct {
+		cfg     E2BConfig
+		network contracts.RawJSON
+		want    string
+	}{
+		"no proxy":        {E2BConfig{}, unrestrictedNet, "egress"},
+		"limited network": {E2BConfig{Egress: &Egress{Proxy: proxy, Addr: "10.0.0.5:18083"}}, contracts.RawJSON(`{"type":"limited","allowed_hosts":["api.example.com"]}`), "limited"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, f := newTestE2B(t, tc.cfg)
+			opts := e2bOpts("sess_1", 1)
+			opts.Secrets, opts.NetworkingJSON = secrets, tc.network
+			if _, err := p.Create(context.Background(), opts); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Create err = %v, want a refusal that names %q", err, tc.want)
+			}
+			if n := f.count("POST /sandboxes"); n != 0 {
+				t.Fatalf("a refused Create created %d sandboxes", n)
+			}
+		})
+	}
+}

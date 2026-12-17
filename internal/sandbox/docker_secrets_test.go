@@ -122,7 +122,7 @@ func TestDockerSandboxWithSecretsHoldsPlaceholdersAndUsesTheProxy(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &secretEngine{files: tc.files}
 			live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: secret, Allow: []string{"api.example.com"}, InjectHeader: true}}}
-			p := newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083", NoProxy: []string{"server"}, Secrets: live}, eng.handler())
+			p := newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083", NoProxy: []string{"server"}, Secrets: live}}, eng.handler())
 			inst, err := p.Create(context.Background(), contracts.SandboxCreateOptions{
 				SandboxName: "oac-sess_1-g1-a1", SessionID: "sess_1", Generation: 1, NetworkingJSON: unrestrictedNet, Secrets: live.secrets,
 			})
@@ -198,7 +198,7 @@ func TestDockerSandboxKeepsItsSecretsAcrossARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := &liveSecrets{}
-	newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083", Secrets: live}, eng.handler())
+	newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083", Secrets: live}}, eng.handler())
 
 	if code := viaProxy(t, proxy, "oac-sess-1-g3-a1", upstream.URL); code != http.StatusOK {
 		t.Fatalf("a sandbox from before the restart answered %d", code)
@@ -213,7 +213,7 @@ func TestDockerSandboxKeepsItsSecretsAcrossARestart(t *testing.T) {
 func TestDockerUploadsNothingForASandboxWithoutSecrets(t *testing.T) {
 	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
 	eng := &secretEngine{}
-	p := newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083"}, eng.handler())
+	p := newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083"}}, eng.handler())
 	if _, err := p.Create(context.Background(), contracts.SandboxCreateOptions{SandboxName: "oac-s-g1-a1", SessionID: "s", NetworkingJSON: unrestrictedNet}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,8 +236,7 @@ func mapKeys(m map[string]string) []string {
 // through it once it may connect to them, so that a secret for an internal host is put in.
 func TestPrivateHostsBypassTheProxyOnlyWhileItRefusesThem(t *testing.T) {
 	for _, allowPrivate := range []bool{false, true} {
-		var cfg DockerConfig
-		stop, err := ServeEgress(&cfg, EgressConfig{Listen: "127.0.0.1:0", WorkerURL: "http://server:8082/rpc", Seed: []byte("0123456789abcdef"), AllowPrivate: allowPrivate})
+		cfg, stop, err := ServeEgress(EgressConfig{Listen: "127.0.0.1:0", WorkerURL: "http://server:8082/rpc", Seed: []byte("0123456789abcdef"), AllowPrivate: allowPrivate})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +297,7 @@ func TestASecretChangeAppliesToTheNextRequestOnAnOpenConnection(t *testing.T) {
 	defer stop()
 	live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "first-value", Allow: []string{"example.com"}, InjectHeader: true}}}
 	eng := &secretEngine{}
-	p := newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083", Secrets: live}, eng.handler())
+	p := newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083", Secrets: live}}, eng.handler())
 	inst, err := p.Create(context.Background(), contracts.SandboxCreateOptions{
 		SandboxName: "oac-sess_1-g1-a1", SessionID: "sess_1", Generation: 1, NetworkingJSON: unrestrictedNet, Secrets: live.secrets,
 	})

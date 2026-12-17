@@ -67,7 +67,7 @@ install with `--sandbox`:
 | Starts from | the core image: Debian with Python 3, Node.js and npm, git and curl | the core image, pulled from its registry: the first session waits for the download | E2B's `base` template |
 | `OAC_SANDBOX_IMAGE` names | another image, with Node.js 22 | another image, with Node.js 22 | another template of your account, with Node.js, `sh` and `tar` |
 | Limited networking (`allowed_hosts`) | no | yes | yes |
-| [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | no |
+| [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | yes, with `OAC_EGRESS_PUBLIC_ADDR`, for programs that use the proxy variables |
 | When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
 | An environment's [`resources`](#an-environments-resources-and-variables) | the container's limits; without them 1 CPU and 1 GiB | the microVM's CPUs and memory; without them 1 CPU and 1 GiB | asked of E2B for a new sandbox, which gives them only if the template allows that size (a template of a fixed size takes only its own); without them the template's |
 
@@ -101,7 +101,10 @@ Another E2B-compatible service is named in `.env` too, or in front of the instal
 when it routes to them by header, and `E2B_ACCESS_TOKEN` a token it asks for beside the
 key. Such a service may have no `base` template: set `OAC_SANDBOX_IMAGE` to one of its own.
 
-- The sandboxes do not connect to this server, so it can stay on a private network.
+- The sandboxes do not connect to this server, so it can stay on a private network. The
+  exception is [vault secrets](credentials.md#what-reaches-the-sandbox): a sandbox that has
+  them sends its requests through this server's proxy. Set `OAC_EGRESS_PUBLIC_ADDR` to the
+  `host:port` at which the sandboxes reach this host; the proxy listens on that port.
 - Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
   install's sandboxes; other sandboxes in the account are never touched.
 - E2B ends a sandbox that has run without a pause for longer than your plan allows.

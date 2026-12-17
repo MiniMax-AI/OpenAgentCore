@@ -80,7 +80,11 @@ type E2BConfig struct {
 	// provider's own connection to the sandbox. Empty runs no relay, for callers that
 	// start no worker.
 	ControlPlaneURL string
-	HTTPClient      *http.Client
+	// Egress keeps vault secrets out of the sandboxes: one with secrets holds placeholders
+	// and sends its requests through this server's proxy. Without it, a sandbox with
+	// secrets is refused.
+	Egress     *Egress
+	HTTPClient *http.Client
 }
 
 // E2BProvider implements contracts.SandboxProvider on E2B's HTTP APIs. A session's
@@ -96,6 +100,15 @@ type E2BProvider struct {
 	envd sync.Map
 	// relays holds the exec that carries worker calls, by sandbox ID.
 	relays sync.Map
+	// proxied holds, by sandbox ID, the e2bProxied of a sandbox whose generation has secrets.
+	proxied sync.Map
+}
+
+// e2bProxied is a sandbox's use of the egress proxy: the name it is known by there, which
+// names its session's generation, and what every command it runs is given.
+type e2bProxied struct {
+	name string
+	env  map[string]string
 }
 
 var (
@@ -342,12 +355,20 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	if opts.OutboundProxyAddr != "" {
 		return nil, unsupportedError("the e2b provider cannot route sandbox traffic through an outbound proxy; use the microsandbox provider")
 	}
-	// The other providers keep secret values on this side and substitute them on the
-	// network path. An E2B sandbox's traffic does not pass here, so it would have to hold
-	// the real value: refuse instead. Session creation refuses first; this is for a
-	// credential added to a vault afterwards.
+	// Secret values stay with this server's egress proxy, which puts them into the
+	// sandbox's requests. A sandbox that cannot use it would have to hold the real value,
+	// so it is refused instead.
 	if len(opts.Secrets) > 0 {
-		return nil, unsupportedError("the e2b provider cannot keep vault secrets out of the sandbox; use the docker or microsandbox provider")
+		if p.cfg.Egress == nil {
+			return nil, unsupportedError("the e2b provider keeps vault secrets out of the sandbox through this server's egress proxy, which it was not given: set -egress-public-addr to the address at which the sandboxes reach -egress-addr")
+		}
+		if len(network.DenyOut) > 0 {
+			return nil, unsupportedError("the e2b provider cannot give vault secrets to a sandbox with limited networking: its requests go through the egress proxy, which reaches any host")
+		}
+		ca := p.cfg.Egress.Proxy.CACertPEM()
+		opts.Patches = append(append([]contracts.RootfsPatch(nil), opts.Patches...),
+			contracts.RootfsPatch{Kind: contracts.PatchText, Path: dockerCAPath, RawBytes: ca, Replace: true},
+			contracts.RootfsPatch{Kind: contracts.PatchText, Path: "/usr/local/share/ca-certificates/oac-egress-ca.crt", RawBytes: ca, Replace: true})
 	}
 
 	volName := opts.VolumeName
@@ -401,11 +422,15 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	}
 	p.envd.Store(sb.ID, sb)
 
+	p.forgetProxied(sb.ID)
 	if !fresh {
 		err = p.reclaim(ctx, sb, network)
 	}
 	if err == nil {
 		err = p.applyPatches(ctx, sb, opts, fresh)
+	}
+	if err == nil && len(opts.Secrets) > 0 {
+		err = p.useProxy(ctx, sb, opts)
 	}
 	if err == nil && p.cfg.ControlPlaneURL != "" {
 		err = p.startRelay(ctx, sb)
@@ -422,6 +447,50 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		return nil, fmt.Errorf("initialise sandbox %s: %w", sb.ID, err)
 	}
 	return &contracts.SandboxInstance{InstanceRef: sb.ID, VolumeRef: volName, State: "running"}, nil
+}
+
+// e2bTrustScript adds the proxy's certificate, the file named by its first argument, to
+// the sandbox's bundle of trusted roots, which /opt/oac/ca-bundle.crt then names. A
+// program that reads its own bundle still trusts the hosts the proxy opens.
+const e2bTrustScript = `set -eu
+for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+  [ -e "$b" ] || continue
+  b=$(readlink -f "$b")
+  grep -qxF "$(sed -n 2p "$1")" "$b" || { printf '\n'; cat "$1"; } >> "$b"
+  ln -sfn "$b" /opt/oac/ca-bundle.crt
+  exit 0
+done
+mkdir -p /etc/ssl/certs && cp "$1" /etc/ssl/certs/ca-certificates.crt
+ln -sfn /etc/ssl/certs/ca-certificates.crt /opt/oac/ca-bundle.crt
+`
+
+// useProxy makes the sandbox trust the egress proxy, and lets this generation of the
+// session use it: every command it runs from here gets the placeholders and the proxy.
+func (p *E2BProvider) useProxy(ctx context.Context, sb e2bSandbox, opts contracts.SandboxCreateOptions) error {
+	var out bytes.Buffer
+	h, err := p.exec(ctx, sb, contracts.ExecStreamSpec{Cmd: "sh", Args: []string{"-c", e2bTrustScript, "sh", dockerCAPath}, Cwd: "/"}, &out, &out)
+	if err != nil {
+		return fmt.Errorf("trust the egress proxy: %w", err)
+	}
+	defer h.Close()
+	if code, err := h.Wait(ctx); err != nil || code != 0 {
+		return fmt.Errorf("trust the egress proxy: exit %d, %v: %s", code, err, strings.TrimSpace(out.String()))
+	}
+	env := map[string]string{}
+	for _, kv := range p.cfg.Egress.env(opts.SandboxName, opts.Secrets) {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	p.cfg.Egress.register(opts.SandboxName, opts.SessionID, opts.Generation)
+	p.proxied.Store(sb.ID, e2bProxied{name: opts.SandboxName, env: env})
+	return nil
+}
+
+// forgetProxied ends the sandbox's use of the egress proxy.
+func (p *E2BProvider) forgetProxied(id string) {
+	if v, ok := p.proxied.LoadAndDelete(id); ok {
+		p.cfg.Egress.Proxy.Unregister(v.(e2bProxied).name)
+	}
 }
 
 // connect resumes a paused sandbox, or extends the timeout of a running one.
@@ -844,6 +913,15 @@ func (p *E2BProvider) ExecStream(ctx context.Context, instanceRef string, spec c
 	if spec.Cwd == "" {
 		spec.Cwd = "/workspace"
 	}
+	// What the proxy needs wins over what the command asks for.
+	if v, ok := p.proxied.Load(instanceRef); ok {
+		env := maps.Clone(spec.Env)
+		if env == nil {
+			env = map[string]string{}
+		}
+		maps.Copy(env, v.(e2bProxied).env)
+		spec.Env = env
+	}
 	return p.exec(ctx, sb, spec, stdout, stderr)
 }
 
@@ -924,6 +1002,7 @@ func (p *E2BProvider) start(ctx context.Context, sb e2bSandbox, spec contracts.E
 // Stop pauses the sandbox, which is what keeps /workspace for the next Create.
 func (p *E2BProvider) Stop(ctx context.Context, instanceRef string) error {
 	p.stopRelay(instanceRef)
+	p.forgetProxied(instanceRef)
 	_, err := p.api(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(instanceRef)+"/pause", nil, nil)
 	switch e2bStatus(err) {
 	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID:
@@ -941,6 +1020,7 @@ func (p *E2BProvider) Remove(context.Context, string) error { return nil }
 
 func (p *E2BProvider) kill(ctx context.Context, id string) error {
 	p.stopRelay(id)
+	p.forgetProxied(id)
 	p.envd.Delete(id)
 	_, err := p.api(ctx, http.MethodDelete, "/sandboxes/"+id, nil, nil)
 	if e2bStatus(err) == http.StatusNotFound {

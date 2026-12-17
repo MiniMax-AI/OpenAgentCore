@@ -65,18 +65,9 @@ type DockerConfig struct {
 	// whole host, and reconciliation removes sandboxes it does not recognise, so two
 	// deployments on one host must not see each other's.
 	Scope string
-	// Egress keeps vault secrets out of the containers: a sandbox with secrets holds
-	// placeholders and sends its requests through this proxy, which it reaches at
-	// EgressAddr (host:port). NoProxy lists the hosts such a sandbox still reaches
-	// directly, the worker RPC's among them. Without Egress, a sandbox with secrets is
-	// refused.
-	Egress     *egress.Proxy
-	EgressAddr string
-	NoProxy    []string
-	// Secrets reads a session's secrets as they are now, so that a rotated or revoked
-	// secret applies to the sandbox's next request. Without it a sandbox keeps the secrets
-	// it was created with.
-	Secrets contracts.SandboxSecretReader
+	// Egress keeps vault secrets out of the containers. Without it, a sandbox with secrets
+	// is refused.
+	Egress *Egress
 	// Dial replaces the unix-socket dialer so tests can point at an httptest server.
 	Dial func(ctx context.Context) (net.Conn, error)
 }
@@ -135,7 +126,7 @@ func NewDockerProvider(cfg DockerConfig) (*DockerProvider, error) {
 		return nil, fmt.Errorf("reach docker daemon: %w", err)
 	}
 	if cfg.Egress != nil {
-		cfg.Egress.SetLookup(p.lookupSandbox)
+		cfg.Egress.Proxy.SetLookup(p.lookupSandbox)
 	}
 	return p, nil
 }
@@ -288,26 +279,6 @@ const (
 // list, and the same variables below, as the microsandbox runtime uses for its own CA.
 var dockerCABundles = []string{dockerCABundleFallback, "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}
 
-// secretEnv is the environment of a sandbox with secrets: a placeholder for each secret,
-// the proxy for outbound requests, and the files that make its tools trust the proxy.
-func (p *DockerProvider) secretEnv(name string, secrets []contracts.SandboxSecretSpec) []string {
-	proxyURL := (&url.URL{Scheme: "http", User: url.UserPassword(name, p.cfg.Egress.Password(name)), Host: p.cfg.EgressAddr}).String()
-	noProxy := strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, p.cfg.NoProxy...), ",")
-	env := []string{
-		"HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL,
-		"NO_PROXY=" + noProxy, "no_proxy=" + noProxy,
-		// Node reads the proxy variables only when told to, and adds to its own roots.
-		"NODE_USE_ENV_PROXY=1", "NODE_EXTRA_CA_CERTS=" + dockerCAPath,
-		"SSL_CERT_FILE=" + dockerCABundle, "REQUESTS_CA_BUNDLE=" + dockerCABundle, "CURL_CA_BUNDLE=" + dockerCABundle, "GIT_SSL_CAINFO=" + dockerCABundle,
-	}
-	for _, sec := range secrets {
-		if envVar := strings.TrimSpace(sec.EnvVar); envVar != "" {
-			env = append(env, envVar+"="+p.cfg.Egress.Placeholder(name, envVar))
-		}
-	}
-	return env
-}
-
 // readFile reads a regular file of a container that need not be running, following links
 // as an image's certificate bundle may be one. It returns where the file is; nil content
 // means there is none.
@@ -344,7 +315,7 @@ func (p *DockerProvider) readFile(ctx context.Context, name, guest string) ([]by
 // roots: appended to the image's bundle, and in the directories a later
 // update-ca-certificates or update-ca-trust reads.
 func (p *DockerProvider) trustPatches(ctx context.Context, name string) ([]contracts.RootfsPatch, error) {
-	ca := p.cfg.Egress.CACertPEM()
+	ca := p.cfg.Egress.Proxy.CACertPEM()
 	bundle, roots := dockerCABundleFallback, []byte(nil)
 	for _, candidate := range dockerCABundles {
 		found, at, err := p.readFile(ctx, name, candidate)
@@ -388,7 +359,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	// Secret values stay with the egress proxy, which substitutes them on the network
 	// path. Without it a container would have to hold the real value, so refuse instead.
 	withSecrets := len(opts.Secrets) > 0
-	if withSecrets && (p.cfg.Egress == nil || p.cfg.EgressAddr == "") {
+	if withSecrets && p.cfg.Egress == nil {
 		return nil, unsupportedError("the docker provider cannot keep vault secrets out of the sandbox without its egress proxy; start it with -egress-addr")
 	}
 
@@ -442,7 +413,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 		},
 	}
 	if withSecrets {
-		body.Env = p.secretEnv(name, opts.Secrets)
+		body.Env = p.cfg.Egress.env(name, opts.Secrets)
 	}
 	createPath := "/containers/create?name=" + url.QueryEscape(name)
 	err = p.call(ctx, http.MethodPost, createPath, body, nil)
@@ -482,7 +453,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	}
 	if err == nil && withSecrets {
 		// Before the first process starts.
-		p.cfg.Egress.Register(name, secretsNow(p.cfg.Secrets, opts.SessionID, opts.Generation))
+		p.cfg.Egress.register(name, opts.SessionID, opts.Generation)
 	}
 	if err == nil {
 		err = p.call(ctx, http.MethodPost, "/containers/"+name+"/start", nil, nil)
@@ -893,13 +864,13 @@ func (p *DockerProvider) lookupSandbox(ctx context.Context, name string) (egress
 	if !info.State.Running || labels[dockerManagedLabel] != "true" || labels[dockerScopeLabel] != p.cfg.Scope || labels["oac.session_id"] == "" || err != nil {
 		return nil, false
 	}
-	return secretsNow(p.cfg.Secrets, labels["oac.session_id"], gen), true
+	return secretsNow(p.cfg.Egress.Secrets, labels["oac.session_id"], gen), true
 }
 
 // forget ends a sandbox's use of the egress proxy.
 func (p *DockerProvider) forget(name string) {
 	if p.cfg.Egress != nil {
-		p.cfg.Egress.Unregister(name)
+		p.cfg.Egress.Proxy.Unregister(name)
 	}
 }
 
