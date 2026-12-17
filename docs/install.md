@@ -104,7 +104,8 @@ token it asks for beside the key. Such a service may have no `base` template: se
 - The sandboxes do not connect to this server, so it can stay on a private network. The
   exception is [vault secrets](credentials.md#what-reaches-the-sandbox): a sandbox that has
   them sends its requests through this server's proxy. Set `OAC_EGRESS_PUBLIC_ADDR` to the
-  `host:port` at which the sandboxes reach this host; the proxy listens on that port.
+  `ip:port` at which the sandboxes reach this host; the proxy listens on that port, on
+  `OAC_HOST`, and answers only a running sandbox, by a password of its own.
 - Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
   install's sandboxes; other sandboxes in the account are never touched.
 - E2B ends a sandbox that has run without a pause for longer than your plan allows.

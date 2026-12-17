@@ -374,9 +374,13 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 			if err != nil {
 				return nil, fmt.Errorf("egress address %q: %w", p.cfg.Egress.Addr, err)
 			}
-			if ip := net.ParseIP(host); ip.To4() != nil {
+			// The service matches a host name only on ports 80 and 443.
+			switch ip := net.ParseIP(host); {
+			case ip == nil:
+				return nil, unsupportedError("a sandbox with a bearer token reaches the egress proxy alone, which the service allows by address: set OAC_EGRESS_PUBLIC_ADDR (-egress-public-addr) to an IP address and port, not " + p.cfg.Egress.Addr)
+			case ip.To4() != nil:
 				host += "/32"
-			} else if ip != nil {
+			default:
 				host += "/128"
 			}
 			network = e2bNetwork{AllowOut: []string{host}, DenyOut: []string{e2bAllTraffic}}

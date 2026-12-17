@@ -897,7 +897,7 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_SANDBOX_IMAGE=",
 		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
 		"E2B_API_KEY=",
-		"# With e2b: host:port at which the sandboxes reach this host. The proxy that puts",
+		"# With e2b: ip:port at which the sandboxes reach this host. The proxy that puts",
 		"# vault secrets into their requests listens on that port. Empty: no vault secrets.",
 		"OAC_EGRESS_PUBLIC_ADDR=",
 		"# Another E2B-compatible service: its API, the address of the daemons in its",

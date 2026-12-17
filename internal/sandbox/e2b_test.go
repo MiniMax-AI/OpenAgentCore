@@ -1365,7 +1365,15 @@ func TestE2BSecretsAfterARestart(t *testing.T) {
 func TestE2BSandboxWithABearerTokenReachesOnlyTheProxy(t *testing.T) {
 	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
 	bearer := []contracts.SandboxSecretSpec{{EnvVar: "BOT_TOKEN", Value: "t", Allow: []string{"open.feishu.cn"}, Bearer: true}}
-	for addr, want := range map[string]string{"10.0.0.5:18083": "10.0.0.5/32", "proxy.example.net:18083": "proxy.example.net"} {
+	// The service matches a host name on ports 80 and 443 only, so the proxy is named by
+	// its address.
+	named, _ := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: "proxy.example.net:18083"}})
+	byName := e2bOpts("sess_0", 1)
+	byName.Secrets = bearer
+	if _, err := named.Create(context.Background(), byName); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "OAC_EGRESS_PUBLIC_ADDR") {
+		t.Fatalf("a proxy named by host name: %v", err)
+	}
+	for addr, want := range map[string]string{"10.0.0.5:18083": "10.0.0.5/32", "[fd00::5]:18083": "fd00::5/128"} {
 		p, f := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: addr}})
 		opts := e2bOpts("sess_1", 1)
 		opts.Secrets = bearer
