@@ -7,7 +7,7 @@ its agent and the ones named in its own `vault_ids`.
 
 | Credential | Holds | Used by |
 |---|---|---|
-| `environment_variable` with `secret_value` | a secret, the hosts it may be sent to (`networking`) and where in a request it may stand (`injection_location`: `header`, `body`) | commands in the sandbox |
+| `environment_variable` with `secret_value` | a secret, the hosts it may be sent to (`networking`) and where in a request it may stand (`injection_location`: `header`, `body`, or `bearer` alone) | commands in the sandbox |
 | `environment_variable` with `value` | a value that is no secret, such as an app ID | commands in the sandbox |
 | `static_bearer`, `mcp_oauth` | a token for one MCP server | the server, when the agent calls that MCP server |
 
@@ -33,11 +33,11 @@ secret's hosts, and nowhere else. A request to any other host carries the placeh
 
 | Sandbox | How |
 |---|---|
-| `docker` | The server runs a proxy that only the sandbox network reaches. A sandbox with secrets gets `HTTPS_PROXY` and `HTTP_PROXY` with a password of its own, and trusts the installation's certificate authority, so the proxy can open requests to a secret's hosts. Connections to other hosts pass through unopened. The value is read at each request: a changed or archived credential applies within seconds. |
+| `docker` | The server runs a proxy that only the sandbox network reaches. A sandbox with secrets gets `HTTPS_PROXY` and `HTTP_PROXY` with a password of its own, and trusts the installation's certificate authority, so the proxy can open requests to a secret's hosts. Connections to other hosts pass through unopened. The value is read at each request: a changed or archived credential applies from the next request, on a connection opened before the change too. |
 | `microsandbox` | The microVM's own network does the same, for every program. The value is the one stored when the sandbox started. |
-| `e2b` | Not possible: the sandbox runs outside this server. A session that would get a secret is refused when it is created. |
+| `e2b` | The same proxy as `docker`, which the sandbox reaches at `OAC_EGRESS_PUBLIC_ADDR` (see [E2B](install.md#e2b)). Without that address, or in an environment with limited networking, a sandbox with secrets is refused when it starts. |
 
-On `docker`:
+On `docker` and `e2b`:
 
 - A program must use the proxy variables. `curl`, `git`, Python's `requests` and Go
   programs do. Node's own `fetch` does from Node 22.21, because the sandbox sets
@@ -54,6 +54,11 @@ On `docker`:
 What this does not protect against: a host on a secret's list that sends back what it was
 sent, and a token such a host issues, which is real inside the sandbox. Sandboxes share one
 Docker network; one sandbox is not protected from another that attacks that network.
+
+A secret with `injection_location.bearer` stands only in `Authorization: Bearer <placeholder>`
+of HTTPS requests to its hosts on port 443. Those hosts then refuse a request from the
+sandbox with any other `Authorization`, so on them the sandbox has that identity and no other.
+`microsandbox` cannot keep a secret to one header and refuses such a session.
 
 In session events and command output a placeholder reads `[REDACTED_SECRET:NAME]`.
 

@@ -22,7 +22,6 @@ const vaults: Record<string, string> = {
   'Metadata must be a JSON object of string values.': '元数据必须是 JSON 对象，且值都是字符串。',
   'Metadata key "{k}" must have a string value.': '元数据中“{k}”的值必须是字符串。',
   // add credential
-  'Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs Docker or MicroSandbox.': '用了这条凭据的会话启动不了：这类凭据要留在沙箱外面，{sandbox} 沙箱做不到。需要 Docker 或 MicroSandbox。',
   'Name (optional)': '名称（可选）',
   'Variable name': '变量名',
   Value: '值',

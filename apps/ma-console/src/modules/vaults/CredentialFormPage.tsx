@@ -1,10 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { APIRequestError, type VaultOAuthConnectResult } from '../../core/types';
 import { t } from '../../core/i18n';
-import { useSandbox } from '../../core/sandbox';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { Choice, FormAlert, FormCard, FormPage, FormRow } from '../ui/forms';
+import { Choice, FormCard, FormPage, FormRow } from '../ui/forms';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 import { CRED_TYPE_LABEL, NET_LABEL } from './credentials';
 
@@ -13,7 +12,6 @@ type Nav = (subpath: string, replace?: boolean) => void;
 /** Add a credential to a vault: what kind it is, then what it holds. */
 export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = ({ vaultId, navigate }) => {
   const { api } = useAuth();
-  const sandbox = useSandbox();
   useLeaveOnSpaceChange(navigate, '/vaults');
   const back = `/vaults/${encodeURIComponent(vaultId)}`;
 
@@ -119,11 +117,6 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
       {credType === 'environment_variable' ? (
         <>
           <FormCard n={2} title={CRED_TYPE_LABEL.environment_variable}>
-            {isSecret && sandbox != null && !sandbox.secretsStayOutside && (
-              <FormAlert testId="cred-type-note">
-                {t('Sessions that use this credential will not start: it must stay outside the sandbox, which {sandbox} sandboxes cannot do. It needs Docker or MicroSandbox.', { sandbox: sandbox.label })}
-              </FormAlert>
-            )}
             <FormRow label={t('Variable name')} htmlFor="c-sname" required>
               <input id="c-sname" data-testid="cred-secret-name" className="input mono" required value={secretName} onChange={(e) => setSecretName(e.target.value)} />
             </FormRow>

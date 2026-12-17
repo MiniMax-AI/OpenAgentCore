@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_bots (
   poll_interval    INT NOT NULL DEFAULT 0,
   next_poll_at     BIGINT NOT NULL DEFAULT 0,
   created_at       BIGINT NOT NULL,
+  cli              TINYINT(1) NOT NULL DEFAULT 0,
+  cli_vault_id     VARCHAR(64) NOT NULL DEFAULT '',
   PRIMARY KEY (id),
   UNIQUE KEY uk_pfb_app (app_id),
   KEY idx_pfb_group (group_id)
@@ -75,6 +77,29 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_messages (
   KEY idx_pfm_state (state, conversation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
 
+// addedColumns are the columns of plugin_feishu_bots that a table made by an earlier version
+// lacks.
+var addedColumns = [][2]string{
+	{"cli", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"cli_vault_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+}
+
+func (s *Service) addColumns(ctx context.Context) error {
+	for _, c := range addedColumns {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = 'plugin_feishu_bots' AND column_name = ?`, c[0]).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := s.db.ExecContext(ctx, "ALTER TABLE plugin_feishu_bots ADD COLUMN "+c[0]+" "+c[1]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 const (
 	botPending  = "pending"  // waiting for the QR code to be scanned
 	botActive   = "active"   // has credentials and is enabled
@@ -93,9 +118,13 @@ type bot struct {
 	Interval                   int
 	CreatedAt                  int64
 	secret                     string // sealed: the app secret, or the device code while pending
+	// CLI lets the bot's Agent use the Feishu command-line tool as the bot. CLIVaultID is the
+	// vault that gives the Agent's sessions what the tool needs, while it is given.
+	CLI        bool
+	CLIVaultID string
 }
 
-const botColumns = "id, group_id, status, error_code, name, COALESCE(app_id, ''), brand, COALESCE(secret, ''), open_id, agent_id, environment_id, direct_chat, group_chat, COALESCE(verification_url, ''), expires_at, poll_interval, next_poll_at, created_at"
+const botColumns = "id, group_id, status, error_code, name, COALESCE(app_id, ''), brand, COALESCE(secret, ''), open_id, agent_id, environment_id, direct_chat, group_chat, COALESCE(verification_url, ''), expires_at, poll_interval, next_poll_at, created_at, cli, cli_vault_id"
 
 func (s *Service) listBots(ctx context.Context, where string, args ...any) ([]bot, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+botColumns+" FROM plugin_feishu_bots WHERE "+where+" ORDER BY created_at, id", args...)
@@ -106,7 +135,7 @@ func (s *Service) listBots(ctx context.Context, where string, args ...any) ([]bo
 	var out []bot
 	for rows.Next() {
 		var b bot
-		if err := rows.Scan(&b.ID, &b.GroupID, &b.Status, &b.Error, &b.Name, &b.AppID, &b.Brand, &b.secret, &b.OpenID, &b.AgentID, &b.EnvironmentID, &b.Direct, &b.Groups, &b.VerificationURL, &b.ExpiresAt, &b.Interval, &b.NextPollAt, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.GroupID, &b.Status, &b.Error, &b.Name, &b.AppID, &b.Brand, &b.secret, &b.OpenID, &b.AgentID, &b.EnvironmentID, &b.Direct, &b.Groups, &b.VerificationURL, &b.ExpiresAt, &b.Interval, &b.NextPollAt, &b.CreatedAt, &b.CLI, &b.CLIVaultID); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -130,9 +159,9 @@ func (s *Service) insertBot(ctx context.Context, b *bot) error {
 		appID = b.AppID
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_feishu_bots
-		(id, group_id, status, name, app_id, brand, secret, open_id, agent_id, environment_id, direct_chat, group_chat, verification_url, expires_at, poll_interval, next_poll_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		b.ID, b.GroupID, b.Status, b.Name, appID, b.Brand, b.secret, b.OpenID, b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.VerificationURL, b.ExpiresAt, b.Interval, b.NextPollAt, b.CreatedAt)
+		(id, group_id, status, name, app_id, brand, secret, open_id, agent_id, environment_id, direct_chat, group_chat, verification_url, expires_at, poll_interval, next_poll_at, created_at, cli)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.GroupID, b.Status, b.Name, appID, b.Brand, b.secret, b.OpenID, b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.VerificationURL, b.ExpiresAt, b.Interval, b.NextPollAt, b.CreatedAt, b.CLI)
 	return err
 }
 

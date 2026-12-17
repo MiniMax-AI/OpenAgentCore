@@ -330,6 +330,96 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Errorf("waiting card: %s", card)
 	}
 
+	// The Feishu CLI: the bot's Agent gets a vault with the app and its tenant token, which
+	// moves with the bot to another Agent, is renewed, and is taken back.
+	cliVault := func(agentID string) string {
+		t.Helper()
+		ids, _ := must("GET", "/v1/agents/"+agentID, "")["vault_ids"].([]any)
+		for _, id := range ids {
+			if id != vault {
+				return fmt.Sprint(id)
+			}
+		}
+		return ""
+	}
+	if got := must("PATCH", "/v1/plugins/feishu/bots/"+bot, `{"cli":true}`); got["cli"] != true {
+		t.Fatalf("switching the CLI on: %v", got)
+	}
+	onAsker := cliVault(fmt.Sprint(asker["id"]))
+	if onAsker == "" {
+		t.Fatal("the bot's Agent was not given the CLI's vault")
+	}
+	must("PATCH", "/v1/plugins/feishu/bots/"+bot, `{"agent":"Helper"}`)
+	if cliVault(fmt.Sprint(asker["id"])) != "" || cliVault(fmt.Sprint(agent)) != onAsker {
+		t.Fatalf("the vault did not move with the bot: Asker %q, Helper %q", cliVault(fmt.Sprint(asker["id"])), cliVault(fmt.Sprint(agent)))
+	}
+	credentials := func(vaultID string) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, c := range must("GET", "/v1/vaults/"+vaultID+"/credentials", "")["data"].([]any) {
+			c := c.(map[string]any)
+			a := c["auth"].(map[string]any)
+			a["updated_at"] = c["updated_at"]
+			out[fmt.Sprint(a["secret_name"])] = a
+		}
+		return out
+	}
+	creds := credentials(onAsker)
+	raw, _ = json.Marshal(creds)
+	t.Logf("the CLI's vault: %s", raw)
+	tok := creds["LARKSUITE_CLI_TENANT_ACCESS_TOKEN"]
+	if creds["LARKSUITE_CLI_APP_ID"]["value"] != testApp || creds["LARKSUITE_CLI_STRICT_MODE"]["value"] != "bot" || creds["LARKSUITE_CLI_BRAND"]["value"] != "feishu" ||
+		fmt.Sprint(tok["injection_location"]) != "map[bearer:true body:false header:false]" || fmt.Sprint(tok["networking"]) != "map[allowed_hosts:[open.feishu.cn] type:limited]" ||
+		strings.Contains(string(raw), "t-"+testApp) {
+		t.Fatalf("the CLI's vault holds %s", raw)
+	}
+	steps := fmt.Sprint(must("GET", "/v1/environments/"+fmt.Sprint(environment), "")["config"])
+	if strings.Count(steps, "npm install -g @larksuite/cli") != 1 {
+		t.Fatalf("the environment does not install the tool once: %s", steps)
+	}
+	// A session started from Feishu, and one started through the API, both get it.
+	say("om_cli_1", "/clear")
+	answered(17, "已清空上下文")
+	say("om_cli_2", "Run `echo $LARKSUITE_CLI_APP_ID $LARKSUITE_CLI_STRICT_MODE $LARKSUITE_CLI_TENANT_ACCESS_TOKEN`")
+	answered(18, "The command printed: "+testApp+" bot [REDACTED_SECRET:LARKSUITE_CLI_TENANT_ACCESS_TOKEN]")
+	plain := must("POST", "/v1/sessions", `{"agent":"`+fmt.Sprint(agent)+`","environment_id":"`+fmt.Sprint(environment)+`"}`)
+	if fmt.Sprint(plain["vault_ids"]) != fmt.Sprintf("[%s %s]", vault, onAsker) {
+		t.Fatalf("a session started through the API has the vaults %v", plain["vault_ids"])
+	}
+	// A renewed token is written once; an unchanged one is not written again.
+	feishu.mu.Lock()
+	feishu.tokens[testApp] = "t-renewed"
+	feishu.mu.Unlock()
+	svc.cliSweep()
+	renewed := credentials(onAsker)["LARKSUITE_CLI_TENANT_ACCESS_TOKEN"]["updated_at"]
+	svc.cliSweep()
+	if renewed == tok["updated_at"] || credentials(onAsker)["LARKSUITE_CLI_TENANT_ACCESS_TOKEN"]["updated_at"] != renewed {
+		t.Fatalf("the token was written at %v, %v and %v", tok["updated_at"], renewed, credentials(onAsker)["LARKSUITE_CLI_TENANT_ACCESS_TOKEN"]["updated_at"])
+	}
+	// One Agent acts as one bot.
+	feishu.apps["cli_0123456789abcdee"] = "second-secret"
+	if code, out := api("POST", "/v1/plugins/feishu/bots", `{"app_id":"cli_0123456789abcdee","app_secret":"second-secret","agent":"Helper","cli":true}`); code != 409 {
+		t.Fatalf("a second CLI bot for one Agent: %d %v", code, out)
+	}
+	second := must("POST", "/v1/plugins/feishu/bots", `{"app_id":"cli_0123456789abcdee","app_secret":"second-secret","agent":"Asker","cli":true}`)
+	onSecond := cliVault(fmt.Sprint(asker["id"]))
+	if onSecond == "" || onSecond == onAsker || credentials(onSecond)["LARKSUITE_CLI_APP_ID"]["value"] != "cli_0123456789abcdee" {
+		t.Fatalf("the second bot's vault: %q", onSecond)
+	}
+	// Switched off, the vault leaves the Agent and is archived; a new session has no tool.
+	must("PATCH", "/v1/plugins/feishu/bots/"+bot, `{"cli":false}`)
+	if cliVault(fmt.Sprint(agent)) != "" || must("GET", "/v1/vaults/"+onAsker, "")["archived_at"] == nil {
+		t.Fatal("the CLI's vault was not taken back")
+	}
+	say("om_cli_3", "/clear")
+	answered(19, "已清空上下文")
+	say("om_cli_4", "Run `echo app=$LARKSUITE_CLI_APP_ID`")
+	answered(20, "The command printed: app=")
+	// A bot deleted with its CLI on takes it back too.
+	must("DELETE", "/v1/plugins/feishu/bots/"+fmt.Sprint(second["id"]), "")
+	if cliVault(fmt.Sprint(asker["id"])) != "" || must("GET", "/v1/vaults/"+onSecond, "")["archived_at"] == nil {
+		t.Fatal("deleting the bot did not take its CLI back")
+	}
+
 	deleted := must("DELETE", "/v1/plugins/feishu/bots/"+bot, "")
 	t.Logf("DELETE /v1/plugins/feishu/bots/%s -> %v", bot, deleted["message"])
 	if code, _ := api("GET", "/v1/plugins/feishu/bots/"+bot, ""); code != 404 {

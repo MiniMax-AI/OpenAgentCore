@@ -26,7 +26,7 @@ func larkConnect(appID, appSecret, brand string) (Operations, Transport) {
 		return lark.NewClient(appID, appSecret, lark.WithOpenBaseUrl(domain), lark.WithLogger(quiet{}), lark.WithReqTimeout(timeout))
 	}
 	// A download may be 100 MB, which does not fit the time an API call gets.
-	return larkOps{client(15 * time.Second), client(5 * time.Minute)}, larkTransport{appID: appID, appSecret: appSecret, domain: domain}
+	return larkOps{client(15 * time.Second), client(5 * time.Minute), appID, appSecret}, larkTransport{appID: appID, appSecret: appSecret, domain: domain}
 }
 
 // quiet drops the SDK's log lines: they can carry connection URLs with tickets in them, and
@@ -38,7 +38,21 @@ func (quiet) Info(context.Context, ...interface{})  {}
 func (quiet) Warn(context.Context, ...interface{})  {}
 func (quiet) Error(context.Context, ...interface{}) {}
 
-type larkOps struct{ client, downloads *lark.Client }
+type larkOps struct {
+	client, downloads *lark.Client
+	appID, appSecret  string
+}
+
+func (o larkOps) TenantToken(ctx context.Context) (string, error) {
+	resp, err := o.client.GetTenantAccessTokenBySelfBuiltApp(ctx, &larkcore.SelfBuiltTenantAccessTokenReq{AppID: o.appID, AppSecret: o.appSecret})
+	if err != nil {
+		return "", err
+	}
+	if resp.Code != 0 || resp.TenantAccessToken == "" {
+		return "", fmt.Errorf("code %d: %s", resp.Code, resp.Msg)
+	}
+	return resp.TenantAccessToken, nil
+}
 
 func (o larkOps) BotInfo(ctx context.Context) (string, string, error) {
 	resp, err := o.client.Get(ctx, "/open-apis/bot/v3/info", nil, larkcore.AccessTokenTypeTenant)

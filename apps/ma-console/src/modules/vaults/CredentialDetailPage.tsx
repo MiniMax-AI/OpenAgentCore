@@ -112,8 +112,14 @@ export const CredentialDetailPage: React.FC<{ vaultId: string; credId: string; n
                   )}
                 </Pair>
               )}
-              <Pair label={t('Inject in header')}>{auth.injection_location?.header ? t('Yes') : t('No')}</Pair>
-              <Pair label={t('Inject in body')}>{auth.injection_location?.body ? t('Yes') : t('No')}</Pair>
+              {auth.injection_location?.bearer ? (
+                <Pair label={t('Inject in header')}>Authorization: Bearer</Pair>
+              ) : (
+                <>
+                  <Pair label={t('Inject in header')}>{auth.injection_location?.header ? t('Yes') : t('No')}</Pair>
+                  <Pair label={t('Inject in body')}>{auth.injection_location?.body ? t('Yes') : t('No')}</Pair>
+                </>
+              )}
               </>
               )}
             </>

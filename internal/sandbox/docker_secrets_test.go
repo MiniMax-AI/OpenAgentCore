@@ -4,8 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -119,7 +122,7 @@ func TestDockerSandboxWithSecretsHoldsPlaceholdersAndUsesTheProxy(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &secretEngine{files: tc.files}
 			live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: secret, Allow: []string{"api.example.com"}, InjectHeader: true}}}
-			p := newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083", NoProxy: []string{"server"}, Secrets: live}, eng.handler())
+			p := newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083", NoProxy: []string{"server"}, Secrets: live}}, eng.handler())
 			inst, err := p.Create(context.Background(), contracts.SandboxCreateOptions{
 				SandboxName: "oac-sess_1-g1-a1", SessionID: "sess_1", Generation: 1, NetworkingJSON: unrestrictedNet, Secrets: live.secrets,
 			})
@@ -195,7 +198,7 @@ func TestDockerSandboxKeepsItsSecretsAcrossARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := &liveSecrets{}
-	newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083", Secrets: live}, eng.handler())
+	newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083", Secrets: live}}, eng.handler())
 
 	if code := viaProxy(t, proxy, "oac-sess-1-g3-a1", upstream.URL); code != http.StatusOK {
 		t.Fatalf("a sandbox from before the restart answered %d", code)
@@ -210,7 +213,7 @@ func TestDockerSandboxKeepsItsSecretsAcrossARestart(t *testing.T) {
 func TestDockerUploadsNothingForASandboxWithoutSecrets(t *testing.T) {
 	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
 	eng := &secretEngine{}
-	p := newTestDocker(t, DockerConfig{Egress: proxy, EgressAddr: "server:8083"}, eng.handler())
+	p := newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083"}}, eng.handler())
 	if _, err := p.Create(context.Background(), contracts.SandboxCreateOptions{SandboxName: "oac-s-g1-a1", SessionID: "s", NetworkingJSON: unrestrictedNet}); err != nil {
 		t.Fatal(err)
 	}
@@ -233,8 +236,7 @@ func mapKeys(m map[string]string) []string {
 // through it once it may connect to them, so that a secret for an internal host is put in.
 func TestPrivateHostsBypassTheProxyOnlyWhileItRefusesThem(t *testing.T) {
 	for _, allowPrivate := range []bool{false, true} {
-		var cfg DockerConfig
-		stop, err := ServeEgress(&cfg, EgressConfig{Listen: "127.0.0.1:0", WorkerURL: "http://server:8082/rpc", Seed: []byte("0123456789abcdef"), AllowPrivate: allowPrivate})
+		cfg, stop, err := ServeEgress(EgressConfig{Listen: "127.0.0.1:0", WorkerURL: "http://server:8082/rpc", Seed: []byte("0123456789abcdef"), AllowPrivate: allowPrivate})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,5 +247,95 @@ func TestPrivateHostsBypassTheProxyOnlyWhileItRefusesThem(t *testing.T) {
 		if got := slices.Contains(cfg.NoProxy, "10.0.0.0/8") && slices.Contains(cfg.NoProxy, "host.docker.internal"); got == allowPrivate {
 			t.Errorf("allowPrivate=%v: NO_PROXY is %v", allowPrivate, cfg.NoProxy)
 		}
+	}
+}
+
+// throughProxy is a client that sends its HTTPS requests through the proxy as the sandbox
+// called name, on one connection that every request reuses, trusting the proxy's CA.
+func throughProxy(t *testing.T, proxy *egress.Proxy, name string) (*http.Client, *int) {
+	t.Helper()
+	front := httptest.NewServer(proxy)
+	t.Cleanup(front.Close)
+	pu, _ := url.Parse(front.URL)
+	pu.User = url.UserPassword(name, proxy.Password(name))
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(proxy.CACertPEM())
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: roots}, MaxConnsPerHost: 1}
+	t.Cleanup(tr.CloseIdleConnections)
+	dials := new(int)
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		*dials++
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	return &http.Client{Transport: tr}, dials
+}
+
+// echoUpstream is a host on the internet that answers with the X-Key header it received.
+func echoUpstream(t *testing.T) (*egress.Proxy, func(), *x509.CertPool) {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("X-Key"))
+	}))
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	proxy, err := egress.New(egress.Options{
+		Seed: []byte("an installation secret for tests"), RootCAs: roots,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proxy, srv.Close, roots
+}
+
+// A changed or archived credential applies from the next request, also on a connection
+// the sandbox opened before the change.
+func TestASecretChangeAppliesToTheNextRequestOnAnOpenConnection(t *testing.T) {
+	proxy, stop, _ := echoUpstream(t)
+	defer stop()
+	live := &liveSecrets{secrets: []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "first-value", Allow: []string{"example.com"}, InjectHeader: true}}}
+	eng := &secretEngine{}
+	p := newTestDocker(t, DockerConfig{Egress: &Egress{Proxy: proxy, Addr: "server:8083", Secrets: live}}, eng.handler())
+	inst, err := p.Create(context.Background(), contracts.SandboxCreateOptions{
+		SandboxName: "oac-sess_1-g1-a1", SessionID: "sess_1", Generation: 1, NetworkingJSON: unrestrictedNet, Secrets: live.secrets,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholder := proxy.Placeholder(inst.InstanceRef, "API_KEY")
+	client, dials := throughProxy(t, proxy, inst.InstanceRef)
+	send := func() string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, "https://example.com/", nil)
+		req.Header.Set("X-Key", placeholder)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		return string(got)
+	}
+	set := func(s []contracts.SandboxSecretSpec) {
+		live.mu.Lock()
+		live.secrets = s
+		live.mu.Unlock()
+	}
+
+	if got := send(); got != "first-value" {
+		t.Fatalf("before the change the host received %q", got)
+	}
+	set([]contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "second-value", Allow: []string{"example.com"}, InjectHeader: true}})
+	if got := send(); got != "second-value" {
+		t.Fatalf("after a rotation the host received %q, want the new value", got)
+	}
+	set(nil)
+	if got := send(); got != placeholder {
+		t.Fatalf("after an archive the host received %q, want the placeholder", got)
+	}
+	if *dials != 1 {
+		t.Fatalf("the requests used %d connections, want one", *dials)
 	}
 }

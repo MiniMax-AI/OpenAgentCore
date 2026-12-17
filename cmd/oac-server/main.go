@@ -59,8 +59,8 @@ func main() {
 	msbProxy := flag.String("msb-proxy", os.Getenv("OAC_MSB_PROXY"), "optional HTTP CONNECT outbound proxy address for microsandbox")
 	dockerImage := flag.String("docker-image", envOr("OAC_DOCKER_IMAGE", "node:22-bookworm-slim"), "docker provider sandbox image")
 	dockerNetwork := flag.String("docker-network", os.Getenv("OAC_DOCKER_NETWORK"), "optional Docker network for sandboxes (default bridge when empty)")
-	egressAddr := flag.String("egress-addr", os.Getenv("OAC_EGRESS_ADDR"), "docker provider: listen address of the proxy that puts vault secrets into sandbox requests, for sandboxes only like -worker-addr (default: the host of -worker-addr, port 8083; off disables it)")
-	egressPublicAddr := flag.String("egress-public-addr", os.Getenv("OAC_EGRESS_PUBLIC_ADDR"), "docker provider: host:port at which sandboxes reach -egress-addr (default: the host sandboxes reach the worker RPC at, or host.docker.internal with -role=dispatcher)")
+	egressAddr := flag.String("egress-addr", os.Getenv("OAC_EGRESS_ADDR"), "docker and e2b providers: listen address of the proxy that puts vault secrets into sandbox requests, for sandboxes only like -worker-addr (default: the host of -worker-addr, port 8083; off disables it)")
+	egressPublicAddr := flag.String("egress-public-addr", os.Getenv("OAC_EGRESS_PUBLIC_ADDR"), "docker and e2b providers: host:port at which sandboxes reach -egress-addr (docker default: the host sandboxes reach the worker RPC at, or host.docker.internal with -role=dispatcher; e2b has no default, and without it E2B sandboxes get no vault secrets)")
 	dockerRuntime := flag.String("docker-runtime", os.Getenv("OAC_DOCKER_RUNTIME"), "optional Docker runtime for sandboxes (e.g. runsc)")
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
@@ -398,7 +398,6 @@ func main() {
 	_ = sessions.SetMasterKey(masterKey)
 	rq.SetOutbox(outbox)
 	clusterReg := store.NewClusterRegistry(db)
-	sessions.SetSandboxKinds(clusterReg.SandboxKinds)
 	rq.SetCluster(clusterReg)
 	wq.SetCluster(clusterReg)
 	usageSegs := store.NewUsageSegmentStore(db)
@@ -630,7 +629,9 @@ func main() {
 			if listen == "" {
 				listen = net.JoinHostPort(wHost, "8083")
 			}
-			defer startEgress(&dockerCfg, listen, strings.TrimSpace(*egressPublicAddr), workerURLInSandbox(provMode, pubURL), masterKey, wq)()
+			eg, stopEgress := startEgress(listen, strings.TrimSpace(*egressPublicAddr), workerURLInSandbox(provMode, pubURL), masterKey, wq)
+			defer stopEgress()
+			dockerCfg.Egress = eg
 			dp, dErr := sandbox.NewDockerProvider(dockerCfg)
 			if dErr != nil {
 				log.Fatalf("init docker sandbox provider: %v", dErr)
@@ -648,6 +649,13 @@ func main() {
 				}
 				e2bCfg.ControlPlaneURL = "http://" + local + "/rpc"
 			}
+			listen := strings.TrimSpace(*egressAddr)
+			if listen == "" {
+				listen = net.JoinHostPort(wHost, "8083")
+			}
+			eg, stopEgress := e2bEgress(listen, strings.TrimSpace(*egressPublicAddr), masterKey, wq)
+			defer stopEgress()
+			e2bCfg.Egress = eg
 			ep, eErr := sandbox.NewE2BProvider(e2bCfg)
 			if eErr != nil {
 				log.Fatalf("init e2b sandbox provider: %v", eErr)
@@ -962,23 +970,33 @@ func resolveConsoleDir(explicit string) (string, error) {
 }
 
 
-// startEgress starts the proxy that keeps vault secrets out of Docker sandboxes and makes
-// cfg use it. A proxy that cannot start is logged and left out: sandboxes without secrets
-// work as before, and one with secrets is refused with the reason. listen "off" means none.
-func startEgress(cfg *sandbox.DockerConfig, listen, public, workerURL string, seed []byte, secrets contracts.SandboxSecretReader) func() {
+// startEgress starts the proxy that keeps vault secrets out of sandboxes. A proxy that
+// cannot start is logged and left out (nil): sandboxes without secrets work as before, and
+// one with secrets is refused with the reason. listen "off" means none.
+func startEgress(listen, public, workerURL string, seed []byte, secrets contracts.SandboxSecretReader) (*sandbox.Egress, func()) {
 	if listen == "off" {
-		return func() {}
+		return nil, func() {}
 	}
-	stop, err := sandbox.ServeEgress(cfg, sandbox.EgressConfig{
+	eg, stop, err := sandbox.ServeEgress(sandbox.EgressConfig{
 		Listen: listen, PublicAddr: public, WorkerURL: workerURL, Seed: seed, Secrets: secrets,
 		AllowPrivate: strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
 	})
 	if err != nil {
-		log.Printf("the sandbox egress proxy did not start on %s, so Docker sandboxes cannot be given vault secrets: %v", listen, err)
-		return func() {}
+		log.Printf("the sandbox egress proxy did not start on %s, so sandboxes cannot be given vault secrets: %v", listen, err)
+		return nil, func() {}
 	}
-	log.Printf("sandbox egress proxy on %s, reached by sandboxes at %s", listen, cfg.EgressAddr)
-	return stop
+	log.Printf("sandbox egress proxy on %s, reached by sandboxes at %s", listen, eg.Addr)
+	return eg, stop
+}
+
+// e2bEgress is the proxy for E2B sandboxes, which reach it at public. Without that address
+// there is none: E2B sandboxes run elsewhere, and no default reaches this host.
+func e2bEgress(listen, public string, seed []byte, secrets contracts.SandboxSecretReader) (*sandbox.Egress, func()) {
+	if public == "" {
+		log.Printf("E2B sandboxes cannot be given vault secrets: -egress-public-addr names no address at which they reach -egress-addr")
+		return nil, func() {}
+	}
+	return startEgress(listen, public, sandbox.E2BWorkerURL, seed, secrets)
 }
 
 // sandboxHostAlias is the name a sandbox uses to reach this host. Docker gets
@@ -1060,7 +1078,9 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 			public = net.JoinHostPort("host.docker.internal", port)
 		}
 		rwq := dispatcher.NewRemoteWorkQueue(cfg.RPCURL, cfg.InternalKey, nil)
-		defer startEgress(&cfg.Docker, listen, public, cfg.WorkerPublicURL, []byte(cfg.InternalKey), rwq)()
+		eg, stopEgress := startEgress(listen, public, cfg.WorkerPublicURL, []byte(cfg.InternalKey), rwq)
+		defer stopEgress()
+		cfg.Docker.Egress = eg
 		dp, err := sandbox.NewDockerProvider(cfg.Docker)
 		if err != nil {
 			log.Fatalf("init docker sandbox provider: %v", err)
@@ -1072,6 +1092,13 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		if cfg.E2B.ControlPlaneURL == "" {
 			log.Fatal("-worker-public-url is required with -sandbox-provider=e2b: the control plane's worker RPC URL as this dispatcher reaches it")
 		}
+		listen := cfg.EgressAddr
+		if listen == "" {
+			listen = ":8083"
+		}
+		eg, stopEgress := e2bEgress(listen, cfg.EgressPublicAddr, []byte(cfg.InternalKey), dispatcher.NewRemoteWorkQueue(cfg.RPCURL, cfg.InternalKey, nil))
+		defer stopEgress()
+		cfg.E2B.Egress = eg
 		ep, err := sandbox.NewE2BProvider(cfg.E2B)
 		if err != nil {
 			log.Fatalf("init e2b sandbox provider: %v", err)

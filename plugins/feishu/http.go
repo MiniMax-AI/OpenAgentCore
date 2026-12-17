@@ -45,6 +45,10 @@ func (s *Service) Handler() http.Handler {
 			return nil, err
 		}
 		s.stopBot(b.ID)
+		b.CLI = false
+		if err := s.cliSync(r.Context(), b); err != nil {
+			return nil, fmt.Errorf("the bot's Agent still has its Feishu CLI, so the bot is kept: %w", err)
+		}
 		if err := s.deleteBot(r.Context(), b.ID); err != nil {
 			return nil, err
 		}
@@ -117,6 +121,7 @@ type botView struct {
 	EnvironmentID   string      `json:"environment_id"`
 	Direct          bool        `json:"direct"`
 	Groups          bool        `json:"groups"`
+	CLI             bool        `json:"cli"`
 	Connection      *connection `json:"connection,omitempty"`
 	VerificationURL string      `json:"verification_url,omitempty"`
 	ExpiresAt       string      `json:"expires_at,omitempty"`
@@ -133,7 +138,7 @@ func iso(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T1
 
 func (s *Service) present(b *bot) botView {
 	v := botView{ID: b.ID, Status: b.Status, Error: b.Error, Name: b.Name, AppID: b.AppID, Brand: b.Brand, Agent: b.AgentID,
-		EnvironmentID: b.EnvironmentID, Direct: b.Direct, Groups: b.Groups, CreatedAt: iso(b.CreatedAt)}
+		EnvironmentID: b.EnvironmentID, Direct: b.Direct, Groups: b.Groups, CLI: b.CLI, CreatedAt: iso(b.CreatedAt)}
 	if b.Status == botPending {
 		v.VerificationURL, v.ExpiresAt, v.Interval = b.VerificationURL, iso(b.ExpiresAt), b.Interval
 	}
@@ -166,6 +171,7 @@ type botRequest struct {
 	Direct        *bool   `json:"direct"`
 	Groups        *bool   `json:"groups"`
 	Enabled       *bool   `json:"enabled"`
+	CLI           *bool   `json:"cli"`
 	AppID         string  `json:"app_id"`
 	AppSecret     string  `json:"app_secret"`
 	Brand         string  `json:"brand"`
@@ -183,7 +189,7 @@ func readRequest(r *http.Request) (botRequest, error) {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		return req, invalid("The request body is not valid: %v. Fields: agent, environment_id, direct, groups, enabled, app_id, app_secret, brand.", err)
+		return req, invalid("The request body is not valid: %v. Fields: agent, environment_id, direct, groups, enabled, cli, app_id, app_secret, brand.", err)
 	}
 	return req, nil
 }
@@ -206,8 +212,12 @@ func (s *Service) createBot(r *http.Request, group string) (any, error) {
 	if req.Groups != nil {
 		b.Groups = *req.Groups
 	}
+	b.CLI = req.CLI != nil && *req.CLI
 	// Both are checked in the caller's workspace before anyone is asked to scan.
 	if b.AgentID, err = s.resolveAgent(ctx, group, req.Agent); err != nil {
+		return nil, err
+	}
+	if err := s.checkCLI(ctx, b); err != nil {
 		return nil, err
 	}
 	if b.EnvironmentID, err = s.resolveEnvironment(ctx, group, req.EnvironmentID); err != nil {
@@ -252,7 +262,22 @@ func (s *Service) createBot(r *http.Request, group string) (any, error) {
 		return nil, err
 	}
 	s.startBot(b)
+	if err := s.cliSync(ctx, b); err != nil {
+		return nil, fmt.Errorf("the bot is added, but its Agent cannot use the Feishu CLI yet (it is tried again every few minutes): %w", err)
+	}
 	return s.present(b), nil
+}
+
+// checkCLI refuses a second bot whose CLI an Agent would get.
+func (s *Service) checkCLI(ctx context.Context, b *bot) error {
+	if !b.CLI {
+		return nil
+	}
+	other, err := s.cliTaken(ctx, b)
+	if err != nil || other == "" {
+		return err
+	}
+	return &apiError{Status: http.StatusConflict, Message: fmt.Sprintf("Bot %s already lets this Agent use the Feishu CLI, and an Agent acts as one bot. Switch it off there first, or give this bot another Agent.", other)}
 }
 
 func (s *Service) updateBot(r *http.Request, group string) (any, error) {
@@ -268,8 +293,24 @@ func (s *Service) updateBot(r *http.Request, group string) (any, error) {
 	if req.AppID != "" || req.AppSecret != "" || req.Brand != "" {
 		return nil, invalid("A bot's app cannot be changed. Delete the bot and add the other app.")
 	}
+	oldAgent := b.AgentID
 	if req.Agent != nil {
 		if b.AgentID, err = s.resolveAgent(ctx, group, req.Agent); err != nil {
+			return nil, err
+		}
+	}
+	if req.CLI != nil {
+		b.CLI = *req.CLI
+	}
+	if err := s.checkCLI(ctx, b); err != nil {
+		return nil, err
+	}
+	// The CLI goes with the bot to its new Agent.
+	if b.AgentID != oldAgent && b.CLIVaultID != "" {
+		s.cliMu.Lock()
+		err := s.nameVault(ctx, group, oldAgent, b.CLIVaultID, false)
+		s.cliMu.Unlock()
+		if err != nil && !gone(err) {
 			return nil, err
 		}
 	}
@@ -286,8 +327,8 @@ func (s *Service) updateBot(r *http.Request, group string) (any, error) {
 	}
 	// The session of a conversation keeps the Agent it was created with: a new Agent or
 	// environment is used from the next new conversation on.
-	if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_bots SET agent_id = ?, environment_id = ?, direct_chat = ?, group_chat = ? WHERE id = ?",
-		b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.ID); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_bots SET agent_id = ?, environment_id = ?, direct_chat = ?, group_chat = ?, cli = ? WHERE id = ?",
+		b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.CLI, b.ID); err != nil {
 		return nil, err
 	}
 	if req.Enabled != nil {
@@ -311,6 +352,11 @@ func (s *Service) updateBot(r *http.Request, group string) (any, error) {
 			}
 		} else if b.Status != want {
 			return nil, &apiError{Status: http.StatusConflict, Message: "This bot has no app yet, so it cannot be switched on or off. Finish scanning, or delete it and start again."}
+		}
+	}
+	if b.Status != botPending {
+		if err := s.cliSync(ctx, b); err != nil {
+			return nil, fmt.Errorf("the bot is updated, but the Feishu CLI of its Agent is not (it is tried again every few minutes): %w", err)
 		}
 	}
 	return s.present(b), nil

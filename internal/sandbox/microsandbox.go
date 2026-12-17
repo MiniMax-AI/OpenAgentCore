@@ -395,6 +395,9 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 			if strings.TrimSpace(sec.EnvVar) == "" || sec.Value == "" {
 				continue
 			}
+			if sec.Bearer {
+				return nil, unsupportedError("the microsandbox provider cannot keep " + sec.EnvVar + " to the Authorization header of its hosts; use the docker or e2b provider")
+			}
 			inhH := sec.InjectHeader
 			entries = append(entries, microsandbox.Secret.Env(sec.EnvVar, sec.Value, microsandbox.SecretEnvOptions{
 				Allow: sec.Allow,

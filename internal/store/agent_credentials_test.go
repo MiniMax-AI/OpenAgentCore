@@ -203,65 +203,6 @@ func TestAgentVaultsReachItsSessionsAndAreAudited(t *testing.T) {
 	}
 }
 
-// Where every sandbox is of a kind that cannot keep a secret out, a session that would
-// get one is refused when it is created, with the reason; a plain value is no obstacle.
-func TestASessionWithASecretIsRefusedWhereNoSandboxCanKeepIt(t *testing.T) {
-	ctx := context.Background()
-	db, es := openScratchMySQL(t)
-	defer db.Close()
-	bell := NewLocalDoorbell()
-	ar := NewAgentRegistry(db, nil)
-	envs := NewEnvironmentStore(db, nil)
-	vs, err := NewVaultStore(db, []byte("0123456789abcdef0123456789abcdef"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
-	sms.SetHarnessResolver(testHarness)
-	sms.SetVaultStore(vs)
-	kinds := []string{"e2b"}
-	sms.SetSandboxKinds(func(context.Context) []string { return kinds })
-
-	const grp = "grp_e2b"
-	if _, err := ar.CreateOrUpdateAgent(ctx, grp, "agt_e", nil, func(string, int64) (contracts.RawJSON, error) {
-		return contracts.RawJSON(`{"id":"agt_e","version":1,"name":"e","model":{"id":"m1"}}`), nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	env, err := envs.Create(ctx, grp, "e_e", "", "cloud", nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vault, _ := vs.CreateVault(ctx, grp, "v", nil)
-	create := func() error {
-		_, err := sms.CreateSession(ctx, CreateSessionInput{GroupID: grp, AgentRef: contracts.AgentRef{ID: "agt_e"}, EnvironmentID: env.EnvID, VaultIDs: []string{vault.VaultID}})
-		return err
-	}
-	if _, err := vs.CreateCredential(ctx, grp, vault.VaultID, nil, nil, map[string]any{"type": "environment_variable", "secret_name": "REGION", "value": "cn"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := create(); err != nil {
-		t.Fatalf("a vault of plain values on e2b: %v", err)
-	}
-	cred, err := vs.CreateCredential(ctx, grp, vault.VaultID, nil, nil, map[string]any{
-		"type": "environment_variable", "secret_name": "TOKEN", "secret_value": "s3cret", "networking": map[string]any{"type": "unrestricted"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = create()
-	if err == nil || !strings.Contains(err.Error(), "TOKEN") || !strings.Contains(err.Error(), cred.CredentialID) || !strings.Contains(err.Error(), "e2b") || strings.Contains(err.Error(), "s3cret") {
-		t.Fatalf("a secret on e2b: %v", err)
-	}
-	// One sandbox kind that can keep it is enough; with none running, nothing is known.
-	for _, k := range [][]string{{"e2b", "docker"}, nil} {
-		kinds = k
-		if err := create(); err != nil {
-			t.Fatalf("kinds %v: %v", k, err)
-		}
-	}
-}
-
 func TestAgentCredentialsAreChecked(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"credentials":[{"name":"A","secret":true}]}`:                                           "needs allowed_hosts",

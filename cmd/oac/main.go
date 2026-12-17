@@ -409,7 +409,7 @@ func oldWorkspaces(env *envSet) []string {
 }
 
 // e2bSettings are what `--sandbox e2b` takes from the environment it runs in.
-var e2bSettings = []string{"E2B_API_KEY", "E2B_API_URL", "E2B_SANDBOX_URL", "E2B_ACCESS_TOKEN"}
+var e2bSettings = []string{"E2B_API_KEY", "E2B_API_URL", "E2B_SANDBOX_URL", "E2B_ACCESS_TOKEN", "OAC_SANDBOX_IMAGE", "OAC_EGRESS_PUBLIC_ADDR"}
 
 // e2bScope names this install's sandboxes in the E2B account, which other installs may
 // share. It follows from a secret of the install, so it needs no setting of its own.
@@ -582,6 +582,15 @@ func renderCompose(env *envSet) (string, error) {
 	if env.get("OAC_RPC_PORT") != "" {
 		rpcAddr = ":${OAC_RPC_PORT}"
 	}
+	// E2B sandboxes reach the egress proxy at this address, whose port is published.
+	egressPort := ""
+	if addr := env.get("OAC_EGRESS_PUBLIC_ADDR"); addr != "" && env.get("OAC_SANDBOX") == "e2b" {
+		_, port, err := net.SplitHostPort(addr)
+		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("OAC_EGRESS_PUBLIC_ADDR must be host:port, got %q", addr)
+		}
+		egressPort = port
+	}
 	err = tmpl.Execute(&out, map[string]any{
 		"Project":       project,
 		"DockerSandbox": env.get("OAC_SANDBOX") == "docker",
@@ -595,6 +604,7 @@ func renderCompose(env *envSet) (string, error) {
 		"RPCAddr":       rpcAddr,
 		"WorkerPort":    env.get("OAC_WORKER_PORT") != "",
 		"Feishu":        enabled(env, "feishu"),
+		"EgressPort":    egressPort,
 	})
 	return out.String(), err
 }
@@ -887,6 +897,9 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_SANDBOX_IMAGE=",
 		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
 		"E2B_API_KEY=",
+		"# With e2b: host:port at which the sandboxes reach this host. The proxy that puts",
+		"# vault secrets into their requests listens on that port. Empty: no vault secrets.",
+		"OAC_EGRESS_PUBLIC_ADDR=",
 		"# Another E2B-compatible service: its API, the address of the daemons in its",
 		"# sandboxes when it routes to them by header, and a token it asks for beside the key.",
 		"E2B_API_URL=",
