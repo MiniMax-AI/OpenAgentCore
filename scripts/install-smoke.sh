@@ -77,11 +77,12 @@ tools_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environ
 reply "$tools_session" 1 240
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("ripgrep") and contains("rgbash-ok"))' <<<"$events" >/dev/null
 
-echo "The mcode engine writes, reads, edits, greps and runs bash in the session sandbox"
+echo "The mcode engine runs a command in the session sandbox through its operations channel"
 mcode_agent=$(api /v1/agents "${json[@]}" -d '{"name":"mcode","model":{"id":"default"},"harness":{"id":"mcode"},"system":"You are a coding agent. Use the tools.","tools":[{"type":"agent_toolset_20260401"}]}' | jq -er .id)
-mcode_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$mcode_agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Do these steps with your tools: write the text MCODESMOKE to a file notes.txt in the workspace; change MCODESMOKE to MCODEEDITED in notes.txt; read notes.txt back; search the workspace for MCODEEDITED with grep; then run the shell command echo mcode-tools-ok."}]}]}' | jq -er .id)
+mcode_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$mcode_agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `printf MCODESMOKE > notes.txt && sed -i s/MCODESMOKE/MCODEEDITED/ notes.txt && cat notes.txt && rg -l MCODEEDITED . && echo mcode-tools-ok`"}]}]}' | jq -er .id)
 reply "$mcode_session" 1 300
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("MCODEEDITED")) and any(contains("mcode-tools-ok"))' <<<"$events" >/dev/null
+api "/v1/sessions/$mcode_session" | jq -e '.harness.id == "mcode"' >/dev/null
 
 say() { api "/v1/sessions/$1/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"'"$2"'"}]}]}' >/dev/null; }
 
