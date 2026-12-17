@@ -58,7 +58,10 @@ Docker network; one sandbox is not protected from another that attacks that netw
 A secret with `injection_location.bearer` stands only in `Authorization: Bearer <placeholder>`
 of HTTPS requests to its hosts on port 443. Those hosts then refuse a request from the
 sandbox with any other `Authorization`, so on them the sandbox has that identity and no other.
-`microsandbox` cannot keep a secret to one header and refuses such a session.
+On `e2b` such a sandbox reaches nothing but the proxy, so no request goes around it; its
+programs then reach the network only if they use the proxy variables. On `docker` a program
+that ignores them goes around the proxy. `microsandbox` cannot keep a secret to one header
+and refuses such a session.
 
 In session events and command output a placeholder reads `[REDACTED_SECRET:NAME]`.
 

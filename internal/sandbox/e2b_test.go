@@ -1358,3 +1358,35 @@ func TestE2BSecretsAfterARestart(t *testing.T) {
 		t.Fatalf("the next generation's command has API_KEY=%q HTTPS_PROXY=%q", env["API_KEY"], env["HTTPS_PROXY"])
 	}
 }
+
+// A sandbox that holds a bearer token reaches nothing but the proxy, which refuses any
+// other identity on that token's hosts: a request that skips the proxy goes nowhere. It
+// keeps that when it is reclaimed, and loses it with the token.
+func TestE2BSandboxWithABearerTokenReachesOnlyTheProxy(t *testing.T) {
+	proxy, _ := egress.New(egress.Options{Seed: []byte("an installation secret for tests")})
+	bearer := []contracts.SandboxSecretSpec{{EnvVar: "BOT_TOKEN", Value: "t", Allow: []string{"open.feishu.cn"}, Bearer: true}}
+	for addr, want := range map[string]string{"10.0.0.5:18083": "10.0.0.5/32", "proxy.example.net:18083": "proxy.example.net"} {
+		p, f := newTestE2B(t, E2BConfig{Egress: &Egress{Proxy: proxy, Addr: addr}})
+		opts := e2bOpts("sess_1", 1)
+		opts.Secrets = bearer
+		if _, err := p.Create(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		locked := e2bNetwork{AllowOut: []string{want}, DenyOut: []string{"0.0.0.0/0"}}
+		if got := f.created[0].Network; got == nil || fmt.Sprint(*got) != fmt.Sprint(locked) {
+			t.Fatalf("proxy at %s: network = %+v, want %+v", addr, got, locked)
+		}
+		opts2 := e2bOpts("sess_1", 2)
+		opts2.Secrets = bearer
+		if _, err := p.Create(context.Background(), opts2); err != nil {
+			t.Fatal(err)
+		}
+		opts3 := e2bOpts("sess_1", 3)
+		if _, err := p.Create(context.Background(), opts3); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.networks) != 2 || fmt.Sprint(f.networks[0]) != fmt.Sprint(locked) || fmt.Sprint(f.networks[1]) != fmt.Sprint(e2bNetwork{AllowOut: []string{"0.0.0.0/0"}}) {
+			t.Fatalf("network updates = %+v, want the lock kept, then lifted", f.networks)
+		}
+	}
+}

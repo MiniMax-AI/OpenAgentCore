@@ -993,7 +993,7 @@ func startEgress(listen, public, workerURL string, seed []byte, secrets contract
 // there is none: E2B sandboxes run elsewhere, and no default reaches this host.
 func e2bEgress(listen, public string, seed []byte, secrets contracts.SandboxSecretReader) (*sandbox.Egress, func()) {
 	if public == "" {
-		log.Printf("E2B sandboxes cannot be given vault secrets: -egress-public-addr names no address at which they reach -egress-addr")
+		log.Printf("E2B sandboxes cannot be given vault secrets: OAC_EGRESS_PUBLIC_ADDR (-egress-public-addr) names no address at which they reach the egress proxy")
 		return nil, func() {}
 	}
 	return startEgress(listen, public, sandbox.E2BWorkerURL, seed, secrets)

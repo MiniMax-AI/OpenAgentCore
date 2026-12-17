@@ -52,8 +52,9 @@ started from then on: from Feishu, from the API or the Console, and by schedules
 - The token never enters the sandbox: the sandbox holds a placeholder, which the proxy
   replaces only in `Authorization: Bearer` of HTTPS requests to `open.feishu.cn`
   (`open.larksuite.com` for an app on Lark). A request there with any other
-  `Authorization` is refused, so the sandbox acts as the bot and as no one else.
-  The sandboxes need to [keep secrets out](credentials.md#what-reaches-the-sandbox).
+  `Authorization` is refused, so the sandbox acts as the bot and as no one else. How the
+  sandboxes [keep secrets out](credentials.md#what-reaches-the-sandbox) says where this
+  holds for requests that skip the proxy.
 - The tool runs in strict mode for the bot: `--as user` fails, and a profile or user
   token found in the sandbox is not used.
 - The bot's environment gets a step that installs the tool with npm, unless the image
