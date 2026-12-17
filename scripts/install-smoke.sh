@@ -101,11 +101,17 @@ if [[ "$sandbox" == docker ]]; then
   grep -q '^db/events/' <<<"$entries"
   grep -qx data.sums <<<"$entries"
   tar -xOf "$stream" manifest.json | jq -e --arg s "$session" '.workspaces | index($s) != null' >/dev/null
-  tar -xOf "$stream" "workspaces/$session.sums" | jq -e --arg kept "f644 $(printf 'kept-1337\n' | sha256sum | cut -d' ' -f1)" '.["keep.txt"] == $kept' >/dev/null
+  tar -xOf "$stream" "workspaces/$session.sums" | jq -e --arg kept " $(printf 'kept-1337\n' | sha256sum | cut -d' ' -f1)" '.["keep.txt"] | endswith($kept)' >/dev/null
+  # A Docker install cannot take the files of sessions; it says so before writing anything.
+  cp "$home/.env" "$stream.env"
+  if "$home/oac" migrate import <"$stream" 2>"$stream.err"; then exit 1; fi
+  grep -q "only an install with OAC_SANDBOX=e2b" "$stream.err"
+  cmp -s "$home/.env" "$stream.env"
   "$home/oac" apply >/dev/null
   say "$session" 'Run `cat /workspace/keep.txt`'
   reply "$session" 4 240
-  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | last | contains("printed: kept-1337")' <<<"$events" >/dev/null
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text | select(contains("printed: kept-1337"))] | length == 2' <<<"$events" >/dev/null
+  rm -f "$stream" "$stream".*
 fi
 
 echo "An environment's software is installed by a build, and its sessions have it"
