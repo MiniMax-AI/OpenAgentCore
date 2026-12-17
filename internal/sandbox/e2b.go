@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -360,10 +362,24 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	// so it is refused instead.
 	if len(opts.Secrets) > 0 {
 		if p.cfg.Egress == nil {
-			return nil, unsupportedError("the e2b provider keeps vault secrets out of the sandbox through this server's egress proxy, which it was not given: set -egress-public-addr to the address at which the sandboxes reach -egress-addr")
+			return nil, unsupportedError("the e2b provider keeps vault secrets out of the sandbox through this server's egress proxy, which it was not given: set OAC_EGRESS_PUBLIC_ADDR (-egress-public-addr) to the host:port at which the sandboxes reach this server's egress proxy")
 		}
 		if len(network.DenyOut) > 0 {
 			return nil, unsupportedError("the e2b provider cannot give vault secrets to a sandbox with limited networking: its requests go through the egress proxy, which reaches any host")
+		}
+		// A bearer token is an identity, which the proxy keeps the sandbox to on the token's
+		// hosts. So that no request goes around the proxy, the proxy is all it reaches.
+		if slices.ContainsFunc(opts.Secrets, func(s contracts.SandboxSecretSpec) bool { return s.Bearer }) {
+			host, _, err := net.SplitHostPort(p.cfg.Egress.Addr)
+			if err != nil {
+				return nil, fmt.Errorf("egress address %q: %w", p.cfg.Egress.Addr, err)
+			}
+			if ip := net.ParseIP(host); ip.To4() != nil {
+				host += "/32"
+			} else if ip != nil {
+				host += "/128"
+			}
+			network = e2bNetwork{AllowOut: []string{host}, DenyOut: []string{e2bAllTraffic}}
 		}
 		ca := p.cfg.Egress.Proxy.CACertPEM()
 		opts.Patches = append(append([]contracts.RootfsPatch(nil), opts.Patches...),

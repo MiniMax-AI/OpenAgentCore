@@ -440,6 +440,12 @@ func TestE2BRealFeishuCLIActsAsItsBot(t *testing.T) {
 		}
 	}
 	one, two := bots[0], bots[1]
+	// A request that skips the proxy goes nowhere.
+	if out, code := run(one, `curl --noproxy '*' -s -m 10 -o /dev/null -H "Authorization: Bearer $LARKSUITE_CLI_USER_ACCESS_TOKEN" https://open.feishu.cn/open-apis/authen/v1/user_info`); code == 0 {
+		t.Fatalf("a request around the proxy reached open.feishu.cn: %s", out)
+	} else {
+		t.Logf("a request around the proxy: curl exit %d", code)
+	}
 	// Once the proxy no longer opens the host, the sandbox meets the stand-in itself, which
 	// it is told to trust as it trusts the real host.
 	for _, b := range bots {

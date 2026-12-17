@@ -138,7 +138,7 @@ func main() {
 			eg, stop = serveEgress(listen, public, sandbox.E2BWorkerURL, *internalKey, *rpcURL)
 			defer stop()
 		} else {
-			log.Printf("E2B sandboxes cannot be given vault secrets: -egress-public-addr names no address at which they reach -egress-addr")
+			log.Printf("E2B sandboxes cannot be given vault secrets: OAC_EGRESS_PUBLIC_ADDR (-egress-public-addr) names no address at which they reach the egress proxy")
 		}
 		ep, err := sandbox.NewE2BProvider(sandbox.E2BConfig{
 			Egress: eg,
