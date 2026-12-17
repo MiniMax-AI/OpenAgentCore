@@ -375,10 +375,18 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		return
 	}
 
-	decl, err := r.harnesses.MustGet(routing.HarnessID, routing.HarnessVersion)
+	// The session runs with the build it is bound to, or not at all: a turn whose build is
+	// gone or changed ends with the reason.
+	decl, err := r.harnesses.Bound(routing.Harness)
 	if err != nil {
-		releaseWith(contracts.RunReleaseOptions{LastError: err.Error()})
+		releaseWith(contracts.RunReleaseOptions{LastError: err.Error(), Stop: true})
 		return
+	}
+	if routing.Harness.DriverDigest == "" && decl.DriverDigest != "" {
+		if err := r.sessions.BindHarness(ctx, claim.SessionID, decl); err != nil {
+			releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("bind harness: %v", err)})
+			return
+		}
 	}
 
 	agentRaw, err := r.agents.GetSessionAgent(ctx, claim.SessionID)

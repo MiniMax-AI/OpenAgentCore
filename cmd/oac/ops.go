@@ -174,6 +174,8 @@ var ops = []op{
 	{cmd: "models list", method: "GET", path: "/models", about: "List the models an agent can name", query: []string{"limit", "after_id", "before_id"}},
 	{cmd: "models retrieve", method: "GET", path: "/models/{model_id}", about: "Get a model"},
 
+	{cmd: "harnesses list", method: "GET", path: "/harnesses", about: "List the installed harnesses; an administrator also sees the ones that cannot run, and why", columns: "id,version,default,status,reason"},
+
 	{cmd: "model-configs list", method: "GET", path: "/model_configs", about: "List the connected models; an administrator also sees where each points", columns: "model_alias,provider_type,upstream_model,base_url,enabled"},
 	{cmd: "model-configs create", method: "POST", path: "/model_configs", about: "Connect a model (administrators)", body: "json",
 		example: `-f model_alias=fast -f provider_type=openai-completions -f upstream_model=qwen-large -f base_url=http://10.0.0.5:8000/v1`},

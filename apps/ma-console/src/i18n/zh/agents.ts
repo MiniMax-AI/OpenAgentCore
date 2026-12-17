@@ -3,6 +3,9 @@ const agents: Record<string, string> = {
   // list
   'New Agent': '新建智能体',
   Harness: 'Harness',
+  'Default ({name})': '默认（{name}）',
+  '{id} (now {version})': '{id}（当前 {version}）',
+  '{name} (not available)': '{name}（不可用）',
   Tools: '工具',
   'No agents yet.': '还没有智能体。',
   archived: '已归档',

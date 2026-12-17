@@ -23,7 +23,6 @@ type MicroSandboxConfig struct {
 	DNSNameservers          []string
 	DisableRebindProtection bool
 	OutboundProxyAddr       string
-	WorkerArtifacts         map[string]string // sha256 -> host file path
 }
 
 // MicroSandboxProvider stub type when built without -tags microsandbox.

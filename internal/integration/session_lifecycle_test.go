@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -134,29 +135,19 @@ func newTestStack(t *testing.T, driverEnv []string, extraHarnesses ...contracts.
 		t.Fatal(err)
 	}
 
-	reg, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                              "fake-harness",
-		Version:                         "1",
-		DriverCommand:                   []string{fakeHarnessBinPath},
-		WorkerArtifactPath:              fakeHarnessBinPath,
-		WorkerArtifactSHA256:            strings.Repeat("0", 64),
-		SupportedProtocols:              []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-		SupportsResumeByCallID:          true,
-		HarnessHandledCustomToolResults: true,
-		SupportsThinking:                true,
-	})
-	if err != nil {
+	// The installation of a test: the test harness, which says it has every capability so
+	// that any agent runs on it, is the default; extraHarnesses are installed beside it.
+	reg := harness.NewRegistry()
+	if err := reg.Register(fakeHarness("fake-harness", "1", contracts.HarnessCapabilities...)); err != nil {
 		t.Fatal(err)
 	}
+	reg.SetDefault("fake-harness")
 	for _, h := range extraHarnesses {
 		if err := reg.Register(h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sessions.SetHarnessResolver(func(id, ver string) (string, string, error) {
-		d, err := reg.MustGet(id, ver)
-		return d.ID, d.Version, err
-	})
+	sessions.SetHarnessResolver(reg.Resolve)
 
 	var cpRef *api.ControlPlane
 	cb := harness.HostCallbacks{
@@ -446,8 +437,6 @@ func seedGroupAndEnvAgent(t *testing.T, st *testStack, groupID, email, modelID, 
 	prefix := "/v1"
 	if harnessID != "" {
 		agentBody["harness"] = map[string]any{"id": harnessID, "version": "1"}
-	} else {
-		agentBody["harness"] = map[string]any{"id": "default", "version": "1"}
 	}
 	code, _, agResp, raw := httpJSON(t, "POST", st.srv.URL+prefix+"/agents", ak.PlainKey, nil, agentBody)
 	if code != 200 {
@@ -673,12 +662,8 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 
 	// Presenter parity: /cma/v1 strips harness, model_alias, and usage; /v1 exposes them.
 	_, _, cmaAg, _ := httpJSON(t, "GET", st.srv.URL+"/cma/v1/agents/"+agentID, keyA, nil, nil)
-	_, _, maAg, _ := httpJSON(t, "GET", st.srv.URL+"/v1/agents/"+agentID, keyA, nil, nil)
 	if _, has := cmaAg["harness"]; has {
 		t.Fatalf("/cma/v1 agent must strip harness: %v", cmaAg)
-	}
-	if maAg["harness"] == nil {
-		t.Fatalf("/v1 agent must include harness: %v", maAg)
 	}
 	_, _, cmaS, _ := httpJSON(t, "GET", st.srv.URL+"/cma/v1/sessions/"+sessID, keyA, nil, nil)
 	_, _, maS, _ := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sessID, keyA, nil, nil)
@@ -688,10 +673,11 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 	if _, has := cmaS["model_alias"]; has {
 		t.Fatalf("/cma/v1 session must strip model_alias, got %v", cmaS)
 	}
-	if cmaS["agent"].(map[string]any)["harness"] != nil {
-		t.Fatalf("/cma/v1 session agent must strip harness")
+	if _, has := cmaS["harness"]; has || cmaS["agent"].(map[string]any)["harness"] != nil {
+		t.Fatalf("/cma/v1 session must strip harness: %v", cmaS)
 	}
-	if maS["usage"] == nil || maS["model_alias"] != "fake-model" || maS["agent"].(map[string]any)["harness"] == nil {
+	// The agent names no harness; the session runs with the installation's default.
+	if maS["usage"] == nil || maS["model_alias"] != "fake-model" || !reflect.DeepEqual(maS["harness"], map[string]any{"id": "fake-harness", "version": "1"}) {
 		t.Fatalf("/v1 session missing harness/model_alias/usage: %v", maS)
 	}
 
@@ -991,16 +977,7 @@ func TestRetriesExhaustedArchiveDeleteAndCrashSettlement(t *testing.T) {
 }
 
 func TestNonResumableAllBranchesAndSandboxRPC(t *testing.T) {
-	nonResHarness := contracts.HarnessDeclaration{
-		ID:                     "nonres",
-		Version:                "1",
-		DriverCommand:          []string{fakeHarnessBinPath},
-		WorkerArtifactPath:     fakeHarnessBinPath,
-		WorkerArtifactSHA256:   strings.Repeat("1", 64),
-		SupportedProtocols:     []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-		SupportsResumeByCallID: false,
-		SupportsThinking:       true,
-	}
+	nonResHarness := fakeHarness("nonres", "1")
 	st := newTestStack(t, nil, nonResHarness)
 	key, envID, _ := seedGroupAndEnvAgent(t, st, "grp_nr", "nr@example.com", "fake-model", "nonres")
 	omitCode, _, omitAg, omitRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
@@ -1008,8 +985,10 @@ func TestNonResumableAllBranchesAndSandboxRPC(t *testing.T) {
 		"model":   map[string]any{"id": "fake-model"},
 		"harness": map[string]any{"id": "nonres"},
 	})
-	if omitCode != 200 || omitAg["harness"].(map[string]any)["version"] != "1" {
-		t.Fatalf("expected omitted harness.version to resolve to 1, got %d %s", omitCode, omitRaw)
+	// The agent keeps the harness as it names it: its sessions run with the default
+	// version of nonres when they start.
+	if omitCode != 200 || !reflect.DeepEqual(omitAg["harness"], map[string]any{"id": "nonres"}) {
+		t.Fatalf("an agent naming nonres without a version: %d %s", omitCode, omitRaw)
 	}
 	nrAgentID := omitAg["id"].(string)
 

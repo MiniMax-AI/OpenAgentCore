@@ -1,0 +1,38 @@
+{
+  "harnesses": [
+    {
+      "id": "minimax-code",
+      "version": "0.2.0-beta.8",
+      "default": true,
+      "dir": "minimax-code",
+      "driver": {
+        "runtime": "node",
+        "command": [
+          "driver.mjs"
+        ]
+      },
+      "worker": "dist/worker.bundle.mjs",
+      "protocol": 1,
+      "capabilities": [
+        "custom_tools.v1",
+        "mcp.v1",
+        "resume_by_call_id.v1",
+        "skills.v1",
+        "subagents.v1",
+        "submit_custom_tool_result.v1"
+      ],
+      "model_protocols": [
+        "anthropic-messages",
+        "openai-completions"
+      ],
+      "thinking": true,
+      "idempotent_tools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "driver_digest": "",
+      "worker_sha256": ""
+    }
+  ]
+}

@@ -27,6 +27,7 @@ func TestAgentVaultsReachItsSessionsAndAreAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetVaultStore(vs)
 	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef"), Vaults: vs,
 		SandboxMaxResources: contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 2048}})
@@ -216,6 +217,7 @@ func TestASessionWithASecretIsRefusedWhereNoSandboxCanKeepIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetVaultStore(vs)
 	kinds := []string{"e2b"}
 	sms.SetSandboxKinds(func(context.Context) []string { return kinds })

@@ -15,7 +15,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
@@ -82,18 +81,8 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBuiltinAuthProvider: %v", err)
 	}
-	hr, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                   "minimax-code",
-		Version:              "1",
-		DriverCommand:        []string{"/bin/true"},
-		WorkerArtifactPath:   "/bin/true",
-		WorkerArtifactSHA256: strings.Repeat("0", 64),
-		SupportedProtocols:   []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-		SupportsThinking:     true,
-	})
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
+	hr := installed(t, testBuild("minimax-code", "1", contracts.HarnessCapabilities...))
+	sessions.SetHarnessResolver(hr.Resolve)
 
 	spaFS := fstest.MapFS{
 		"index.html":    {Data: []byte("<!doctype html><html><body>OAC_SPA</body></html>")},
@@ -152,10 +141,6 @@ func TestConsoleUIAndIAMRoutes(t *testing.T) {
 	rBoot, bootBody, bootRaw := doReq(t, noRedirect, "GET", srv.URL+"/v1/console/bootstrap", "", "", nil, nil)
 	if rBoot.StatusCode != 200 || bootBody["auth_mode"] != "builtin" || bootBody["allow_signup"] != true {
 		t.Fatalf("unexpected bootstrap response: status=%d raw=%s", rBoot.StatusCode, bootRaw)
-	}
-	// The Console's agent form starts from the harness the server says is its default.
-	if bootBody["default_harness"] != "minimax-code" {
-		t.Fatalf("bootstrap names the default harness %v", bootBody["default_harness"])
 	}
 	if bootBody["first_run"] != true {
 		t.Fatalf("an install with no account should report first_run: %s", bootRaw)

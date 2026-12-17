@@ -46,6 +46,7 @@ func TestDispatcherWritesSandboxesFirstOrphansAndDeleteCascade(t *testing.T) {
 	ag := store.NewAgentRegistry(db, clk)
 	envs := store.NewEnvironmentStore(db, clk)
 	sm := store.NewSessionMetadataStore(db, es, ag, envs, bell, clk)
+	sm.SetHarnessResolver(anyHarness)
 
 	envRec, err := envs.Create(ctx, "g1", "disp-env", "", "cloud", nil, contracts.RawJSON(`{"type":"limited","allowed_hosts":["api.example.com"]}`), nil)
 	if err != nil {
@@ -298,6 +299,7 @@ func TestDispatcherShutdownStopsWorkQueueImmediately(t *testing.T) {
 	ag := store.NewAgentRegistry(db, clk)
 	envs := store.NewEnvironmentStore(db, clk)
 	sm := store.NewSessionMetadataStore(db, es, ag, envs, bell, clk)
+	sm.SetHarnessResolver(anyHarness)
 
 	envRec, err := envs.Create(ctx, "g1", "stop-env", "", "cloud", nil, contracts.RawJSON(`{"type":"unrestricted"}`), nil)
 	if err != nil {
@@ -515,4 +517,14 @@ func TestDispatcherTellsAMovedSessionItsFilesAreGone(t *testing.T) {
 	if got := notice(""); got != "" || len(cleared) != 0 {
 		t.Fatalf("in its own home: notice %q, cleared %v; want the plain restart notice and the volume kept", got, cleared)
 	}
+}
+
+// anyHarness is the one harness build of a dispatcher test: every session is bound to it.
+func anyHarness(*contracts.HarnessRef) (contracts.HarnessDeclaration, error) {
+	return contracts.HarnessDeclaration{
+		ID: "test-harness", Version: "1", Protocol: contracts.HarnessProtocolVersion,
+		DriverDigest: strings.Repeat("d", 64), WorkerArtifactSHA256: strings.Repeat("w", 64),
+		Capabilities:       contracts.HarnessCapabilities,
+		SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages, contracts.ModelProtocolOpenAICompletions},
+	}, nil
 }

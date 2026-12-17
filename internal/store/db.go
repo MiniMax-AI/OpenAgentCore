@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -82,6 +84,19 @@ func ApplySchema(ctx context.Context, db *sql.DB) error {
 }
 
 func applyAdditiveMigrations(ctx context.Context, db *sql.DB) error {
+	// A database without session_metadata.harness_driver_digest was last written by a
+	// server that put its harness into every agent it saved.
+	var bindsBuilds int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'session_metadata' AND COLUMN_NAME = 'harness_driver_digest'`,
+	).Scan(&bindsBuilds); err != nil {
+		return fmt.Errorf("check column session_metadata.harness_driver_digest: %w", err)
+	}
+	if bindsBuilds == 0 {
+		if err := forgetFilledInHarness(ctx, db); err != nil {
+			return fmt.Errorf("migrate the harness of agents: %w", err)
+		}
+	}
 	checks := []struct {
 		table string
 		col   string
@@ -105,6 +120,8 @@ func applyAdditiveMigrations(ctx context.Context, db *sql.DB) error {
 		{"environment_builds", "heartbeat_at", "ALTER TABLE environment_builds ADD COLUMN heartbeat_at BIGINT NOT NULL DEFAULT 0 AFTER owner"},
 		{"environment_builds", "installed_json", "ALTER TABLE environment_builds ADD COLUMN installed_json LONGTEXT NULL AFTER logs_text"},
 		{"vault_audit", "session_id", "ALTER TABLE vault_audit ADD COLUMN session_id VARCHAR(64) NOT NULL DEFAULT '' AFTER credential_id"},
+		{"session_metadata", "harness_driver_digest", "ALTER TABLE session_metadata ADD COLUMN harness_driver_digest VARCHAR(64) NOT NULL DEFAULT '' AFTER harness_version"},
+		{"session_metadata", "harness_worker_sha256", "ALTER TABLE session_metadata ADD COLUMN harness_worker_sha256 VARCHAR(64) NOT NULL DEFAULT '' AFTER harness_driver_digest"},
 	}
 	for _, c := range checks {
 		var cnt int
@@ -154,6 +171,56 @@ func applyAdditiveMigrations(ctx context.Context, db *sql.DB) error {
 			if _, err := db.ExecContext(ctx, ic.addSQL); err != nil {
 				return fmt.Errorf("migrate index %s.%s: %w", ic.table, ic.idxName, err)
 			}
+		}
+	}
+	return nil
+}
+
+// forgetFilledInHarness removes the harness {"id":"minimax-code","version":"0.2.0-beta.7"}
+// from the agent versions that hold it. The server before harness manifests wrote that
+// pair, its only build, into every agent it saved, named or not, so it records no choice.
+// Without it the agents run with the installation's default harness. The pair is data
+// that server left, not a name the code depends on; any other harness stays.
+func forgetFilledInHarness(ctx context.Context, db *sql.DB) error {
+	filled := map[string]any{"id": "minimax-code", "version": "0.2.0-beta.7"}
+	rows, err := db.QueryContext(ctx, `SELECT agent_id, version, body FROM agents WHERE harness_id = ? AND harness_version = ?`, filled["id"], filled["version"])
+	if err != nil {
+		return err
+	}
+	type version struct {
+		id   string
+		n    int64
+		body string
+	}
+	var found []version
+	for rows.Next() {
+		var v version
+		if err := rows.Scan(&v.id, &v.n, &v.body); err != nil {
+			rows.Close()
+			return err
+		}
+		found = append(found, v)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, v := range found {
+		obj, err := ParseOrderedObject([]byte(v.body))
+		if err != nil {
+			continue
+		}
+		var h map[string]any
+		if json.Unmarshal(obj.Fields["harness"], &h) != nil || !reflect.DeepEqual(h, filled) {
+			continue
+		}
+		obj.Delete("harness")
+		body, err := obj.MarshalRaw()
+		if err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE agents SET harness_id = '', harness_version = '', body = ? WHERE agent_id = ? AND version = ?`, string(body), v.id, v.n); err != nil {
+			return err
 		}
 	}
 	return nil

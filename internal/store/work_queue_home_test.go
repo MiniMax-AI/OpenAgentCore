@@ -18,6 +18,7 @@ func TestASessionStaysWithTheHomeThatHasItsFiles(t *testing.T) {
 	ag := NewAgentRegistry(db, nil)
 	envs := NewEnvironmentStore(db, nil)
 	sm := NewSessionMetadataStore(db, es, ag, envs, bell, nil)
+	sm.SetHarnessResolver(testHarness)
 	env, err := envs.Create(ctx, "g1", "env", "", "cloud", nil, contracts.RawJSON(`{"type":"unrestricted"}`), nil)
 	if err != nil {
 		t.Fatal(err)

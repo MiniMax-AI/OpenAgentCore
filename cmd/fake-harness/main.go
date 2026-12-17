@@ -1,15 +1,20 @@
 // Binary fake-harness is a standalone Go out-of-process Harness speaking the exact
 // bidirectional stdio JSON-RPC 2.0 Driver & AnswerPool protocol for multi-harness verification.
+// -protocol and -capabilities set what it answers to ping, so that a test can give it
+// another protocol or other capabilities than its manifest entry declares.
 package main
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,7 +113,13 @@ func callHost(ctx context.Context, method string, params any, out any) error {
 	}
 }
 
+var (
+	protocol     = flag.Int("protocol", contracts.HarnessProtocolVersion, "the driver protocol it says it speaks")
+	capabilities = flag.String("capabilities", contracts.CapResumeByCallID+","+contracts.CapSubmitCustomToolResult, "the capabilities it says it has, comma-separated")
+)
+
 func main() {
+	flag.Parse()
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for sc.Scan() {
@@ -146,7 +157,13 @@ func handleIncoming(frame rpcFrame) {
 		if hangPing.Load() {
 			return
 		}
-		res = map[string]any{"ok": true}
+		caps := []string{}
+		for _, c := range strings.Split(*capabilities, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				caps = append(caps, c)
+			}
+		}
+		res = contracts.PingResult{Protocol: *protocol, Capabilities: caps}
 
 	case "cancel":
 		var p contracts.CancelParams
@@ -343,16 +360,8 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		return contracts.DriveResult{}, err
 	}
 
-	afterInt := head.SettledSeq
-	if ctxHead.Revision > afterInt {
-		afterInt = ctxHead.Revision
-	}
-	var interrupts []contracts.StoredEvent
-	if err := callHost(ctx, "runner.log.events.read", map[string]any{
-		"scope_id": p.ScopeID,
-		"ref":      ref,
-		"opts":     contracts.EventQuery{Types: []string{"user.interrupt"}, AfterSeq: afterInt},
-	}, &interrupts); err == nil && len(interrupts) > 0 {
+	// interrupted ends the turn the way a user.interrupt does.
+	interrupted := func() (contracts.DriveResult, error) {
 		if err := callHost(ctx, "runner.writer.append", map[string]any{
 			"scope_id": p.ScopeID,
 			"ref":      ref,
@@ -365,6 +374,19 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 			return contracts.DriveResult{}, err
 		}
 		return contracts.DriveResult{Closed: true}, nil
+	}
+
+	afterInt := head.SettledSeq
+	if ctxHead.Revision > afterInt {
+		afterInt = ctxHead.Revision
+	}
+	var interrupts []contracts.StoredEvent
+	if err := callHost(ctx, "runner.log.events.read", map[string]any{
+		"scope_id": p.ScopeID,
+		"ref":      ref,
+		"opts":     contracts.EventQuery{Types: []string{"user.interrupt"}, AfterSeq: afterInt},
+	}, &interrupts); err == nil && len(interrupts) > 0 {
+		return interrupted()
 	}
 
 	promptText := extractLatestPrompt(unconsumed)
@@ -494,9 +516,12 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 				return contracts.DriveResult{Lost: true}, nil
 			}
 			select {
-			case <-st.ringCh:
+			case ring := <-st.ringCh:
 				if isCancelled() {
 					return contracts.DriveResult{Lost: true}, nil
+				}
+				if slices.Contains(ring.Types, "user.interrupt") {
+					return interrupted()
 				}
 			case <-timer.C:
 				return finishWithText(ctx, p, ref, rev, "hold completed")
@@ -653,7 +678,9 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		return contracts.DriveResult{Yielded: true}, nil
 	}
 
-	replyText := "fake-harness reply: " + promptText
+	// The reply names the program, so a test that installs copies of it under other names
+	// sees which one answered.
+	replyText := filepath.Base(os.Args[0]) + " reply: " + promptText
 	if len(unconsumed) == 0 && hasSandboxToolResult(ctxHead.Records) {
 		replyText = "sandbox ask completed"
 	}
@@ -711,13 +738,19 @@ func finishWithText(ctx context.Context, p contracts.DriveParams, ref contracts.
 		return contracts.DriveResult{}, err
 	}
 
+	// What the reply "used": one input token, and one output token per byte of the reply.
+	usage, _ := json.Marshal(map[string]any{
+		"model_request_id": "mr-" + p.ScopeID,
+		"model":            p.LLM.Model,
+		"model_usage":      map[string]int{"input_tokens": 1, "output_tokens": len(text)},
+	})
 	if err := callHost(ctx, "runner.writer.append", map[string]any{
 		"scope_id": p.ScopeID,
 		"ref":      ref,
-		"events": []contracts.NewEvent{{
-			Type: "session.status_idle",
-			Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`),
-		}},
+		"events": []contracts.NewEvent{
+			{Type: "span.model_request_end", Body: contracts.RawJSON(usage)},
+			{Type: "session.status_idle", Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`)},
+		},
 		"opts": contracts.AppendOptions{},
 	}, nil); err != nil {
 		return contracts.DriveResult{}, err

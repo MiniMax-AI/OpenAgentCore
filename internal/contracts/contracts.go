@@ -1609,6 +1609,8 @@ type RunReleaseOptions struct {
 	ResetAttempts   bool
 	RestoreAttempts bool
 	LastError       string
+	// Stop ends the turn with LastError at once instead of retrying it.
+	Stop bool
 }
 
 type RunQueue interface {
@@ -1649,8 +1651,12 @@ type SandboxSpec struct {
 	Traceparent            string             `json:"traceparent,omitempty"`
 	HarnessID          string             `json:"harnessId"`
 	HarnessVersion     string             `json:"harnessVersion"`
+	// WorkerEntrypoint is the worker of the session's harness build and WorkerArtifactSHA
+	// its digest as the session is bound to it. HarnessRefused, when set, is why the
+	// worker must not start: the build is no longer installed as it was.
 	WorkerEntrypoint   string             `json:"workerEntrypoint"`
 	WorkerArtifactSHA  string             `json:"workerArtifactSha256"`
+	HarnessRefused     string                `json:"harnessRefused,omitempty"`
 	FileMounts         []SandboxFileMount    `json:"fileMounts,omitempty"`
 	MemoryMounts       []SandboxMemoryMount  `json:"memoryMounts,omitempty"`
 	SkillMounts        []SandboxSkillMount   `json:"skillMounts,omitempty"`
@@ -1886,8 +1892,55 @@ type HarnessRef struct {
 	Version string `json:"version,omitempty"`
 }
 
-// HarnessDeclaration freezes per-harness capabilities, driver/worker runtime
-// artifacts, and idempotent sandbox tool sets in the Go control plane.
+// HarnessProtocolVersion is the version of the driver protocol this server speaks. A
+// driver states the one it speaks in its answer to ping; one that speaks another is not
+// run.
+const HarnessProtocolVersion = 1
+
+// The capabilities a harness can have: what the platform decides with. Each name carries
+// the version of its meaning.
+const (
+	// CapSubagents: the driver runs the threads of an agent's multiagent block.
+	CapSubagents = "subagents.v1"
+	// CapMCP: the driver gives the agent the tools of its mcp_toolset entries.
+	CapMCP = "mcp.v1"
+	// CapCustomTools: the driver offers the agent's custom tools to the model.
+	CapCustomTools = "custom_tools.v1"
+	// CapSkills: the driver tells the model of the agent's skills.
+	CapSkills = "skills.v1"
+	// CapResumeByCallID: the driver resumes a turn at the tool call it waited on. Without
+	// it the runner settles what a turn left open before driving the next one.
+	CapResumeByCallID = "resume_by_call_id.v1"
+	// CapSubmitCustomToolResult: the driver takes a user.custom_tool_result through
+	// submitCustomToolResult. Without it the server records the result itself.
+	CapSubmitCustomToolResult = "submit_custom_tool_result.v1"
+)
+
+// HarnessCapabilities lists every capability the platform knows.
+var HarnessCapabilities = []string{CapCustomTools, CapMCP, CapResumeByCallID, CapSkills, CapSubagents, CapSubmitCustomToolResult}
+
+// PingParams is what the host sends with ping; PingResult is a driver's answer.
+type PingParams struct {
+	Protocol int `json:"protocol"`
+}
+
+type PingResult struct {
+	Protocol     int      `json:"protocol"`
+	Capabilities []string `json:"capabilities"`
+}
+
+// HarnessBinding is the harness build a session runs with for its whole life. A session
+// created before bindings were stored has no digests; its first turn stores them. A build
+// without a sandbox worker has no worker digest.
+type HarnessBinding struct {
+	ID           string
+	Version      string
+	DriverDigest string
+	WorkerSHA256 string
+}
+
+// HarnessDeclaration describes one installed harness build: its driver and worker
+// artifacts, what it supports, and the tools that are safe to repeat.
 type HarnessDeclaration struct {
 	ID                              string
 	Version                         string
@@ -1902,6 +1955,33 @@ type HarnessDeclaration struct {
 	SupportsThinking                bool
 	SupportsPTC                     bool
 	IdempotentSandboxTools          map[string]struct{}
+	// Protocol is the driver protocol version the build speaks; Capabilities what it
+	// declares. DriverDir holds the driver's files, which DriverDigest covers.
+	Protocol     int
+	Capabilities []string
+	DriverDir    string
+	DriverDigest string
+}
+
+// Binding is the binding of a session to this build.
+func (d HarnessDeclaration) Binding() HarnessBinding {
+	return HarnessBinding{ID: d.ID, Version: d.Version, DriverDigest: d.DriverDigest, WorkerSHA256: d.WorkerArtifactSHA256}
+}
+
+// Has reports whether the build declares a capability.
+func (d HarnessDeclaration) Has(capability string) bool {
+	return slices.Contains(d.Capabilities, capability)
+}
+
+// Missing gives the capabilities of needs the build does not declare.
+func (d HarnessDeclaration) Missing(needs []string) []string {
+	var out []string
+	for _, c := range needs {
+		if !d.Has(c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // ValidateHarnessDeclaration enforces structural invariants (including forbidding
@@ -1913,8 +1993,8 @@ func ValidateHarnessDeclaration(decl HarnessDeclaration) error {
 	if len(decl.DriverCommand) == 0 || strings.TrimSpace(decl.DriverCommand[0]) == "" {
 		return errors.New("harness driver command is required")
 	}
-	if strings.TrimSpace(decl.WorkerArtifactPath) == "" || len(decl.WorkerArtifactSHA256) != 64 {
-		return errors.New("harness worker artifact path and 64-char sha256 are required")
+	if (decl.WorkerArtifactPath != "" || decl.WorkerArtifactSHA256 != "") && len(decl.WorkerArtifactSHA256) != 64 {
+		return errors.New("a harness worker artifact needs its 64-char sha256")
 	}
 	if !decl.SupportsResumeByCallID && decl.SupportsPTC {
 		return errors.New("harness cannot enable SupportsPTC when SupportsResumeByCallID is false")
@@ -1922,7 +2002,52 @@ func ValidateHarnessDeclaration(decl HarnessDeclaration) error {
 	if len(decl.SupportedProtocols) == 0 {
 		return errors.New("harness must declare at least one supported model protocol")
 	}
+	for _, c := range decl.Capabilities {
+		if !slices.Contains(HarnessCapabilities, c) {
+			return fmt.Errorf("unknown capability %q (known: %s)", c, strings.Join(HarnessCapabilities, ", "))
+		}
+	}
 	return nil
+}
+
+// AgentNeeds gives the capabilities an agent's definition needs a harness to have: a
+// multiagent block or tool needs sub-agents, an mcp_toolset MCP, a custom tool custom
+// tools, and skills skills. An agent with none of these runs on any harness.
+func AgentNeeds(agent RawJSON) []string {
+	var a struct {
+		Multiagent json.RawMessage `json:"multiagent"`
+		Tools      []struct {
+			Type string `json:"type"`
+		} `json:"tools"`
+		Skills []json.RawMessage `json:"skills"`
+	}
+	if json.Unmarshal(agent, &a) != nil {
+		return nil
+	}
+	var needs []string
+	add := func(c string) {
+		if !slices.Contains(needs, c) {
+			needs = append(needs, c)
+		}
+	}
+	if m := strings.TrimSpace(string(a.Multiagent)); m != "" && m != "null" {
+		add(CapSubagents)
+	}
+	for _, t := range a.Tools {
+		switch t.Type {
+		case "multiagent_20261001":
+			add(CapSubagents)
+		case "mcp_toolset":
+			add(CapMCP)
+		case "custom":
+			add(CapCustomTools)
+		}
+	}
+	if len(a.Skills) > 0 {
+		add(CapSkills)
+	}
+	slices.Sort(needs)
+	return needs
 }
 
 // IsToolIdempotent reports whether a sandbox tool call is idempotent, preferring

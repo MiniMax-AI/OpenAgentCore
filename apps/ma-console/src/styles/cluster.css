@@ -305,10 +305,23 @@
   cursor: pointer;
 }
 
+.cl-table.is-static tbody tr {
+  cursor: default;
+}
+
 .cl-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.cl-reason {
+  margin-top: 4px;
+  max-width: 520px;
+  color: var(--red);
+  font-size: 12px;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .cl-path-note {

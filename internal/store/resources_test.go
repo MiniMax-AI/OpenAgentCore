@@ -226,6 +226,7 @@ func TestVaultsCredentialsEncryptionAndSessionFileMounts(t *testing.T) {
 	ar := NewAgentRegistry(db, nil)
 	envs := NewEnvironmentStore(db, nil)
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetFileStore(fs)
 	sms.SetVaultStore(vs)
 	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef")})

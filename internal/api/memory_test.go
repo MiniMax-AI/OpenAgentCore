@@ -29,6 +29,7 @@ func TestHTTPMemoryStoresMemoriesVersionsAndSessionAttach(t *testing.T) {
 	envs := store.NewEnvironmentStore(db, nil)
 	memStore := store.NewMemoryStore(db, nil)
 	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(anyHarness)
 	sessions.SetMemoryStore(memStore)
 	idem := store.NewIdempotencyStore(db, nil)
 	builtin, err := store.NewBuiltinAuthProvider(db, []byte("test-secret-32-bytes-minimum-len!"), nil)

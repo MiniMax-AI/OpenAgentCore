@@ -116,7 +116,10 @@ function buildRows(model: ClusterModel, variant: MapVariant): Record<GroupId, Ro
     runner: [
       ...instanceRows(g.runner, 4),
       ...(model.harnesses.length > 0
-        ? [{ t: 'sub', label: 'Harness' } as Row, ...model.harnesses.slice(0, 3).map((h) => plain(h.id, h.version, true))]
+        ? [
+            { t: 'sub', label: t('Harnesses') } as Row,
+            ...model.harnesses.slice(0, 3).map((h): Row => ({ t: 'plain', name: h.id, meta: h.version, mono: true, status: h.status === 'failed' ? 'down' : 'up' })),
+          ]
         : []),
     ],
     model: instanceRows(g.model, 3),

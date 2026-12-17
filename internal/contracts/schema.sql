@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS `session_metadata` (
   `agent_version`             BIGINT NOT NULL,
   `harness_id`                VARCHAR(64) NOT NULL,
   `harness_version`           VARCHAR(64) NOT NULL,
+  `harness_driver_digest`     VARCHAR(64) NOT NULL DEFAULT '',
+  `harness_worker_sha256`     VARCHAR(64) NOT NULL DEFAULT '',
   `environment_id`            VARCHAR(64) NOT NULL,
   `environment_build_id`      VARCHAR(64) NOT NULL DEFAULT '',
   `environment_snapshot_json` LONGTEXT NULL,

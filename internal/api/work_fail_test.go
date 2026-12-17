@@ -23,6 +23,7 @@ func TestWorkFailAnswersOpenSandboxCallsAndStops(t *testing.T) {
 	agents := store.NewAgentRegistry(db, nil)
 	envs := store.NewEnvironmentStore(db, nil)
 	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(anyHarness)
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	wq := store.NewWorkQueue(db, es, sl, bell, store.WorkQueueOptions{WorkSecret: secret})
 

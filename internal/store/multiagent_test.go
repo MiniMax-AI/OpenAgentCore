@@ -41,6 +41,7 @@ func setupMultiagentStoreDeps(t *testing.T) (
 		t.Fatalf("NewFileStore: %v", ferr)
 	}
 	sessions = NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(testHarness)
 	segs = NewUsageSegmentStore(db)
 	groupID = "grp_g6_" + newRandomID("t")
 

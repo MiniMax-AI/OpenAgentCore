@@ -287,9 +287,9 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 }
 
 func TestMiniMaxCodeFullBehaviorMatrix(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	st := newTestStack(t, nil, decl)
 	llm := newScriptedAnthropicServer(t)
@@ -930,9 +930,9 @@ func TestRealModelSmoke(t *testing.T) {
 		t.Fatalf("missing MA_INFERENCE__BASE_URL / API_KEY / DEFAULT_MODEL in env")
 	}
 
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	st := newTestStack(t, []string{"NODE_USE_ENV_PROXY=1"}, decl)
 	ctx := context.Background()

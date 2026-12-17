@@ -4,12 +4,20 @@ A harness that runs each turn through `mcode`, the command of `@minimax-ai/code`
 changing it. Install it with `npm i -g @minimax-ai/code`, or name its binary with
 `OAC_MCODE_BIN` or `--mcode-bin`.
 
-The CLI runs on the server's host, not in the session's sandbox, so the server registers
-the harness only when it is started with `OAC_ENABLE_MINIMAX_CODE_CLI=1`. It then needs
-`mcode` and this directory (`OAC_MINIMAX_CODE_CLI_DIR`, or `harnesses/minimax-code-cli`
-above where it runs), and does not start without them. An agent uses the harness with
-`"harness": {"id": "minimax-code-cli"}` on `/v1`; it is never the harness of an agent that
-names none.
+The CLI runs on the server's host, not in the session's sandbox, so the harness is
+installed only when the operator adds it to the [manifest](../../docs/contracts.md#manifest),
+with this directory beside the manifest and the version in its `package.json`. It has no
+sandbox worker:
+
+```json
+{"id": "minimax-code-cli", "version": "0.8.1", "dir": "minimax-code-cli",
+ "driver": {"runtime": "node", "command": ["driver.mjs"]},
+ "protocol": 1, "capabilities": [], "model_protocols": ["anthropic-messages", "openai-completions"], "thinking": true}
+```
+
+Then `oac-server -seal-harness-manifest` and a restart. Its driver says it is not available
+when `mcode` cannot be found. An agent uses the harness with
+`"harness": {"id": "minimax-code-cli"}` on `/v1`.
 
 The CLI runs with its own tools; its mode without them drops the agent's instructions. So
 the agent has to list `{"type": "agent_toolset_20260401"}` in its `tools`, and a turn of

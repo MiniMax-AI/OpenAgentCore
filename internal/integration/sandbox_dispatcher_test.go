@@ -174,9 +174,9 @@ func newSandboxToolLLMServer(t *testing.T) *sandboxToolLLMServer {
 }
 
 func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
-		t.Fatalf("MiniMaxCodeDeclaration: %v", err)
+		t.Fatal(err)
 	}
 	ctx := context.Background()
 
@@ -205,10 +205,7 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 		Clock:          clock,
 	})
 	sessions := store.NewSessionMetadataStore(st.db, es, st.agents, st.envs, st.bell, clock)
-	sessions.SetHarnessResolver(func(id, ver string) (string, string, error) {
-		d, err := st.harnesses.MustGet(id, ver)
-		return d.ID, d.Version, err
-	})
+	sessions.SetHarnessResolver(st.harnesses.Resolve)
 
 	workSecret := []byte("g3-test-work-secret-0123456789ab")
 	wq := store.NewWorkQueue(st.db, es, sl, st.bell, store.WorkQueueOptions{
@@ -218,9 +215,7 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 		LeaseMs:            2_000,
 		PollFallback:       40 * time.Millisecond,
 		Clock:              clock,
-		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
-			return st.harnesses.Get(id, ver)
-		},
+		HarnessResolver:    st.harnesses.Bound,
 	})
 
 	cb := harness.HostCallbacks{

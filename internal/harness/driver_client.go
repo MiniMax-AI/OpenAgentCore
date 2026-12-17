@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -139,9 +140,77 @@ type rpcReply struct {
 	err    *jsonRPCWireError
 }
 
-func spawnStdioPeer(ctx context.Context, argv []string, env []string, handler func(context.Context, string, contracts.RawJSON) (any, error)) (*stdioPeer, error) {
+// HandshakeError says why a driver's answer to ping does not match its manifest entry.
+type HandshakeError struct{ Reason string }
+
+func (e *HandshakeError) Error() string { return e.Reason }
+
+// checkPing compares a driver's answer to ping with its build's declaration: the driver
+// must speak the build's protocol and confirm every capability the build declares. What
+// it offers beyond that is not used.
+func checkPing(decl contracts.HarnessDeclaration, res contracts.PingResult) error {
+	if res.Protocol == 0 {
+		return &HandshakeError{Reason: "the driver's answer to ping does not say which protocol it speaks"}
+	}
+	if res.Protocol != decl.Protocol {
+		return &HandshakeError{Reason: fmt.Sprintf("the driver speaks protocol %d, and the manifest says %d", res.Protocol, decl.Protocol)}
+	}
+	var unconfirmed []string
+	for _, c := range decl.Capabilities {
+		if !slices.Contains(res.Capabilities, c) {
+			unconfirmed = append(unconfirmed, c)
+		}
+	}
+	if len(unconfirmed) > 0 {
+		return &HandshakeError{Reason: fmt.Sprintf("the driver does not confirm %s, which the manifest declares", strings.Join(unconfirmed, ", "))}
+	}
+	return nil
+}
+
+// startPeer starts a build's driver and checks its handshake. A build whose files changed
+// or whose driver does not match its declaration is made unavailable.
+func (r *Registry) startPeer(ctx context.Context, decl contracts.HarnessDeclaration, env []string, handler func(context.Context, string, contracts.RawJSON) (any, error)) (*stdioPeer, error) {
+	if decl.DriverDir != "" {
+		if got, err := DirDigest(decl.DriverDir); err != nil || got != decl.DriverDigest {
+			reason := fmt.Sprintf("the files under %s have changed since the server started", decl.DriverDir)
+			if err != nil {
+				reason = err.Error()
+			}
+			r.Disable(decl, reason)
+			return nil, &HandshakeError{Reason: reason}
+		}
+	}
+	peer, res, err := spawnStdioPeer(ctx, decl.DriverCommand, env, handler)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPing(decl, res); err != nil {
+		_ = peer.Kill()
+		r.Disable(decl, err.Error())
+		return nil, err
+	}
+	return peer, nil
+}
+
+// Probe starts the driver of every available build once, checks its handshake, and stops
+// it. A build that fails is made unavailable with the reason.
+func (r *Registry) Probe(ctx context.Context, env []string) {
+	for _, decl := range r.Available() {
+		peer, err := r.startPeer(ctx, decl, env, func(context.Context, string, contracts.RawJSON) (any, error) {
+			return nil, &store.OwnershipLostError{Detail: "a probe serves no callbacks"}
+		})
+		if err != nil {
+			r.Disable(decl, err.Error())
+			continue
+		}
+		_ = peer.Kill()
+	}
+}
+
+func spawnStdioPeer(ctx context.Context, argv []string, env []string, handler func(context.Context, string, contracts.RawJSON) (any, error)) (*stdioPeer, contracts.PingResult, error) {
+	var res contracts.PingResult
 	if len(argv) == 0 || argv[0] == "" {
-		return nil, fmt.Errorf("empty stdio driver command")
+		return nil, res, fmt.Errorf("empty stdio driver command")
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	if len(env) > 0 {
@@ -149,20 +218,20 @@ func spawnStdioPeer(ctx context.Context, argv []string, env []string, handler fu
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, res, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return nil, err
+		return nil, res, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return nil, err
+		return nil, res, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, res, err
 	}
 
 	p := &stdioPeer{
@@ -177,14 +246,14 @@ func spawnStdioPeer(ctx context.Context, argv []string, env []string, handler fu
 	go io.Copy(io.Discard, stderr)
 	go p.readLoop(stdout)
 
-	// Verify readiness with synchronous ping.
+	// The handshake: the driver says which protocol it speaks and what it can do.
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := p.Call(pingCtx, "ping", map[string]any{}, nil); err != nil {
+	if err := p.Call(pingCtx, "ping", contracts.PingParams{Protocol: contracts.HarnessProtocolVersion}, &res); err != nil {
 		_ = p.Kill()
-		return nil, fmt.Errorf("harness driver ping failed: %w", err)
+		return nil, res, fmt.Errorf("harness driver ping failed: %w", err)
 	}
-	return p, nil
+	return p, res, nil
 }
 
 func (p *stdioPeer) readLoop(r io.Reader) {
@@ -383,21 +452,18 @@ type scopeEntry struct {
 	cancelErr error
 }
 
-func SpawnDriverProcess(ctx context.Context, decl contracts.HarnessDeclaration, callbacks HostCallbacks, env []string) (*DriverProcess, error) {
-	return SpawnDriverProcessWithLiveness(ctx, decl, callbacks, env, defaultPingInterval, defaultDeadAfter)
-}
-
-func SpawnDriverProcessWithLiveness(ctx context.Context, decl contracts.HarnessDeclaration, callbacks HostCallbacks, env []string, pingInterval, deadAfter time.Duration) (*DriverProcess, error) {
+func (p *DriverPool) spawn(ctx context.Context, decl contracts.HarnessDeclaration) (*DriverProcess, error) {
 	dp := &DriverProcess{
 		decl:      decl,
-		callbacks: callbacks,
+		callbacks: p.callbacks,
 		ringCh:    make(chan contracts.Ring, 256),
 		scopes:    make(map[string]*scopeEntry),
 	}
-	peer, err := spawnStdioPeer(ctx, decl.DriverCommand, env, dp.handleCallback)
+	peer, err := p.registry.startPeer(ctx, decl, p.env, dp.handleCallback)
 	if err != nil {
 		return nil, err
 	}
+	pingInterval, deadAfter := p.pingInterval, p.deadAfter
 	dp.peer = peer
 	go dp.watchExit()
 	go dp.ringLoop()
@@ -435,7 +501,7 @@ func (d *DriverProcess) livenessLoop(pingInterval, deadAfter time.Duration) {
 				pingTimeout = half
 			}
 			pCtx, cancel := context.WithTimeout(context.Background(), pingTimeout)
-			_ = d.peer.Call(pCtx, "ping", map[string]any{}, nil)
+			_ = d.peer.Call(pCtx, "ping", contracts.PingParams{Protocol: contracts.HarnessProtocolVersion}, nil)
 			cancel()
 			lastAfter := time.Unix(0, d.peer.lastActivityNs.Load())
 			if time.Since(lastAfter) > deadAfter {
@@ -658,18 +724,18 @@ func (p *DriverPool) Acquire(ctx context.Context, decl contracts.HarnessDeclarat
 		if dp, ok := p.quarantined[sessionID]; ok && dp.IsAlive() {
 			return dp, nil
 		}
-		dp, err := SpawnDriverProcessWithLiveness(ctx, decl, p.callbacks, p.env, p.pingInterval, p.deadAfter)
+		dp, err := p.spawn(ctx, decl)
 		if err != nil {
 			return nil, err
 		}
 		p.quarantined[sessionID] = dp
 		return dp, nil
 	}
-	k := keyOf(decl.ID, decl.Version)
+	k := buildKey(decl)
 	if dp, ok := p.shared[k]; ok && dp.IsAlive() {
 		return dp, nil
 	}
-	dp, err := SpawnDriverProcessWithLiveness(ctx, decl, p.callbacks, p.env, p.pingInterval, p.deadAfter)
+	dp, err := p.spawn(ctx, decl)
 	if err != nil {
 		return nil, err
 	}
@@ -677,41 +743,15 @@ func (p *DriverPool) Acquire(ctx context.Context, decl contracts.HarnessDeclarat
 	return dp, nil
 }
 
-// Warmup pre-spawns the shared DriverProcess for each harness declaration so
-// the first turn does not pay cold process/runtime startup latency. On partial
-// error, any newly spawned driver processes are closed before returning.
-func (p *DriverPool) Warmup(ctx context.Context, decls ...contracts.HarnessDeclaration) error {
-	type spawnedEntry struct {
-		key string
-		dp  *DriverProcess
-	}
-	var newlySpawned []spawnedEntry
-	for _, decl := range decls {
-		k := keyOf(decl.ID, decl.Version)
-		p.mu.Lock()
-		prev, existed := p.shared[k]
-		alreadyAlive := existed && prev != nil && prev.IsAlive()
-		p.mu.Unlock()
-
-		dp, err := p.Acquire(ctx, decl, "", false)
-		if err != nil {
-			p.mu.Lock()
-			for _, ent := range newlySpawned {
-				if cur, ok := p.shared[ent.key]; ok && cur == ent.dp {
-					delete(p.shared, ent.key)
-				}
-			}
-			p.mu.Unlock()
-			for _, ent := range newlySpawned {
-				_ = ent.dp.Close()
-			}
-			return err
-		}
-		if !alreadyAlive {
-			newlySpawned = append(newlySpawned, spawnedEntry{key: k, dp: dp})
+// Warmup starts the shared driver of every available build, so that the first turn does
+// not wait for it and a driver that does not start or does not match its declaration is
+// found at once. Such a build is made unavailable with the reason.
+func (p *DriverPool) Warmup(ctx context.Context) {
+	for _, decl := range p.registry.Available() {
+		if _, err := p.Acquire(ctx, decl, "", false); err != nil {
+			p.registry.Disable(decl, err.Error())
 		}
 	}
-	return nil
 }
 
 func (p *DriverPool) BroadcastRing(ctx context.Context, ring contracts.Ring) {
@@ -784,7 +824,7 @@ func NewAnswerPool(registry *Registry, callbacks HostCallbacks, env []string) *A
 }
 
 func (a *AnswerPool) getPeer(ctx context.Context, decl contracts.HarnessDeclaration) (*stdioPeer, error) {
-	k := keyOf(decl.ID, decl.Version)
+	k := buildKey(decl)
 	a.mu.Lock()
 	peer := a.peers[k]
 	a.mu.Unlock()
@@ -792,7 +832,7 @@ func (a *AnswerPool) getPeer(ctx context.Context, decl contracts.HarnessDeclarat
 		return peer, nil
 	}
 
-	newPeer, err := spawnStdioPeer(ctx, decl.DriverCommand, a.env, func(cbCtx context.Context, method string, params contracts.RawJSON) (any, error) {
+	newPeer, err := a.registry.startPeer(ctx, decl, a.env, func(cbCtx context.Context, method string, params contracts.RawJSON) (any, error) {
 		var probe struct {
 			SessionID string            `json:"sessionId"`
 			Ref       contracts.ThreadRef `json:"ref"`

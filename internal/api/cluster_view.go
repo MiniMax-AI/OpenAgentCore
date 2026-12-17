@@ -9,12 +9,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// ClusterHarness names one harness the server can run sessions with.
-type ClusterHarness struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
-}
-
 // ClusterResponse is the cluster map: which processes are alive and what they are doing.
 type ClusterResponse struct {
 	Type           string                  `json:"type"`
@@ -24,7 +18,6 @@ type ClusterResponse struct {
 	MetricsEnabled bool                    `json:"metrics_enabled"`
 	Instances      []store.ClusterInstance `json:"instances"`
 	Sandboxes      []store.ClusterSandbox  `json:"sandboxes"`
-	Harnesses      []ClusterHarness        `json:"harnesses"`
 }
 
 // handleCluster serves GET /v1/cluster to administrators. Instances are installation-wide;
@@ -50,12 +43,6 @@ func (cp *ControlPlane) handleCluster(w http.ResponseWriter, r *http.Request, di
 		MetricsEnabled: cp.Telemetry != nil && cp.Telemetry.MetricsEnabled && cp.Telemetry.Registry != nil,
 		Instances:      []store.ClusterInstance{},
 		Sandboxes:      []store.ClusterSandbox{},
-		Harnesses:      []ClusterHarness{},
-	}
-	if cp.Harnesses != nil {
-		for _, h := range cp.Harnesses.List() {
-			out.Harnesses = append(out.Harnesses, ClusterHarness{ID: h.ID, Version: h.Version})
-		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)

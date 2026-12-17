@@ -129,7 +129,28 @@ func (p *cliMockPreviews) Append(_ context.Context, _ string, previews []contrac
 	return nil
 }
 
-func TestMiniMaxCodeCLIDeclarationAndDriveStreamJSON(t *testing.T) {
+// cliBuild loads minimax-code-cli from a manifest entry like the one its README gives,
+// with the mcode command at mcode.
+func cliBuild(t *testing.T, mcode string) (*Registry, contracts.HarnessDeclaration) {
+	t.Helper()
+	entry := ManifestEntry{ID: "minimax-code-cli", Version: "0.8.1", Dir: "minimax-code-cli", Protocol: contracts.HarnessProtocolVersion,
+		Capabilities: []string{}, ModelProtocols: []string{"anthropic-messages", "openai-completions"}, Thinking: true}
+	entry.Driver.Runtime = "node"
+	entry.Driver.Command = []string{"driver.mjs", "--mcode-bin=" + mcode}
+	reg := Load(repoManifest(t, entry), "")
+	decl, err := reg.Resolve(&contracts.HarnessRef{ID: "minimax-code-cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg, decl
+}
+
+// spawnDriver starts one driver of a build outside any shared pool.
+func spawnDriver(ctx context.Context, reg *Registry, decl contracts.HarnessDeclaration, cb HostCallbacks, env []string) (*DriverProcess, error) {
+	return NewDriverPool(reg, cb, env).spawn(ctx, decl)
+}
+
+func TestMiniMaxCodeCLIManifestEntryAndDriveStreamJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	argsLog := filepath.Join(tmpDir, "mcode_args.log")
 	stdinLog := filepath.Join(tmpDir, "mcode_stdin.log")
@@ -184,17 +205,10 @@ process.stdin.on("end", () => {
 		t.Fatalf("write mock mcode: %v", err)
 	}
 
-	resolvedBin, err := ResolveMcodeBinary(mockMcode)
-	if err != nil || resolvedBin == "" {
-		t.Fatalf("ResolveMcodeBinary: %v", err)
-	}
-
-	// Intentionally use opts.McodeBin WITHOUT OAC_MCODE_BIN in env, and strip node from PATH to verify process.execPath PATH prepending.
-	decl, err := MiniMaxCodeCLIDeclaration(MiniMaxCodeCLIOptions{McodeBin: mockMcode})
-	if err != nil {
-		t.Fatalf("MiniMaxCodeCLIDeclaration: %v", err)
-	}
-	if decl.ID != MiniMaxCodeCLIHarnessID || decl.SupportsResumeByCallID {
+	// The mcode command is named in the driver's command, not in its environment, and
+	// node is not on the driver's PATH: the driver puts its own directory there.
+	reg, decl := cliBuild(t, mockMcode)
+	if decl.ID != "minimax-code-cli" || decl.SupportsResumeByCallID || len(decl.Capabilities) != 0 {
 		t.Fatalf("unexpected decl: %+v", decl)
 	}
 
@@ -221,13 +235,13 @@ process.stdin.on("end", () => {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{
+	dp, err := spawnDriver(ctx, reg, decl, HostCallbacks{
 		Log:      logMock,
 		Agents:   &cliMockAgents{},
 		Previews: previewsMock,
 	}, env)
 	if err != nil {
-		t.Fatalf("SpawnDriverProcess: %v", err)
+		t.Fatalf("spawnDriver: %v", err)
 	}
 	defer dp.Close()
 
@@ -350,7 +364,7 @@ process.stdin.on("end", () => {
 
 	// Cancel kills running child mcode process
 	slowEnv := append(env, "TEST_SLEEP_CANCEL=1")
-	dpSlow, err := SpawnDriverProcess(ctx, decl, HostCallbacks{
+	dpSlow, err := spawnDriver(ctx, reg, decl, HostCallbacks{
 		Log: &cliMockSessionLog{
 			unconsumed: []contracts.StoredEvent{{
 				SessionID: "sess_cli_2",
@@ -366,7 +380,7 @@ process.stdin.on("end", () => {
 		Previews: previewsMock,
 	}, slowEnv)
 	if err != nil {
-		t.Fatalf("SpawnDriverProcess slow: %v", err)
+		t.Fatalf("spawnDriver slow: %v", err)
 	}
 	defer dpSlow.Close()
 
@@ -404,10 +418,7 @@ func TestMiniMaxCodeCLIRefusesWhatItCannotHonour(t *testing.T) {
 	if err := os.WriteFile(mockMcode, []byte("#!/bin/sh\ntouch \"$TEST_RAN\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	decl, err := MiniMaxCodeCLIDeclaration(MiniMaxCodeCLIOptions{McodeBin: mockMcode})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg, decl := cliBuild(t, mockMcode)
 	whole := contracts.DriverLLMConfig{Model: "MiniMax-Text-01", API: contracts.ModelProtocolAnthropicMessages, BaseURL: "http://127.0.0.1:9999", APIKey: "sk-test"}
 	for _, tc := range []struct {
 		llm         contracts.DriverLLMConfig
@@ -424,10 +435,10 @@ func TestMiniMaxCodeCLIRefusesWhatItCannotHonour(t *testing.T) {
 			nextSeq:    1,
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		dp, err := SpawnDriverProcess(ctx, decl, HostCallbacks{Log: logMock, Agents: &cliMockAgents{tools: tc.tools}, Previews: &cliMockPreviews{}},
+		dp, err := spawnDriver(ctx, reg, decl, HostCallbacks{Log: logMock, Agents: &cliMockAgents{tools: tc.tools}, Previews: &cliMockPreviews{}},
 			[]string{"PATH=/bin:/usr/bin", "TMPDIR=" + tmpDir, "HOME=" + tmpDir, "TEST_RAN=" + ran})
 		if err != nil {
-			t.Fatalf("SpawnDriverProcess: %v", err)
+			t.Fatalf("spawnDriver: %v", err)
 		}
 		res, err := dp.Drive(ctx, ScopeBinding{ScopeID: "sc_3", Ref: contracts.ThreadRef{SessionID: "sess_cli_3", ThreadID: "main"}, Ownership: contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1}},
 			contracts.DriveParams{ScopeID: "sc_3", SessionID: "sess_cli_3", ThreadID: "main", LLM: llm})

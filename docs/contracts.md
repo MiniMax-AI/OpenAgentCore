@@ -34,7 +34,7 @@ URL. `/v1` adds this project's own fields and resources.
 | Updating a webhook endpoint | `PATCH` only | `PATCH`, `POST` or `PUT` |
 | `harness` on an agent | `400` on write, left out on read | `{"id": "...", "version": "..."}`, version optional |
 | Events | Only the event types and fields in `cmaFields` (`internal/store/projection.go`); `agent.thinking` carries no text | As stored |
-| `model_configs`, `cluster`, `automations`, `channels` | `404` | Served |
+| `model_configs`, `cluster`, `harnesses`, `automations`, `channels` | `404` | Served |
 
 `/v1` has one event type that Managed Agents does not: `system.message`, a notice about the
 session's sandbox, for example that it was restarted or that the session
@@ -367,10 +367,114 @@ Harness-specific logic stays inside them; `internal/runner` knows only the proto
 - **Worker.** A script the dispatcher runs inside the sandbox. It talks to the server only
   through the worker RPC.
 
-A server has one default harness, `minimax-code`: the harness of an agent that names none,
-or names `default`. A server that cannot load it does not start. Another harness runs only
-the agents that name it. `minimax-code-cli` is one, registered when the server is started
-with `OAC_ENABLE_MINIMAX_CODE_CLI=1`.
+### Manifest
+
+The harnesses of an installation are the entries of one JSON file, the manifest. The
+image ships `/opt/oac/harnesses/harnesses.json` (`harnesses/harnesses.json` here), with the
+harness it bundles:
+
+```json
+{"harnesses": [{
+  "id": "minimax-code",
+  "version": "0.2.0-beta.8",
+  "default": true,
+  "dir": "minimax-code",
+  "driver": {"runtime": "node", "command": ["driver.mjs"]},
+  "worker": "dist/worker.bundle.mjs",
+  "protocol": 1,
+  "capabilities": ["custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
+  "model_protocols": ["anthropic-messages", "openai-completions"],
+  "thinking": true,
+  "idempotent_tools": ["read", "grep", "glob"],
+  "driver_digest": "<sha256>",
+  "worker_sha256": "<sha256>"
+}]}
+```
+
+| Field | Holds |
+|---|---|
+| `id`, `version` | Lowercase letters, digits, `.`, `_` and `-`. A pair is listed once. |
+| `default` | This is the version an agent that names only the `id` runs with. Without it, the highest version, by semver precedence; a version that is not semver ranks below every one that is. |
+| `dir` | The build's files, a path inside the manifest's directory. |
+| `driver` | `command` is the program and its arguments, the program a path inside `dir`. With `runtime: "node"`, node 22 or later runs it: `-node-bin` (`OAC_NODE_BIN`), else the one on `PATH`. |
+| `worker` | What the dispatcher runs in a session's sandbox, a path inside `dir`. A dispatcher on another host reads it at the same path. Without it the build runs no sandbox. |
+| `protocol` | The driver protocol the build speaks. This server speaks `1`. |
+| `capabilities` | What the build can do, from the [list](#capabilities). |
+| `model_protocols` | The model protocols the driver calls. A session whose model speaks another is refused. |
+| `thinking` | Whether the driver reports thinking. It is shown and decides nothing. |
+| `idempotent_tools` | The tools whose calls a turn that crashed may run again. |
+| `driver_digest` | SHA-256 of what `sha256sum` prints for every regular file under `dir`, sorted by path: one `<sha256>  <path>` line each. Links are not followed. |
+| `worker_sha256` | SHA-256 of the worker. |
+
+`oac-server -seal-harness-manifest <file>` writes both digests from the files. Only the
+manifest names files to run; an agent or a user names a harness by `id` and `version`.
+
+At start the server checks every entry against its files and starts each driver once. An
+entry that fails is not available: the reason is logged, and administrators see it in
+`GET /v1/harnesses` and on the Console's cluster page. The server starts all the same.
+
+| Setting | Flag | |
+|---|---|---|
+| `OAC_HARNESS_MANIFEST` | `-harness-manifest` | The manifest. Without it no harness is installed. |
+| `OAC_DEFAULT_HARNESS` | `-default-harness` | `id` or `id@version`: the harness of an agent that names none. The image sets `minimax-code`. |
+
+When the default is not set, not installed or not available, a session of an agent that
+names no harness is refused at creation with the reason. No other harness takes its place.
+
+`minimax-code-cli` runs `mcode` on the server's host, not in a sandbox. It is installed
+only by an entry the operator adds; its [README](../harnesses/minimax-code-cli/README.md)
+gives one.
+
+### Handshake
+
+The runner starts a driver with `ping {"protocol": 1}`, and the driver answers
+`{"protocol": 1, "capabilities": [...]}`. A driver that speaks another protocol than its
+entry, or does not confirm a capability its entry declares, makes the entry unavailable
+with the reason. A capability the driver offers that its entry does not declare is not
+used. Before each driver start the server checks `driver_digest` again; an entry whose
+files changed becomes unavailable.
+
+### Capabilities
+
+| Capability | An agent needs it when it has | What it decides |
+|---|---|---|
+| `subagents.v1` | a `multiagent` block or a `multiagent_20261001` tool | |
+| `mcp.v1` | an `mcp_toolset` tool | |
+| `custom_tools.v1` | a `custom` tool | |
+| `skills.v1` | `skills` | |
+| `resume_by_call_id.v1` | | The driver resumes a turn at the tool call it waited on. Without it the runner settles the tool calls of a thread and drives it again. |
+| `submit_custom_tool_result.v1` | | A `user.custom_tool_result` goes to the driver. Without it the server appends it. |
+
+An agent also needs what the agents it calls need. A template may require more with
+`requires`. A missing capability is refused, with the harness, its version and the missing
+names, when an agent that names a harness is saved, when a template is used and when a
+session is created. An agent that needs none runs on any harness.
+
+### Binding
+
+A session is bound to one build when it is created: its `id`, `version` and both digests
+are stored with it, and `/v1` shows `harness: {"id", "version"}` on the session. Every
+turn, sub-agent thread and sandbox of the session uses that build, whatever the default
+becomes. When the build is gone or its digests differ, the turn stops with the reason and
+runs nowhere else, and the dispatcher does not start a worker whose SHA-256 is not the
+bound one.
+
+### Upgrades
+
+With `-data-dir` (`OAC_DATA_DIR`), the server keeps a copy of each available build of the
+manifest there, in `harnesses/<id>/<version>/<driver_digest>`. A copy of a build the
+manifest no longer lists runs the sessions bound to it and nothing else: no agent or
+default gets it. At start the server deletes such a copy when no session that is not
+archived is bound to it. So an upgrade leaves every session running with its build. A
+session from before bindings were stored, which ran what was installed at each turn, is
+bound at its next turn to its `version` if that is installed, else to the default version
+of its `id`. The one-click install keeps the copies in its `data` volume. A dispatcher
+keeps none: on another host it cannot start the worker of a build that only a copy holds.
+Without `-data-dir`, a build the manifest no longer lists is gone. `scripts/ci-check.sh`
+fails when the files of a bundled harness differ from the latest release tag while its
+`version` does not.
+
+### Tokens
 
 A driver reports each model request with a `span.model_request_end` event whose
 `model_usage` holds the four counts of [usage](#usage) under those names. That event is

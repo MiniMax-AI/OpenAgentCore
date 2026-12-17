@@ -26,6 +26,7 @@ func TestRuntimeVaultResolversSkillMountsAndWorkQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetVaultStore(vs)
 	sms.SetSkillRegistry(sr)
 	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{
@@ -173,6 +174,7 @@ func TestRuntimeSecurityEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
+	sms.SetHarnessResolver(testHarness)
 	sms.SetVaultStore(vs)
 	sms.SetSkillRegistry(sr)
 

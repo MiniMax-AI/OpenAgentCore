@@ -20,9 +20,10 @@ import (
 
 // TestAgainstARealServer runs the plugin against a real oac-server: the server is built from
 // this tree and started with -plugin, a scripted model and the fake sandbox; only Feishu is
-// faked. It needs MySQL (see internal/testmysql), node, and a built harness:
+// faked. It needs MySQL (see internal/testmysql), node, and the harness of this tree built
+// (node harnesses/minimax-code/build.mjs):
 //
-//	OAC_FEISHU_E2E=1 OAC_MINIMAX_CODE_DIR=<harnesses/minimax-code with dist/> go test ./plugins/feishu -run RealServer -v
+//	OAC_FEISHU_E2E=1 go test ./plugins/feishu -run RealServer -v
 //
 // It listens on five ports from OAC_FEISHU_E2E_PORT (default 18500).
 func TestAgainstARealServer(t *testing.T) {
@@ -30,9 +31,8 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Skip("set OAC_FEISHU_E2E=1 to run against a real oac-server")
 	}
 	root, _ := filepath.Abs("../..")
-	harness := os.Getenv("OAC_MINIMAX_CODE_DIR")
-	if _, err := os.Stat(filepath.Join(harness, "dist")); err != nil {
-		t.Fatalf("OAC_MINIMAX_CODE_DIR must name a built harnesses/minimax-code: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "minimax-code", "dist")); err != nil {
+		t.Fatalf("build the harness first: %v", err)
 	}
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -68,10 +68,25 @@ func TestAgainstARealServer(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build oac-server: %v\n%s", err, out)
 	}
+	// The manifest of this tree, sealed beside a link to its harness.
+	manifest := filepath.Join(t.TempDir(), "harnesses.json")
+	listed, err := os.ReadFile(filepath.Join(root, "harnesses", "harnesses.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, listed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "harnesses", "minimax-code"), filepath.Join(filepath.Dir(manifest), "minimax-code")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(serverBin, "-seal-harness-manifest", manifest).CombinedOutput(); err != nil {
+		t.Fatalf("seal the manifest: %v\n%s", err, out)
+	}
 	run("model", []string{"HOST=127.0.0.1", "PORT=" + strconv.Itoa(port+3)}, node, "scripts/scripted-llm.mjs")
 	run("server", []string{"OAC_PLUGIN_TOKEN=" + testToken, "OAC_MASTER_KEY=e2e-master", "OAC_TOKEN_SECRET=e2e-token", "OAC_WORK_SECRET=e2e-work", "OAC_INTERNAL_RPC_KEY=e2e-rpc"},
 		serverBin, "-role=all", "-sandbox-provider=fake", "-addr="+addr(0), "-rpc-addr="+addr(1), "-worker-addr="+addr(2), "-worker-public-url=http://"+addr(2)+"/rpc",
-		"-dsn", dsn, "-harness-dir", harness, "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
+		"-dsn", dsn, "-harness-manifest", manifest, "-default-harness", "minimax-code", "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
 	base := "http://" + addr(0)
 	waitFor(t, "the server to start", func() bool {
 		resp, err := http.Get(base + "/healthz")

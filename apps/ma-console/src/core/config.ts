@@ -8,7 +8,6 @@ export const DEFAULT_BOOTSTRAP: BootstrapConfig = {
   auth_mode: 'builtin',
   allow_signup: true,
   brand: 'OpenAgentCore',
-  harnesses: [],
 };
 
 export async function fetchBootstrapConfig(): Promise<BootstrapConfig> {
@@ -18,11 +17,7 @@ export async function fetchBootstrapConfig(): Promise<BootstrapConfig> {
       return DEFAULT_BOOTSTRAP;
     }
     const data = (await res.json()) as Partial<BootstrapConfig>;
-    return {
-      ...DEFAULT_BOOTSTRAP,
-      ...data,
-      harnesses: Array.isArray(data.harnesses) ? data.harnesses : [],
-    };
+    return { ...DEFAULT_BOOTSTRAP, ...data };
   } catch {
     // An unreachable server or a non-JSON reply ends in the sign-in page, not an endless loading screen.
     return DEFAULT_BOOTSTRAP;

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
@@ -22,7 +21,7 @@ import (
 // server, and that entry's enabled and permission_policy are applied to them as the
 // built-in toolset's are to the built-in tools.
 func TestMCPToolsFollowTheirToolset(t *testing.T) {
-	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
+	decl, err := repoHarness(t, "minimax-code")
 	if err != nil {
 		t.Fatal(err)
 	}

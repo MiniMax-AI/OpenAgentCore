@@ -11,7 +11,6 @@ import (
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 )
@@ -30,18 +29,8 @@ func TestSessionTraceEndpointAndTopology(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBuiltinAuthProvider: %v", err)
 	}
-	hr, err := harness.NewRegistry(contracts.HarnessDeclaration{
-		ID:                   "minimax-code",
-		Version:              "1",
-		DriverCommand:        []string{"/bin/true"},
-		WorkerArtifactPath:   "/bin/true",
-		WorkerArtifactSHA256: strings.Repeat("0", 64),
-		SupportedProtocols:   []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages},
-		SupportsThinking:     true,
-	})
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
+	hr := installed(t, testBuild("minimax-code", "1", contracts.HarnessCapabilities...))
+	sessions.SetHarnessResolver(hr.Resolve)
 
 	tel := telemetry.New(telemetry.Config{ServiceName: "oac-server", MetricsEnabled: false})
 	defer func() { _ = tel.Shutdown(ctx) }()
@@ -178,7 +167,6 @@ func TestSessionTraceEndpointAndTopology(t *testing.T) {
 	}
 }
 
-
 func TestSessionTraceSecurityRedactionEmptyAndBootstrapAuth(t *testing.T) {
 	ctx := context.Background()
 	db := openConsoleTestDB(t)
@@ -188,6 +176,7 @@ func TestSessionTraceSecurityRedactionEmptyAndBootstrapAuth(t *testing.T) {
 	agents := store.NewAgentRegistry(db, nil)
 	envs := store.NewEnvironmentStore(db, nil)
 	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	sessions.SetHarnessResolver(anyHarness)
 	rq := store.NewRunQueue(db, es, bell, store.RunQueueOptions{})
 	builtinAuth, err := store.NewBuiltinAuthProvider(db, []byte("test-token-secret-32-bytes-long!"), nil)
 	if err != nil {

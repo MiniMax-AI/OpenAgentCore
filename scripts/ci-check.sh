@@ -54,7 +54,7 @@ for p in paths:
     print(f"  YAML OK: {p}")
 PY
 
-echo "[5/5] Tracked repository hygiene & secret scan..."
+echo "[5/5] Tracked repository hygiene, secret scan & harness versions..."
 TRACKED_FILES="$({ git ls-files; git ls-files --others --exclude-standard; } | sort -u | grep -v '^go\.sum$' || true)"
 if [ -n "$TRACKED_FILES" ]; then
   if echo "$TRACKED_FILES" | tr '\n' '\0' | xargs -0 grep -n -E '(/home/[a-z][a-z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/)' 2>/dev/null; then
@@ -75,5 +75,7 @@ if [ -n "$TRACKED_FILES" ]; then
     fi
   fi
 fi
+
+python3 scripts/check-harness-versions.py
 
 echo "CI_CHECKS_PASSED"

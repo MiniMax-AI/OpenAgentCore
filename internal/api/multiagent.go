@@ -305,10 +305,6 @@ func (cp *ControlPlane) dispatchSessionEvents(
 	sess *store.SessionMetadataRecord,
 	parsed []parsedSessionEvent,
 ) ([]map[string]any, error) {
-	decl, err := cp.Harnesses.MustGet(sess.HarnessID, sess.HarnessVersion)
-	if err != nil {
-		return nil, err
-	}
 	ref := contracts.ThreadRef{SessionID: sess.SessionID, ThreadID: contracts.MainThreadID}
 	outData := make([]map[string]any, 0, len(parsed))
 	for _, ev := range parsed {
@@ -357,6 +353,10 @@ func (cp *ControlPlane) dispatchSessionEvents(
 			target, err := cp.routeToolCall(ctx, sess.SessionID, cid, reqThread)
 			if err != nil {
 				return nil, err
+			}
+			decl, err := cp.Harnesses.Bound(sess.HarnessBinding())
+			if err != nil {
+				return nil, &store.InvalidInputError{Message: err.Error()}
 			}
 			var delivery string
 			if decl.HarnessHandledCustomToolResults && cp.AnswerPool != nil {

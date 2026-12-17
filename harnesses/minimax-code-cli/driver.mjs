@@ -25,6 +25,20 @@ function parseCliMcodeBin(argv) {
 }
 
 const cliMcodeBin = parseCliMcodeBin(process.argv.slice(2));
+
+// findMcode gives the mcode command a turn runs, if it is there to run.
+function findMcode() {
+  const bin = process.env.OAC_MCODE_BIN || cliMcodeBin || 'mcode';
+  const candidates = bin.includes('/') ? [bin] : (process.env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, bin));
+  return candidates.find((p) => {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
 const MAX_NATIVE_SESSIONS = 512;
 
 let nextId = 1;
@@ -648,7 +662,12 @@ async function dispatchRequest(msg) {
     let result;
     switch (method) {
       case 'ping':
-        result = { ok: true, active_drives: drives.size };
+        // The handshake: the protocol this driver speaks; it has none of the optional
+        // capabilities. Without mcode it can run nothing, so it says so instead.
+        if (!findMcode()) {
+          throw new Error('the mcode command is not found: set OAC_MCODE_BIN, pass --mcode-bin, or put mcode on PATH');
+        }
+        result = { protocol: 1, capabilities: [], active_drives: drives.size };
         break;
       case 'drive':
         result = await handleDrive(params);
