@@ -175,7 +175,7 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT b.build_id, b.env_id, b.group_id, b.build_spec_json, b.status, e.networking_json
+	query := `SELECT b.build_id, b.env_id, b.group_id, b.build_spec_json, b.status, e.networking_json, e.config_json
 		 FROM environment_builds b
 		 JOIN environments e ON e.env_id = b.env_id AND e.group_id = b.group_id
 		 WHERE (b.status = 'waiting' OR (b.status = 'building' AND b.heartbeat_at < ?))`
@@ -193,8 +193,8 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 	var job *contracts.EnvironmentBuildJob
 	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
 		var j contracts.EnvironmentBuildJob
-		var spec, status, networking string
-		qErr := tx.QueryRowContext(ctx, query, args...).Scan(&j.BuildID, &j.EnvironmentID, &j.GroupID, &spec, &status, &networking)
+		var spec, status, networking, config string
+		qErr := tx.QueryRowContext(ctx, query, args...).Scan(&j.BuildID, &j.EnvironmentID, &j.GroupID, &spec, &status, &networking, &config)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return nil
 		}
@@ -205,6 +205,7 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 			return fmt.Errorf("build %s spec: %w", j.BuildID, err)
 		}
 		j.NetworkingJSON = contracts.RawJSON(networking)
+		j.Resources = contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(config)).Resources
 		note := ""
 		if status == BuildStatusBuilding {
 			note = "\nThe dispatcher that ran this build stopped reporting. Starting again.\n"

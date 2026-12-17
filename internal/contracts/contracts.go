@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -411,20 +412,64 @@ func (s EnvironmentBuildSpec) SameSoftware(o EnvironmentBuildSpec) bool {
 // sandbox's shell as one argument.
 const EnvironmentSetupMaxBytes = 16 << 10
 
-// EnvironmentSetupFromConfig reads the setup script out of an environment's config: what
-// every new sandbox of the environment runs before the agent's first command. It is no
-// part of the software, so a change to it changes no build.
-func EnvironmentSetupFromConfig(config RawJSON) string {
+// EnvironmentResources is the CPUs and the memory every sandbox of an environment is
+// given. A field left out keeps what the sandbox kind gives by default.
+type EnvironmentResources struct {
+	CPUs      int `json:"cpus,omitempty"`
+	MemoryMiB int `json:"memory_mib,omitempty"`
+}
+
+// EnvironmentEnvMaxBytes bounds an environment's variables, names and values together:
+// every command in its sandboxes carries them.
+const EnvironmentEnvMaxBytes = 32 << 10
+
+// EnvironmentRuntime is what an environment's config says of its sandboxes besides the
+// software: the script every new sandbox runs, the resources it is given and the
+// variables of its commands. None of it is part of a build, so a change to it changes no
+// build and applies to the next new sandbox.
+type EnvironmentRuntime struct {
+	Setup     string
+	Resources *EnvironmentResources
+	Env       map[string]string
+}
+
+// EnvironmentRuntimeFromConfig reads an environment's runtime out of its config.
+func EnvironmentRuntimeFromConfig(config RawJSON) EnvironmentRuntime {
 	var c struct {
-		Setup string `json:"setup"`
+		Setup     string                `json:"setup"`
+		Resources *EnvironmentResources `json:"resources"`
+		Env       map[string]string     `json:"env"`
 	}
 	if len(config) > 0 {
 		_ = json.Unmarshal(config, &c)
 	}
-	if strings.TrimSpace(c.Setup) == "" {
-		return ""
+	rt := EnvironmentRuntime{Env: c.Env}
+	if strings.TrimSpace(c.Setup) != "" {
+		rt.Setup = c.Setup
 	}
-	return c.Setup
+	if r := c.Resources; r != nil && (r.CPUs > 0 || r.MemoryMiB > 0) {
+		rt.Resources = r
+	}
+	if len(rt.Env) == 0 {
+		rt.Env = nil
+	}
+	return rt
+}
+
+// sandboxVariables are the variables a sandbox sets for itself, or that its worker, a
+// Node.js program, depends on: the home and workspace of the agent's commands, the proxy
+// and certificate authority of a sandbox with vault secrets, and the worker's own.
+var sandboxVariables = map[string]bool{
+	"PATH": true, "HOME": true, "WORKSPACE": true, "TMPDIR": true,
+	"LD_PRELOAD": true, "LD_LIBRARY_PATH": true, "NODE_OPTIONS": true, "MSB_HOME": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "NODE_USE_ENV_PROXY": true,
+	"NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "GIT_SSL_CAINFO": true,
+	"OAC_SECRET_ENV_NAMES": true, "OAC_TRACEPARENT": true, "OAC_EXEC_ID": true, "OAC_FAKE_ROOTFS": true, "OAC_SCAN_MP": true,
+}
+
+// SandboxSetsVariable reports whether a sandbox sets the variable name itself, in any case.
+func SandboxSetsVariable(name string) bool {
+	return sandboxVariables[strings.ToUpper(name)]
 }
 
 // EnvironmentBuildJob is a build a dispatcher has taken to run.
@@ -434,6 +479,9 @@ type EnvironmentBuildJob struct {
 	GroupID        string               `json:"groupId"`
 	Spec           EnvironmentBuildSpec `json:"spec"`
 	NetworkingJSON RawJSON              `json:"networkingJson,omitempty"`
+	// Resources is what the environment's sandboxes are given, and so a sandbox a build
+	// installs in.
+	Resources *EnvironmentResources `json:"resources,omitempty"`
 }
 
 // EnvironmentBuildReport is what a dispatcher says about a build it runs: more of the log,
@@ -467,6 +515,8 @@ type envConfigCheck struct {
 	FromImage    string                     `json:"from_image"`
 	Steps        []EnvironmentBuildStepSpec `json:"steps"`
 	Setup        string                     `json:"setup"`
+	Resources    json.RawMessage            `json:"resources"`
+	Env          json.RawMessage            `json:"env"`
 	Networking   *struct {
 		Type                 string   `json:"type"`
 		AllowedHosts         []string `json:"allowed_hosts"`
@@ -636,10 +686,84 @@ func validateEnvironmentRequest(raw []byte, requireName bool) error {
 	if len(req.Config.Setup) > EnvironmentSetupMaxBytes || strings.ContainsRune(req.Config.Setup, 0) {
 		return err400(fmt.Sprintf("config.setup must be a shell script of at most %d bytes without NUL characters", EnvironmentSetupMaxBytes))
 	}
+	if err := validateEnvironmentResources(req.Config.Resources); err != nil {
+		return err
+	}
+	if err := validateEnvironmentEnv(req.Config.Env); err != nil {
+		return err
+	}
 	if nw := req.Config.Networking; nw != nil {
 		if nw.Type != "" && nw.Type != "unrestricted" && nw.Type != "limited" {
 			return err400(fmt.Sprintf("unsupported networking type %q", nw.Type))
 		}
+	}
+	return nil
+}
+
+// wholeNumber reads a JSON number that has no fraction; a number in quotes is text.
+func wholeNumber(raw json.RawMessage) (int64, bool) {
+	var n json.Number
+	if bytes.HasPrefix(raw, []byte(`"`)) || json.Unmarshal(raw, &n) != nil {
+		return 0, false
+	}
+	i, err := n.Int64()
+	return i, err == nil
+}
+
+func validateEnvironmentResources(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return err400("config.resources must be an object with cpus and memory_mib")
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		n, ok := wholeNumber(fields[name])
+		switch name {
+		case "cpus":
+			// The most a sandbox kind takes: MicroSandbox counts CPUs in one byte.
+			if !ok || n < 1 || n > math.MaxUint8 {
+				return err400(fmt.Sprintf("config.resources.cpus must be a whole number of CPUs from 1 to %d", math.MaxUint8))
+			}
+		case "memory_mib":
+			if !ok || n < 1 || n > math.MaxUint32 {
+				return err400("config.resources.memory_mib must be a whole number of MiB, at least 1")
+			}
+		default:
+			return err400(fmt.Sprintf("config.resources.%s is not a resource; there are cpus and memory_mib", name))
+		}
+	}
+	return nil
+}
+
+func validateEnvironmentEnv(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var vars map[string]json.RawMessage
+	if json.Unmarshal(raw, &vars) != nil {
+		return err400("config.env must be an object of variable names and their values")
+	}
+	size := 0
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		var value string
+		if json.Unmarshal(vars[name], &value) != nil {
+			return err400(fmt.Sprintf("config.env.%s must be a string", name))
+		}
+		if !envVarNamePattern.MatchString(name) {
+			return err400(fmt.Sprintf("config.env: %q is not a variable name: letters, digits and _, not starting with a digit, at most 128", name))
+		}
+		if SandboxSetsVariable(name) || strings.HasPrefix(strings.ToUpper(name), "OAC_") {
+			return err400(fmt.Sprintf("config.env.%s is set by the sandbox itself; choose another name", name))
+		}
+		if strings.ContainsRune(value, 0) {
+			return err400(fmt.Sprintf("config.env.%s contains a NUL character", name))
+		}
+		size += len(name) + len(value)
+	}
+	if size > EnvironmentEnvMaxBytes {
+		return err400(fmt.Sprintf("config.env holds more than %d bytes of names and values", EnvironmentEnvMaxBytes))
 	}
 	return nil
 }
@@ -1482,10 +1606,14 @@ type SandboxSpec struct {
 	SkillMounts        []SandboxSkillMount   `json:"skillMounts,omitempty"`
 	GitRepos           []SandboxGitRepoMount `json:"gitRepos,omitempty"`
 	Secrets            []SandboxSecretSpec   `json:"secrets,omitempty"`
-	// Env holds the vaults' plain values: ordinary environment variables of the sandbox.
+	// Env holds the environment's variables and the vaults' plain values, which win over
+	// the environment's: ordinary environment variables of the sandbox. A name a vault
+	// secret holds is not among them.
 	Env map[string]string `json:"env,omitempty"`
-	// Setup is the environment's setup script as it is saved now.
-	Setup string `json:"setup,omitempty"`
+	// Setup is the environment's setup script, and Resources what each of its sandboxes is
+	// given, as they are saved now.
+	Setup     string                `json:"setup,omitempty"`
+	Resources *EnvironmentResources `json:"resources,omitempty"`
 }
 
 // SandboxSecretReader gives the secrets of a running work item as they are now, so that a

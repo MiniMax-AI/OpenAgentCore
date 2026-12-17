@@ -141,3 +141,35 @@ func TestSetupKeepsTheClaim(t *testing.T) {
 		t.Fatalf("ran in the sandbox: %+v", p.execs)
 	}
 }
+
+// The setup script and the agent's commands get the environment's ENV steps, its variables
+// and the vaults' plain values, each winning over the one before; the store has already
+// let a vault win over the environment. A vault secret's variable is the sandbox's own:
+// it holds the placeholder, whatever an ENV step says.
+func TestVariablesOfTheEnvironmentAndTheVaults(t *testing.T) {
+	q := &softwareQueue{}
+	p := &softwareProvider{caps: sandbox.Capabilities{InstallAtStart: true}}
+	work := setupWork()
+	spec := *work.Spec.EnvironmentBuildSpec
+	spec.Steps = append(slices.Clone(spec.Steps),
+		contracts.EnvironmentBuildStepSpec{Type: "ENV", Args: []string{"REGION=from-an-env-step"}},
+		contracts.EnvironmentBuildStepSpec{Type: "ENV", Args: []string{"REPORTS_TOKEN=from-an-env-step"}})
+	work.Spec.EnvironmentBuildSpec = &spec
+	work.Spec.Env = map[string]string{"REPORTS_APP_ID": "app_41c8", "REGION": "cn-north"}
+	softwareDispatcher(t, q, p).handleWorkItem(context.Background(), work)
+
+	if len(p.execs) != 3 {
+		t.Fatalf("ran in the sandbox: %+v", p.execs)
+	}
+	want := map[string]string{"REPORTS_APP_ID": "app_41c8", "REGION": "cn-north", "TOOL_HOME": "/opt/tool", "HOME": "/root", "WORKSPACE": "/workspace"}
+	if setup := p.execs[1].Env; fmt.Sprint(setup) != fmt.Sprint(want) {
+		t.Fatalf("the setup script's environment = %v\n                           want %v", setup, want)
+	}
+	worker := p.execs[2].Env
+	if worker["REGION"] != "cn-north" || worker["TOOL_HOME"] != "/opt/tool" || worker["REPORTS_APP_ID"] != "app_41c8" {
+		t.Fatalf("the worker's environment = %v", worker)
+	}
+	if _, set := worker["REPORTS_TOKEN"]; set {
+		t.Fatalf("the worker was given a value for the secret's variable: %v", worker)
+	}
+}

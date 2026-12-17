@@ -390,7 +390,7 @@ func TestCompletion(t *testing.T) {
 // an object stated whole, by --field or --data, is sent as stated and nothing is read.
 func TestUpdateFieldInsideAnObjectKeepsTheRest(t *testing.T) {
 	f := &fakeServer{answers: map[string]string{
-		"GET /v1/environments/env_1":  `{"id":"env_1","name":"python","config":{"type":"cloud","packages":{"pip":["requests"],"apt":["jq"]},"setup":"old","big":12345678901234567890},"metadata":{"team":"blue"}}`,
+		"GET /v1/environments/env_1":  `{"id":"env_1","name":"python","config":{"type":"cloud","packages":{"pip":["requests"],"apt":["jq"]},"setup":"old","big":12345678901234567890,"env":{"REGION":"cn"}},"metadata":{"team":"blue"}}`,
 		"POST /v1/environments/env_1": `{"id":"env_1"}`,
 		"GET /v1/agents/agent_1":      `{"id":"agent_1","version":3,"model":{"id":"fast","speed":"standard"},"metadata":{"team":"blue"},"system":"Be brief."}`,
 		"POST /v1/agents/agent_1":     `{"id":"agent_1"}`,
@@ -405,9 +405,11 @@ func TestUpdateFieldInsideAnObjectKeepsTheRest(t *testing.T) {
 		body     string
 	}{
 		{"environments update env_1 -f config.setup=new", []string{"GET /v1/environments/env_1", "POST /v1/environments/env_1"},
-			`{"config":{"big":12345678901234567890,"packages":{"apt":["jq"],"pip":["requests"]},"setup":"new","type":"cloud"}}`},
+			`{"config":{"big":12345678901234567890,"env":{"REGION":"cn"},"packages":{"apt":["jq"],"pip":["requests"]},"setup":"new","type":"cloud"}}`},
 		{`environments update env_1 -f config.packages.pip:=["httpx"] -f metadata.owner=me -f description=Python`, []string{"GET /v1/environments/env_1", "POST /v1/environments/env_1"},
-			`{"config":{"big":12345678901234567890,"packages":{"apt":["jq"],"pip":["httpx"]},"setup":"old","type":"cloud"},"description":"Python","metadata":{"owner":"me","team":"blue"}}`},
+			`{"config":{"big":12345678901234567890,"env":{"REGION":"cn"},"packages":{"apt":["jq"],"pip":["httpx"]},"setup":"old","type":"cloud"},"description":"Python","metadata":{"owner":"me","team":"blue"}}`},
+		{`environments update env_1 -f config.env.APP_MODE=prod -f config.resources.memory_mib:=2048`, []string{"GET /v1/environments/env_1", "POST /v1/environments/env_1"},
+			`{"config":{"big":12345678901234567890,"env":{"APP_MODE":"prod","REGION":"cn"},"packages":{"apt":["jq"],"pip":["requests"]},"resources":{"memory_mib":2048},"setup":"old","type":"cloud"}}`},
 		{`environments update env_1 -f config:={"type":"cloud"} -f config.setup=only`, []string{"POST /v1/environments/env_1"}, `{"config":{"setup":"only","type":"cloud"}}`},
 		{`environments update env_1 -d {"config":{"type":"cloud"}} -f config.setup=only`, []string{"POST /v1/environments/env_1"}, `{"config":{"setup":"only","type":"cloud"}}`},
 		{"environments update env_1 -f description=Python", []string{"POST /v1/environments/env_1"}, `{"description":"Python"}`},

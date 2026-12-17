@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs a core the way a new user does and walks their first steps: sign up, connect a
 # model, create an agent, send a message that runs a command in a sandbox, give an
-# environment a package and a setup script, save an agent and an environment as a template
-# and use it, give an agent a vault secret. Then removes it.
+# environment a package, a setup script, variables, CPUs and memory, save an agent and an
+# environment as a template and use it, give an agent a vault secret. Then removes it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -148,6 +148,30 @@ env_id=$(api /v1/environments "${json[@]}" -d '{"name":"signed-in","config":{"ty
 ask 'Run `cat $HOME/.smoke`' '"vault_ids":["'"$vault"'"],'
 reply "$asked" 1 120
 jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("printed: signed-in-as-app-41"))' <<<"$events" >/dev/null
+
+echo "An environment's variables reach the setup script and commands, a vault's value wins, and the sandbox has the environment's CPUs and memory"
+[[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/v1/environments" -H "x-api-key: $key" "${json[@]}" -d '{"name":"refused","config":{"env":{"HOME":"/srv"}}}')" == 400 ]]
+config='"env":{"SMOKE_REGION":"cn-north","SMOKE_APP_ID":"from-the-environment"},"setup":"echo setup-saw-$SMOKE_REGION > $HOME/.region"'
+case "$sandbox" in
+  docker) config+=',"resources":{"cpus":2,"memory_mib":1536}' limits='cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max' ;;
+  microsandbox) config+=',"resources":{"cpus":2,"memory_mib":1536}' limits='grep MemTotal /proc/meminfo; nproc' ;;
+  *) limits=true ;;
+esac
+env_id=$(api /v1/environments "${json[@]}" -d '{"name":"sized","config":{"type":"cloud","networking":{"type":"unrestricted"},'"$config"'}}' | jq -er .id)
+ask 'Run `cat $HOME/.region; echo $SMOKE_REGION $SMOKE_APP_ID; '"$limits"'`' '"vault_ids":["'"$vault"'"],'
+reply "$asked" 1 240
+printed=$(jq -r '[.data[] | select(.type == "agent.message") | .content[0].text] | last' <<<"$events")
+grep -q 'printed: setup-saw-cn-north' <<<"$printed"
+grep -qx 'cn-north app-41' <<<"$printed"
+if [[ "$sandbox" == docker ]]; then
+  grep -qx 1610612736 <<<"$printed"
+  grep -qx '200000 100000' <<<"$printed"
+elif [[ "$sandbox" == microsandbox ]]; then
+  # The kernel keeps some of the microVM's memory for itself, and without the setting it has 1 GiB.
+  kb=$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' <<<"$printed")
+  (( kb > 1048576 && kb <= 1572864 ))
+  grep -qx 2 <<<"$printed"
+fi
 
 if [[ "$sandbox" != docker ]]; then
   echo "A sandbox with unrestricted networking reaches the internet"

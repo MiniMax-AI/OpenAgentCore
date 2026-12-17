@@ -121,6 +121,28 @@ func newTestDocker(t *testing.T, cfg DockerConfig, h http.Handler) *DockerProvid
 	return p
 }
 
+// A sandbox is given the CPUs and memory it is asked for, and without them what it always
+// was: one CPU and 1 GiB.
+func TestDockerCreateGivesTheSizeAskedFor(t *testing.T) {
+	for _, c := range []struct {
+		mem    uint32
+		cpus   uint8
+		memory int64
+		nano   int64
+	}{{0, 0, 1024 << 20, 1_000_000_000}, {1536, 3, 1536 << 20, 3_000_000_000}} {
+		eng := &fakeEngine{}
+		p := newTestDocker(t, DockerConfig{DefaultImage: "img:1"}, eng.handler())
+		if _, err := p.Create(context.Background(), contracts.SandboxCreateOptions{
+			SandboxName: "oac-s-g1-a1", SessionID: "s", Generation: 1, NetworkingJSON: unrestrictedNet, MemoryMiB: c.mem, CPUs: c.cpus,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if hc := eng.created[0].HostConfig; hc.Memory != c.memory || hc.NanoCpus != c.nano {
+			t.Errorf("asked for %d MiB and %d CPUs: Memory=%d NanoCpus=%d", c.mem, c.cpus, hc.Memory, hc.NanoCpus)
+		}
+	}
+}
+
 func TestDockerCreateSendsConfigAndUploadsPatches(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "upload.bin")
 	if err := os.WriteFile(src, []byte("upload-bytes"), 0o600); err != nil {

@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -313,14 +314,7 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 	if image == "" {
 		image = m.cfg.DefaultImage
 	}
-	mem := opts.MemoryMiB
-	if mem == 0 {
-		mem = m.cfg.DefaultMemoryMiB
-	}
-	cpus := opts.CPUs
-	if cpus == 0 {
-		cpus = m.cfg.DefaultCPUs
-	}
+	mem, cpus := cmp.Or(opts.MemoryMiB, m.cfg.DefaultMemoryMiB), cmp.Or(opts.CPUs, m.cfg.DefaultCPUs)
 
 	netCfg, err := m.buildNetworkConfig(opts)
 	if err != nil {

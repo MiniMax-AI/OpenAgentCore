@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -410,14 +411,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	if image == "" {
 		image = p.cfg.DefaultImage
 	}
-	mem := opts.MemoryMiB
-	if mem == 0 {
-		mem = defaultDockerMemoryMiB
-	}
-	cpus := opts.CPUs
-	if cpus == 0 {
-		cpus = defaultDockerCPUs
-	}
+	mem, cpus := cmp.Or(opts.MemoryMiB, defaultDockerMemoryMiB), cmp.Or(opts.CPUs, defaultDockerCPUs)
 
 	labels := maps.Clone(opts.Labels)
 	if labels == nil {

@@ -43,6 +43,14 @@ type sandboxSoftware struct {
 	env    map[string]string // for the worker, when no image carries it
 }
 
+// sandboxSize is what a sandbox of an environment is given. Zero is the provider's default.
+func sandboxSize(r *contracts.EnvironmentResources) (memoryMiB uint32, cpus uint8) {
+	if r == nil {
+		return 0, 0
+	}
+	return uint32(r.MemoryMiB), uint8(r.CPUs)
+}
+
 func isBuildError(err error) bool {
 	var be *sandbox.EnvBuildError
 	return errors.As(err, &be)
@@ -370,13 +378,13 @@ func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.Enviro
 		Attempt:           1,
 		ImageRef:          image,
 		VolumeName:        vol,
-		MemoryMiB:         d.cfg.MemoryMiB,
-		CPUs:              d.cfg.CPUs,
 		NetworkingJSON:    job.NetworkingJSON,
 		WorkerPort:        d.cfg.WorkerPort,
 		OutboundProxyAddr: d.cfg.OutboundProxyAddr,
 		Labels:            map[string]string{buildSandboxLabel: job.BuildID},
 	}
+	// It installs as every new sandbox of the environment then does, with what they are given.
+	opts.MemoryMiB, opts.CPUs = sandboxSize(job.Resources)
 	inst, err := d.provider.Create(ctx, opts)
 	if err != nil {
 		cleanup(opts.SandboxName)

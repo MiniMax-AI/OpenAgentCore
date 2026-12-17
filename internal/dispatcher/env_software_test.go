@@ -518,3 +518,27 @@ func (inspectNothingQueue) Inspect(context.Context, []string) ([]contracts.WorkI
 func (inspectNothingQueue) PendingDeletes(context.Context, int) ([]contracts.PendingVolumeDelete, error) {
 	return nil, nil
 }
+
+// An environment's resources are what each of its sandboxes is given: a session's, and the
+// one a build installs in, as every new sandbox installs again. Without them the provider
+// decides.
+func TestSandboxesAreGivenTheEnvironmentsResources(t *testing.T) {
+	q := &softwareQueue{}
+	p := &softwareProvider{caps: sandbox.Capabilities{InstallAtStart: true}}
+	d := softwareDispatcher(t, q, p)
+	work := semverWork()
+	work.Spec.Resources = &contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}
+	d.handleWorkItem(context.Background(), work)
+	job := semverJob
+	job.Resources = &contracts.EnvironmentResources{CPUs: 4}
+	d.runBuild(context.Background(), q, &job)
+	d.handleWorkItem(context.Background(), semverWork())
+
+	var got []string
+	for _, c := range p.creates {
+		got = append(got, fmt.Sprintf("%s %d MiB %d CPUs", c.SandboxName, c.MemoryMiB, c.CPUs))
+	}
+	if want := "oac-sess_s-g1-a1 1536 MiB 2 CPUs, oac-envb_1 0 MiB 4 CPUs, oac-sess_s-g1-a2 0 MiB 0 CPUs"; strings.Join(got, ", ") != want {
+		t.Fatalf("sandboxes = %s\n    want %s", strings.Join(got, ", "), want)
+	}
+}

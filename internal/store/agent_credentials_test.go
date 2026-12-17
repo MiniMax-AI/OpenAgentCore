@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +49,10 @@ func TestAgentVaultsReachItsSessionsAndAreAudited(t *testing.T) {
 	}
 	agent(`{"id":"agt_ac","version":1,"name":"calendar","model":{"id":"m1"},"vault_ids":["` + vault.VaultID + `"],
 		"credentials":[{"name":"APP_SECRET","secret":true,"allowed_hosts":["accounts.example.com"]},{"name":"APP_ID"}]}`)
-	env, err := envs.Create(ctx, grp, "e_ac", "", "cloud", nil, nil, nil)
+	// The environment's variables fill what no vault does; the names a vault fills are the vault's.
+	env, err := envs.Create(ctx, grp, "e_ac", "", "cloud", contracts.RawJSON(`{"type":"cloud",
+		"env":{"APP_ID":"from-the-environment","APP_SECRET":"from-the-environment","REGION":"cn-north"},
+		"resources":{"cpus":2,"memory_mib":1536},"setup":"login"}`), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +121,15 @@ func TestAgentVaultsReachItsSessionsAndAreAudited(t *testing.T) {
 	if len(work.Spec.Secrets) != 1 || work.Spec.Secrets[0].EnvVar != "APP_SECRET" || work.Spec.Secrets[0].Value != "real-secret-1" {
 		t.Fatalf("secrets of the work item: %+v", work.Spec.Secrets)
 	}
-	if len(work.Spec.Env) != 1 || work.Spec.Env["APP_ID"] != "cli_app_1" {
-		t.Fatalf("plain values of the work item: %+v", work.Spec.Env)
+	wantEnv := map[string]string{"APP_ID": "cli_app_1", "REGION": "cn-north"}
+	if !maps.Equal(work.Spec.Env, wantEnv) {
+		t.Fatalf("variables of the work item: %+v, want %v", work.Spec.Env, wantEnv)
+	}
+	if r := work.Spec.Resources; r == nil || *r != (contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}) || work.Spec.Setup != "login" {
+		t.Fatalf("resources %+v and setup %q of the work item", r, work.Spec.Setup)
+	}
+	if spec, _, err := wq.GetSandboxSpecReadOnly(ctx, sess.SessionID); err != nil || !maps.Equal(spec.Env, wantEnv) || spec.Resources == nil {
+		t.Fatalf("the spec read again: %+v %v", spec, err)
 	}
 
 	audit, err := vs.ListVaultAudit(ctx, grp, vault.VaultID, 50)

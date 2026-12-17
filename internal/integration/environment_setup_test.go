@@ -23,11 +23,12 @@ type setupTestQueue struct {
 	contracts.WorkFailer
 }
 
-// An environment's setup script, from the API to the sandbox: it starts no build, runs once
-// in each sandbox of a session before the first command with the vault's plain value, runs
-// again in the sandbox that replaces an idle one, and a change to it reaches the same
-// session's next sandbox. A script that fails or does not end is what the waiting command
-// is answered with.
+// An environment's setup script, resources and variables, from the API to the sandbox:
+// they start no build; the script runs once in each sandbox of a session before the first
+// command, with the environment's variables and the vault's plain value, which wins over a
+// variable of the same name; it runs again in the sandbox that replaces an idle one, and a
+// change reaches the same session's next sandbox. A script that fails or does not end is
+// what the waiting command is answered with. A name the sandbox sets is refused.
 func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	ctx := context.Background()
 	decl, err := harness.MiniMaxCodeDeclaration(harness.MiniMaxCodeOptions{})
@@ -66,7 +67,15 @@ func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	})["id"].(string)
 
 	config := func(setup string) map[string]any {
-		return map[string]any{"config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}, "setup": setup}}
+		return map[string]any{"config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}, "setup": setup,
+			"resources": map[string]any{"cpus": 2, "memory_mib": 1536},
+			"env":       map[string]any{"REPORTS_REGION": "cn-north", "REPORTS_APP_ID": "from-the-environment"}}}
+	}
+	refused := config("")
+	refused["name"] = "refused"
+	refused["config"].(map[string]any)["env"] = map[string]any{"HOME": "/srv"}
+	if code, _, _, raw := httpJSON(t, "POST", st.srv.URL+"/v1/environments", k.PlainKey, nil, refused); code != 400 || !strings.Contains(raw, "config.env.HOME is set by the sandbox itself") {
+		t.Fatalf("an environment that sets HOME: %d %s", code, raw)
 	}
 	body := config(`echo "$REPORTS_APP_ID" >> "$HOME/.reports"`)
 	body["name"] = "reports"
@@ -170,6 +179,12 @@ func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	}
 	if out, _ := run(`wc -l < "$HOME/.reports"`); strings.TrimSpace(out) != "1" || sandboxes() != 1 {
 		t.Fatalf("after a second command in the same sandbox the script had run %q times in %d sandboxes", out, sandboxes())
+	}
+	if out, _ := run(`echo "$REPORTS_REGION $REPORTS_APP_ID"`); out != "cn-north app_41c8\n" {
+		t.Fatalf("a command read the variables as %q", out)
+	}
+	if made := fp.CreateHistory()[0]; made.MemoryMiB != 1536 || made.CPUs != 2 {
+		t.Fatalf("the sandbox was made with %d MiB and %d CPUs", made.MemoryMiB, made.CPUs)
 	}
 	replaced()
 	if out, _ := run(`wc -l < "$HOME/.reports"`); strings.TrimSpace(out) != "2" || sandboxes() != 2 {

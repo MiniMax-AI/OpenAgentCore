@@ -125,8 +125,8 @@ const (
 )
 
 // working builds in the maker's space what a template is saved from: a skill, a vault
-// with a secret, an environment with software and a setup script, and an agent that uses
-// all of them.
+// with a secret, an environment with software, a setup script, resources and variables,
+// and an agent that uses all of them.
 func (ts *templateSpaces) working() (agent, env map[string]any, skillID, vaultID string) {
 	ts.t.Helper()
 	skillID = ts.skill(ts.maker, "", "Greeting", map[string]string{"greet/SKILL.md": greetSkill, "greet/scripts/hi.sh": "echo hi\n", "greet/logo.bin": notText})
@@ -139,6 +139,8 @@ func (ts *templateSpaces) working() (agent, env map[string]any, skillID, vaultID
 		"name": "reports", "description": "Python with the reports tool", "metadata": map[string]any{"team": "blue"},
 		"config": map[string]any{"type": "cloud", "packages": map[string]any{"pip": []string{"requests"}, "apt": []string{"jq"}},
 			"setup":      `printf %s "$REPORTS_TOKEN" | reports config init --app-id "$REPORTS_APP_ID" --token-stdin`,
+			"resources":  map[string]any{"cpus": 2, "memory_mib": 1536},
+			"env":        map[string]any{"REPORTS_REGION": "cn-north"},
 			"networking": map[string]any{"type": "limited", "allowed_hosts": []string{"api.example.com"}, "allow_package_managers": true}},
 	}, 200)
 	agent, _ = ts.call(ts.maker, "POST", "/v1/agents", map[string]any{
