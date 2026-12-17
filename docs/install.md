@@ -229,6 +229,35 @@ oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=week
   environment that asks for more is refused; one saved before they were lowered starts no
   sandbox, and its sessions are told why.
 
+## Move to another install
+
+`oac migrate` moves all of an install to another one: the database, the data directory, the
+secrets and plugins in `.env`, and, from Docker to E2B, each session's `/workspace`, which
+goes into the sandbox the session resumes. Install the target with the same release, then
+run on it:
+
+```bash
+ssh <old host> '~/.oac/core/oac migrate export' | ~/.oac/core/oac migrate import
+```
+
+- The export stops the source's server, Feishu plugin and Docker sandboxes and leaves
+  them stopped. `oac apply` starts the source again.
+- The import makes the target hold what was sent and nothing else. It prints the row count
+  and checksum of each table, the sha256 of each file, and a last line
+  `checked: ... N mismatches`. On a mismatch or an error it exits non-zero, `.env` stays as
+  it was and the server stays stopped. Otherwise it writes the secrets into `.env` and
+  starts the server.
+- Running the command again is safe and copies only what changed.
+- The import refuses a stream from another release before it writes anything. An install
+  with its own MySQL (`OAC_MYSQL_DSN`) is refused.
+- A session whose files are not on the source is listed as `not copied`; it starts with an
+  empty `/workspace` and a notice.
+
+To go back, run the command the other way. It moves the database, the data directory and
+the secrets; the files of sessions are not moved from E2B. A session that has not run on the
+target finds its Docker files again; one that has starts with an empty `/workspace` and a
+notice. Until the target has been used, `oac apply` on the source is enough.
+
 ## Scale out
 
 Control planes behind a load balancer, runners and dispatchers can each run as more
