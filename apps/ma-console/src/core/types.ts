@@ -571,7 +571,7 @@ export interface VaultCredential {
     /** Set on a value that is no secret, which is shown as it is. */
     value?: string;
     networking?: { type: 'unrestricted' | 'limited'; allowed_hosts?: string[] };
-    injection_location?: { header: boolean; body: boolean };
+    injection_location?: { header: boolean; body: boolean; bearer?: boolean };
     expires_at?: string | null;
     needs_reauth?: boolean;
     refresh_failures?: number;

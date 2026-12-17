@@ -63,7 +63,7 @@ func newWorld(t *testing.T) *world {
 		Seed:    []byte("an installation secret for tests"),
 		RootCAs: roots,
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			target := map[string]string{"example.com:443": w.allowed.Listener.Addr().String(), "other.test:443": w.other.Listener.Addr().String()}[addr]
+			target := map[string]string{"example.com:443": w.allowed.Listener.Addr().String(), "other.test:443": w.other.Listener.Addr().String(), "example.com:8443": w.other.Listener.Addr().String()}[addr]
 			if target == "" {
 				return nil, fmt.Errorf("no such host %s", addr)
 			}
@@ -355,5 +355,67 @@ func TestTheAuthorityIsStableAndItsKeyStaysHere(t *testing.T) {
 	}
 	if pem := string(a.CACertPEM()); strings.Contains(pem, "PRIVATE") || strings.Count(pem, "BEGIN") != 1 {
 		t.Fatalf("the certificate given to sandboxes holds more than a certificate:\n%s", pem)
+	}
+}
+
+// bearerWorld is a world whose secret is a bearer token: it may only stand as
+// `Authorization: Bearer <token>` in HTTPS requests to example.com on port 443. The other
+// test host answers on example.com:8443.
+func bearerWorld(t *testing.T) *world {
+	w := newWorld(t)
+	w.secrets = []contracts.SandboxSecretSpec{{EnvVar: "API_KEY", Value: "real-bot-token", Allow: []string{"example.com"}, Bearer: true}}
+	return w
+}
+
+func TestABearerTokenGoesOnlyIntoTheAuthorizationHeaderOnPort443(t *testing.T) {
+	w := bearerWorld(t)
+	c, ph := w.sandbox(), w.placeholder()
+	send(t, c, "POST", "https://example.com/open?x="+ph, map[string]string{"Authorization": "Bearer " + ph, "X-Api-Key": ph}, ph)
+	got := w.last()
+	if got.Auth != "Bearer real-bot-token" {
+		t.Fatalf("the Authorization header reached the host as %q", got.Auth)
+	}
+	if got.Key != ph || got.Body != ph {
+		t.Fatalf("the token was put somewhere else too: %+v", got)
+	}
+	// Anywhere but the Authorization header the placeholder stays as it is.
+	send(t, c, "POST", "https://example.com/", map[string]string{"X-Api-Key": ph}, `{"token":"`+ph+`"}`)
+	if got := w.last(); got.Key != ph || got.Body != `{"token":"`+ph+`"}` || got.Auth != "" {
+		t.Fatalf("without the Authorization header the host received %+v", got)
+	}
+	// Another host, and the same host on another port, get the placeholder.
+	roots := x509.NewCertPool()
+	roots.AddCert(w.other.Certificate())
+	other := w.client(sandboxName, w.proxy.Password(sandboxName), roots, "example.com")
+	send(t, other, "GET", "https://other.test/", map[string]string{"Authorization": "Bearer " + ph}, "")
+	if got := w.last(); got.Auth != "Bearer "+ph {
+		t.Fatalf("another host received %+v", got)
+	}
+	send(t, other, "GET", "https://example.com:8443/", map[string]string{"Authorization": "Bearer " + ph}, "")
+	if got := w.last(); got.Auth != "Bearer "+ph {
+		t.Fatalf("port 8443 received %+v", got)
+	}
+}
+
+// On the hosts of a bearer token the sandbox has that identity and no other: a request
+// with any other Authorization is refused and goes nowhere.
+func TestABearerHostRefusesAnyOtherAuthorization(t *testing.T) {
+	w := bearerWorld(t)
+	c, ph := w.sandbox(), w.placeholder()
+	for _, auth := range []string{"Bearer u-a-personal-token", "Bearer " + ph + "x", "Basic dTpw", "bearer " + ph} {
+		code, _ := send(t, c, "GET", "https://example.com/", map[string]string{"Authorization": auth}, ph)
+		if code != http.StatusForbidden {
+			t.Errorf("Authorization %q answered %d, want 403", auth, code)
+		}
+	}
+	w.mu.Lock()
+	n := len(w.got)
+	w.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a refused request reached the host: %+v", w.got)
+	}
+	// Without an Authorization header a request goes on as it is.
+	if code, _ := send(t, c, "GET", "https://example.com/", nil, ""); code != 200 {
+		t.Fatalf("a request without Authorization answered %d", code)
 	}
 }

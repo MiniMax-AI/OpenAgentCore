@@ -501,6 +501,34 @@ func validateHTTPSOrHTTPURL(raw string) (string, error) {
 	return u, nil
 }
 
+// injectionLocation reads where a secret may stand in a request over where it stood: the
+// headers, the body, or, alone, the bearer token of the Authorization header.
+func injectionLocation(raw map[string]any, header, body, bearer bool) (map[string]bool, error) {
+	if v, ok := raw["bearer"].(bool); ok {
+		bearer = v
+		if v {
+			header, body = false, false
+		}
+	}
+	if v, ok := raw["header"].(bool); ok {
+		header = v
+	}
+	if v, ok := raw["body"].(bool); ok {
+		body = v
+	}
+	switch {
+	case bearer && (header || body):
+		return nil, &InvalidInputError{Message: "injection_location.bearer stands alone: header and body must be false"}
+	case !bearer && !header && !body:
+		return nil, &InvalidInputError{Message: "at least one injection_location (header, body or bearer) must be enabled"}
+	}
+	out := map[string]bool{"header": header, "body": body}
+	if bearer {
+		out["bearer"] = true
+	}
+	return out, nil
+}
+
 func buildPublicAndSecretForCreate(auth map[string]any) (authType string, pubJSON contracts.RawJSON, sec storedCredentialSecrets, err error) {
 	if auth == nil {
 		return "", nil, sec, &InvalidInputError{Message: "auth object is required"}
@@ -551,27 +579,17 @@ func buildPublicAndSecretForCreate(auth map[string]any) (authType string, pubJSO
 		if nwErr != nil {
 			return "", nil, sec, nwErr
 		}
-		headerInj, bodyInj := true, true
-		if injRaw, ok := auth["injection_location"].(map[string]any); ok && injRaw != nil {
-			if b, ok := injRaw["header"].(bool); ok {
-				headerInj = b
-			}
-			if b, ok := injRaw["body"].(bool); ok {
-				bodyInj = b
-			}
-		}
-		if !headerInj && !bodyInj {
-			return "", nil, sec, &InvalidInputError{Message: "at least one injection_location (header or body) must be enabled"}
+		injRaw, _ := auth["injection_location"].(map[string]any)
+		inj, injErr := injectionLocation(injRaw, true, true, false)
+		if injErr != nil {
+			return "", nil, sec, injErr
 		}
 		sec.SecretValue = secVal
 		pubBytes, _ := json.Marshal(map[string]any{
-			"type":        "environment_variable",
-			"secret_name": secName,
-			"networking":  nw,
-			"injection_location": map[string]bool{
-				"header": headerInj,
-				"body":   bodyInj,
-			},
+			"type":               "environment_variable",
+			"secret_name":        secName,
+			"networking":         nw,
+			"injection_location": inj,
 		})
 		return authType, contracts.RawJSON(pubBytes), sec, nil
 
@@ -949,16 +967,12 @@ func (s *VaultStore) UpdateCredential(ctx context.Context, groupID, vaultID, cre
 					curInj, _ := pubMap["injection_location"].(map[string]any)
 					h, _ := curInj["header"].(bool)
 					b, _ := curInj["body"].(bool)
-					if hv, ok := injRaw["header"].(bool); ok {
-						h = hv
+					bearer, _ := curInj["bearer"].(bool)
+					inj, ierr := injectionLocation(injRaw, h, b, bearer)
+					if ierr != nil {
+						return ierr
 					}
-					if bv, ok := injRaw["body"].(bool); ok {
-						b = bv
-					}
-					if !h && !b {
-						return &InvalidInputError{Message: "at least one injection_location (header or body) must be enabled"}
-					}
-					pubMap["injection_location"] = map[string]bool{"header": h, "body": b}
+					pubMap["injection_location"] = inj
 				}
 			case "mcp_oauth":
 				if mcpRaw, hasMCP := authPatch["mcp_server_url"]; hasMCP && mcpRaw != nil {
@@ -1320,6 +1334,7 @@ func (s *VaultStore) ResolveEnvCredentialsTx(ctx context.Context, q sqlQuerier, 
 				InjectionLocation struct {
 					Header *bool `json:"header"`
 					Body   *bool `json:"body"`
+					Bearer bool  `json:"bearer"`
 				} `json:"injection_location"`
 			}
 			if json.Unmarshal([]byte(pubStr), &pub) != nil || strings.TrimSpace(pub.SecretName) == "" {
@@ -1357,6 +1372,7 @@ func (s *VaultStore) ResolveEnvCredentialsTx(ctx context.Context, q sqlQuerier, 
 					Allow:        allow,
 					InjectHeader: injH,
 					InjectBody:   injB,
+					Bearer:       pub.InjectionLocation.Bearer,
 				}})
 		}
 		if rerr := rows.Err(); rerr != nil {

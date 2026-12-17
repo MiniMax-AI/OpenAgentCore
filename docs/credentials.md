@@ -7,7 +7,7 @@ its agent and the ones named in its own `vault_ids`.
 
 | Credential | Holds | Used by |
 |---|---|---|
-| `environment_variable` with `secret_value` | a secret, the hosts it may be sent to (`networking`) and where in a request it may stand (`injection_location`: `header`, `body`) | commands in the sandbox |
+| `environment_variable` with `secret_value` | a secret, the hosts it may be sent to (`networking`) and where in a request it may stand (`injection_location`: `header`, `body`, or `bearer` alone) | commands in the sandbox |
 | `environment_variable` with `value` | a value that is no secret, such as an app ID | commands in the sandbox |
 | `static_bearer`, `mcp_oauth` | a token for one MCP server | the server, when the agent calls that MCP server |
 
@@ -54,6 +54,11 @@ On `docker`:
 What this does not protect against: a host on a secret's list that sends back what it was
 sent, and a token such a host issues, which is real inside the sandbox. Sandboxes share one
 Docker network; one sandbox is not protected from another that attacks that network.
+
+A secret with `injection_location.bearer` stands only in `Authorization: Bearer <placeholder>`
+of HTTPS requests to its hosts on port 443. Those hosts then refuse a request from the
+sandbox with any other `Authorization`, so on them the sandbox has that identity and no other.
+`microsandbox` cannot keep a secret to one header and refuses such a session.
 
 In session events and command output a placeholder reads `[REDACTED_SECRET:NAME]`.
 

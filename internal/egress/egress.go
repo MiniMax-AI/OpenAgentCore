@@ -269,7 +269,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, name string, src
 	}
 	intercept := false
 	for i := range secrets {
-		if allows(secrets[i].Allow, host) {
+		if applies(&secrets[i], host, port) {
 			intercept = true
 			break
 		}
@@ -375,7 +375,11 @@ func (p *Proxy) serveIntercepted(client *bufferedConn, name, host, port string, 
 			http.Error(w, "the session's secrets could not be read: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		if err := substitute(r, host, secrets, func(envVar string) string { return p.Placeholder(name, envVar) }); err != nil {
+		if refused := substituteBearer(r, host, port, secrets, func(envVar string) string { return p.Placeholder(name, envVar) }); refused != "" {
+			http.Error(w, "this host takes no Authorization here but the session's own "+refused, http.StatusForbidden)
+			return
+		}
+		if err := substitute(r, host, port, secrets, func(envVar string) string { return p.Placeholder(name, envVar) }); err != nil {
 			http.Error(w, "the request body could not be read: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -433,14 +437,43 @@ func allows(allowed []string, host string) bool {
 	return false
 }
 
-// substitute replaces placeholders in r with the secrets whose credential allows host, in
-// the headers and the body as each credential says. A placeholder of a secret that does
-// not allow host stays as it is.
-func substitute(r *http.Request, host string, secrets []contracts.SandboxSecretSpec, placeholder func(envVar string) string) error {
+// applies reports whether a secret may be put into requests to host:port. A bearer token
+// is for HTTPS on the standard port only.
+func applies(s *contracts.SandboxSecretSpec, host, port string) bool {
+	return s.Value != "" && s.EnvVar != "" && allows(s.Allow, host) && (!s.Bearer || port == "443")
+}
+
+// substituteBearer puts a bearer token into the Authorization header that names its
+// placeholder. On a bearer token's host any other Authorization is refused: the name of
+// the token is returned, and r must not be sent.
+func substituteBearer(r *http.Request, host, port string, secrets []contracts.SandboxSecretSpec, placeholder func(envVar string) string) string {
+	auth, given := r.Header["Authorization"]
+	refused := ""
+	for i := range secrets {
+		s := &secrets[i]
+		if !s.Bearer || !applies(s, host, port) {
+			continue
+		}
+		if !given {
+			return ""
+		}
+		if len(auth) == 1 && auth[0] == "Bearer "+placeholder(s.EnvVar) {
+			r.Header.Set("Authorization", "Bearer "+s.Value)
+			return ""
+		}
+		refused = s.EnvVar
+	}
+	return refused
+}
+
+// substitute replaces placeholders in r with the secrets that apply to host:port, in the
+// headers and the body as each credential says. A placeholder of a secret that does not
+// apply stays as it is.
+func substitute(r *http.Request, host, port string, secrets []contracts.SandboxSecretSpec, placeholder func(envVar string) string) error {
 	var inHeader, inBody []string // placeholder, value, ...
 	for i := range secrets {
 		s := &secrets[i]
-		if s.Value == "" || s.EnvVar == "" || !allows(s.Allow, host) {
+		if s.Bearer || !applies(s, host, port) {
 			continue
 		}
 		if s.InjectHeader {
