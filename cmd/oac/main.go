@@ -54,6 +54,8 @@ Install and manage a server on this Docker host:
   status      Show the containers and the Console address
   logs        Follow the logs
   prune       Delete the workspaces of a sandbox kind this install no longer runs
+  migrate     Move all data to another install and check it arrived:
+              ssh <old host> <dir>/oac migrate export | oac migrate import
   uninstall   Stop and remove the containers (--purge also deletes data and settings)
   plugin      List the plugins; "plugin enable feishu" and "plugin disable feishu" switch one
 
@@ -172,6 +174,8 @@ func run(args []string) error {
 		}
 	case "plugin":
 		return plugin(args[1:])
+	case "migrate":
+		return migrateCommand(args[1:])
 	case "version", "--version":
 		fmt.Println(version)
 		return nil
@@ -652,6 +656,13 @@ func checkDocker() error {
 }
 
 func compose(home string, args ...string) error {
+	cmd := composeCmd(home, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// composeCmd is a docker compose command for the install in home.
+func composeCmd(home string, args ...string) *exec.Cmd {
 	cmd := exec.Command("docker", append([]string{"compose", "-p", project, "-f", composeFile}, args...)...)
 	cmd.Dir = home
 	// Compose lets a shell variable win over .env. A leftover OAC_MASTER_KEY or
@@ -664,8 +675,7 @@ func compose(home string, args ...string) error {
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
+	return cmd
 }
 
 // findInstall returns the directory of an existing install: the given one, the one this
