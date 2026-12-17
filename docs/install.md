@@ -236,8 +236,12 @@ oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=week
 
 `oac migrate` moves all of an install to another one: the database, the data directory, the
 secrets and plugins in `.env`, and, from Docker to E2B, each session's `/workspace`, which
-goes into the sandbox the session resumes. Install the target with the same release, then
-run on it:
+goes into the sandbox the session resumes.
+
+1. Upgrade the source by running the install command on it again.
+2. Install the target with the same release. For E2B, set `OAC_EGRESS_PUBLIC_ADDR` (see
+   [E2B](#e2b)), or sessions with vault secrets cannot start.
+3. Run on the target:
 
 ```bash
 ssh <old host> '~/.oac/core/oac migrate export' | ~/.oac/core/oac migrate import
@@ -251,8 +255,9 @@ ssh <old host> '~/.oac/core/oac migrate export' | ~/.oac/core/oac migrate import
   it was and the server stays stopped. Otherwise it writes the secrets into `.env` and
   starts the server.
 - Running the command again is safe and copies only what changed.
-- The import refuses a stream from another release before it writes anything. An install
-  with its own MySQL (`OAC_MYSQL_DSN`) is refused.
+- The import refuses, before it writes anything, a stream from another release, and a
+  stream with the files of sessions when the target does not run E2B. An install with its
+  own MySQL (`OAC_MYSQL_DSN`) is refused.
 - A session whose files are not on the source is listed as `not copied`; it starts with an
   empty `/workspace` and a notice.
 
