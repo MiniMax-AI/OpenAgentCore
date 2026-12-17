@@ -169,9 +169,9 @@ grep -qx 'cn-north app-41' <<<"$printed"
 if [[ "$sandbox" == docker ]]; then
   grep -qx 536870912 <<<"$printed"
 elif [[ "$sandbox" == microsandbox ]]; then
-  # The kernel keeps some of the microVM's memory for itself, and without the setting it has 1 GiB.
+  # The microVM reports a few MiB more or less than it was given; without the setting it has 1 GiB.
   kb=$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' <<<"$printed")
-  (( kb > 262144 && kb <= 524288 ))
+  (( kb > 393216 && kb < 655360 ))
 fi
 
 if [[ "$sandbox" != docker ]]; then
