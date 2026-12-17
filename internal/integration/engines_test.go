@@ -277,6 +277,38 @@ func (in *installation) send(sid string, events ...map[string]any) {
 	in.call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": events}, 200)
 }
 
+// approve waits until the session asks to run a command, and allows it.
+func (in *installation) approve(sid string) {
+	in.t.Helper()
+	in.waitFor(sid, `"requires_action"`)
+	_, evs := in.events(sid)
+	var callID string
+	for _, e := range evs {
+		if e["type"] == "agent.tool_use" {
+			callID, _ = e["id"].(string)
+		}
+	}
+	in.send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": callID, "result": "allow"})
+}
+
+// ranInSandbox approves the command of a session sent [directive:sandbox_ask], and checks
+// that the sandbox ran it.
+func (in *installation) ranInSandbox(sid string) {
+	in.t.Helper()
+	in.approve(sid)
+	raw := in.waitFor(sid, "sandbox ask completed")
+	var result map[string]any
+	_, evs := in.events(sid)
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" {
+			result = e
+		}
+	}
+	if content, _ := result["content"].([]any); len(content) == 0 || result["is_error"] == true || !strings.HasPrefix(content[0].(map[string]any)["text"].(string), "hi") {
+		in.t.Fatalf("the command's result: %v\n%s", result, raw)
+	}
+}
+
 func message(text string) map[string]any {
 	return map[string]any{"type": "user.message", "content": []map[string]any{{"type": "text", "text": text}}}
 }
@@ -322,27 +354,7 @@ func TestAnInstallationRunsTheHarnessesOfItsManifest(t *testing.T) {
 	}
 
 	// An approved command runs in a sandbox, by the worker of the manifest.
-	asked := newSession("[directive:sandbox_ask]")
-	in.waitFor(asked, `"requires_action"`)
-	_, evs := in.events(asked)
-	var callID string
-	for _, e := range evs {
-		if e["type"] == "agent.tool_use" {
-			callID, _ = e["id"].(string)
-		}
-	}
-	in.send(asked, map[string]any{"type": "user.tool_confirmation", "tool_use_id": callID, "result": "allow"})
-	raw := in.waitFor(asked, "sandbox ask completed")
-	var result map[string]any
-	_, evs = in.events(asked)
-	for _, e := range evs {
-		if e["type"] == "agent.tool_result" {
-			result = e
-		}
-	}
-	if content, _ := result["content"].([]any); len(content) == 0 || result["is_error"] == true || !strings.HasPrefix(content[0].(map[string]any)["text"].(string), "hi") {
-		t.Fatalf("the command's result: %v\n%s", result, raw)
-	}
+	in.ranInSandbox(newSession("[directive:sandbox_ask]"))
 
 	// The operator adds version 2 and makes it the default. The session that is there
 	// goes on with version 1; a new one runs with version 2.
@@ -357,11 +369,15 @@ func TestAnInstallationRunsTheHarnessesOfItsManifest(t *testing.T) {
 		t.Errorf("a session after the default changed: %v", got)
 	}
 
-	// Version 1 is removed: its session stops with the reason, and nothing else runs it.
+	// Version 1 is removed, and the copy the installation kept too: its session stops with
+	// the reason, and nothing else runs it.
 	in.manifest(true, entry("v2", "2", "fake-harness-2"))
+	if err := os.RemoveAll(filepath.Join(in.data, "harnesses", "fake-harness", "1")); err != nil {
+		t.Fatal(err)
+	}
 	in.start("fake-harness")
 	in.send(first, message("after removal"))
-	raw = in.waitFor(first, "the harness fake-harness@1 this session runs with is no longer installed")
+	raw := in.waitFor(first, "the harness fake-harness@1 this session runs with is no longer installed")
 	time.Sleep(time.Second)
 	if raw, _ = in.events(first); strings.Contains(raw, "reply: after removal") {
 		t.Fatalf("the turn ran on another build: %s", raw)
@@ -380,14 +396,7 @@ func TestAnInstallationRunsTheHarnessesOfItsManifest(t *testing.T) {
 	_, _ = f.WriteString("\n// swapped\n")
 	f.Close()
 	swapped := newSession("[directive:sandbox_ask]")
-	in.waitFor(swapped, `"requires_action"`)
-	_, evs = in.events(swapped)
-	for _, e := range evs {
-		if e["type"] == "agent.tool_use" {
-			callID, _ = e["id"].(string)
-		}
-	}
-	in.send(swapped, map[string]any{"type": "user.tool_confirmation", "tool_use_id": callID, "result": "allow"})
+	in.approve(swapped)
 	in.waitFor(swapped, "the worker of the harness fake-harness@2 has changed since the session started")
 
 	// After a restart the swapped build, and a driver that speaks another protocol, are

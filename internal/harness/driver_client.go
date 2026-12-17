@@ -176,7 +176,7 @@ func (r *Registry) startPeer(ctx context.Context, decl contracts.HarnessDeclarat
 			if err != nil {
 				reason = err.Error()
 			}
-			r.Disable(decl.ID, decl.Version, reason)
+			r.Disable(decl, reason)
 			return nil, &HandshakeError{Reason: reason}
 		}
 	}
@@ -186,7 +186,7 @@ func (r *Registry) startPeer(ctx context.Context, decl contracts.HarnessDeclarat
 	}
 	if err := checkPing(decl, res); err != nil {
 		_ = peer.Kill()
-		r.Disable(decl.ID, decl.Version, err.Error())
+		r.Disable(decl, err.Error())
 		return nil, err
 	}
 	return peer, nil
@@ -200,7 +200,7 @@ func (r *Registry) Probe(ctx context.Context, env []string) {
 			return nil, &store.OwnershipLostError{Detail: "a probe serves no callbacks"}
 		})
 		if err != nil {
-			r.Disable(decl.ID, decl.Version, err.Error())
+			r.Disable(decl, err.Error())
 			continue
 		}
 		_ = peer.Kill()
@@ -731,7 +731,7 @@ func (p *DriverPool) Acquire(ctx context.Context, decl contracts.HarnessDeclarat
 		p.quarantined[sessionID] = dp
 		return dp, nil
 	}
-	k := keyOf(decl.ID, decl.Version)
+	k := buildKey(decl)
 	if dp, ok := p.shared[k]; ok && dp.IsAlive() {
 		return dp, nil
 	}
@@ -749,7 +749,7 @@ func (p *DriverPool) Acquire(ctx context.Context, decl contracts.HarnessDeclarat
 func (p *DriverPool) Warmup(ctx context.Context) {
 	for _, decl := range p.registry.Available() {
 		if _, err := p.Acquire(ctx, decl, "", false); err != nil {
-			p.registry.Disable(decl.ID, decl.Version, err.Error())
+			p.registry.Disable(decl, err.Error())
 		}
 	}
 }
@@ -824,7 +824,7 @@ func NewAnswerPool(registry *Registry, callbacks HostCallbacks, env []string) *A
 }
 
 func (a *AnswerPool) getPeer(ctx context.Context, decl contracts.HarnessDeclaration) (*stdioPeer, error) {
-	k := keyOf(decl.ID, decl.Version)
+	k := buildKey(decl)
 	a.mu.Lock()
 	peer := a.peers[k]
 	a.mu.Unlock()

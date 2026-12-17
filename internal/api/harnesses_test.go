@@ -106,7 +106,7 @@ func TestWhatAHarnessLacksIsRefusedBeforeAnythingRuns(t *testing.T) {
 	ts.refused(key, "POST", "/v1/sessions", session(legacy["id"].(string)), 400, `the harness "old-engine" is not installed. Installed: full@2, small@1.`)
 
 	// Anyone sees what can run; an administrator also sees what cannot, and why.
-	reg.Disable("full", "2", "the files changed")
+	reg.Disable(testBuild("full", "2"), "the files changed")
 	listed, _ := ts.call(key, "GET", "/v1/harnesses", nil, 200)
 	if got := listed["data"].([]any); len(got) != 1 || got[0].(map[string]any)["id"] != "small" || listed["problems"] != nil ||
 		!reflect.DeepEqual(listed["default_harness"], map[string]any{"id": "small", "version": nil, "status": "available"}) {

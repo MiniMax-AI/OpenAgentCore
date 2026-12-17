@@ -52,8 +52,8 @@ type ManifestEntry struct {
 }
 
 var (
-	harnessIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	hexDigest        = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	harnessNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	hexDigest          = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // ReadManifest parses a manifest file.
@@ -120,11 +120,11 @@ func (e *ManifestEntry) paths(base string) (dir, worker string, err error) {
 // declaration checks an entry against its files and gives the build it describes.
 func (e *ManifestEntry) declaration(base, nodeBin string, nodeErr error) (contracts.HarnessDeclaration, error) {
 	var decl contracts.HarnessDeclaration
-	if !harnessIDPattern.MatchString(e.ID) {
-		return decl, fmt.Errorf("id %q must be 1 to 64 of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", e.ID)
-	}
-	if v := e.Version; v == "" || len(v) > 64 || strings.ContainsAny(v, "@ \t\r\n") {
-		return decl, fmt.Errorf("version %q must be 1 to 64 characters without spaces or '@'", v)
+	// Both name a directory of the build store.
+	for _, f := range [][2]string{{"id", e.ID}, {"version", e.Version}} {
+		if !harnessNamePattern.MatchString(f[1]) {
+			return decl, fmt.Errorf("%s %q must be 1 to 64 of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", f[0], f[1])
+		}
 	}
 	if e.Protocol != contracts.HarnessProtocolVersion {
 		return decl, fmt.Errorf("it speaks driver protocol %d, and this server speaks %d", e.Protocol, contracts.HarnessProtocolVersion)

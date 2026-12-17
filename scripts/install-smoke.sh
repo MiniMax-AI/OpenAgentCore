@@ -3,7 +3,8 @@
 # model, create an agent, send a message that runs a command in a sandbox, give an
 # environment a package, a setup script, variables and memory, save an agent and an
 # environment as a template and use it, give an agent a vault secret, and run the test
-# harness from a manifest of its own. Then removes it.
+# harness from a manifest of its own, then from the copy the core keeps of it. Then removes
+# it.
 # The model is scripts/scripted-llm.mjs, so no key is needed.
 #   scripts/install-smoke.sh <oac command> <core image> [docker|microsandbox|e2b] [sandbox image]
 # MicroSandbox pulls the sandbox image from a registry, so a core image that exists only
@@ -264,6 +265,11 @@ if [[ "$sandbox" == docker ]]; then
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(. == "sandbox ask completed")' <<<"$events" >/dev/null
   [[ -n "$(docker ps -q --filter "label=oac.session_id=$asked")" ]]
   "$home/oac" apply >/dev/null
+  echo "Back on its own manifest, the core runs that session with the copy of the test harness it kept"
+  n=$(jq '[.data[] | select(.type == "agent.message")] | length' <<<"$events")
+  api "/v1/sessions/$asked/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"still here"}]}]}' >/dev/null
+  reply "$asked" $((n + 1)) 60
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(. == "fake-harness reply: still here")' <<<"$events" >/dev/null
 fi
 
 echo "The Feishu plugin runs beside the server once it is turned on, and is reached through it"

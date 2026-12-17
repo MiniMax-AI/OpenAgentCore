@@ -18,7 +18,8 @@ func TestNewInstallIsCoreAndMySQLOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Unpublished, the internal RPC listens on loopback, so the server can say it is closed.
-	for _, want := range []string{"name: oac-core", "  mysql:", "  server:", "-sandbox-provider=none", `"${OAC_HOST}:${OAC_WEB_PORT}:8080"`, `"-rpc-addr=127.0.0.1:8081"`} {
+	for _, want := range []string{"name: oac-core", "  mysql:", "  server:", "-sandbox-provider=none", `"${OAC_HOST}:${OAC_WEB_PORT}:8080"`, `"-rpc-addr=127.0.0.1:8081"`,
+		"- data:/var/lib/oac", "OAC_DATA_DIR: /var/lib/oac", "\n  data:\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("compose file lacks %q:\n%s", want, text)
 		}

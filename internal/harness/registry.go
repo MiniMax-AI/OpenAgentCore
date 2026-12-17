@@ -21,6 +21,11 @@ type Entry struct {
 	Default bool
 	// Failed is why the build is not available; empty when it is.
 	Failed string
+	// src is the manifest entry the build was loaded from.
+	src *ManifestEntry
+	// kept is set on a build that the manifest does not list and that is kept for the
+	// sessions bound to it. Nothing else runs it.
+	kept bool
 }
 
 // Registry holds the harness builds of an installation, keyed by (id, version), and the
@@ -39,6 +44,11 @@ func NewRegistry() *Registry {
 
 func keyOf(id, version string) string {
 	return id + "@" + version
+}
+
+// buildKey names one build: the same id and version may name a listed build and a kept one.
+func buildKey(decl contracts.HarnessDeclaration) string {
+	return keyOf(decl.ID, decl.Version) + "@" + decl.DriverDigest
 }
 
 // Load reads a manifest and checks each entry against its files. An entry that fails is
@@ -81,7 +91,7 @@ func Load(path, nodeBin string) *Registry {
 		if err == nil && e.Default && defaults[e.ID] > 1 {
 			err = fmt.Errorf("more than one version of %s is marked default", e.ID)
 		}
-		ent := &Entry{Decl: decl, Default: e.Default}
+		ent := &Entry{Decl: decl, Default: e.Default, src: e}
 		ent.Decl.ID, ent.Decl.Version = e.ID, e.Version
 		if err != nil {
 			ent.Failed = err.Error()
@@ -139,22 +149,41 @@ func (r *Registry) Default() (id, version string) {
 }
 
 // Disable makes a build unavailable from now on.
-func (r *Registry) Disable(id, version, reason string) {
+func (r *Registry) Disable(decl contracts.HarnessDeclaration, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e := r.find(id, version); e != nil && e.Failed == "" {
+	if e := r.bound(decl.Binding()); e != nil && e.Failed == "" {
 		e.Failed = reason
-		log.Printf("harness %s@%s is not available: %s", id, version, reason)
+		log.Printf("harness %s@%s is not available: %s", decl.ID, decl.Version, reason)
 	}
 }
 
+// find gives the build the manifest lists for an id and a version.
 func (r *Registry) find(id, version string) *Entry {
 	for _, e := range r.entries {
-		if e.Decl.ID == id && e.Decl.Version == version {
+		if e.Decl.ID == id && e.Decl.Version == version && !e.kept {
 			return e
 		}
 	}
 	return nil
+}
+
+// bound gives the build with a binding's digest, else the build of its id and version,
+// listed before kept.
+func (r *Registry) bound(b contracts.HarnessBinding) *Entry {
+	var first *Entry
+	for _, e := range r.entries {
+		if e.Decl.ID != b.ID || e.Decl.Version != b.Version {
+			continue
+		}
+		if b.DriverDigest != "" && e.Decl.DriverDigest == b.DriverDigest {
+			return e
+		}
+		if first == nil || first.kept && !e.kept {
+			first = e
+		}
+	}
+	return first
 }
 
 // Resolve gives the build an agent's harness names: the default harness when it names
@@ -177,12 +206,7 @@ func (r *Registry) Resolve(ref *contracts.HarnessRef) (contracts.HarnessDeclarat
 }
 
 func (r *Registry) resolveLocked(id, version string) (contracts.HarnessDeclaration, error) {
-	var versions []*Entry
-	for _, e := range r.entries {
-		if e.Decl.ID == id {
-			versions = append(versions, e)
-		}
-	}
+	versions := r.versionsLocked(id)
 	if len(versions) == 0 {
 		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %q is not installed. %s", id, r.installedLocked())
 	}
@@ -196,6 +220,17 @@ func (r *Registry) resolveLocked(id, version string) (contracts.HarnessDeclarati
 		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %s@%s is not available: %s", id, pick.Decl.Version, pick.Failed)
 	}
 	return pick.Decl, nil
+}
+
+// versionsLocked gives the builds the manifest lists for an id.
+func (r *Registry) versionsLocked(id string) []*Entry {
+	var versions []*Entry
+	for _, e := range r.entries {
+		if e.Decl.ID == id && !e.kept {
+			versions = append(versions, e)
+		}
+	}
+	return versions
 }
 
 // defaultVersion is the version the manifest marks default, else the highest.
@@ -212,7 +247,7 @@ func defaultVersion(versions []*Entry) *Entry {
 func (r *Registry) installedLocked() string {
 	var names []string
 	for _, e := range r.entries {
-		if e.Failed == "" {
+		if e.Failed == "" && !e.kept {
 			names = append(names, keyOf(e.Decl.ID, e.Decl.Version))
 		}
 	}
@@ -229,7 +264,7 @@ func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclarati
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	name := keyOf(b.ID, b.Version)
-	e := r.find(b.ID, b.Version)
+	e := r.bound(b)
 	switch {
 	case e == nil:
 		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %s this session runs with is no longer installed", name)
@@ -242,7 +277,7 @@ func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclarati
 	return e.Decl, nil
 }
 
-// Available gives the builds that can run.
+// Available gives the builds that can run, kept ones too.
 func (r *Registry) Available() []contracts.HarnessDeclaration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -255,14 +290,16 @@ func (r *Registry) Available() []contracts.HarnessDeclaration {
 	return out
 }
 
-// Entries gives every listed build, available or not, and why the manifest could not be
-// read when it could not.
+// Entries gives every listed build, available or not, and the problems: why the manifest
+// could not be read, or a kept build cannot run.
 func (r *Registry) Entries() ([]Entry, []string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]Entry, 0, len(r.entries))
 	for _, e := range r.entries {
-		out = append(out, *e)
+		if !e.kept {
+			out = append(out, *e)
+		}
 	}
 	return out, slices.Clone(r.problems)
 }
@@ -271,12 +308,7 @@ func (r *Registry) Entries() ([]Entry, []string) {
 func (r *Registry) DefaultVersionOf(id string) string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var versions []*Entry
-	for _, e := range r.entries {
-		if e.Decl.ID == id {
-			versions = append(versions, e)
-		}
-	}
+	versions := r.versionsLocked(id)
 	if len(versions) == 0 {
 		return ""
 	}

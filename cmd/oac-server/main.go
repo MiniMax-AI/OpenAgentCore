@@ -70,7 +70,7 @@ func main() {
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
 	sandboxMaxCPUs := flag.Int("sandbox-max-cpus", envInt("OAC_SANDBOX_MAX_CPUS", contracts.SandboxDefaultCPUs), "the most CPUs an environment may give a sandbox, from 1 to 255; the default is what a sandbox has when its environment sets none")
 	sandboxMaxMemory := flag.Int("sandbox-max-memory-mib", envInt("OAC_SANDBOX_MAX_MEMORY_MIB", contracts.SandboxDefaultMemoryMiB), "the most memory, in MiB, an environment may give a sandbox; the default is what a sandbox has when its environment sets none")
-	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
+	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json, uploaded files, harness builds)")
 	consoleDir := flag.String("console-dir", os.Getenv("OAC_CONSOLE_DIR"), "optional path to built Console SPA directory (index.html + assets)")
 	role := flag.String("role", envOr("OAC_ROLE", "all"), "process role: all | control-plane | runner | dispatcher")
 	dispatcherOwnerID := flag.String("dispatcher-owner-id", os.Getenv("OAC_DISPATCHER_OWNER_ID"), "optional fixed ID for the built-in dispatcher; with one, a restarted server replaces its old entry at once instead of after it ages out")
@@ -183,6 +183,13 @@ func main() {
 	previews := store.NewMemoryPreviewChannel()
 
 	harnesses := harness.Load(*harnessManifest, *nodeBin)
+	if strings.TrimSpace(*dataDir) != "" {
+		bound, err := store.BoundHarnesses(ctx, db)
+		if err != nil {
+			log.Fatalf("the harness builds of sessions: %v", err)
+		}
+		harnesses.Keep(filepath.Join(*dataDir, "harnesses"), bound, *nodeBin)
+	}
 	harnesses.SetDefault(*defaultHarness)
 
 	agents := store.NewAgentRegistry(db, nil)

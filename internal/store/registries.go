@@ -3623,6 +3623,26 @@ func (s *SessionMetadataStore) BindHarness(ctx context.Context, sessionID string
 	return err
 }
 
+// BoundHarnesses gives the builds that the sessions that are not archived are bound to.
+func BoundHarnesses(ctx context.Context, db *sql.DB) ([]contracts.HarnessBinding, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT DISTINCT harness_id, harness_version, harness_driver_digest, harness_worker_sha256
+		 FROM session_metadata WHERE archived_at IS NULL AND deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []contracts.HarnessBinding
+	for rows.Next() {
+		var b contracts.HarnessBinding
+		if err := rows.Scan(&b.ID, &b.Version, &b.DriverDigest, &b.WorkerSHA256); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // SessionNetworkingPolicy is the parsed environment networking policy exposed to runners.
 type SessionNetworkingPolicy struct {
 	Type            string   `json:"type"`
