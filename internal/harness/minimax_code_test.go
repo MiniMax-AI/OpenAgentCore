@@ -119,6 +119,77 @@ try { console.log('model=' + endpointLlm({ baseUrl: 'http://127.0.0.1:1' }).mode
 	}
 }
 
+// Manual thinking needs at least 1,024 tokens and must leave room for output.
+func TestHarnessKeepsAnthropicThinkingWithinOutputLimit(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const { endpointLlm } = await import(pathToFileURL(` + strconv.Quote(filepath.Join(dir, "runtime", "llm.mjs")) + `));
+const messages = [
+  { role: 'user', content: 'What is the temperature?' },
+  { role: 'assistant', content: [
+    { type: 'thinking', thinking: 'Check the sensor.', signature: 'fixture-signature' },
+    { type: 'tool_use', id: 'sensor_1', name: 'sensor', input: {} },
+  ] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'sensor_1', content: '20 C' }] },
+];
+const tools = [{ name: 'sensor', input_schema: { type: 'object' } }];
+const interleaved = 'interleaved-thinking-2025-05-14';
+const cases = [
+  { maxTokens: 64, level: 'low', invalid: true },
+  { maxTokens: 1024, level: 'low', invalid: true },
+  { maxTokens: 1024, reasoning: true, invalid: true },
+  { maxTokens: 1024, level: 'low', beta: interleaved + '-other', invalid: true },
+  { maxTokens: 1024, level: 'low', beta: 'other-beta, ' + interleaved, budget: 1024 },
+  { maxTokens: 1024, level: 'low', api: 'openai-completions' },
+  { maxTokens: 1024, level: 'low', baseUrl: 'https://api.minimax.io/anthropic', budget: 1024 },
+  { maxTokens: 1025, level: 'low', budget: 1024 },
+  { maxTokens: 8192, level: 'low', budget: 4096 },
+  { maxTokens: 64 },
+];
+for (const tc of cases) {
+  const api = tc.api ?? 'anthropic-messages';
+  const baseUrl = tc.baseUrl ?? 'https://api.anthropic.com';
+  const llm = endpointLlm({ baseUrl, model: 'm', api, maxTokens: tc.maxTokens, reasoning: tc.reasoning });
+  llm.thinkingLevel = tc.level;
+  llm.headers = tc.beta ? { 'Anthropic-Beta': tc.beta } : {};
+  let requestCount = 0;
+  llm.fetch = async (_url, options) => {
+    requestCount++;
+    const body = JSON.parse(options.body);
+    assert.equal(body.max_tokens, tc.maxTokens);
+    assert.deepEqual(body.thinking, tc.budget ? { type: 'enabled', budget_tokens: tc.budget } : undefined);
+    if (api === 'anthropic-messages') {
+      assert.deepEqual(body.messages, messages);
+      assert.deepEqual(body.tools, tools);
+    }
+    return new Response('data: [DONE]\n\n');
+  };
+  if (tc.invalid) {
+    await assert.rejects(llm.request({ messages, tools }), {
+      message: /requires max_tokens greater than 1024/,
+      statusCode: 400,
+      retryable: false,
+    });
+    assert.equal(requestCount, 0);
+  } else {
+    await llm.request({ messages, tools });
+    assert.equal(requestCount, 1);
+  }
+}
+`
+	if out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("node: %v: %s", err, out)
+	}
+}
+
 // The harness reports what a request used in four counts: input tokens that were neither
 // read from a cache nor written to it, output tokens (reasoning included, once), and the
 // tokens read from and written to a cache. Each protocol's response says this its own way.
