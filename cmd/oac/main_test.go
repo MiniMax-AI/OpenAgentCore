@@ -289,11 +289,11 @@ exit 0`)
 // What docker will not remove is an error with docker's own words, not an endless loop.
 func TestRemovingSandboxesStopsWhenDockerRemovesNothing(t *testing.T) {
 	fakeDocker(t, `[ "$1" = ps ] && echo abc123; [ "$1" = rm ] && { echo "container abc123 is locked"; exit 1; }; exit 0`)
-	if err := removeSandboxes(false); err == nil || err.Error() != "remove sandbox containers: container abc123 is locked" {
+	if err := removeSandboxes(false, true); err == nil || err.Error() != "remove sandbox containers: container abc123 is locked" {
 		t.Fatalf("err = %v", err)
 	}
 	fakeDocker(t, `[ "$1" = ps ] && echo abc123; exit 0`)
-	if err := removeSandboxes(false); err == nil || !strings.Contains(err.Error(), "docker removed abc123 and still lists them") {
+	if err := removeSandboxes(false, true); err == nil || !strings.Contains(err.Error(), "docker removed abc123 and still lists them") {
 		t.Fatalf("err = %v", err)
 	}
 }

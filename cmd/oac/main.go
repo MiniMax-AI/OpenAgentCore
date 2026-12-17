@@ -371,7 +371,7 @@ func apply(home string) error {
 	}
 	if env.get("OAC_SANDBOX") != "docker" {
 		// Nothing manages the sandboxes of a setting that was just turned off.
-		if err := removeSandboxes(false); err != nil {
+		if err := removeSandboxes(false, true); err != nil {
 			return err
 		}
 	}
@@ -451,7 +451,7 @@ func prune(home string) error {
 		return nil
 	}
 	if env.get("OAC_SANDBOX") != "docker" {
-		if err := removeSandboxes(true); err != nil {
+		if err := removeSandboxes(true, true); err != nil {
 			return err
 		}
 	}
@@ -483,7 +483,9 @@ func removeMicroVMFiles() error {
 // workspaces also the files of every session and the images built for environments. The
 // server must not be running the Docker provider while this runs, or it would start them
 // again.
-func removeSandboxes(workspaces bool) error {
+// removeSandboxes removes the sandbox containers; with network, their network, which a
+// stopped server still joins; with workspaces, their volumes and images.
+func removeSandboxes(workspaces, network bool) error {
 	remove := func(kind string, list, rm []string) error {
 		// The layers of an image are images too, and one that another is built on cannot
 		// be removed before it. So what is listed is removed, and the list read again,
@@ -510,8 +512,10 @@ func removeSandboxes(workspaces bool) error {
 	if err := remove("container", []string{"ps", "-a"}, []string{"rm", "-f"}); err != nil {
 		return err
 	}
-	// Absent when the sandbox was never on.
-	_ = exec.Command("docker", "network", "rm", project+"_sandbox").Run()
+	if network {
+		// Absent when the sandbox was never on.
+		_ = exec.Command("docker", "network", "rm", project+"_sandbox").Run()
+	}
 	if !workspaces {
 		return nil
 	}
@@ -530,7 +534,7 @@ func uninstall(home string, purge bool) error {
 	if err := compose(home, "stop"); err != nil {
 		return err
 	}
-	if err := removeSandboxes(purge); err != nil {
+	if err := removeSandboxes(purge, true); err != nil {
 		return err
 	}
 	args := []string{"down"}

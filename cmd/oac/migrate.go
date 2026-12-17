@@ -58,7 +58,7 @@ func migrateCommand(args []string) error {
 
 // stopWrites stops everything that writes the install's data: the server with its
 // schedulers, the Feishu plugin with its connections to Feishu, and the Docker sandboxes,
-// whose /workspace stays.
+// whose /workspace stays. The sandbox network stays too: the stopped server still joins it.
 func stopWrites(home string, env *envSet) error {
 	args := []string{"stop", "server"}
 	if enabled(env, "feishu") {
@@ -70,7 +70,7 @@ func stopWrites(home string, env *envSet) error {
 		return fmt.Errorf("stop the server: %w", err)
 	}
 	if env.get("OAC_SANDBOX") == "docker" {
-		return removeSandboxes(false)
+		return removeSandboxes(false, false)
 	}
 	return nil
 }
