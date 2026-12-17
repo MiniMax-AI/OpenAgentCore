@@ -199,6 +199,66 @@ console.log(JSON.stringify(res.usage));`
 	}
 }
 
+// A streamed provider error can arrive after HTTP 200 and after visible text. It must
+// reject the model request rather than settle an empty or partial answer as end_turn.
+func TestHarnessRejectsOpenAIStreamErrors(t *testing.T) {
+	dir, err := DefaultMiniMaxCodeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := ResolveNodeBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const partial = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
+	for _, tc := range []struct {
+		name, api, prefix, providerError, wantMessage string
+	}{
+		{name: "server error", api: "openai-completions", providerError: `{"message":"model unavailable","type":"server_error"}`, wantMessage: "model unavailable"},
+		{name: "after partial text", api: "openai-chat", prefix: partial, providerError: `{"message":"model overloaded","type":"overloaded_error"}`, wantMessage: "model overloaded"},
+		{name: "api error", api: "openai-completions", providerError: `{"message":"try again","type":"api_error"}`, wantMessage: "try again"},
+		{name: "unknown error", api: "openai-completions", providerError: `{"message":"provider rejected request","type":"custom_error"}`, wantMessage: "provider rejected request"},
+		{name: "missing message", api: "openai-completions", providerError: `{"type":"api_error"}`, wantMessage: "upstream SSE error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, tc.prefix+"data: {\"error\":"+tc.providerError+"}\n\n")
+			}))
+			defer srv.Close()
+			script := `import { pathToFileURL } from 'node:url';
+const { endpointLlm } = await import(pathToFileURL(` + strconv.Quote(filepath.Join(dir, "runtime", "llm.mjs")) + `));
+let text = '';
+try {
+  const result = await endpointLlm({ baseUrl: ` + strconv.Quote(srv.URL) + `, model: 'm', api: ` + strconv.Quote(tc.api) + ` }).request(
+    { messages: [{ role: 'user', content: 'hi' }] }, { onTextDelta(delta) { text += delta; } });
+  console.log(JSON.stringify({ resolved: true, result, text }));
+} catch (e) {
+  console.log(JSON.stringify({ message: e.message, text }));
+}`
+			out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
+			if err != nil {
+				t.Fatalf("node: %v: %s", err, out)
+			}
+			var got struct {
+				Resolved bool   `json:"resolved"`
+				Message  string `json:"message"`
+				Text     string `json:"text"`
+			}
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("decode node output: %v: %s", err, out)
+			}
+			wantText := ""
+			if tc.prefix != "" {
+				wantText = "partial"
+			}
+			if got.Resolved || got.Message != tc.wantMessage || got.Text != wantText {
+				t.Fatalf("got %s; want rejected message=%q text=%q", out, tc.wantMessage, wantText)
+			}
+		})
+	}
+}
+
 // An image in a user message reaches the model in the way its protocol takes images.
 func TestHarnessPassesAUsersImageInBothProtocols(t *testing.T) {
 	dir, err := DefaultMiniMaxCodeDir()

@@ -233,6 +233,9 @@ export function endpointLlm(cfg) {
           } catch {
             continue;
           }
+          if (obj.error) {
+            throw new Error(obj.error.message || 'upstream SSE error');
+          }
           if (obj.model) respModel = obj.model;
           if (obj.usage) usage = completionsUsage(obj.usage);
           const choice = obj.choices?.[0];
