@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
-import { pendingToolCalls } from '../adapter/drive.mjs';
+import { pendingToolCalls } from '../adapter/pending.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.

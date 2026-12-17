@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { buildRunScope } from './scope.mjs';
 import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
+import { pendingToolCalls, tailOwed, pendingInterrupt } from './pending.mjs';
+import { settleInterrupted } from './settle.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
@@ -23,11 +25,18 @@ export function newDrive(params, peer) {
     },
     capabilities: Array.isArray(params.capabilities) ? params.capabilities : [],
     fence: { state: 'live' },
+    // lease aborts the core run (interrupt, cancel, abandon). detach aborts the sandbox-op poll,
+    // the approval wait and the port writes (cancel, abandon) but not an interrupt, so the adapter
+    // can still settle the interrupted calls with live ports.
     lease: new AbortController(),
+    detach: new AbortController(),
     waits: { models: 0, ops: 0, approvals: new Set() },
     bell: new Set(),
     cancelled: false,
+    interrupted: false,
+    heldResult: null,
     statusRunning: false,
+    requiresActionWritten: false,
     pendingResults: new Map(),
     turnId: `turn-${randomUUID().slice(0, 12)}`,
     ports: null,
@@ -43,26 +52,25 @@ export async function runDrive(engine, drive, facade) {
   const records = Array.isArray(ctxHead?.records) ? ctxHead.records.map((r) => r.record) : [];
   const inputs = await ports.log.unconsumedInputs();
 
-  const interrupt = inputs.find((e) => e?.type === 'user.interrupt');
+  const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
   const pending = pendingToolCalls(records);
-  const firstMessage = inputs.find((e) => e && e.type !== 'user.interrupt' && hasText(e));
+  const firstMessage = inputs.find((e) => e && hasText(e));
 
-  // DECIDE. Part 1 handles interrupts in U8; here, with no pending calls and a plain message, the
-  // common path is a new turn or a continuation.
+  // DECIDE.
   let request;
   if (interrupt && pending.length === 0) {
-    // Nothing is running and nothing is pending: consume the interrupt and idle.
-    await ensureIdle(ports, records, { type: 'interrupted' });
-    return done(null);
+    // An interrupt with nothing running: settle any open calls and idle interrupted.
+    return settleInterrupted(drive);
   }
   if (pending.length > 0) {
     request = continuationRequest(drive, 'pending-tool-calls');
   } else if (firstMessage) {
     request = newTurnRequest(drive, firstMessage);
-  } else if (endsOpen(records)) {
+  } else if (tailOwed(records)) {
     request = continuationRequest(drive, 'tail');
   } else {
-    await ensureIdle(ports, records, { type: 'end_turn' });
+    // The context ends in a finished assistant record (or is empty): idle only, do not re-sample.
+    await ensureIdle(ports, { type: 'end_turn' });
     return done(null);
   }
 
@@ -93,36 +101,113 @@ export async function runDrive(engine, drive, facade) {
     logOp: engine.logOp,
   });
 
+  const supervisor = startSupervisor(drive);
   let outcome;
   try {
     outcome = await engine.harness.run({ lease, request, scope });
   } catch (err) {
-    if (drive.cancelled || err?.name === 'OwnershipLostError') return lost(drive);
+    supervisor.stop();
+    if (drive.interrupted) return settleInterrupted(drive);
+    if (drive.cancelled || drive.fence.state === 'fenced') return drive.heldResult ?? lost(drive);
+    if (err?.name === 'OwnershipLostError') return lost(drive);
     return { error: String(err?.message ?? err) };
   }
+  supervisor.stop();
 
+  if (drive.interrupted) return settleInterrupted(drive);
+  if (drive.heldResult) return drive.heldResult;
   if (drive.cancelled) return lost(drive);
-  return mapOutcome(ports, records, outcome);
+  return mapOutcome(drive, outcome);
 }
 
-async function mapOutcome(ports, priorRecords, outcome) {
+// The supervisor runs while the core runs. It turns a user interrupt into a ports-live abort of the
+// core run, and abandons the drive when only approvals or sandbox operations are in flight past the
+// hold. Both wake on the ring and poll as a backstop.
+function startSupervisor(drive) {
+  let holdSince = 0;
+  let abandoning = false;
+  const check = async () => {
+    if (drive.interrupted || drive.fence.state === 'fenced' || abandoning) return;
+    const interrupt = pendingInterrupt(await drive.ports.log.interrupts().catch(() => []));
+    if (interrupt) {
+      drive.interrupted = true;
+      drive.lease.abort(new Error('user interrupt')); // ports (detach) stay live to settle
+      wakeBell(drive);
+      return;
+    }
+    const onlyWaiting = drive.waits.models === 0 && (drive.waits.approvals.size > 0 || drive.waits.ops > 0);
+    if (!onlyWaiting) {
+      holdSince = 0;
+      return;
+    }
+    if (!holdSince) {
+      holdSince = Date.now();
+      return;
+    }
+    if (Date.now() - holdSince >= drive.holdMs) {
+      abandoning = true;
+      await abandon(drive);
+    }
+  };
+  const onBell = () => void check();
+  drive.bell.add(onBell);
+  const timer = setInterval(() => void check(), 150);
+  return {
+    stop: () => {
+      clearInterval(timer);
+      drive.bell.delete(onBell);
+    },
+  };
+}
+
+// Abandons the core run with fenced ports. For an approval the requires_action is already written,
+// so the session waits for the user; for a sandbox operation the thread yields with a wake time.
+async function abandon(drive) {
+  if (drive.waits.approvals.size > 0) {
+    drive.heldResult = { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
+  } else {
+    const wakeAt = Date.now() + Math.min(drive.holdMs, drive.resultTimeoutMs);
+    await drive.ports.writer.append([{ type: 'session.status_yielded', affects: '', body: { wake_at: wakeAt } }], {}).catch(() => {});
+    drive.heldResult = { closed: false, yielded: true, waitingSandbox: true, wakeAt };
+  }
+  drive.fence = { state: 'fenced', reason: 'hold' };
+  drive.lease.abort(new Error('hold'));
+  drive.detach.abort(new Error('hold'));
+  wakeBell(drive);
+}
+
+function wakeBell(drive) {
+  for (const fn of [...drive.bell]) {
+    try {
+      fn();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function mapOutcome(drive, outcome) {
+  const ports = drive.ports;
   const status = outcome?.status;
   if (status === 'completed') {
-    const current = await ports.log.context().catch(() => ({ records: priorRecords.map((r) => ({ record: r })) }));
-    const curRecords = Array.isArray(current?.records) ? current.records.map((r) => r.record) : priorRecords;
-    await ensureIdle(ports, curRecords, outcome?.waitingForUser ? { type: 'requires_action' } : { type: 'end_turn' });
+    await ensureIdle(ports, outcome?.waitingForUser ? { type: 'requires_action' } : stopReasonOf(outcome));
     return done(null);
   }
   if (status === 'yielded') {
-    // Part 1 keeps the core's own holds off, so a core yield is not expected. Report it plainly.
+    // Part 1 keeps the core's own holds off, so a core yield is not expected; report it plainly.
     return { closed: false, yielded: true, waitingSandbox: true, wakeAt: null };
   }
   if (status === 'aborted') {
     return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
   }
-  // failed
   const err = outcome?.error;
   return { error: err ? String(err?.message ?? err) : 'the engine run failed' };
+}
+
+function stopReasonOf(outcome) {
+  const reason = outcome?.committedFacts?.stopReason;
+  if (reason === 'max_turns' || reason === 'max_tokens') return { type: reason };
+  return { type: 'end_turn' };
 }
 
 function newTurnRequest(drive, inputEvent) {
@@ -153,8 +238,7 @@ function lost(drive) {
   return { lost: true, closed: false, yielded: false, waitingSandbox: false };
 }
 
-// Writes session.status_idle unless the thread's last status is already a settled idle.
-async function ensureIdle(ports, records, stopReason) {
+async function ensureIdle(ports, stopReason) {
   await ports.writer.append([{ type: 'session.status_idle', affects: '', body: { stop_reason: stopReason } }], {});
 }
 
@@ -187,29 +271,3 @@ function textOfInput(ev) {
   return '';
 }
 
-// Pending tool calls: tool-call ids in the last assistant record that have no toolResult record.
-export function pendingToolCalls(records) {
-  const settled = new Set();
-  for (let i = records.length - 1; i >= 0; i -= 1) {
-    const m = records[i]?.message;
-    if (!m) continue;
-    if (m.role === 'toolResult' && m.toolCallId) {
-      settled.add(m.toolCallId);
-      continue;
-    }
-    if (m.role === 'assistant') {
-      const calls = (Array.isArray(m.content) ? m.content : []).filter((b) => b && b.type === 'toolCall');
-      const open = calls.filter((c) => !settled.has(c.id)).map((c) => ({ id: c.id, name: c.name }));
-      return open;
-    }
-  }
-  return [];
-}
-
-// Whether the context ends in a place a tail continuation should resume from: a user record, a
-// toolResult, or an assistant record (the last record is not a settled boundary of its own).
-function endsOpen(records) {
-  const last = records[records.length - 1]?.message;
-  if (!last) return false;
-  return last.role === 'user' || last.role === 'toolResult' || last.role === 'assistant';
-}

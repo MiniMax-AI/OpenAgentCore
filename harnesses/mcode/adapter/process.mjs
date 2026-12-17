@@ -10,6 +10,7 @@ import { createRunnerPorts } from './runner-ports.mjs';
 import { createHistorySink } from './history.mjs';
 import { createEventPorts } from './events.mjs';
 import { newDrive, runDrive } from './drive.mjs';
+import { createApproval } from './approvals.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 
 const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1'];
@@ -102,10 +103,9 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     harness,
     history,
     logOp,
-    // The approval port. An allow tool never reaches it; U8 makes it record the ask and wait for
-    // the user's confirmation. Until then, an ask tool is allowed once (the common U7 path has no
-    // ask tools, so this is not reached).
-    approval: () => ({ request: async () => 'allowOnce' }),
+    // The approval port for ask tools: records the ask, marks requires_action, and waits for the
+    // user's confirmation (or a hold abandons and a later drive resumes).
+    approval: (drive, ledger) => createApproval(drive, ledger),
 
     ping: () => ({ protocol: 1, capabilities: CAPABILITIES, active_drives: drives.size }),
 
@@ -135,7 +135,9 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       if (!drive) return { cancelled: false, reason: 'not_found' };
       drive.cancelled = true;
       drive.fence = { state: 'fenced', reason: 'cancel' };
-      drive.lease.abort(new OwnershipLostError(params.reason ?? 'cancel'));
+      const reason = new OwnershipLostError(params.reason ?? 'cancel');
+      drive.lease.abort(reason);
+      drive.detach.abort(reason);
       for (const fn of [...drive.bell]) {
         try {
           fn();

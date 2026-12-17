@@ -4,8 +4,11 @@
 import { OwnershipLostError } from './rpc.mjs';
 
 export function createRunnerPorts(peer, drive) {
-  const rpc = async (method, params = {}, signal = drive.lease.signal) => {
-    if (drive.cancelled) throw new OwnershipLostError('drive cancelled');
+  // Reads and writes reject once the drive is fenced (a hold, an approval pause, a cancel) so a
+  // stale drive never reaches OAC, and ride on detach so a cancel or abandon aborts in flight; an
+  // interrupt leaves detach live so the adapter can settle the interrupted calls.
+  const rpc = async (method, params = {}, signal = drive.detach.signal) => {
+    if (drive.fence.state === 'fenced' || drive.cancelled) throw new OwnershipLostError('drive fenced');
     try {
       return await peer.call(method, { scope_id: drive.scopeId, ...params }, signal);
     } catch (err) {
@@ -19,6 +22,8 @@ export function createRunnerPorts(peer, drive) {
     context: (r = ref) => rpc('runner.log.context', { ref: r }),
     unconsumedInputs: (r = ref) => rpc('runner.log.unconsumedInputs', { ref: r }),
     read: (r, opts) => rpc('runner.log.read', { ref: r ?? ref, opts }),
+    // user.interrupt is not an input type, so it is read directly rather than via unconsumedInputs.
+    interrupts: () => rpc('runner.log.read', { ref, opts: { types: ['user.interrupt'], order: 'asc' } }),
     toolUse: (sessionId, toolUseId) => rpc('runner.log.toolUse', { sessionId, toolUseId }),
     getToolResult: (sessionId, toolUseId) => rpc('runner.log.getToolResult', { sessionId, toolUseId }),
     pendingSandboxRequests: (r = ref) => rpc('runner.log.pendingSandboxRequests', { ref: r }),

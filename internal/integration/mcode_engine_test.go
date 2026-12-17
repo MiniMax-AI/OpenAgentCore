@@ -62,6 +62,138 @@ func mcodeAgentSession(in *installation, modelURL, firstText string) string {
 	return s["id"].(string)
 }
 
+// mcodeAskSession wires an mcode agent whose tools all require confirmation (always_ask) and starts
+// a session with the first message.
+func mcodeAskSession(in *installation, modelURL, firstText string) string {
+	in.t.Helper()
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "asker", "model": "scripted", "harness": map[string]any{"id": "mcode"},
+		"tools": []any{map[string]any{"type": "agent_toolset_20260401", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}}}},
+	}, 200)
+	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message(firstText)}}, 200)
+	return s["id"].(string)
+}
+
+// confirm answers the session's open (unresolved) tool call with allow or deny. It waits for a
+// tool call that has neither a result nor a confirmation yet, so it never answers a stale call
+// from an earlier turn.
+func confirm(in *installation, sid, decision string) {
+	in.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		_, evs := in.events(sid)
+		resolved := map[string]bool{}
+		for _, e := range evs {
+			if e["type"] == "agent.tool_result" {
+				if id, _ := e["tool_use_id"].(string); id != "" {
+					resolved[id] = true
+				}
+			}
+			if e["type"] == "user.tool_confirmation" {
+				if id, _ := e["tool_use_id"].(string); id != "" {
+					resolved[id] = true
+				}
+			}
+		}
+		var open string
+		for _, e := range evs {
+			if e["type"] == "agent.tool_use" {
+				if id, _ := e["id"].(string); id != "" && !resolved[id] {
+					open = id
+				}
+			}
+		}
+		if open != "" {
+			in.send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": open, "result": decision})
+			return
+		}
+	}
+	in.t.Fatalf("no open tool call to confirm:\n%s", in.log)
+}
+
+// TestMcodeApprovals is the U8 approvals check: always_ask gives requires_action; allow resumes the
+// same call and runs it; deny runs nothing.
+func TestMcodeApprovals(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+
+	// allow: the call runs after the confirmation and its output comes back (the "error=false: "
+	// echo appears only once the tool actually ran, not in the input text).
+	sid := mcodeAskSession(in, modelURL, "[bash:printf APPROVEDMARK]")
+	confirm(in, sid, "allow")
+	in.waitFor(sid, "error=false: APPROVEDMARK")
+
+	// deny: the command never runs, so its successful-run echo never appears.
+	before := strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`)
+	in.send(sid, message("[bash:printf DENIEDMARK]"))
+	confirm(in, sid, "deny")
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`) > before {
+			break
+		}
+	}
+	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: DENIEDMARK") {
+		t.Fatalf("the denied command ran:\n%s", raw)
+	}
+}
+
+// TestMcodeInterrupt is the U8 interrupt check: an interrupt during a long command kills it and
+// leaves the thread idle interrupted, with one result for the call.
+func TestMcodeInterrupt(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[bash:sleep 28463]")
+
+	// Wait until the command is running in the sandbox.
+	running := false
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		out, _ := exec.Command("pgrep", "-f", "sleep 28463").Output()
+		if strings.TrimSpace(string(out)) != "" {
+			running = true
+			break
+		}
+	}
+	if !running {
+		t.Fatalf("the command never started:\n%s", in.log)
+	}
+
+	in.send(sid, map[string]any{"type": "user.interrupt"})
+	in.waitFor(sid, `"interrupted"`)
+
+	// The sleep process is killed.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		out, _ := exec.Command("pgrep", "-f", "sleep 28463").Output()
+		if strings.TrimSpace(string(out)) == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the interrupted command was not killed")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Exactly one tool result for the call, and it is the interruption.
+	_, evs := in.events(sid)
+	results := 0
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" {
+			results++
+		}
+	}
+	if results != 1 {
+		t.Fatalf("want one tool result after interrupt, got %d", results)
+	}
+}
+
 // killDriver SIGKILLs the installation's mcode driver process(es) so the next turn runs in a fresh
 // process that must recover from OAC events alone.
 func killDriver(in *installation) {

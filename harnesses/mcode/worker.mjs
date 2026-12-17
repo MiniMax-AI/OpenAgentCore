@@ -311,7 +311,11 @@ export function makeJournal() {
     },
     drop(toolUseID) {
       for (const key of [...entries.keys()]) {
-        if (key.slice(0, key.lastIndexOf('#')) === toolUseID) entries.delete(key);
+        if (key.slice(0, key.lastIndexOf('#')) !== toolUseID) continue;
+        // The call closed (res:<id> was written, e.g. an interrupt settlement): abort any exec
+        // still running for it, so a killed command cannot outlive its closed call.
+        entries.get(key)?.ac?.abort(new Error('call closed'));
+        entries.delete(key);
       }
     },
     size: () => entries.size,
