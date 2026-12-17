@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -66,4 +67,15 @@ func ServeEgress(cfg *DockerConfig, ec EgressConfig) (func(), error) {
 	}
 	cfg.Egress, cfg.EgressAddr, cfg.NoProxy, cfg.Secrets = proxy, public, direct, ec.Secrets
 	return func() { _ = srv.Close() }, nil
+}
+
+// secretsNow reads a session's secrets at every request, so that a changed or archived
+// credential applies from the next request, on connections already open too.
+func secretsNow(reader contracts.SandboxSecretReader, sessionID string, generation int64) egress.Source {
+	return func(ctx context.Context) ([]contracts.SandboxSecretSpec, error) {
+		if reader == nil {
+			return nil, errors.New("this dispatcher cannot read the session's secrets")
+		}
+		return reader.SandboxSecrets(ctx, sessionID, generation)
+	}
 }

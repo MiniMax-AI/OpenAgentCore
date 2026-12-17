@@ -482,12 +482,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	}
 	if err == nil && withSecrets {
 		// Before the first process starts.
-		source := p.secretSource(opts.SessionID, opts.Generation)
-		if source == nil {
-			static := opts.Secrets
-			source = func(context.Context) ([]contracts.SandboxSecretSpec, error) { return static, nil }
-		}
-		p.cfg.Egress.Register(name, source)
+		p.cfg.Egress.Register(name, secretsNow(p.cfg.Secrets, opts.SessionID, opts.Generation))
 	}
 	if err == nil {
 		err = p.call(ctx, http.MethodPost, "/containers/"+name+"/start", nil, nil)
@@ -883,32 +878,6 @@ func (p *DockerProvider) ExecStream(ctx context.Context, instanceRef string, spe
 	return h, nil
 }
 
-// secretSource reads a session's secrets through cfg.Secrets, asking at most every two
-// seconds: a sandbox opens many connections at once.
-func (p *DockerProvider) secretSource(sessionID string, generation int64) egress.Source {
-	if p.cfg.Secrets == nil {
-		return nil
-	}
-	var (
-		mu   sync.Mutex
-		at   time.Time
-		last []contracts.SandboxSecretSpec
-	)
-	return func(ctx context.Context) ([]contracts.SandboxSecretSpec, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !at.IsZero() && time.Since(at) < 2*time.Second {
-			return last, nil
-		}
-		secrets, err := p.cfg.Secrets.SandboxSecrets(ctx, sessionID, generation)
-		if err != nil {
-			return nil, err
-		}
-		at, last = time.Now(), secrets
-		return secrets, nil
-	}
-}
-
 // lookupSandbox finds a running sandbox of this deployment that the proxy does not know,
 // which is one created before this process started.
 func (p *DockerProvider) lookupSandbox(ctx context.Context, name string) (egress.Source, bool) {
@@ -924,8 +893,7 @@ func (p *DockerProvider) lookupSandbox(ctx context.Context, name string) (egress
 	if !info.State.Running || labels[dockerManagedLabel] != "true" || labels[dockerScopeLabel] != p.cfg.Scope || labels["oac.session_id"] == "" || err != nil {
 		return nil, false
 	}
-	source := p.secretSource(labels["oac.session_id"], gen)
-	return source, source != nil
+	return secretsNow(p.cfg.Secrets, labels["oac.session_id"], gen), true
 }
 
 // forget ends a sandbox's use of the egress proxy.

@@ -33,7 +33,7 @@ secret's hosts, and nowhere else. A request to any other host carries the placeh
 
 | Sandbox | How |
 |---|---|
-| `docker` | The server runs a proxy that only the sandbox network reaches. A sandbox with secrets gets `HTTPS_PROXY` and `HTTP_PROXY` with a password of its own, and trusts the installation's certificate authority, so the proxy can open requests to a secret's hosts. Connections to other hosts pass through unopened. The value is read at each request: a changed or archived credential applies within seconds. |
+| `docker` | The server runs a proxy that only the sandbox network reaches. A sandbox with secrets gets `HTTPS_PROXY` and `HTTP_PROXY` with a password of its own, and trusts the installation's certificate authority, so the proxy can open requests to a secret's hosts. Connections to other hosts pass through unopened. The value is read at each request: a changed or archived credential applies from the next request, on a connection opened before the change too. |
 | `microsandbox` | The microVM's own network does the same, for every program. The value is the one stored when the sandbox started. |
 | `e2b` | Not possible: the sandbox runs outside this server. A session that would get a secret is refused when it is created. |
 
