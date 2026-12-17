@@ -6,15 +6,18 @@
 // the six core tools behind the gate in U7, approvals in U8), so the scope shape is fixed here.
 
 import { gate } from './calls.mjs';
-import { createPermissions } from './permissions.mjs';
+import { createPermissions, evaluateToolPermission } from './permissions.mjs';
 
-const DEFAULT_SYSTEM_PROMPT = 'You are a coding agent. Use the available tools to read files and run commands.';
+// The text OAC's own builtin engine gives an agent that has no system prompt of its own.
+const DEFAULT_SYSTEM_PROMPT =
+  'You are an autonomous agent working inside a Linux sandbox. Use the tools to inspect, edit and run things until the task is done, and verify the result before you stop.';
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
 
 export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
+  if (!agent) throw new Error(`the session agent for ${drive.ref.sessionId} could not be read`);
   const llm = drive.llm;
-  const agentName = (agent && (agent.name || agent.agentName)) || 'agent';
-  const systemPrompt = (agent && agent.system) || DEFAULT_SYSTEM_PROMPT;
+  const agentName = agent.name || agent.agentName || agent.id;
+  const systemPrompt = agent.system || DEFAULT_SYSTEM_PROMPT;
   const workspaceDir = drive.layout.workspace;
 
   const modelConfig = {
@@ -78,8 +81,11 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       contribute: async () => ({
         tools: {
           // The six core tools, built by the core's own factory, each wrapped by the gate so its
-          // file and process operations run in the sandbox under this call's id.
-          nativeTools: H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS }).map((tool) => gate(tool, drive, ledger)),
+          // file and process operations run in the sandbox under this call's id. A tool the agent
+          // disabled is not offered to the model.
+          nativeTools: H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
+            .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
+            .map((tool) => gate(tool, drive, ledger)),
           mcpEntries: [],
           threadGoalTools: [],
           cuRuntimeAvailable: false,
