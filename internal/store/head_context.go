@@ -673,8 +673,11 @@ func UnknownOutcomeResult(name, toolUseID, cause string) contracts.RawJSON {
 		cause = "worker_lost"
 	}
 	lead := fmt.Sprintf("The sandbox process running %s (%s) ended without recording how it finished while its worker was down", name, toolUseID)
-	if cause == "worker_lost" {
+	switch cause {
+	case "worker_lost":
 		lead = fmt.Sprintf("The sandbox worker running %s (%s) was lost before it reported a result", name, toolUseID)
+	case "replay_diverged":
+		lead = fmt.Sprintf("A re-run of %s (%s) issued a different operation than the one the live sandbox already ran for it, so the call was not run a second time", name, toolUseID)
 	}
 	text := fmt.Sprintf("%s; the call may have partially executed. Its outcome is unknown (%s); check its effects before retrying.", lead, UnknownOutcome)
 	payload := struct {

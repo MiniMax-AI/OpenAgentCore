@@ -167,6 +167,30 @@ CREATE TABLE IF NOT EXISTS `sandboxes` (
   KEY `idx_sandboxes_vol_delete` (`session_id`, `volume_deleted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- The sandbox_ops.v1 channel: transport only, between the runner and the worker of a session
+-- whose engine builds its tools from fine-grained file and process operations. No recovery
+-- decision reads this table; any row may be deleted at any time without changing an outcome.
+-- A row closes with its call (DELETE on res:<tool_use_id>) and is swept after an hour.
+CREATE TABLE IF NOT EXISTS `sandbox_ops` (
+  `op_id`       VARCHAR(40)  NOT NULL,
+  `session_id`  VARCHAR(64)  NOT NULL,
+  `thread_id`   VARCHAR(96)  NOT NULL,
+  `tool_use_id` VARCHAR(128) NOT NULL DEFAULT '',
+  `seq`         INT          NOT NULL,
+  `kind`        VARCHAR(16)  NOT NULL,
+  `args`        LONGTEXT     NOT NULL,
+  `journal`     TINYINT      NOT NULL,
+  `state`       VARCHAR(12)  NOT NULL,
+  `generation`  BIGINT       NULL,
+  `cancel`      TINYINT      NOT NULL DEFAULT 0,
+  `result`      LONGTEXT     NULL,
+  `created_at`  BIGINT NOT NULL,
+  `updated_at`  BIGINT NOT NULL,
+  PRIMARY KEY (`op_id`),
+  KEY `sandbox_ops_claim` (`session_id`, `state`),
+  KEY `sandbox_ops_call` (`session_id`, `tool_use_id`, `seq`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS `environments` (
   `env_id`          VARCHAR(64) NOT NULL,
   `group_id`        VARCHAR(128) NOT NULL,
