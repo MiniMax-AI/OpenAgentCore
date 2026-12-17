@@ -544,6 +544,31 @@ func TestSandboxesAreGivenTheEnvironmentsResources(t *testing.T) {
 	}
 }
 
+// A sandbox or a build the control plane refuses, because the environment asks for more
+// than the installation now gives a sandbox, does not start, and the reason is the answer.
+func TestSandboxRefusedForItsResourcesDoesNotStart(t *testing.T) {
+	const why = "the environment's config.resources.cpus is 2, more than the 1 this installation gives a sandbox"
+	q := &softwareQueue{}
+	p := &softwareProvider{caps: sandbox.Capabilities{InstallAtStart: true}}
+	d := softwareDispatcher(t, q, p)
+	work := semverWork()
+	work.Spec.ResourcesRefused = why
+	d.handleWorkItem(context.Background(), work)
+	job := semverJob
+	job.ResourcesRefused = why
+	d.runBuild(context.Background(), q, &job)
+
+	if len(p.creates) != 0 {
+		t.Fatalf("sandboxes were made: %+v", p.creates)
+	}
+	if len(q.fails) != 1 || q.fails[0] != "The sandbox could not be started: "+why {
+		t.Fatalf("the session was answered %q", q.fails)
+	}
+	if last, _ := q.outcome(t); last.Error != why {
+		t.Fatalf("the build ended with %+v", last)
+	}
+}
+
 // A build that succeeds reports what it found installed, whether the provider built an
 // image or installed in a sandbox; a build that fails reports nothing found.
 func TestBuildReportsWhatItFound(t *testing.T) {

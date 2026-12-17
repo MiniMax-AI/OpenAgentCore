@@ -388,6 +388,10 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		d.startFailed(work, errors.New(reason), true)
 		return
 	}
+	if work.Spec.ResourcesRefused != "" {
+		d.startFailed(work, errors.New(work.Spec.ResourcesRefused), true)
+		return
+	}
 
 	// Step 1: Write `sandboxes` desired-state row BEFORE calling Provider.Create.
 	row, err := d.table.UpsertCreating(

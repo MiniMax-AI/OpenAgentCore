@@ -19,8 +19,6 @@ type MicroSandboxConfig struct {
 	MSBPath                 string
 	LibkrunfwPath           string
 	DefaultImage            string
-	DefaultMemoryMiB        uint32
-	DefaultCPUs             uint8
 	DefaultVolumeQuotaMiB   uint32
 	DNSNameservers          []string
 	DisableRebindProtection bool

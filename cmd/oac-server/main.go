@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -66,6 +67,8 @@ func main() {
 	flag.Var(&pluginFlags, "plugin", "forward /v1/plugins/<name>/ to a plugin process, as name=http://host:port (repeatable, or OAC_PLUGIN_URLS with commas; needs OAC_PLUGIN_TOKEN)")
 	allowSignup := flag.Bool("allow-signup", envOr("OAC_ALLOW_SIGNUP", "") == "true", "keep sign-up open after the first account exists")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
+	sandboxMaxCPUs := flag.Int("sandbox-max-cpus", envInt("OAC_SANDBOX_MAX_CPUS", contracts.SandboxDefaultCPUs), "the most CPUs an environment may give a sandbox, from 1 to 255; the default is what a sandbox has when its environment sets none")
+	sandboxMaxMemory := flag.Int("sandbox-max-memory-mib", envInt("OAC_SANDBOX_MAX_MEMORY_MIB", contracts.SandboxDefaultMemoryMiB), "the most memory, in MiB, an environment may give a sandbox; the default is what a sandbox has when its environment sets none")
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json)")
 	consoleDir := flag.String("console-dir", os.Getenv("OAC_CONSOLE_DIR"), "optional path to built Console SPA directory (index.html + assets)")
 	role := flag.String("role", envOr("OAC_ROLE", "all"), "process role: all | control-plane | runner | dispatcher")
@@ -84,6 +87,10 @@ func main() {
 	modelCatalogURL := flag.String("model-catalog-url", modelCatalogDefault(), "public catalog read for the limits and prices a model's endpoint does not state; it is downloaded whole and searched here (empty = no catalog)")
 	configPath := flag.String("config", os.Getenv("OAC_CONFIG_FILE"), "optional path to unified ma.yaml configuration file")
 	flag.Parse()
+	if *sandboxMaxCPUs < 1 || *sandboxMaxCPUs > math.MaxUint8 || *sandboxMaxMemory < 1 || *sandboxMaxMemory > math.MaxUint32 {
+		log.Fatalf("-sandbox-max-cpus must be from 1 to %d and -sandbox-max-memory-mib at least 1", math.MaxUint8)
+	}
+	sandboxMax := contracts.EnvironmentResources{CPUs: *sandboxMaxCPUs, MemoryMiB: *sandboxMaxMemory}
 	e2bCfg := sandbox.E2BConfig{
 		APIKey:   os.Getenv("E2B_API_KEY"),
 		Template: strings.TrimSpace(*e2bTemplate),
@@ -241,6 +248,7 @@ func main() {
 		HarnessResolver: func(id, ver string) (contracts.HarnessDeclaration, bool) {
 			return harnesses.Get(id, ver)
 		},
+		SandboxMaxResources: sandboxMax,
 	})
 
 	models, err := store.NewModelConfigStore(db, masterKey, nil)
@@ -382,6 +390,7 @@ func main() {
 		log.Fatalf("webhook endpoint store: %v", err)
 	}
 	envBuilds := store.NewEnvironmentBuildStore(db, outbox)
+	envBuilds.SandboxMaxResources = sandboxMax
 	rpcSrv.EnvBuilds = envBuilds
 
 	whCfg, whErr := resolveWebhooksConfig(maCfg, tel)
@@ -488,6 +497,7 @@ func main() {
 		Harnesses:        harnesses,
 		AnswerPool:       answerPool,
 		ConsoleHandler:   consoleHandler,
+		SandboxMaxResources: sandboxMax,
 	}
 	autoEnabled, autoCfg := resolveAutomationsConfig(maCfg, whCfg.AllowPrivateIPs)
 	var autoEngine *automation.Engine
@@ -845,6 +855,19 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// envInt reads a whole number from the environment variable k, or def when it is empty.
+func envInt(k string, def int) int {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		log.Fatalf("%s must be a whole number: %q", k, v)
+	}
+	return n
 }
 
 func deriveOrRandom32(raw string) []byte {

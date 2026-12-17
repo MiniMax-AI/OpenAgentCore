@@ -72,6 +72,18 @@ type ControlPlane struct {
 	AnswerPool     *harness.AnswerPool
 	ConsoleHandler http.Handler
 	TraceUIURL     string
+	// SandboxMaxResources is the most the installation gives a sandbox, which its
+	// operator sets; a field left at zero is the default size.
+	SandboxMaxResources contracts.EnvironmentResources
+}
+
+// resourcesWithin refuses an environment config that asks for more than the installation
+// gives a sandbox.
+func (cp *ControlPlane) resourcesWithin(config contracts.RawJSON) error {
+	if why := contracts.ResourcesBeyond(contracts.EnvironmentRuntimeFromConfig(config).Resources, cp.SandboxMaxResources); why != "" {
+		return &store.InvalidInputError{Message: why}
+	}
+	return nil
 }
 
 func (cp *ControlPlane) Handler() http.Handler {
@@ -401,10 +413,11 @@ func (cp *ControlPlane) handleConsole(w http.ResponseWriter, r *http.Request) {
 
 	case path == "/sandbox" && r.Method == http.MethodGet:
 		cp.pluginAuth(cp.withConsoleAuth(func(w http.ResponseWriter, r *http.Request, _ *contracts.AuthPrincipal) {
-			// Which sandbox the installation runs decides what an environment or a vault can
-			// offer, so everyone who builds agents may know it without seeing the cluster. A
-			// plugin asks before it hands a session a file that only a sandbox can open.
-			out := map[string]any{"online": false, "provider": ""}
+			// Which sandbox the installation runs, and the most it gives one, decide what an
+			// environment or a vault can offer, so everyone who builds agents may know them
+			// without seeing the cluster. A plugin asks before it hands a session a file that
+			// only a sandbox can open.
+			out := map[string]any{"online": false, "provider": "", "max_resources": contracts.SandboxMostResources(cp.SandboxMaxResources)}
 			if cp.Cluster != nil {
 				instances, _, err := cp.Cluster.List(r.Context())
 				if err != nil {
@@ -1310,6 +1323,10 @@ func (cp *ControlPlane) handleEnvironments(w http.ResponseWriter, r *http.Reques
 				writeStoreError(w, err)
 				return
 			}
+			if err := cp.resourcesWithin(req.Config); err != nil {
+				writeStoreError(w, err)
+				return
+			}
 			rec, err := cp.Envs.Create(r.Context(), p.GroupID, req.Name, req.Description, kind, req.Config, req.Networking, req.Metadata)
 			if err != nil {
 				writeStoreError(w, err)
@@ -1385,6 +1402,12 @@ func (cp *ControlPlane) handleEnvironments(w http.ResponseWriter, r *http.Reques
 		if uErr := json.Unmarshal(raw, &req); uErr != nil {
 			writeStoreError(w, &store.InvalidInputError{Message: fmt.Sprintf("invalid environment update payload: %v", uErr)})
 			return
+		}
+		if req.Config != nil {
+			if err := cp.resourcesWithin(*req.Config); err != nil {
+				writeStoreError(w, err)
+				return
+			}
 		}
 		if req.Networking != nil {
 			if err := validateRawNetworkingJSON(*req.Networking); err != nil {

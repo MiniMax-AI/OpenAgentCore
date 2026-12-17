@@ -222,10 +222,10 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
 
       <FormCard n={3} title={t('Resources##sandbox')}>
         <FormRow label={t('CPUs')} htmlFor="env-cpus">
-          <input id="env-cpus" data-testid="env-cpus" className="input" type="number" min={1} step={1} placeholder={t('Default')} value={cpus} onChange={(e) => setCpus(e.target.value)} />
+          <input id="env-cpus" data-testid="env-cpus" className="input" type="number" min={1} max={sandbox?.maxResources?.cpus} step={1} placeholder={t('Default')} value={cpus} onChange={(e) => setCpus(e.target.value)} />
         </FormRow>
         <FormRow label={t('Memory (MiB)')} htmlFor="env-memory">
-          <input id="env-memory" data-testid="env-memory" className="input" type="number" min={1} step={1} placeholder={t('Default')} value={memory} onChange={(e) => setMemory(e.target.value)} />
+          <input id="env-memory" data-testid="env-memory" className="input" type="number" min={1} max={sandbox?.maxResources?.memory_mib} step={1} placeholder={t('Default')} value={memory} onChange={(e) => setMemory(e.target.value)} />
         </FormRow>
       </FormCard>
 

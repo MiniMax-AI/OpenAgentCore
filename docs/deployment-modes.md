@@ -68,6 +68,10 @@ Back the secrets up together with the database: stored model keys cannot be read
 - `e2b` reads `E2B_API_KEY`. The dispatcher carries the worker's calls to the control plane.
 - `-sandbox-idle` stops a sandbox after that long without a command. The default `0` never
   stops it.
+- `-sandbox-max-cpus` and `-sandbox-max-memory-mib` (`OAC_SANDBOX_MAX_CPUS`,
+  `OAC_SANDBOX_MAX_MEMORY_MIB`) are the most an environment's
+  [`resources`](./install.md#an-environments-resources-and-variables) may give a sandbox; by
+  default 1 and 1024, what a sandbox has without them. The control plane holds them.
 
 ## Mode A: one process
 

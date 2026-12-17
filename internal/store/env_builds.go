@@ -49,6 +49,9 @@ type EnvironmentBuildStore struct {
 	db     *sql.DB
 	outbox *OutboxStore
 	clock  func() int64
+	// SandboxMaxResources is the most the installation gives a sandbox, a build's too; a
+	// field left at zero is the default size.
+	SandboxMaxResources contracts.EnvironmentResources
 }
 
 var _ contracts.EnvironmentBuildQueue = (*EnvironmentBuildStore)(nil)
@@ -207,7 +210,7 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 			return fmt.Errorf("build %s spec: %w", j.BuildID, err)
 		}
 		j.NetworkingJSON = contracts.RawJSON(networking)
-		j.Resources = contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(config)).Resources
+		j.Resources, j.ResourcesRefused = sandboxResources(contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(config)).Resources, s.SandboxMaxResources)
 		note := ""
 		if status == BuildStatusBuilding {
 			note = "\nThe dispatcher that ran this build stopped reporting. Starting again.\n"

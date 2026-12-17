@@ -101,7 +101,7 @@ export class ConsoleAPI {
     return this.http.request('POST', `${this.cBase}/groups`, { name, with_key: true });
   }
 
-  getSandbox(): Promise<{ online: boolean; provider: string }> {
+  getSandbox(): Promise<{ online: boolean; provider: string; max_resources?: EnvironmentResources }> {
     return this.http.request('GET', `${this.cBase}/sandbox`);
   }
 

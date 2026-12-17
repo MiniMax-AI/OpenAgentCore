@@ -355,6 +355,9 @@ func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.Enviro
 		return nil, err
 	}
 	fmt.Fprintf(log, "%s keeps no image of an environment. This build installs the software in a sandbox of its own to prove that it installs; every new sandbox then installs it again.\n", name)
+	if job.ResourcesRefused != "" {
+		return nil, errors.New(job.ResourcesRefused)
+	}
 
 	vol := "vol-" + job.BuildID
 	cleanup := func(instanceRef string) {

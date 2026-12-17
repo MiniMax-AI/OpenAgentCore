@@ -28,6 +28,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/go-sql-driver/mysql"
 )
@@ -866,6 +867,10 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_SANDBOX_IMAGE=",
 		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
 		"E2B_API_KEY=",
+		"# The most CPUs and memory (MiB) an environment may give a sandbox. Empty: " + strconv.Itoa(contracts.SandboxDefaultCPUs) + " and",
+		"# " + strconv.Itoa(contracts.SandboxDefaultMemoryMiB) + ", what a sandbox has when its environment sets none.",
+		"OAC_SANDBOX_MAX_CPUS=",
+		"OAC_SANDBOX_MAX_MEMORY_MIB=",
 		"",
 		"# Sign-up closes once the first account exists. true keeps it open to anyone who",
 		"# can reach the Console.",

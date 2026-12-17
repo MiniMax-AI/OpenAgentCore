@@ -68,7 +68,7 @@ func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 
 	config := func(setup string) map[string]any {
 		return map[string]any{"config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}, "setup": setup,
-			"resources": map[string]any{"cpus": 2, "memory_mib": 1536},
+			"resources": map[string]any{"cpus": 1, "memory_mib": 512},
 			"env":       map[string]any{"REPORTS_REGION": "cn-north", "REPORTS_APP_ID": "from-the-environment"}}}
 	}
 	refused := config("")
@@ -183,7 +183,7 @@ func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	if out, _ := run(`echo "$REPORTS_REGION $REPORTS_APP_ID"`); out != "cn-north app_41c8\n" {
 		t.Fatalf("a command read the variables as %q", out)
 	}
-	if made := fp.CreateHistory()[0]; made.MemoryMiB != 1536 || made.CPUs != 2 {
+	if made := fp.CreateHistory()[0]; made.MemoryMiB != 512 || made.CPUs != 1 {
 		t.Fatalf("the sandbox was made with %d MiB and %d CPUs", made.MemoryMiB, made.CPUs)
 	}
 	replaced()

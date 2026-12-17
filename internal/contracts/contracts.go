@@ -5,6 +5,7 @@ package contracts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -419,6 +420,35 @@ type EnvironmentResources struct {
 	MemoryMiB int `json:"memory_mib,omitempty"`
 }
 
+// The size of a Docker or MicroSandbox sandbox whose environment sets no resources. It is
+// also the most an installation gives a sandbox until its operator sets more, so that no
+// environment is given more than a sandbox had before.
+const (
+	SandboxDefaultCPUs      = 1
+	SandboxDefaultMemoryMiB = 1024
+)
+
+// SandboxMostResources is the most an installation gives a sandbox: what its operator set,
+// and the default size for what it did not.
+func SandboxMostResources(set EnvironmentResources) EnvironmentResources {
+	return EnvironmentResources{CPUs: cmp.Or(set.CPUs, SandboxDefaultCPUs), MemoryMiB: cmp.Or(set.MemoryMiB, SandboxDefaultMemoryMiB)}
+}
+
+// ResourcesBeyond says which of an environment's resources is more than the most the
+// installation gives a sandbox, or "" when none is.
+func ResourcesBeyond(r *EnvironmentResources, set EnvironmentResources) string {
+	most := SandboxMostResources(set)
+	switch {
+	case r == nil:
+		return ""
+	case r.CPUs > most.CPUs:
+		return fmt.Sprintf("config.resources.cpus is %d, more than the %d this installation gives a sandbox", r.CPUs, most.CPUs)
+	case r.MemoryMiB > most.MemoryMiB:
+		return fmt.Sprintf("config.resources.memory_mib is %d, more than the %d this installation gives a sandbox", r.MemoryMiB, most.MemoryMiB)
+	}
+	return ""
+}
+
 // EnvironmentEnvMaxBytes bounds an environment's variables, names and values together:
 // every command in its sandboxes carries them.
 const EnvironmentEnvMaxBytes = 32 << 10
@@ -480,8 +510,10 @@ type EnvironmentBuildJob struct {
 	Spec           EnvironmentBuildSpec `json:"spec"`
 	NetworkingJSON RawJSON              `json:"networkingJson,omitempty"`
 	// Resources is what the environment's sandboxes are given, and so a sandbox a build
-	// installs in.
-	Resources *EnvironmentResources `json:"resources,omitempty"`
+	// installs in. ResourcesRefused, when set, is why the build must not run: the
+	// environment asks for more than the installation now gives a sandbox.
+	Resources        *EnvironmentResources `json:"resources,omitempty"`
+	ResourcesRefused string                `json:"resourcesRefused,omitempty"`
 }
 
 // EnvironmentBuildReport is what a dispatcher says about a build it runs: more of the log,
@@ -1629,9 +1661,11 @@ type SandboxSpec struct {
 	// secret holds is not among them.
 	Env map[string]string `json:"env,omitempty"`
 	// Setup is the environment's setup script, and Resources what each of its sandboxes is
-	// given, as they are saved now.
-	Setup     string                `json:"setup,omitempty"`
-	Resources *EnvironmentResources `json:"resources,omitempty"`
+	// given, as they are saved now. ResourcesRefused, when set, is why the sandbox must not
+	// start: the environment asks for more than the installation now gives a sandbox.
+	Setup            string                `json:"setup,omitempty"`
+	Resources        *EnvironmentResources `json:"resources,omitempty"`
+	ResourcesRefused string                `json:"resourcesRefused,omitempty"`
 }
 
 // SandboxSecretReader gives the secrets of a running work item as they are now, so that a

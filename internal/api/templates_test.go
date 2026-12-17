@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/api"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 // templateSpaces is an installation with an administrator and three spaces, each with a
@@ -22,7 +25,10 @@ type templateSpaces struct {
 }
 
 func newTemplateSpaces(t *testing.T) *templateSpaces {
-	st := newIdentityStack(t)
+	// The environment of working is given more than a sandbox has by default.
+	st := newIdentityStack(t, func(cp *api.ControlPlane) {
+		cp.SandboxMaxResources = contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 2048}
+	})
 	st.connectModel(t, "fast")
 	ts := &templateSpaces{identityStack: st, t: t, maker: st.userKey}
 	for name, key := range map[string]*string{"Team Green": &ts.second, "Team Red": &ts.third} {

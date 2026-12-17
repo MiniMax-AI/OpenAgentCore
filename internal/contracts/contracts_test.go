@@ -602,3 +602,32 @@ func TestEnvironmentResourcesAndVariables(t *testing.T) {
 		t.Errorf("an oversized config.env: err = %v", err)
 	}
 }
+
+// An installation gives a sandbox at most what its operator set, and by default what a
+// sandbox has without resources, so nothing grows unless the operator says so.
+func TestResourcesBeyondTheMostASandboxIsGiven(t *testing.T) {
+	unset := contracts.EnvironmentResources{}
+	raised := contracts.EnvironmentResources{CPUs: 4, MemoryMiB: 8192}
+	if got := contracts.SandboxMostResources(unset); got != (contracts.EnvironmentResources{CPUs: 1, MemoryMiB: 1024}) {
+		t.Fatalf("the default most = %+v", got)
+	}
+	if got := contracts.SandboxMostResources(contracts.EnvironmentResources{CPUs: 4}); got != (contracts.EnvironmentResources{CPUs: 4, MemoryMiB: 1024}) {
+		t.Fatalf("a raised CPU count alone = %+v", got)
+	}
+	for _, c := range []struct {
+		r    *contracts.EnvironmentResources
+		set  contracts.EnvironmentResources
+		want string
+	}{
+		{nil, unset, ""},
+		{&contracts.EnvironmentResources{CPUs: 1, MemoryMiB: 512}, unset, ""},
+		{&contracts.EnvironmentResources{CPUs: 2}, unset, "config.resources.cpus is 2, more than the 1 this installation gives a sandbox"},
+		{&contracts.EnvironmentResources{MemoryMiB: 1536}, unset, "config.resources.memory_mib is 1536, more than the 1024 this installation gives a sandbox"},
+		{&contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}, raised, ""},
+		{&contracts.EnvironmentResources{CPUs: 4, MemoryMiB: 8193}, raised, "config.resources.memory_mib is 8193, more than the 8192 this installation gives a sandbox"},
+	} {
+		if got := contracts.ResourcesBeyond(c.r, c.set); got != c.want {
+			t.Errorf("%+v within %+v: %q, want %q", c.r, c.set, got, c.want)
+		}
+	}
+}

@@ -396,6 +396,7 @@ func TestSessionTakesItsBuildAndWaitsForIt(t *testing.T) {
 // build that found its image already built keeps what the build that made it found.
 func TestBuildRecordsWhatItFound(t *testing.T) {
 	f := newBuildFixture(t)
+	f.builds.SandboxMaxResources = contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 2048}
 	env := f.env(`{"type":"cloud","packages":{"npm":["semver"]},"resources":{"cpus":2,"memory_mib":1536},"env":{"REGION":"cn"}}`)
 	finish := func(r contracts.EnvironmentBuildReport) *EnvironmentBuildRecord {
 		t.Helper()
@@ -427,5 +428,14 @@ func TestBuildRecordsWhatItFound(t *testing.T) {
 	list, err := f.builds.ListBuilds(f.ctx, f.group, env.EnvID, 10)
 	if err != nil || len(list) != 4 || string(list[3].Installed) != found {
 		t.Fatalf("list = %+v %v", list, err)
+	}
+
+	// Where the operator gives a sandbox less than the environment was saved with, the job
+	// says why its sandbox must not start, and carries nothing beyond the default.
+	f.builds.SandboxMaxResources = contracts.EnvironmentResources{}
+	f.create(env.EnvID)
+	if job := f.claim("disp-a"); job == nil || job.Resources != nil ||
+		job.ResourcesRefused != "the environment's config.resources.cpus is 2, more than the 1 this installation gives a sandbox" {
+		t.Fatalf("a job under the default limits = %+v", job)
 	}
 }

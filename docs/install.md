@@ -204,7 +204,7 @@ oac environments create -f name=reports -f config.setup='printf %s "$REPORTS_TOK
 gives every command and the setup script variables:
 
 ```bash
-oac environments create -f name=reports -f config.resources:='{"cpus": 2, "memory_mib": 2048}' \
+oac environments create -f name=reports -f config.resources:='{"cpus": 1, "memory_mib": 512}' \
   -f config.env:='{"REPORTS_REGION": "cn-north"}'
 oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=weekly
 ```
@@ -218,6 +218,10 @@ oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=week
   that starts with `OAC_`.
 - Neither is part of a build: a change applies to the next sandbox that starts. A resumed
   E2B sandbox gets the new variables and keeps its size.
+- An install gives a sandbox at most 1 CPU and 1024 MiB, what it has without `resources`,
+  until `OAC_SANDBOX_MAX_CPUS` and `OAC_SANDBOX_MAX_MEMORY_MIB` in `.env` say more. An
+  environment that asks for more is refused; one saved before they were lowered starts no
+  sandbox, and its sessions are told why.
 
 ## Scale out
 

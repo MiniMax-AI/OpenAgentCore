@@ -29,7 +29,8 @@ type identityStack struct {
 	userKey string
 }
 
-func newIdentityStack(t *testing.T) *identityStack {
+// newIdentityStack starts a control plane, with each of also applied to it first.
+func newIdentityStack(t *testing.T, also ...func(*api.ControlPlane)) *identityStack {
 	t.Helper()
 	db := openConsoleTestDB(t)
 	es := store.NewEventStore(db, nil)
@@ -82,6 +83,9 @@ func newIdentityStack(t *testing.T) *identityStack {
 		Auth:            auth,
 		DB:              db,
 		PluginToken:     "plugin-secret",
+	}
+	for _, f := range also {
+		f(cp)
 	}
 	srv := httptest.NewServer(cp.Handler())
 	t.Cleanup(srv.Close)

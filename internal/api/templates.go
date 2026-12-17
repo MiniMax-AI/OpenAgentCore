@@ -653,6 +653,10 @@ func (cp *ControlPlane) useTemplate(w http.ResponseWriter, r *http.Request, grou
 		return
 	}
 	if env := doc.Environment; env != nil {
+		if err := cp.resourcesWithin(env.Config); err != nil {
+			writeStoreError(w, err)
+			return
+		}
 		if req.Name != "" {
 			env.Name = req.Name
 		}

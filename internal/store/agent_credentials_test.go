@@ -28,7 +28,8 @@ func TestAgentVaultsReachItsSessionsAndAreAudited(t *testing.T) {
 	}
 	sms := NewSessionMetadataStore(db, es, ar, envs, bell, nil)
 	sms.SetVaultStore(vs)
-	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef"), Vaults: vs})
+	wq := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef"), Vaults: vs,
+		SandboxMaxResources: contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 2048}})
 
 	const grp = "grp_ac"
 	vault, err := vs.CreateVault(ctx, grp, "Agent vault", nil)
@@ -128,8 +129,15 @@ func TestAgentVaultsReachItsSessionsAndAreAudited(t *testing.T) {
 	if r := work.Spec.Resources; r == nil || *r != (contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}) || work.Spec.Setup != "login" {
 		t.Fatalf("resources %+v and setup %q of the work item", r, work.Spec.Setup)
 	}
-	if spec, _, err := wq.GetSandboxSpecReadOnly(ctx, sess.SessionID); err != nil || !maps.Equal(spec.Env, wantEnv) || spec.Resources == nil {
+	if spec, _, err := wq.GetSandboxSpecReadOnly(ctx, sess.SessionID); err != nil || !maps.Equal(spec.Env, wantEnv) || spec.Resources == nil || spec.ResourcesRefused != "" {
 		t.Fatalf("the spec read again: %+v %v", spec, err)
+	}
+	// Where the operator gives a sandbox less than the environment was saved with, the
+	// sandbox is refused with the reason, and given nothing beyond the default.
+	lowered := NewWorkQueue(db, es, sl, bell, WorkQueueOptions{WorkSecret: []byte("0123456789abcdef0123456789abcdef"), Vaults: vs})
+	if spec, _, err := lowered.GetSandboxSpecReadOnly(ctx, sess.SessionID); err != nil || spec.Resources != nil ||
+		spec.ResourcesRefused != "the environment's config.resources.cpus is 2, more than the 1 this installation gives a sandbox" {
+		t.Fatalf("the spec under the default limits: %+v %v", spec, err)
 	}
 
 	audit, err := vs.ListVaultAudit(ctx, grp, vault.VaultID, 50)

@@ -29,16 +29,14 @@ import (
 )
 
 const (
-	defaultDockerImage     = "node:22-bookworm-slim"
-	defaultDockerSocket    = "/var/run/docker.sock"
-	defaultDockerMemoryMiB = 1024
-	defaultDockerCPUs      = 1
-	dockerPidsLimit        = 4096
-	dockerStopTimeoutSec   = 2
-	dockerManagedLabel     = "oac.managed"
-	dockerVolumeLabel      = "oac.volume"
-	dockerScopeLabel       = "oac.scope"
-	dockerExecMarkerEnv    = "OAC_EXEC_ID"
+	defaultDockerImage   = "node:22-bookworm-slim"
+	defaultDockerSocket  = "/var/run/docker.sock"
+	dockerPidsLimit      = 4096
+	dockerStopTimeoutSec = 2
+	dockerManagedLabel   = "oac.managed"
+	dockerVolumeLabel    = "oac.volume"
+	dockerScopeLabel     = "oac.scope"
+	dockerExecMarkerEnv  = "OAC_EXEC_ID"
 )
 
 // dockerExitWait is how long an exec whose stream has ended may take to report its exit.
@@ -411,7 +409,7 @@ func (p *DockerProvider) Create(ctx context.Context, opts contracts.SandboxCreat
 	if image == "" {
 		image = p.cfg.DefaultImage
 	}
-	mem, cpus := cmp.Or(opts.MemoryMiB, defaultDockerMemoryMiB), cmp.Or(opts.CPUs, defaultDockerCPUs)
+	mem, cpus := cmp.Or(opts.MemoryMiB, contracts.SandboxDefaultMemoryMiB), cmp.Or(opts.CPUs, contracts.SandboxDefaultCPUs)
 
 	labels := maps.Clone(opts.Labels)
 	if labels == nil {
