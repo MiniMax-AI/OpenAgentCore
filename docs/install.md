@@ -46,7 +46,8 @@ command.
 ~/.oac/core/oac uninstall    # stop; add --purge to delete data and settings too
 ```
 
-To upgrade, run the install command again. Settings, secrets and data are kept.
+To upgrade, run the install command again. Settings, secrets, data and the
+[harness builds of sessions](contracts.md#upgrades) are kept.
 
 The server downloads a public [model catalog](contracts.md#model-info). To stop that,
 uncomment `OAC_MODEL_CATALOG_URL=` in `.env` and run `oac apply`.

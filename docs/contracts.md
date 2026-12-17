@@ -376,7 +376,7 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "minimax-code",
-  "version": "0.2.0-beta.7",
+  "version": "0.2.0-beta.8",
   "default": true,
   "dir": "minimax-code",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
@@ -460,8 +460,18 @@ runs nowhere else, and the dispatcher does not start a worker whose SHA-256 is n
 bound one. A session from before bindings were stored is bound on its next turn to the
 installed build of its `id` and `version`.
 
-The `version` of an entry changes whenever its files do: sessions bound to the earlier
-files stop otherwise.
+### Upgrades
+
+With `-data-dir` (`OAC_DATA_DIR`), the server keeps a copy of each available build of the
+manifest there, in `harnesses/<id>/<version>/<driver_digest>`. A copy of a build the
+manifest no longer lists runs the sessions bound to it and nothing else: no agent or
+default gets it. At start the server deletes such a copy when no session that is not
+archived is bound to it. So an upgrade leaves every session running with its build. The
+one-click install keeps the copies in its `data` volume. A dispatcher keeps none: on
+another host it cannot start the worker of a build that only a copy holds. Without
+`-data-dir`, a build the manifest no longer lists is gone. `scripts/ci-check.sh` fails
+when the files of a bundled harness differ from the latest release tag while its
+`version` does not.
 
 ### Tokens
 
