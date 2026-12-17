@@ -52,8 +52,10 @@ var e2bStreamIdle = 5 * time.Minute
 type E2BConfig struct {
 	APIKey string
 	// Template is the E2B template ID or name every sandbox starts from. It needs sh,
-	// tar and the Node.js the worker runs on. Empty means E2B's base template. SandboxCreateOptions.ImageRef, MemoryMiB
-	// and CPUs are ignored: on E2B the template decides all three.
+	// tar and the Node.js the worker runs on. Empty means E2B's base template.
+	// SandboxCreateOptions.ImageRef is not used: on E2B the template is the image.
+	// MemoryMiB and CPUs are asked of E2B for a new sandbox, which gives them only within
+	// what the template allows: a template of a fixed size takes only its own.
 	Template string
 	Domain   string // E2B deployment; empty means e2b.app
 	APIURL   string // empty means https://api.<Domain>
@@ -248,6 +250,8 @@ type e2bNetwork struct {
 type e2bCreateBody struct {
 	TemplateID             string            `json:"templateID"`
 	Timeout                int               `json:"timeout"`
+	CPUCount               int               `json:"cpuCount,omitempty"`
+	MemoryMB               int               `json:"memoryMB,omitempty"`
 	AutoPause              bool              `json:"autoPause"`
 	PausedRetentionSeconds int64             `json:"pausedRetentionSeconds,omitempty"`
 	Metadata               map[string]string `json:"metadata"`
@@ -361,6 +365,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 			AutoPause:              true,
 			PausedRetentionSeconds: int64(p.cfg.PausedRetention.Seconds()),
 			Metadata:               meta,
+			// A sandbox that is resumed keeps the size it was created with.
+			CPUCount: int(opts.CPUs),
+			MemoryMB: int(opts.MemoryMiB),
 		}
 		if len(network.DenyOut) > 0 {
 			body.Network = &network

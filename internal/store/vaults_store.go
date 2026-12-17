@@ -23,24 +23,6 @@ type sqlQuerier interface {
 
 var envVarSecretNameRegexp = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
-var reservedRuntimeEnvVars = map[string]struct{}{
-	"PATH":                {},
-	"HOME":                {},
-	"TMPDIR":              {},
-	"LD_PRELOAD":          {},
-	"LD_LIBRARY_PATH":     {},
-	"NODE_OPTIONS":        {},
-	"NODE_EXTRA_CA_CERTS": {},
-	"SSL_CERT_FILE":       {},
-	"HTTP_PROXY":          {},
-	"HTTPS_PROXY":         {},
-	"NO_PROXY":            {},
-	"OAC_FAKE_ROOTFS":     {},
-	"OAC_SECRET_ENV_NAMES": {},
-	"OAC_SCAN_MP":         {},
-	"MSB_HOME":            {},
-}
-
 func validateEnvVarSecretName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
 	if name != raw {
@@ -49,7 +31,7 @@ func validateEnvVarSecretName(raw string) (string, error) {
 	if !envVarSecretNameRegexp.MatchString(name) {
 		return "", &InvalidInputError{Message: "environment_variable.secret_name must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$"}
 	}
-	if _, reserved := reservedRuntimeEnvVars[strings.ToUpper(name)]; reserved {
+	if contracts.SandboxSetsVariable(name) {
 		return "", &InvalidInputError{Message: fmt.Sprintf("environment_variable.secret_name %q is reserved for sandbox runtime", name)}
 	}
 	return name, nil

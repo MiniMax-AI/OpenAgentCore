@@ -103,6 +103,7 @@ func applyAdditiveMigrations(ctx context.Context, db *sql.DB) error {
 		{"model_configs", "info_json", "ALTER TABLE model_configs ADD COLUMN info_json LONGTEXT NULL AFTER enabled"},
 		{"environment_builds", "owner", "ALTER TABLE environment_builds ADD COLUMN owner VARCHAR(128) NOT NULL DEFAULT '' AFTER logs_text"},
 		{"environment_builds", "heartbeat_at", "ALTER TABLE environment_builds ADD COLUMN heartbeat_at BIGINT NOT NULL DEFAULT 0 AFTER owner"},
+		{"environment_builds", "installed_json", "ALTER TABLE environment_builds ADD COLUMN installed_json LONGTEXT NULL AFTER logs_text"},
 		{"vault_audit", "session_id", "ALTER TABLE vault_audit ADD COLUMN session_id VARCHAR(64) NOT NULL DEFAULT '' AFTER credential_id"},
 	}
 	for _, c := range checks {

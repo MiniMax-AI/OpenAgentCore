@@ -181,6 +181,11 @@ export interface EnvironmentPackages {
   pip?: string[];
 }
 
+export interface EnvironmentResources {
+  cpus?: number;
+  memory_mib?: number;
+}
+
 export interface EnvironmentBuild {
   type: 'environment_build';
   id: string;
@@ -190,6 +195,8 @@ export interface EnvironmentBuild {
   build_spec?: Record<string, unknown>;
   provider_ref?: Record<string, unknown>;
   status_reason?: { message?: string; step?: string };
+  // What the build found once it had installed the software.
+  installed?: { os?: string; packages?: Array<{ manager: string; name: string; version: string }> };
   started_at?: string;
   finished_at?: string;
   created_at: string;
@@ -245,6 +252,8 @@ export interface Environment {
     packages?: EnvironmentPackages;
     steps?: Array<{ type: string; args: string[] }>;
     setup?: string;
+    resources?: EnvironmentResources;
+    env?: Record<string, string>;
     networking?: EnvironmentNetworking;
   };
   networking: EnvironmentNetworking;

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,9 @@ type WorkQueueOptions struct {
 	Skills             *MySQLSkillRegistry
 	MasterKey          []byte
 	Telemetry          *telemetry.Telemetry
+	// SandboxMaxResources is the most the installation gives a sandbox; a field left at
+	// zero is the default size.
+	SandboxMaxResources contracts.EnvironmentResources
 }
 
 // SessionSandboxStatus mirrors Control Plane's /v1/work/{session_id}/state inspection payload.
@@ -68,6 +72,7 @@ type MySQLWorkQueue struct {
 	masterKey          []byte
 	telemetry          *telemetry.Telemetry
 	cluster            *ClusterRegistry
+	sandboxMax         contracts.EnvironmentResources
 }
 
 var _ contracts.WorkQueue = (*MySQLWorkQueue)(nil)
@@ -114,6 +119,7 @@ func NewWorkQueue(
 		skills:             opts.Skills,
 		masterKey:          append([]byte(nil), opts.MasterKey...),
 		telemetry:          opts.Telemetry,
+		sandboxMax:         opts.SandboxMaxResources,
 	}
 }
 
@@ -651,7 +657,7 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			}
 		}
 		loadBuildSnapshotTx(ctx, tx, groupID, &spec)
-		spec.Setup = environmentSetupTx(ctx, tx, groupID, envID)
+		environmentRuntimeTx(ctx, tx, groupID, envID, q.sandboxMax, &spec)
 		if len(spec.NetworkingJSON) == 0 && envID != "" {
 			var netStr sql.NullString
 			if err := tx.QueryRowContext(ctx, `SELECT networking_json FROM environments WHERE env_id = ? AND group_id = ?`, envID, groupID).Scan(&netStr); err == nil && netStr.Valid && netStr.String != "" {
@@ -847,11 +853,13 @@ func (q *MySQLWorkQueue) verifyWorkClaims(workID, token string) (*WorkTokenClaim
 }
 
 // addEnvCredentials puts the vaults' credentials into a sandbox spec: secrets for the
-// sandbox provider to keep out of the sandbox, plain values as environment variables.
+// sandbox provider to keep out of the sandbox, plain values as environment variables. Both
+// win over a variable of the environment with the same name.
 func addEnvCredentials(spec *contracts.SandboxSpec, creds []EnvCredential) {
 	for _, c := range creds {
 		if c.Secret {
 			spec.Secrets = append(spec.Secrets, c.SandboxSecretSpec)
+			delete(spec.Env, c.EnvVar)
 			continue
 		}
 		if spec.Env == nil {
@@ -1489,7 +1497,7 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 		}
 	}
 	loadBuildSnapshotTx(ctx, tx, groupID, &spec)
-	spec.Setup = environmentSetupTx(ctx, tx, groupID, envID)
+	environmentRuntimeTx(ctx, tx, groupID, envID, q.sandboxMax, &spec)
 	if len(spec.NetworkingJSON) == 0 && envID != "" {
 		var netStr sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT networking_json FROM environments WHERE group_id = ? AND env_id = ?`, groupID, envID).Scan(&netStr); err == nil && netStr.Valid && netStr.String != "" {
@@ -1525,17 +1533,39 @@ func (q *MySQLWorkQueue) GetSandboxSpecReadOnly(ctx context.Context, sessionID s
 	return &spec, groupID, nil
 }
 
-// environmentSetupTx reads an environment's setup script as it is saved now. Unlike the
-// build, it is not frozen with the session: the sandbox that replaces an older one runs the
-// script as it is by then.
-func environmentSetupTx(ctx context.Context, q sqlQuerier, groupID, envID string) string {
+// environmentRuntimeTx puts into spec what the environment's config says of its sandboxes
+// as it is saved now: the setup script, the resources and the variables. Unlike the build,
+// none of it is frozen with the session: the sandbox that replaces an older one gets it as
+// it is by then. A variable a vault of the session also fills is the vault's.
+func environmentRuntimeTx(ctx context.Context, q sqlQuerier, groupID, envID string, sandboxMax contracts.EnvironmentResources, spec *contracts.SandboxSpec) {
 	var config string
 	if err := q.QueryRowContext(ctx,
 		`SELECT config_json FROM environments WHERE env_id = ? AND group_id = ?`, envID, normGroup(groupID),
 	).Scan(&config); err != nil {
-		return ""
+		return
 	}
-	return contracts.EnvironmentSetupFromConfig(contracts.RawJSON(config))
+	rt := contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(config))
+	spec.Setup = rt.Setup
+	spec.Resources, spec.ResourcesRefused = sandboxResources(rt.Resources, sandboxMax)
+	for name, value := range rt.Env {
+		if _, filled := spec.Env[name]; filled || slices.ContainsFunc(spec.Secrets, func(s contracts.SandboxSecretSpec) bool { return s.EnvVar == name }) {
+			continue
+		}
+		if spec.Env == nil {
+			spec.Env = make(map[string]string, len(rt.Env))
+		}
+		spec.Env[name] = value
+	}
+}
+
+// sandboxResources is what an environment gives its sandboxes, or, when it asks for more
+// than the installation gives a sandbox, which can be so when it was saved before the
+// operator lowered that, none and why.
+func sandboxResources(r *contracts.EnvironmentResources, sandboxMax contracts.EnvironmentResources) (*contracts.EnvironmentResources, string) {
+	if why := contracts.ResourcesBeyond(r, sandboxMax); why != "" {
+		return nil, "the environment's " + why
+	}
+	return r, ""
 }
 
 // loadBuildSnapshotTx fills in the state of the build a session started with: the software

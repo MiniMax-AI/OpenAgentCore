@@ -38,6 +38,8 @@ type EnvironmentBuildRecord struct {
 	StartedAt    int64             `json:"started_at,omitempty"`
 	FinishedAt   int64             `json:"finished_at,omitempty"`
 	CreatedAt    int64             `json:"created_at"`
+	// Installed is what the build found once it had installed the software.
+	Installed contracts.RawJSON `json:"installed,omitempty"`
 }
 
 // EnvironmentBuildStore keeps the builds of environments. It runs none of them: a build
@@ -47,6 +49,9 @@ type EnvironmentBuildStore struct {
 	db     *sql.DB
 	outbox *OutboxStore
 	clock  func() int64
+	// SandboxMaxResources is the most the installation gives a sandbox, a build's too; a
+	// field left at zero is the default size.
+	SandboxMaxResources contracts.EnvironmentResources
 }
 
 var _ contracts.EnvironmentBuildQueue = (*EnvironmentBuildStore)(nil)
@@ -175,7 +180,7 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT b.build_id, b.env_id, b.group_id, b.build_spec_json, b.status, e.networking_json
+	query := `SELECT b.build_id, b.env_id, b.group_id, b.build_spec_json, b.status, e.networking_json, e.config_json
 		 FROM environment_builds b
 		 JOIN environments e ON e.env_id = b.env_id AND e.group_id = b.group_id
 		 WHERE (b.status = 'waiting' OR (b.status = 'building' AND b.heartbeat_at < ?))`
@@ -193,8 +198,8 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 	var job *contracts.EnvironmentBuildJob
 	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
 		var j contracts.EnvironmentBuildJob
-		var spec, status, networking string
-		qErr := tx.QueryRowContext(ctx, query, args...).Scan(&j.BuildID, &j.EnvironmentID, &j.GroupID, &spec, &status, &networking)
+		var spec, status, networking, config string
+		qErr := tx.QueryRowContext(ctx, query, args...).Scan(&j.BuildID, &j.EnvironmentID, &j.GroupID, &spec, &status, &networking, &config)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return nil
 		}
@@ -205,6 +210,7 @@ func (s *EnvironmentBuildStore) ClaimBuild(ctx context.Context, owner string, sc
 			return fmt.Errorf("build %s spec: %w", j.BuildID, err)
 		}
 		j.NetworkingJSON = contracts.RawJSON(networking)
+		j.Resources, j.ResourcesRefused = sandboxResources(contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(config)).Resources, s.SandboxMaxResources)
 		note := ""
 		if status == BuildStatusBuilding {
 			note = "\nThe dispatcher that ran this build stopped reporting. Starting again.\n"
@@ -287,12 +293,16 @@ func (s *EnvironmentBuildStore) ReportBuild(ctx context.Context, r contracts.Env
 		if ref == "" || ref == "null" {
 			ref = "{}"
 		}
+		installed, err := buildInstalledTx(ctx, tx, envID, groupID, status, r, ref)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE environment_builds
-			 SET status = ?, provider = ?, provider_ref_json = ?, status_reason_json = ?,
+			 SET status = ?, provider = ?, provider_ref_json = ?, status_reason_json = ?, installed_json = ?,
 			     logs_text = CONCAT(logs_text, ?), heartbeat_at = ?, finished_at = ?
 			 WHERE build_id = ?`,
-			status, r.Provider, ref, reason, text, now, now, r.BuildID,
+			status, r.Provider, ref, reason, installed, text, now, now, r.BuildID,
 		); err != nil {
 			return err
 		}
@@ -331,14 +341,49 @@ func (s *EnvironmentBuildStore) ReportBuild(ctx context.Context, r contracts.Env
 	return held, err
 }
 
+// buildInstalledTx is what a build that ended found installed. A Docker build that found
+// the image already built ran no check; what the build that made that image found is
+// what this one has.
+func buildInstalledTx(ctx context.Context, tx *sql.Tx, envID, groupID, status string, r contracts.EnvironmentBuildReport, ref string) (sql.NullString, error) {
+	if status != BuildStatusReady {
+		return sql.NullString{}, nil
+	}
+	if r.Installed != nil {
+		b, err := json.Marshal(r.Installed)
+		return sql.NullString{String: string(b), Valid: true}, err
+	}
+	var made struct {
+		ImageID string `json:"image_id"`
+	}
+	if json.Unmarshal([]byte(ref), &made) != nil || made.ImageID == "" {
+		return sql.NullString{}, nil
+	}
+	var installed sql.NullString
+	err := tx.QueryRowContext(ctx,
+		`SELECT installed_json FROM environment_builds
+		 WHERE env_id = ? AND group_id = ? AND status = 'ready' AND installed_json IS NOT NULL
+		   AND JSON_UNQUOTE(JSON_EXTRACT(provider_ref_json, '$.image_id')) = ?
+		 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		envID, groupID, made.ImageID,
+	).Scan(&installed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sql.NullString{}, nil
+	}
+	return installed, err
+}
+
 func scanEnvBuild(scanner interface{ Scan(...any) error }) (*EnvironmentBuildRecord, error) {
 	var rec EnvironmentBuildRecord
 	var specStr, refStr, reasonStr string
+	var installed sql.NullString
 	if err := scanner.Scan(
 		&rec.BuildID, &rec.EnvID, &rec.GroupID, &specStr, &rec.Status, &rec.Provider,
-		&refStr, &reasonStr, &rec.LogsText, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
+		&refStr, &reasonStr, &installed, &rec.LogsText, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
 	); err != nil {
 		return nil, err
+	}
+	if installed.Valid {
+		rec.Installed = contracts.RawJSON(installed.String)
 	}
 	rec.BuildSpec = contracts.RawJSON(specStr)
 	if strings.TrimSpace(refStr) != "" && refStr != "{}" {
@@ -355,7 +400,7 @@ func (s *EnvironmentBuildStore) GetBuild(ctx context.Context, groupID, envID, bu
 	groupID = normGroup(groupID)
 	rec, err := scanEnvBuild(s.db.QueryRowContext(ctx,
 		`SELECT build_id, env_id, group_id, build_spec_json, status, provider, provider_ref_json,
-		        status_reason_json, logs_text, started_at, finished_at, created_at
+		        status_reason_json, installed_json, logs_text, started_at, finished_at, created_at
 		 FROM environment_builds
 		 WHERE build_id = ? AND env_id = ? AND group_id = ?`,
 		buildID, envID, groupID,
@@ -380,7 +425,7 @@ func (s *EnvironmentBuildStore) ListBuilds(ctx context.Context, groupID, envID s
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT build_id, env_id, group_id, build_spec_json, status, provider, provider_ref_json,
-		        status_reason_json, '', started_at, finished_at, created_at
+		        status_reason_json, installed_json, '', started_at, finished_at, created_at
 		 FROM environment_builds
 		 WHERE env_id = ? AND group_id = ?
 		 ORDER BY created_at DESC, id DESC

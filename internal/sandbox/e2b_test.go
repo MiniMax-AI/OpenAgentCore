@@ -429,6 +429,13 @@ func TestE2BCreateStartsSandboxAndWritesPatches(t *testing.T) {
 	if body.TemplateID != "my-template" || body.Timeout != 300 || !body.AutoPause || body.PausedRetentionSeconds != 172800 || body.Network != nil {
 		t.Fatalf("create body = %+v", body)
 	}
+	// E2B is asked for the size; the template decides whether it gives it.
+	if body.CPUCount != 2 || body.MemoryMB != 512 {
+		t.Fatalf("create body asks for %d CPUs and %d MiB, want 2 and 512", body.CPUCount, body.MemoryMB)
+	}
+	if raw, _ := json.Marshal(e2bCreateBody{TemplateID: "base"}); strings.Contains(string(raw), "cpuCount") || strings.Contains(string(raw), "memoryMB") {
+		t.Fatalf("a sandbox without a size asks for one: %s", raw)
+	}
 	wantMeta := map[string]string{
 		"oac.managed": "true", "oac.scope": "prod", "oac.volume": "vol-sess-1",
 		"oac.session_id": "Sess_1", "oac.generation": "2", "oac.attempt": "1",

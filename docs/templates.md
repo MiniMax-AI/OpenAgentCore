@@ -54,7 +54,7 @@ their own credentials.
 |---|---|
 | `name`, `description`, `icon`, `tags`, `examples`, `author` | what the list and the page of a template show; only `name` is required |
 | `agent` | an agent as `POST /v1/agents` takes it, with its skills by name. Its [`credentials`](credentials.md#an-agents-credentials) are what whoever uses the template has to enter |
-| `environment` | `name`, `description`, `config` with its [software](install.md#an-environments-software) and [setup script](install.md#an-environments-setup-script), `networking`, `metadata` |
+| `environment` | `name`, `description`, `config` with its [software](install.md#an-environments-software), [setup script](install.md#an-environments-setup-script), [resources and variables](install.md#an-environments-resources-and-variables), `networking`, `metadata` |
 | `skills` | every skill the agent names, with its files: `content` for text, `content_base64` for anything else |
 
 A template holds an agent, an environment, or both. It holds no credential value, no vault

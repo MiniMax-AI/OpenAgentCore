@@ -57,8 +57,6 @@ type Config struct {
 	WorkerBusyWaitMs   int64
 	WorkerHeartbeatMs  int64
 	ImageRef           string
-	MemoryMiB          uint32
-	CPUs               uint8
 	VolumeQuotaMiB     uint32
 	OutboundProxyAddr  string
 	// SkipWorkerPatch omits inline PatchText when Provider already pre-stages the SHA via CopyFile.
@@ -390,6 +388,10 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		d.startFailed(work, errors.New(reason), true)
 		return
 	}
+	if work.Spec.ResourcesRefused != "" {
+		d.startFailed(work, errors.New(work.Spec.ResourcesRefused), true)
+		return
+	}
 
 	// Step 1: Write `sandboxes` desired-state row BEFORE calling Provider.Create.
 	row, err := d.table.UpsertCreating(
@@ -508,8 +510,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		Attempt:           row.Attempt,
 		ImageRef:          sw.image,
 		VolumeName:        volRef,
-		MemoryMiB:         d.cfg.MemoryMiB,
-		CPUs:              d.cfg.CPUs,
 		NetworkingJSON:    work.Spec.NetworkingJSON,
 		WorkerPort:        d.cfg.WorkerPort,
 		OutboundProxyAddr: d.cfg.OutboundProxyAddr,
@@ -517,6 +517,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		Secrets:           work.Spec.Secrets,
 		Labels:            labels,
 	}
+	createOpts.MemoryMiB, createOpts.CPUs = sandboxSize(work.Spec.Resources)
 
 	createStart := time.Now()
 	handoffWait := time.Duration(d.cfg.HandoffWaitMs) * time.Millisecond
@@ -586,14 +587,18 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			return
 		}
 	}
-	// What the environment's ENV steps set reaches the agent's commands through the worker.
+	// What the environment's ENV steps set reaches the agent's commands through the worker,
+	// and so do the environment's variables and the vaults' plain values, which win over the
+	// ENV steps. A vault secret's variable is the sandbox's own: it holds the placeholder.
 	workerEnv := maps.Clone(sw.env)
-	// And the vaults' plain values, which win over the environment's.
 	if len(work.Spec.Env) > 0 {
 		if workerEnv == nil {
 			workerEnv = make(map[string]string, len(work.Spec.Env))
 		}
 		maps.Copy(workerEnv, work.Spec.Env)
+	}
+	for _, sec := range work.Spec.Secrets {
+		delete(workerEnv, strings.TrimSpace(sec.EnvVar))
 	}
 	tp := telemetry.TraceparentFromContext(handoffCtx)
 	if tp == "" {

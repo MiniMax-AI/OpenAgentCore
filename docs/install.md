@@ -68,6 +68,7 @@ install with `--sandbox`:
 | Limited networking (`allowed_hosts`) | no | yes | yes |
 | [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | no |
 | When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
+| An environment's [`resources`](#an-environments-resources-and-variables) | the container's limits; without them 1 CPU and 1 GiB | the microVM's CPUs and memory; without them 1 CPU and 1 GiB | asked of E2B for a new sandbox, which gives them only if the template allows that size (a template of a fixed size takes only its own); without them the template's |
 
 An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
 and 443 and nothing else. Where the table says no, the Console says so where the setting
@@ -155,7 +156,8 @@ An environment can list packages (`apt`, `pip`, `npm`, `gem`, `cargo`, `go`), st
 `ENV`, `WORKDIR`) and a base image (`from_image`) to use in place of the installation's.
 Saving a change to any of them starts a build, and so does `oac environments builds create`.
 A build installs the software and then checks that every listed package is there; its log
-shows each step and the versions found.
+shows each step and the versions found, and the build keeps those versions and the
+operating system, which the environment's page shows for the build new sessions use.
 
 | | `docker` | `microsandbox`, `e2b` |
 |---|---|---|
@@ -194,6 +196,32 @@ oac environments create -f name=reports -f config.setup='printf %s "$REPORTS_TOK
 - What the script prints is dropped. If it fails, or runs longer than 60 seconds, the
   sandbox does not start and the agent's command is answered with the exit status and the
   last lines printed.
+
+### An environment's resources and variables
+
+`resources` in an environment's config gives each of its sandboxes `cpus` whole CPUs and
+`memory_mib` MiB of memory; [each kind](#attach-a-sandbox) applies them its own way. `env`
+gives every command and the setup script variables:
+
+```bash
+oac environments create -f name=reports -f config.resources:='{"cpus": 1, "memory_mib": 512}' \
+  -f config.env:='{"REPORTS_REGION": "cn-north"}'
+oac environments update env_a24f8f6f41dbd100e7f2 -f config.env.REPORTS_MODE=weekly
+```
+
+- A value is shown as it is: a secret belongs in a [vault](credentials.md).
+- A vault's variable of the same name wins over the environment's, and the environment's
+  wins over an `ENV` step.
+- A name the sandbox sets or depends on is refused: `PATH`, `HOME`, `WORKSPACE`, `TMPDIR`,
+  `LD_PRELOAD`, `LD_LIBRARY_PATH`, `NODE_OPTIONS`, `MSB_HOME`, the
+  [proxy and certificate variables](credentials.md#what-reaches-the-sandbox) and every name
+  that starts with `OAC_`.
+- Neither is part of a build: a change applies to the next sandbox that starts. A resumed
+  E2B sandbox gets the new variables and keeps its size.
+- An install gives a sandbox at most 1 CPU and 1024 MiB, what it has without `resources`,
+  until `OAC_SANDBOX_MAX_CPUS` and `OAC_SANDBOX_MAX_MEMORY_MIB` in `.env` say more. An
+  environment that asks for more is refused; one saved before they were lowered starts no
+  sandbox, and its sessions are told why.
 
 ## Scale out
 

@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -24,6 +27,8 @@ type EnvStep struct {
 	Run     string // a /bin/sh command
 	Env     [2]string
 	Workdir string
+	// checks are the packages the verify step looks up, as manager and name.
+	checks [][2]string
 }
 
 // EnvBuildError is a build that failed at a step, with the end of that step's output.
@@ -198,6 +203,7 @@ func firstLine(s string, max int) string {
 func EnvPlan(spec contracts.EnvironmentBuildSpec) []EnvStep {
 	plan := []EnvStep{{Name: "base", Show: "check the image", Run: envBaseCheck}}
 	var verify []string
+	var checks [][2]string
 	if p := spec.Packages; p != nil {
 		for _, m := range envManagers {
 			pkgs := m.list(p)
@@ -212,6 +218,7 @@ func EnvPlan(spec contracts.EnvironmentBuildSpec) []EnvStep {
 			})
 			for _, pkg := range pkgs {
 				if name := m.pkgName(pkg); name != "" {
+					checks = append(checks, [2]string{m.name, name})
 					verify = append(verify, fmt.Sprintf("check %s %s \"$(%s)\"", m.name, shellQuote(name), m.version(name)))
 				} else {
 					verify = append(verify, fmt.Sprintf("echo %s", shellQuote(fmt.Sprintf("  %-5s %s: installed from an address, so there is no name to look up", m.name, pkg))))
@@ -242,7 +249,7 @@ func EnvPlan(spec contracts.EnvironmentBuildSpec) []EnvStep {
 check() { if [ -n "$3" ]; then printf '  %-5s %s %s\n' "$1" "$2" "$3"; else printf '  %-5s %s is not installed\n' "$1" "$2"; missing="$missing${missing:+, }$1 $2"; fi; }
 ` + strings.Join(verify, "\n") + `
 [ -z "$missing" ] || { echo "Not installed after the steps: $missing"; exit 1; }`
-		plan = append(plan, EnvStep{Name: "verify", Show: "check the installed packages", Run: script})
+		plan = append(plan, EnvStep{Name: "verify", Show: "check the installed packages", Run: script, checks: checks})
 	}
 	return plan
 }
@@ -314,12 +321,27 @@ func EnvScript(plan []EnvStep, digest string) string {
 // envDockerfilePreamble is how many instructions come before the plan's.
 const envDockerfilePreamble = 4
 
+// envOSPrefix starts the line of a build's log that names the operating system.
+const envOSPrefix = "Operating system: "
+
+// EnvAboutScript prints what a build tells of the image besides the packages: the
+// operating system, as /etc/os-release names it. It runs last in every build and is no
+// part of the plan, so it changes no digest.
+const EnvAboutScript = `[ -r /etc/os-release ] && . /etc/os-release && [ -n "$PRETTY_NAME" ] && echo "` + envOSPrefix + `$PRETTY_NAME" || true`
+
 // envDockerfile is the plan as a Dockerfile, one instruction per step. buildID goes into
 // the last check so that it runs, and prints the versions, in every build; the layers
-// before it are cached as usual.
+// before it are cached as usual. A build then also runs EnvAboutScript.
 func envDockerfile(base, scope string, plan []EnvStep, buildID string) string {
 	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace
 	var b strings.Builder
+	run := func(command string) {
+		var js bytes.Buffer
+		enc := json.NewEncoder(&js)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode([]string{"/bin/sh", "-c", command})
+		b.WriteString("RUN " + js.String())
+	}
 	// The labels come first so that every layer has them: what a failed build leaves
 	// behind is then found and removed with the rest of the installation. The steps run
 	// as root in /, as they do in a sandbox, whatever the image is set to.
@@ -330,19 +352,77 @@ func envDockerfile(base, scope string, plan []EnvStep, buildID string) string {
 			fmt.Fprintf(&b, "ENV %s=\"%s\"\n", st.Env[0], quote(st.Env[1]))
 		case st.Workdir != "":
 			fmt.Fprintf(&b, "WORKDIR %s\n", st.Workdir)
+		case st.Name == "verify" && buildID != "":
+			run(": " + buildID + "\n" + st.Run)
 		default:
-			run := st.Run
-			if st.Name == "verify" && buildID != "" {
-				run = ": " + buildID + "\n" + run
-			}
-			var js bytes.Buffer
-			enc := json.NewEncoder(&js)
-			enc.SetEscapeHTML(false)
-			_ = enc.Encode([]string{"/bin/sh", "-c", run})
-			b.WriteString("RUN " + js.String())
+			run(st.Run)
 		}
 	}
+	if buildID != "" {
+		run(": " + buildID + "\n" + EnvAboutScript)
+	}
 	return b.String()
+}
+
+// EnvFound reads a build's log as it is written, and keeps what the build found installed:
+// the version the check printed for each package, and the operating system.
+type EnvFound struct {
+	mu   sync.Mutex
+	plan []EnvStep
+	cur  int
+	part []byte
+	got  contracts.EnvironmentInstalled
+}
+
+// NewEnvFound reads the log of a build of plan.
+func NewEnvFound(plan []EnvStep) *EnvFound { return &EnvFound{plan: plan, cur: -1} }
+
+func (f *EnvFound) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.part = append(f.part, p...)
+	for {
+		i := bytes.IndexByte(f.part, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		f.line(strings.TrimRight(string(f.part[:i]), "\r"))
+		f.part = f.part[i+1:]
+	}
+}
+
+func (f *EnvFound) line(s string) {
+	if m := envMarkerPattern.FindStringSubmatch(s); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		f.cur = n - 1
+		return
+	}
+	if name, ok := strings.CutPrefix(s, envOSPrefix); ok {
+		f.got.OS = strings.TrimSpace(name)
+		return
+	}
+	if f.cur < 0 || f.cur >= len(f.plan) {
+		return
+	}
+	// The check prints each package as check() in EnvPlan does.
+	for _, c := range f.plan[f.cur].checks {
+		if version, ok := strings.CutPrefix(s, fmt.Sprintf("  %-5s %s ", c[0], c[1])); ok && version != "is not installed" {
+			f.got.Packages = append(f.got.Packages, contracts.EnvironmentInstalledPackage{Manager: c[0], Name: c[1], Version: strings.TrimSpace(version)})
+			return
+		}
+	}
+}
+
+// Installed is what the log has shown so far, or nil for nothing.
+func (f *EnvFound) Installed() *contracts.EnvironmentInstalled {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.got.OS == "" && len(f.got.Packages) == 0 {
+		return nil
+	}
+	got := f.got
+	got.Packages = slices.Clone(got.Packages)
+	return &got
 }
 
 // envEscapePattern matches a terminal escape sequence: colours, cursor moves, titles.

@@ -224,8 +224,9 @@ Besides create, read, update and `archive`: `POST /automations/{id}/pause` and `
 
 - `POST /environments/{id}/builds` builds the environment as it is saved and answers `202`.
   The body is empty or `{"force": true}`. A build is `waiting` until a dispatcher takes it,
-  then `building`, then `ready` or `error` with `status_reason` `{"step", "message"}`.
-  `GET .../builds/{build_id}/logs` answers the log so far at any time.
+  then `building`, then `ready` or `error` with `status_reason` `{"step", "message"}`. A
+  `ready` build has `installed`, what it found: `{"os", "packages": [{"manager", "name",
+  "version"}]}`. `GET .../builds/{build_id}/logs` answers the log so far at any time.
 - `POST /environments/{id}/builds/{build_id}/activate` makes a `ready` build the one new
   sessions start from, and answers the environment.
 - `GET /usage/segments` takes a time window as `start` and `end`, each an RFC 3339 time or

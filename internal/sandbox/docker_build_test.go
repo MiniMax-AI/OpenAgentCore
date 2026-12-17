@@ -148,6 +148,7 @@ func TestDockerBuildsAnEnvironmentImage(t *testing.T) {
 				"(Reading database ... \r(Reading database ... 5%\r(Reading database ... 100%\r(Reading database ... 6096 files and directories currently installed.)\r\n",
 				"Setting up jq (1.6-2.1) ...\r\n"},
 			10: {"  apt   jq 1.6-2.1\n  npm   semver 7.6.3\n"},
+			11: {"Operating system: Debian GNU/Linux 12 (bookworm)\n"},
 		}, map[int]bool{2: true, 3: true, 4: true, 7: true}, 0, "")
 		_, _ = w.Write([]byte(`{"aux":{"ID":"sha256:feed"}}` + "\n"))
 		streamLine(w, "Successfully built feed\n")
@@ -198,6 +199,7 @@ Setting up jq (1.6-2.1) ...
 ==> [6/6] check the installed packages
   apt   jq 1.6-2.1
   npm   semver 7.6.3
+Operating system: Debian GNU/Linux 12 (bookworm)
 ==> built ` + img.Ref + "\n"
 	if log.String() != want {
 		t.Fatalf("log:\n%s\nwant:\n%s", log.String(), want)
@@ -419,7 +421,7 @@ func TestDockerRealDaemonEnvironmentImage(t *testing.T) {
 	if strings.ContainsAny(log.String(), "\x1b\r") || strings.Contains(log.String(), "(Reading database ... 5%") {
 		t.Errorf("the log has escape sequences or redrawn lines in it: %q", log.String())
 	}
-	for _, want := range []string{"==> [1/8] check the image\n", "Node.js 22.", "==> [2/8] apt-get install python3-pip\n", "==> [8/8] check the installed packages\n", "pip   cowsay 6.1\n", "npm   semver 7.6.3\n", "apt   python3-pip "} {
+	for _, want := range []string{"==> [1/8] check the image\n", "Node.js 22.", "==> [2/8] apt-get install python3-pip\n", "==> [8/8] check the installed packages\n", "pip   cowsay 6.1\n", "npm   semver 7.6.3\n", "apt   python3-pip ", "Operating system: Debian GNU/Linux 12 (bookworm)\n"} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the log lacks %q", want)
 		}

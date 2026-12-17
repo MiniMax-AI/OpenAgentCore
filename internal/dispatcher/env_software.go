@@ -43,6 +43,14 @@ type sandboxSoftware struct {
 	env    map[string]string // for the worker, when no image carries it
 }
 
+// sandboxSize is what a sandbox of an environment is given. Zero is the provider's default.
+func sandboxSize(r *contracts.EnvironmentResources) (memoryMiB uint32, cpus uint8) {
+	if r == nil {
+		return 0, 0
+	}
+	return uint32(r.MemoryMiB), uint8(r.CPUs)
+}
+
 func isBuildError(err error) bool {
 	var be *sandbox.EnvBuildError
 	return errors.As(err, &be)
@@ -286,7 +294,8 @@ func (d *Dispatcher) runBuild(ctx context.Context, bq contracts.EnvironmentBuild
 		}
 	}()
 
-	ref, err := d.buildEnvironment(buildCtx, job, log)
+	found := sandbox.NewEnvFound(sandbox.EnvPlan(job.Spec))
+	ref, err := d.buildEnvironment(buildCtx, job, io.MultiWriter(log, found))
 	timedOut := errors.Is(buildCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	<-reporterDone
@@ -303,6 +312,7 @@ func (d *Dispatcher) runBuild(ctx context.Context, bq contracts.EnvironmentBuild
 	var be *sandbox.EnvBuildError
 	switch {
 	case err == nil:
+		report.Installed = found.Installed()
 	case timedOut:
 		report.Error = fmt.Sprintf("The build did not finish in %s.", envInstallTimeout)
 	case errors.As(err, &be):
@@ -345,6 +355,9 @@ func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.Enviro
 		return nil, err
 	}
 	fmt.Fprintf(log, "%s keeps no image of an environment. This build installs the software in a sandbox of its own to prove that it installs; every new sandbox then installs it again.\n", name)
+	if job.ResourcesRefused != "" {
+		return nil, errors.New(job.ResourcesRefused)
+	}
 
 	vol := "vol-" + job.BuildID
 	cleanup := func(instanceRef string) {
@@ -370,13 +383,13 @@ func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.Enviro
 		Attempt:           1,
 		ImageRef:          image,
 		VolumeName:        vol,
-		MemoryMiB:         d.cfg.MemoryMiB,
-		CPUs:              d.cfg.CPUs,
 		NetworkingJSON:    job.NetworkingJSON,
 		WorkerPort:        d.cfg.WorkerPort,
 		OutboundProxyAddr: d.cfg.OutboundProxyAddr,
 		Labels:            map[string]string{buildSandboxLabel: job.BuildID},
 	}
+	// It installs as every new sandbox of the environment then does, with what they are given.
+	opts.MemoryMiB, opts.CPUs = sandboxSize(job.Resources)
 	inst, err := d.provider.Create(ctx, opts)
 	if err != nil {
 		cleanup(opts.SandboxName)
@@ -384,7 +397,7 @@ func (d *Dispatcher) buildEnvironment(ctx context.Context, job *contracts.Enviro
 	}
 	defer cleanup(inst.InstanceRef)
 	plan := sandbox.EnvPlan(job.Spec)
-	if err := d.install(ctx, inst.InstanceRef, plan, sandbox.EnvScript(plan, ""), log); err != nil {
+	if err := d.install(ctx, inst.InstanceRef, plan, sandbox.EnvScript(plan, "")+sandbox.EnvAboutScript+"\n", log); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]string{"base_image": image, "digest": sandbox.EnvDigest(image, plan)})

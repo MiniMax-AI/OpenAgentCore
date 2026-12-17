@@ -432,11 +432,11 @@ func TestEnvironmentSoftwareOfAConfig(t *testing.T) {
 func TestEnvironmentSetupOfAConfig(t *testing.T) {
 	const script = "printf %s \"$REPORTS_TOKEN\" | reports config init --token-stdin\n"
 	config, _ := json.Marshal(map[string]any{"type": "cloud", "setup": script})
-	if got := contracts.EnvironmentSetupFromConfig(config); got != script {
+	if got := contracts.EnvironmentRuntimeFromConfig(config).Setup; got != script {
 		t.Fatalf("setup = %q", got)
 	}
 	for _, none := range []string{``, `{}`, `{"setup":""}`, `{"setup":" \n"}`, `{"packages":{"npm":["semver"]}}`} {
-		if got := contracts.EnvironmentSetupFromConfig(contracts.RawJSON(none)); got != "" {
+		if got := contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(none)).Setup; got != "" {
 			t.Errorf("%s: setup = %q", none, got)
 		}
 	}
@@ -527,6 +527,107 @@ func TestEnvironmentBuildStepsAndRequest(t *testing.T) {
 	for _, body := range []string{`{"packages":{"npm":["tsx"]}}`, `{"force":true,"from_image":"x"}`, `[]`, `{"force":"yes"}`, `nonsense`} {
 		if _, err := contracts.ValidateEnvironmentBuildRequest([]byte(body)); err == nil {
 			t.Errorf("%s: accepted", body)
+		}
+	}
+}
+
+// Resources and variables are read from the config as they are written, are checked, and
+// are no software: a change to them changes no build.
+func TestEnvironmentResourcesAndVariables(t *testing.T) {
+	const software = `"packages":{"npm":["semver"]},"steps":[{"type":"ENV","args":["TOOL_HOME=/opt/tool"]}]`
+	config := contracts.RawJSON(`{"type":"cloud",` + software + `,"resources":{"cpus":2,"memory_mib":1536},"env":{"REGION":"cn-north","app_id":"app 41"}}`)
+	rt := contracts.EnvironmentRuntimeFromConfig(config)
+	if rt.Resources == nil || *rt.Resources != (contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}) {
+		t.Fatalf("resources = %+v", rt.Resources)
+	}
+	if len(rt.Env) != 2 || rt.Env["REGION"] != "cn-north" || rt.Env["app_id"] != "app 41" {
+		t.Fatalf("env = %v", rt.Env)
+	}
+	for _, none := range []string{``, `{}`, `{"resources":{}}`, `{"env":{}}`} {
+		if rt := contracts.EnvironmentRuntimeFromConfig(contracts.RawJSON(none)); rt.Resources != nil || rt.Env != nil {
+			t.Errorf("%s: runtime = %+v", none, rt)
+		}
+	}
+	plain := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(`{` + software + `}`))
+	if got := contracts.EnvironmentBuildSpecFromConfig(config); !got.SameSoftware(plain) {
+		t.Fatalf("resources and variables changed the software: %+v", got)
+	}
+	if got := contracts.EnvironmentBuildSpecFromConfig(contracts.RawJSON(`{"resources":{"cpus":2},"env":{"A":"b"}}`)); got.HasSoftware() {
+		t.Fatalf("resources and variables count as software: %+v", got)
+	}
+
+	body := func(config string) []byte { return []byte(`{"name":"e1","config":` + config + `}`) }
+	for _, ok := range []string{
+		`{"resources":{"cpus":1}}`,
+		`{"resources":{"memory_mib":512}}`,
+		`{"resources":{"cpus":255,"memory_mib":4294967295}}`,
+		`{"resources":null,"env":null}`,
+		`{"env":{"REGION":"cn-north","_private":"","Mixed_Case9":"with\nlines and = signs"}}`,
+		`{"env":{"OACX":"a name that only starts like the platform's"}}`,
+	} {
+		for _, validate := range []func([]byte) error{contracts.ValidateCreateEnvironmentRequest, contracts.ValidateUpdateEnvironmentRequest} {
+			if err := validate(body(ok)); err != nil {
+				t.Errorf("%s: refused: %v", ok, err)
+			}
+		}
+	}
+	for config, want := range map[string]string{
+		`{"resources":{"cpus":0}}`:                "config.resources.cpus must be a whole number of CPUs from 1 to 255",
+		`{"resources":{"cpus":256}}`:              "config.resources.cpus must be a whole number of CPUs from 1 to 255",
+		`{"resources":{"cpus":1.5}}`:              "config.resources.cpus must be a whole number",
+		`{"resources":{"cpus":"2"}}`:              "config.resources.cpus must be a whole number",
+		`{"resources":{"memory_mib":0}}`:          "config.resources.memory_mib must be a whole number of MiB",
+		`{"resources":{"memory_mib":4294967296}}`: "config.resources.memory_mib must be a whole number of MiB",
+		`{"resources":{"memory":2048}}`:           "config.resources.memory is not a resource",
+		`{"resources":[2,2048]}`:                  "config.resources must be an object",
+		`{"env":["REGION=cn"]}`:                   "config.env must be an object",
+		`{"env":{"REGION":7}}`:                    "config.env.REGION must be a string",
+		`{"env":{"9LIVES":"x"}}`:                  `config.env: "9LIVES" is not a variable name`,
+		`{"env":{"MY-VAR":"x"}}`:                  `config.env: "MY-VAR" is not a variable name`,
+		`{"env":{"HOME":"/tmp"}}`:                 "config.env.HOME is set by the sandbox itself",
+		`{"env":{"https_proxy":"http://p"}}`:      "config.env.https_proxy is set by the sandbox itself",
+		`{"env":{"WORKSPACE":"/w"}}`:              "config.env.WORKSPACE is set by the sandbox itself",
+		`{"env":{"NODE_OPTIONS":"--x"}}`:          "config.env.NODE_OPTIONS is set by the sandbox itself",
+		`{"env":{"OAC_SECRET_X":"x"}}`:            "config.env.OAC_SECRET_X is set by the sandbox itself",
+		`{"env":{"oac_api_key":"x"}}`:             "config.env.oac_api_key is set by the sandbox itself",
+		`{"env":{"A":"nul\u0000"}}`:               "config.env.A contains a NUL character",
+	} {
+		err := contracts.ValidateCreateEnvironmentRequest(body(config))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", config, err, want)
+		}
+	}
+	big, _ := json.Marshal(map[string]any{"env": map[string]string{"A": strings.Repeat("x", contracts.EnvironmentEnvMaxBytes)}})
+	if err := contracts.ValidateCreateEnvironmentRequest(body(string(big))); err == nil || !strings.Contains(err.Error(), "config.env holds more than") {
+		t.Errorf("an oversized config.env: err = %v", err)
+	}
+}
+
+// An installation gives a sandbox at most what its operator set, and by default what a
+// sandbox has without resources, so nothing grows unless the operator says so.
+func TestResourcesBeyondTheMostASandboxIsGiven(t *testing.T) {
+	unset := contracts.EnvironmentResources{}
+	raised := contracts.EnvironmentResources{CPUs: 4, MemoryMiB: 8192}
+	if got := contracts.SandboxMostResources(unset); got != (contracts.EnvironmentResources{CPUs: 1, MemoryMiB: 1024}) {
+		t.Fatalf("the default most = %+v", got)
+	}
+	if got := contracts.SandboxMostResources(contracts.EnvironmentResources{CPUs: 4}); got != (contracts.EnvironmentResources{CPUs: 4, MemoryMiB: 1024}) {
+		t.Fatalf("a raised CPU count alone = %+v", got)
+	}
+	for _, c := range []struct {
+		r    *contracts.EnvironmentResources
+		set  contracts.EnvironmentResources
+		want string
+	}{
+		{nil, unset, ""},
+		{&contracts.EnvironmentResources{CPUs: 1, MemoryMiB: 512}, unset, ""},
+		{&contracts.EnvironmentResources{CPUs: 2}, unset, "config.resources.cpus is 2, more than the 1 this installation gives a sandbox"},
+		{&contracts.EnvironmentResources{MemoryMiB: 1536}, unset, "config.resources.memory_mib is 1536, more than the 1024 this installation gives a sandbox"},
+		{&contracts.EnvironmentResources{CPUs: 2, MemoryMiB: 1536}, raised, ""},
+		{&contracts.EnvironmentResources{CPUs: 4, MemoryMiB: 8193}, raised, "config.resources.memory_mib is 8193, more than the 8192 this installation gives a sandbox"},
+	} {
+		if got := contracts.ResourcesBeyond(c.r, c.set); got != c.want {
+			t.Errorf("%+v within %+v: %q, want %q", c.r, c.set, got, c.want)
 		}
 	}
 }

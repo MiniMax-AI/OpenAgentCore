@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,8 +25,6 @@ import (
 
 const (
 	defaultMSBImage          = "node:22-bookworm-slim"
-	defaultMSBMemoryMiB      = 1024
-	defaultMSBCPUs           = 1
 	defaultMSBVolumeQuotaMiB = 2048
 	patchCopyThresholdBytes  = 64 * 1024
 )
@@ -37,8 +36,6 @@ type MicroSandboxConfig struct {
 	MSBPath                 string
 	LibkrunfwPath           string
 	DefaultImage            string
-	DefaultMemoryMiB        uint32
-	DefaultCPUs             uint8
 	DefaultVolumeQuotaMiB   uint32
 	DNSNameservers          []string
 	DisableRebindProtection bool
@@ -75,12 +72,6 @@ var (
 func NewMicroSandboxProvider(cfg MicroSandboxConfig) (*MicroSandboxProvider, error) {
 	if cfg.DefaultImage == "" {
 		cfg.DefaultImage = defaultMSBImage
-	}
-	if cfg.DefaultMemoryMiB == 0 {
-		cfg.DefaultMemoryMiB = defaultMSBMemoryMiB
-	}
-	if cfg.DefaultCPUs == 0 {
-		cfg.DefaultCPUs = defaultMSBCPUs
 	}
 	if cfg.DefaultVolumeQuotaMiB == 0 {
 		cfg.DefaultVolumeQuotaMiB = defaultMSBVolumeQuotaMiB
@@ -313,14 +304,7 @@ func (m *MicroSandboxProvider) Create(ctx context.Context, opts contracts.Sandbo
 	if image == "" {
 		image = m.cfg.DefaultImage
 	}
-	mem := opts.MemoryMiB
-	if mem == 0 {
-		mem = m.cfg.DefaultMemoryMiB
-	}
-	cpus := opts.CPUs
-	if cpus == 0 {
-		cpus = m.cfg.DefaultCPUs
-	}
+	mem, cpus := cmp.Or(opts.MemoryMiB, contracts.SandboxDefaultMemoryMiB), cmp.Or(opts.CPUs, contracts.SandboxDefaultCPUs)
 
 	netCfg, err := m.buildNetworkConfig(opts)
 	if err != nil {
