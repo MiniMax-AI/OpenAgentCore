@@ -27,10 +27,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 )
 
 // schemaStamp names the schema this build writes. Rows move only between installs that
@@ -63,9 +67,21 @@ func (s *streamWriter) putJSON(name string, v any) error {
 	return s.put(name, data)
 }
 
-// Export writes the stream of this installation's data to w. Nothing may write to the
-// database meanwhile.
-func Export(ctx context.Context, w io.Writer, db *sql.DB) error {
+// WorkspaceReader is where an export reads sessions' workspaces from.
+type WorkspaceReader interface {
+	WorkspaceVolumes(ctx context.Context) (map[string]bool, error)
+	ReadWorkspace(ctx context.Context, sessionID string) (io.ReadCloser, error)
+}
+
+// WorkspaceWriter is where an import writes them.
+type WorkspaceWriter interface {
+	Home(ctx context.Context) (string, error)
+	WriteWorkspace(ctx context.Context, opts contracts.SandboxCreateOptions, files io.Reader) (before, after sandbox.Listing, err error)
+}
+
+// Export writes the stream of this installation's data to w: the database, the data
+// directory, and the workspaces ws has. Nothing may write to any of them meanwhile.
+func Export(ctx context.Context, w io.Writer, db *sql.DB, dataDir string, ws WorkspaceReader) error {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return err
@@ -84,6 +100,9 @@ func Export(ctx context.Context, w io.Writer, db *sql.DB) error {
 			return err
 		}
 	}
+	if err := exportDir(dataDir, s); err != nil {
+		return err
+	}
 	if err := s.put("end", nil); err != nil {
 		return err
 	}
@@ -99,9 +118,10 @@ var ErrMismatch = errors.New("this installation does not hold what the source he
 
 // Totals is what an import wrote and what it checked.
 type Totals struct {
-	Rows       changes
-	Tables     int
-	Mismatches int
+	Rows, Files changes
+	Tables      int
+	DataFiles   int
+	Mismatches  int
 }
 
 // entries reads a stream one entry at a time, and can put one back.
@@ -126,10 +146,10 @@ func (e *entries) readJSON(v any) error {
 	return json.NewDecoder(e.tr).Decode(v)
 }
 
-// Import makes this installation hold the data of the stream read from r, prints to out a
-// report that checks every table and file against the source, and returns ErrMismatch when
-// any differs.
-func Import(ctx context.Context, r io.Reader, out io.Writer, db *sql.DB) (Totals, error) {
+// Import makes this installation hold the data of the stream read from r: the database, the
+// data directory and the workspaces, which ws writes. It prints to out a report that checks
+// every table and file against the source, and returns ErrMismatch when any differs.
+func Import(ctx context.Context, r io.Reader, out io.Writer, db *sql.DB, dataDir string, ws WorkspaceWriter) (Totals, error) {
 	in := &entries{tr: tar.NewReader(r)}
 	var m manifest
 	if h, err := in.next(); err != nil || h.Name != "manifest.json" {
@@ -150,6 +170,9 @@ func Import(ctx context.Context, r io.Reader, out io.Writer, db *sql.DB) (Totals
 	}
 	rep := &report{w: out}
 	if err := importTables(ctx, in, db, m.Tables, here, rep); err != nil {
+		return rep.Totals, err
+	}
+	if err := importDir(in, dataDir, rep); err != nil {
 		return rep.Totals, err
 	}
 	h, err := in.next()
@@ -248,6 +271,42 @@ func importTables(ctx context.Context, in *entries, db *sql.DB, source, here []t
 	return nil
 }
 
+// importDir takes the data/ entries and data.sums.
+func importDir(in *entries, root string, rep *report) error {
+	d, err := startDir(root)
+	if err != nil {
+		return fmt.Errorf("read the data directory: %w", err)
+	}
+	for {
+		h, err := in.next()
+		if err != nil {
+			return err
+		}
+		if rest, ok := strings.CutPrefix(h.Name, "data/"); ok {
+			h.Name = rest
+			if err := d.entry(h, in.tr); err != nil {
+				return fmt.Errorf("write %s in the data directory: %w", rest, err)
+			}
+			continue
+		}
+		if h.Name != "data.sums" {
+			return fmt.Errorf("unexpected entry %s in the stream", h.Name)
+		}
+		want := sandbox.Listing{}
+		if err := in.readJSON(&want); err != nil {
+			return fmt.Errorf("read data.sums: %w", err)
+		}
+		got, err := d.finish(want)
+		if err != nil {
+			return err
+		}
+		rep.Files.add(d.changes)
+		rep.DataFiles += len(want)
+		rep.listing("file", "data/", want, got)
+		return nil
+	}
+}
+
 // report prints a line for every check as it is made, and the totals at the end.
 type report struct {
 	w io.Writer
@@ -270,7 +329,31 @@ func (r *report) table(name string, source, here tableSum, c changes) {
 	r.check("table", name, show(source), show(here), fmt.Sprintf("  (+%d ~%d -%d)", c.Added, c.Changed, c.Removed))
 }
 
+// listing checks every path of a directory.
+func (r *report) listing(kind, prefix string, source, here sandbox.Listing) {
+	show := func(v string, ok bool) string {
+		if !ok {
+			return "(absent)"
+		}
+		return v
+	}
+	paths := slices.Sorted(maps.Keys(source))
+	for p := range here {
+		if _, ok := source[p]; !ok {
+			paths = append(paths, p)
+		}
+	}
+	for _, p := range paths {
+		s, inSource := source[p]
+		h, inHere := here[p]
+		// A name with a line break stays on its line.
+		q := strconv.Quote(p)
+		r.check(kind, prefix+q[1:len(q)-1], show(s, inSource), show(h, inHere), "")
+	}
+}
+
 func (r *report) summary() {
-	fmt.Fprintf(r.w, "\nwritten: %d rows added, %d changed, %d removed\n", r.Rows.Added, r.Rows.Changed, r.Rows.Removed)
-	fmt.Fprintf(r.w, "checked: %d tables; %d mismatches\n", r.Tables, r.Mismatches)
+	fmt.Fprintf(r.w, "\nwritten: %d rows added, %d changed, %d removed; %d data files added, %d changed, %d removed\n",
+		r.Rows.Added, r.Rows.Changed, r.Rows.Removed, r.Files.Added, r.Files.Changed, r.Files.Removed)
+	fmt.Fprintf(r.w, "checked: %d tables, %d data files; %d mismatches\n", r.Tables, r.DataFiles, r.Mismatches)
 }

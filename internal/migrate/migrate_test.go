@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,7 +73,7 @@ func dump(t *testing.T, db *sql.DB, table, order string) string {
 func export(t *testing.T, db *sql.DB) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := Export(context.Background(), &buf, db); err != nil {
+	if err := Export(context.Background(), &buf, db, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -130,7 +133,7 @@ func TestTablesAreMirroredAndASecondRunWritesNothing(t *testing.T) {
 	stream := export(t, src)
 
 	var out bytes.Buffer
-	totals, err := Import(ctx, bytes.NewReader(stream), &out, dst)
+	totals, err := Import(ctx, bytes.NewReader(stream), &out, dst, t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -161,7 +164,7 @@ func TestTablesAreMirroredAndASecondRunWritesNothing(t *testing.T) {
 	}
 
 	out.Reset()
-	totals, err = Import(ctx, bytes.NewReader(stream), &out, dst)
+	totals, err = Import(ctx, bytes.NewReader(stream), &out, dst, t.TempDir(), nil)
 	if err != nil || totals.Rows != (changes{}) || totals.Mismatches != 0 {
 		t.Fatalf("second run: totals %+v, %v\n%s", totals, err, out.String())
 	}
@@ -176,7 +179,7 @@ func TestAStreamOfAnotherReleaseIsRefusedBeforeAnyWrite(t *testing.T) {
 		return body, true
 	})
 	before := dump(t, dst, "t_values", "id")
-	if _, err := Import(context.Background(), bytes.NewReader(stream), io.Discard, dst); !errors.Is(err, ErrRelease) {
+	if _, err := Import(context.Background(), bytes.NewReader(stream), io.Discard, dst, t.TempDir(), nil); !errors.Is(err, ErrRelease) {
 		t.Fatalf("err = %v, want ErrRelease", err)
 	}
 	if dump(t, dst, "t_values", "id") != before || dump(t, dst, "only_here", "id") == "" {
@@ -191,7 +194,7 @@ func TestACutStreamDeletesNothing(t *testing.T) {
 	stream := rewrite(t, export(t, src), func(h *tar.Header, body []byte) ([]byte, bool) {
 		return body, h.Name != "db/t_values.sum"
 	})
-	if _, err := Import(context.Background(), bytes.NewReader(stream), io.Discard, dst); err == nil {
+	if _, err := Import(context.Background(), bytes.NewReader(stream), io.Discard, dst, t.TempDir(), nil); err == nil {
 		t.Fatal("a cut stream was taken")
 	}
 	if !strings.Contains(dump(t, dst, "t_values", "id"), "gone") || dump(t, dst, "only_here", "id") == "" {
@@ -207,8 +210,99 @@ func TestTheReportFailsOnARowStoredOtherwise(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	totals, err := Import(context.Background(), bytes.NewReader(export(t, src)), &out, dst)
+	totals, err := Import(context.Background(), bytes.NewReader(export(t, src)), &out, dst, t.TempDir(), nil)
 	if !errors.Is(err, ErrMismatch) || totals.Mismatches != 1 || !strings.Contains(out.String(), "MISMATCH  table     t_values") {
 		t.Fatalf("err = %v, totals %+v\n%s", err, totals, out.String())
+	}
+}
+
+// tree writes files under root: a name ending in "/" is a directory, "-> x" a symlink to x.
+func tree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		p := filepath.Join(root, name)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		var err error
+		switch {
+		case strings.HasSuffix(name, "/"):
+			err = os.MkdirAll(p, 0o750)
+		case strings.HasPrefix(body, "-> "):
+			err = os.Symlink(strings.TrimPrefix(body, "-> "), p)
+		default:
+			err = os.WriteFile(p, []byte(body), 0o640)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// listing is a directory as text, read without this package.
+func listing(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, _ := d.Info()
+		rel, _ := filepath.Rel(root, p)
+		body := ""
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			body, _ = os.Readlink(p)
+		case info.Mode().IsRegular():
+			data, _ := os.ReadFile(p)
+			body = string(data)
+		}
+		fmt.Fprintf(&b, "%s %v %q\n", rel, info.Mode(), body)
+		return nil
+	})
+	return b.String()
+}
+
+func TestTheDataDirectoryIsMirrored(t *testing.T) {
+	ctx := context.Background()
+	src, dst := source(t), target(t)
+	from, to := t.TempDir(), t.TempDir()
+	tree(t, from, map[string]string{
+		"secrets.json": "{}", "files/f1": "one", "harnesses/b1/worker.mjs": "w", "harnesses/b1/bin/run": "-> ../worker.mjs", "empty/": "",
+	})
+	_ = os.Chmod(filepath.Join(from, "harnesses/b1/worker.mjs"), 0o755)
+	tree(t, to, map[string]string{"files/f1": "stale", "files/extra": "x", "empty": "a file where the source has a directory"})
+
+	var buf bytes.Buffer
+	if err := Export(ctx, &buf, src, from, nil); err != nil {
+		t.Fatal(err)
+	}
+	stream := buf.Bytes()
+	var out bytes.Buffer
+	totals, err := Import(ctx, bytes.NewReader(stream), &out, dst, to, nil)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	// Added: secrets.json, harnesses, harnesses/b1, worker.mjs, bin, run. Changed: f1, empty.
+	if want := (changes{Added: 6, Changed: 2, Removed: 1}); totals.Files != want || totals.Mismatches != 0 {
+		t.Fatalf("files %+v, want %+v\n%s", totals.Files, want, out.String())
+	}
+	if a, b := listing(t, from), listing(t, to); a != b {
+		t.Fatalf("source\n%shere\n%s", a, b)
+	}
+	if !strings.Contains(out.String(), "ok        file      data/harnesses/b1/worker.mjs  f755 ") {
+		t.Fatalf("the report has no line for a file:\n%s", out.String())
+	}
+	totals, err = Import(ctx, bytes.NewReader(stream), io.Discard, dst, to, nil)
+	if err != nil || totals.Files != (changes{}) {
+		t.Fatalf("second run: files %+v, %v", totals.Files, err)
+	}
+
+	// Cut off before the directory's end, the stream removes nothing.
+	tree(t, to, map[string]string{"files/late": "kept"})
+	cut := rewrite(t, stream, func(h *tar.Header, body []byte) ([]byte, bool) { return body, h.Name != "data.sums" })
+	if _, err := Import(ctx, bytes.NewReader(cut), io.Discard, dst, to, nil); err == nil {
+		t.Fatal("a cut stream was taken")
+	}
+	if _, err := os.Stat(filepath.Join(to, "files/late")); err != nil {
+		t.Fatal("a cut stream removed a file")
 	}
 }
