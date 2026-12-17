@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -17,15 +18,16 @@ import (
 // holds. They move with the data, and nothing else of .env does.
 var migratedSettings = []string{"OAC_MASTER_KEY", "OAC_TOKEN_SECRET", "OAC_WORK_SECRET", "OAC_INTERNAL_RPC_KEY", "OAC_PLUGIN_TOKEN", "OAC_PLUGINS"}
 
-const settingsEntry = "settings.env"
+const (
+	settingsEntry = "settings.env"
+	migratePipe   = "ssh <old host> <dir>/oac migrate export | oac migrate import"
+)
 
 // migrateCommand is `oac migrate export` and `oac migrate import`: all the data of one
 // install goes to another as an archive stream, the first entry of which is settings.env.
 func migrateCommand(args []string) error {
-	usage := errors.New("usage: oac migrate export | oac migrate import [--install-dir <dir>]\n" +
-		"  ssh <old host> <dir>/oac migrate export | oac migrate import")
 	if len(args) == 0 || (args[0] != "export" && args[0] != "import") {
-		return usage
+		return errors.New("usage: oac migrate export | oac migrate import [--install-dir <dir>]\n  " + migratePipe)
 	}
 	fs := flag.NewFlagSet("migrate "+args[0], flag.ContinueOnError)
 	dir := fs.String("install-dir", "", "installation directory (default: where this oac is, or ~/.oac/core)")
@@ -44,6 +46,11 @@ func migrateCommand(args []string) error {
 		return errors.New("this install uses a MySQL of its own (OAC_MYSQL_DSN), which other processes may write to; oac migrate moves an install whose database it runs")
 	}
 	if args[0] == "export" {
+		if f, ok := stdout.(*os.File); ok {
+			if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+				return errors.New("the export holds this install's secrets and is not shown here; pipe it: " + migratePipe)
+			}
+		}
 		return migrateExport(home, env)
 	}
 	return migrateImport(home, env)

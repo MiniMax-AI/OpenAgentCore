@@ -228,6 +228,27 @@ func TestMigrateRefusesAnExternalDatabase(t *testing.T) {
 	}
 }
 
+// The export holds the secrets of the install: it is not shown on a terminal, and nothing is
+// stopped for it. A character device stands in for the terminal.
+func TestMigrateExportIsNotShown(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "docker.log")
+	fakeDocker(t, `echo "$*" >> `+log)
+	home, _ := installed(t, "docker")
+	tty, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	stdout = tty
+	defer func() { stdout = os.Stdout }()
+	if err := run([]string{"migrate", "export", "--install-dir", home}); err == nil || !strings.Contains(err.Error(), "| oac migrate import") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Error("an export to a terminal stopped the server")
+	}
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
