@@ -25,7 +25,7 @@ RUN set -eux; \
     tag=$(node -p "require('./harnesses/mcode/core.lock.json').tag"); \
     git clone --depth 1 --branch "$tag" https://github.com/MiniMax-AI/minimax-code checkout; \
     test "$(git -C checkout rev-parse HEAD)" = "$commit"; \
-    cd checkout && pnpm install --frozen-lockfile --filter '@mavis/harness...' --filter minimax-code
+    cd checkout && pnpm install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code
 RUN node harnesses/mcode/build/build-core.mjs checkout harnesses/mcode/core harnesses/mcode/core.lock.json
 
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-builder
