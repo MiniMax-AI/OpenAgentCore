@@ -4,7 +4,21 @@
 // sets around a tool's execute; a session operation (artifacts, input preparer) runs with no call
 // in context, so seq 0 and an empty tool_use_id.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { appendFileSync } from 'node:fs';
 import { CallClosedError } from './rpc.mjs';
+
+// A test-only operation log: when MCODE_OP_LOG names a file, each operation issued appends a line.
+// It records only the call id, seq and kind (never bytes or commands), so a test can count the
+// operations a tool issues.
+const OP_LOG = process.env.MCODE_OP_LOG || '';
+function logOperation(req) {
+  if (!OP_LOG) return;
+  try {
+    appendFileSync(OP_LOG, `${JSON.stringify({ tool_use_id: req.tool_use_id, seq: req.seq, kind: req.kind })}\n`);
+  } catch {
+    /* ignore */
+  }
+}
 
 /** Set by the gate (calls.mjs) around each core tool's execute; absent for session operations. */
 export const callContext = new AsyncLocalStorage();
@@ -28,6 +42,7 @@ export function createOpsCompute(drive, network = 'none') {
   const op = async (kind, args, signal) => {
     const c = callContext.getStore();
     const req = { tool_use_id: c?.toolUseId ?? '', seq: c ? c.run.seq++ : 0, kind, args };
+    logOperation(req);
     drive.waits.ops += 1;
     let cancelled = false;
     const onAbort = () => {

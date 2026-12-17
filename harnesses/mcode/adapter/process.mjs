@@ -102,8 +102,10 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     harness,
     history,
     logOp,
-    contributeTools: undefined, // U7 injects the six core tools behind the gate.
-    permissions: () => allowAllPermissions(), // U7/U8 inject the agent's policy and approvals.
+    // The approval port. An allow tool never reaches it; U8 makes it record the ask and wait for
+    // the user's confirmation. Until then, an ask tool is allowed once (the common U7 path has no
+    // ask tools, so this is not reached).
+    approval: () => ({ request: async () => 'allowOnce' }),
 
     ping: () => ({ protocol: 1, capabilities: CAPABILITIES, active_drives: drives.size }),
 
@@ -182,19 +184,6 @@ function wake(drive) {
       /* ignore */
     }
   }
-}
-
-// U6/U7: no tool contributes, or every contributed tool is allowed; the real per-tool policy and
-// the approval port arrive with permissions.mjs in U8.
-function allowAllPermissions() {
-  return {
-    decisions: {
-      check: async () => ({ behavior: 'allow', reason: 'mcode part 1' }),
-    },
-    approval: {
-      request: async () => 'allowOnce',
-    },
-  };
 }
 
 // Tool-result overflow goes into the sandbox state dir through the active drive's compute; a later

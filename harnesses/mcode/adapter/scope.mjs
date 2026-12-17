@@ -5,9 +5,13 @@
 // compute from the sandbox_ops channel. Tools and the permission port are injected (empty in U6,
 // the six core tools behind the gate in U7, approvals in U8), so the scope shape is fixed here.
 
-const DEFAULT_SYSTEM_PROMPT = 'You are a coding agent. Use the available tools to read files and run commands.';
+import { gate } from './calls.mjs';
+import { createPermissions } from './permissions.mjs';
 
-export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, contributeTools, permissions, logOp = () => {} }) {
+const DEFAULT_SYSTEM_PROMPT = 'You are a coding agent. Use the available tools to read files and run commands.';
+const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
+
+export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
   const llm = drive.llm;
   const agentName = (agent && (agent.name || agent.agentName)) || 'agent';
   const systemPrompt = (agent && agent.system) || DEFAULT_SYSTEM_PROMPT;
@@ -68,12 +72,14 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         failCommittedHistory: async () => undefined,
       },
     },
-    permissions,
+    permissions: createPermissions(drive, agent, approval),
     input: { reminders: NO_REMINDERS },
     tools: {
       contribute: async () => ({
         tools: {
-          nativeTools: contributeTools ? contributeTools(H) : [],
+          // The six core tools, built by the core's own factory, each wrapped by the gate so its
+          // file and process operations run in the sandbox under this call's id.
+          nativeTools: H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS }).map((tool) => gate(tool, drive, ledger)),
           mcpEntries: [],
           threadGoalTools: [],
           cuRuntimeAvailable: false,

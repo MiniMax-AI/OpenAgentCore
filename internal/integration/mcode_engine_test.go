@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -32,9 +33,11 @@ func mcodeDriverEngine(in *installation) {
 	}
 	e := harness.ManifestEntry{
 		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
-		Protocol:       contracts.HarnessProtocolVersion,
-		Capabilities:   []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
-		ModelProtocols: []string{"anthropic-messages"},
+		Protocol:        contracts.HarnessProtocolVersion,
+		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
+		ModelProtocols:  []string{"anthropic-messages"},
+		Thinking:        true,
+		IdempotentTools: []string{"read", "grep", "glob"},
 	}
 	e.Driver.Runtime = "node"
 	e.Driver.Command = []string{"driver.mjs"}
@@ -99,6 +102,138 @@ func TestMcodeRecallAcrossDriverRestart(t *testing.T) {
 	if strings.Contains(raw, "NO_CONTEXT") {
 		t.Fatalf("the second turn did not recall from OAC events:\n%s", raw)
 	}
+}
+
+// runTurn sends one message and waits for the turn to settle (a new status_idle), then returns the
+// session's events. Waiting on idle (not a substring) avoids matching the marker in the input text.
+func runTurn(in *installation, sid, text string) string {
+	in.t.Helper()
+	before := strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`)
+	in.send(sid, message(text))
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		raw := mustEvents(in, sid)
+		if strings.Count(raw, `"type":"session.status_idle"`) > before {
+			return raw
+		}
+	}
+	in.t.Fatalf("turn %q never settled:\n%s", text, in.log)
+	return ""
+}
+
+func mustEvents(in *installation, sid string) string {
+	raw, _ := in.events(sid)
+	return raw
+}
+
+// TestMcodeToolsRunInSandbox is the U7 check: the six core tools read and write the fake sandbox's
+// root (not the host), req:<id> precedes a call's first operation, and read issues one operation.
+func TestMcodeToolsRunInSandbox(t *testing.T) {
+	opLog := filepath.Join(t.TempDir(), "ops.jsonl")
+	t.Setenv("MCODE_OP_LOG", opLog)
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[write:/workspace/mcode-u7.txt|SANDBOXMARK]")
+	in.waitFor(sid, "TOOL_RESULT")
+
+	// read sees what write wrote, so both ran against the sandbox. The read result (not the write
+	// input) is what shows the marker, so assert on the read tool's result text.
+	if raw := runTurn(in, sid, "[read:/workspace/mcode-u7.txt]"); !strings.Contains(raw, "error=false: ") || !strings.Contains(raw, "SANDBOXMARK") {
+		t.Fatalf("read did not see the written file:\n%s", raw)
+	}
+	// bash runs in the sandbox's root, not the host's working directory.
+	if raw := runTurn(in, sid, "[bash:printf 'ran-in '; pwd]"); !strings.Contains(raw, "oac-fake-sbx") {
+		t.Fatalf("bash did not run in the fake sandbox root:\n%s", raw)
+	}
+	// grep and glob find the file in the sandbox.
+	if raw := runTurn(in, sid, "[grep:SANDBOXMARK]"); !strings.Contains(raw, "mcode-u7.txt") {
+		t.Fatalf("grep did not find the file in the sandbox:\n%s", raw)
+	}
+	if raw := runTurn(in, sid, "[glob:*.txt]"); !strings.Contains(raw, "mcode-u7.txt") {
+		t.Fatalf("glob did not find the file in the sandbox:\n%s", raw)
+	}
+	// edit changes the file; a later read sees the new content.
+	runTurn(in, sid, "[edit:/workspace/mcode-u7.txt|SANDBOXMARK|EDITEDMARK]")
+	if raw := runTurn(in, sid, "[read:/workspace/mcode-u7.txt]"); !strings.Contains(raw, "EDITEDMARK") {
+		t.Fatalf("read did not see the edited file:\n%s", raw)
+	}
+
+	// The host's literal /workspace path never received the file; it lives only in the sandbox.
+	if _, err := os.Stat("/workspace/mcode-u7.txt"); err == nil {
+		t.Fatal("the tools wrote to the host's /workspace, not the sandbox")
+	}
+
+	// Every tool call recorded a req: (agent.tool_use) event, and its operations ran under that
+	// same call id (the gate writes req: before the first operation). The six tool names all appear.
+	_, evs := in.events(sid)
+	readCalls := map[string]bool{}
+	names := map[string]bool{}
+	for _, e := range evs {
+		if e["type"] != "agent.tool_use" {
+			continue
+		}
+		name, _ := e["name"].(string)
+		names[name] = true
+		id, _ := e["id"].(string)
+		if name == "read" && id != "" {
+			readCalls[id] = true
+		}
+	}
+	for _, want := range []string{"write", "read", "bash", "grep", "glob", "edit"} {
+		if !names[want] {
+			t.Fatalf("no req: event for tool %q:\n%s", want, mustJSON(evs))
+		}
+	}
+	if len(readCalls) == 0 {
+		t.Fatal("no read call was recorded")
+	}
+
+	// A read call's operations all carry its call id (so req: preceded them), and read issues
+	// exactly one operation (readFileChunk, not stat+readFile).
+	ops := readOpLog(t, opLog)
+	for id := range readCalls {
+		var kinds []string
+		for _, op := range ops {
+			if op.ToolUseID == id {
+				kinds = append(kinds, op.Kind)
+			}
+		}
+		if len(kinds) != 1 || kinds[0] != "readFileChunk" {
+			t.Fatalf("read call %s issued %v, want one readFileChunk", id, kinds)
+		}
+	}
+}
+
+type loggedOp struct {
+	ToolUseID string `json:"tool_use_id"`
+	Seq       int    `json:"seq"`
+	Kind      string `json:"kind"`
+}
+
+func readOpLog(t *testing.T, path string) []loggedOp {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("op log: %v", err)
+	}
+	var out []loggedOp
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var op loggedOp
+		if err := json.Unmarshal([]byte(line), &op); err != nil {
+			t.Fatalf("op log line %q: %v", line, err)
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+func mustJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b)
 }
 
 // startScriptedModel runs the scripted model server and returns its base URL.

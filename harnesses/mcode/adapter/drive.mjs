@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { buildRunScope } from './scope.mjs';
 import { createOpsCompute } from './compute.mjs';
+import { createCallLedger } from './calls.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
@@ -79,6 +80,7 @@ export async function runDrive(engine, drive, facade) {
   const network = await resolveNetwork(ports);
   const compute = createOpsCompute(drive, network);
   drive.compute = compute;
+  const ledger = createCallLedger(drive);
   const scope = buildRunScope({
     H,
     drive,
@@ -86,8 +88,8 @@ export async function runDrive(engine, drive, facade) {
     historyProvider: engine.history.provider,
     facade,
     compute,
-    contributeTools: engine.contributeTools,
-    permissions: engine.permissions(drive),
+    ledger,
+    approval: engine.approval(drive, ledger),
     logOp: engine.logOp,
   });
 
