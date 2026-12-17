@@ -36,7 +36,7 @@ func mcodeDriverEngine(in *installation) {
 		Protocol:        contracts.HarnessProtocolVersion,
 		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
 		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
-		Thinking:        true,
+		Thinking:        false,
 		IdempotentTools: []string{"read", "grep", "glob"},
 	}
 	e.Driver.Runtime = "node"

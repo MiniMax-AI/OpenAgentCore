@@ -33,6 +33,35 @@
       ],
       "driver_digest": "",
       "worker_sha256": ""
+    },
+    {
+      "id": "mcode",
+      "version": "0.1.0",
+      "dir": "mcode",
+      "driver": {
+        "runtime": "node",
+        "command": [
+          "driver.mjs"
+        ]
+      },
+      "worker": "worker.mjs",
+      "protocol": 1,
+      "capabilities": [
+        "resume_by_call_id.v1",
+        "sandbox_ops.v1"
+      ],
+      "model_protocols": [
+        "anthropic-messages",
+        "openai-completions"
+      ],
+      "thinking": false,
+      "idempotent_tools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "driver_digest": "",
+      "worker_sha256": ""
     }
   ]
 }
