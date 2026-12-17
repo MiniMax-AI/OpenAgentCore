@@ -205,7 +205,7 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 		err = rErr
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("upload the workspace: %w", err)
+		return nil, nil, fmt.Errorf("upload /workspace: %w", err)
 	}
 
 	script, after := `rm -f "$2".*`, before
@@ -213,7 +213,7 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 		script, after = `cat "$2".* > "$2" && rm -f "$2".* && find "$1" -mindepth 1 -delete && tar -xpf "$2" -C "$1" && rm -f "$2"`, nil
 	}
 	if _, err = p.output(ctx, ref, "sh", "-c", script, "sh", "/workspace", e2bWorkspaceTar); err != nil {
-		return nil, nil, fmt.Errorf("unpack the workspace: %w", err)
+		return nil, nil, fmt.Errorf("unpack /workspace: %w", err)
 	}
 	if after == nil {
 		after, err = p.listWorkspace(ctx, ref)
@@ -243,7 +243,7 @@ func listArchive(l Listing, r io.Reader) error {
 func (p *E2BProvider) listWorkspace(ctx context.Context, ref string) (Listing, error) {
 	out, err := p.output(ctx, ref, "node", "-e", e2bListJS, "/workspace")
 	if err != nil {
-		return nil, fmt.Errorf("list the workspace: %w", err)
+		return nil, fmt.Errorf("list /workspace: %w", err)
 	}
 	l := Listing{}
 	return l, json.Unmarshal(out, &l)

@@ -27,7 +27,7 @@ func findWorkspaces(ctx context.Context, q querier, ws WorkspaceReader) (moved [
 	vols, home := map[string]bool{}, ""
 	if ws != nil {
 		if vols, err = ws.WorkspaceVolumes(ctx); err != nil {
-			return nil, nil, fmt.Errorf("list the workspaces: %w", err)
+			return nil, nil, fmt.Errorf("list the sessions' files: %w", err)
 		}
 		if home, err = ws.Home(ctx); err != nil {
 			return nil, nil, err
@@ -50,7 +50,7 @@ func findWorkspaces(ctx context.Context, q querier, ws WorkspaceReader) (moved [
 func exportWorkspace(ctx context.Context, ws WorkspaceReader, sid string, s *streamWriter) error {
 	rc, err := ws.ReadWorkspace(ctx, sid)
 	if err != nil {
-		return fmt.Errorf("read the workspace of %s: %w", sid, err)
+		return fmt.Errorf("read the /workspace of %s: %w", sid, err)
 	}
 	defer rc.Close()
 	l := sandbox.Listing{}
@@ -61,7 +61,7 @@ func exportWorkspace(ctx context.Context, ws WorkspaceReader, sid string, s *str
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("read the workspace of %s: %w", sid, err)
+			return fmt.Errorf("read the /workspace of %s: %w", sid, err)
 		}
 		rel := strings.TrimPrefix(h.Name, "workspace/")
 		if rel == "" || rel == h.Name {
@@ -81,7 +81,7 @@ func exportWorkspace(ctx context.Context, ws WorkspaceReader, sid string, s *str
 		}
 	}
 	if err := rc.Close(); err != nil {
-		return fmt.Errorf("read the workspace of %s: %w", sid, err)
+		return fmt.Errorf("read the /workspace of %s: %w", sid, err)
 	}
 	return s.putJSON("workspaces/"+sid+".sums", l)
 }
@@ -114,7 +114,7 @@ func startWorkspace(ctx context.Context, db *sql.DB, ws WorkspaceWriter, sid str
 	w := &workspaceImport{sid: sid, pw: pw, tw: tar.NewWriter(pw), done: make(chan workspaceResult, 1)}
 	go func() {
 		before, after, err := ws.WriteWorkspace(ctx, opts, pr)
-		pr.CloseWithError(fmt.Errorf("the workspace of %s was not written: %v", sid, err))
+		pr.CloseWithError(fmt.Errorf("the /workspace of %s was not written: %v", sid, err))
 		w.done <- workspaceResult{before, after, err}
 	}()
 	return w
@@ -145,7 +145,7 @@ func (w *workspaceImport) finish() (workspaceResult, error) {
 	}
 	res := <-w.done
 	if res.err != nil {
-		err = fmt.Errorf("write the workspace of %s: %w", w.sid, res.err)
+		err = fmt.Errorf("write the /workspace of %s: %w", w.sid, res.err)
 	}
 	return res, err
 }
@@ -174,7 +174,7 @@ func importWorkspaces(ctx context.Context, in *entries, db *sql.DB, ws Workspace
 	var cur *workspaceImport
 	defer func() {
 		if cur != nil {
-			cur.abort(errors.New("the stream ended inside the workspace"))
+			cur.abort(errors.New("the stream ended inside the files of a session"))
 		}
 	}()
 	for {
@@ -196,20 +196,20 @@ func importWorkspaces(ctx context.Context, in *entries, db *sql.DB, ws Workspace
 		}
 		if cur == nil || cur.sid != sid {
 			if cur != nil {
-				return fmt.Errorf("the workspace of %s ends without its sums", cur.sid)
+				return fmt.Errorf("the /workspace of %s ends without its sums", cur.sid)
 			}
 			cur = startWorkspace(ctx, db, ws, sid)
 		}
 		if isEntry {
 			h.Name = rel
 			if err := cur.entry(h, in.tr); err != nil {
-				return fmt.Errorf("write the workspace of %s: %w", sid, err)
+				return fmt.Errorf("write the /workspace of %s: %w", sid, err)
 			}
 			continue
 		}
 		source := sandbox.Listing{}
 		if err := in.readJSON(&source); err != nil {
-			return fmt.Errorf("read the sums of the workspace of %s: %w", sid, err)
+			return fmt.Errorf("read the sums of the /workspace of %s: %w", sid, err)
 		}
 		res, err := cur.finish()
 		cur = nil
@@ -225,7 +225,7 @@ func importWorkspaces(ctx context.Context, in *entries, db *sql.DB, ws Workspace
 		}
 	}
 	for sid := range want {
-		return fmt.Errorf("the stream has no workspace for %s", sid)
+		return fmt.Errorf("the stream has no files for %s", sid)
 	}
 	for _, l := range m.Left {
 		rep.left(l)

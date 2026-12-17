@@ -178,7 +178,7 @@ func Import(ctx context.Context, r io.Reader, out io.Writer, db *sql.DB, dataDir
 		return Totals{}, ErrRelease
 	}
 	if len(m.Workspaces) > 0 && ws == nil {
-		return Totals{}, fmt.Errorf("the stream has the workspaces of %d sessions, and only an install with OAC_SANDBOX=e2b can take them", len(m.Workspaces))
+		return Totals{}, fmt.Errorf("the stream has the files of %d sessions, and only an install with OAC_SANDBOX=e2b can take them", len(m.Workspaces))
 	}
 	here, err := readTables(ctx, db)
 	if err != nil {
@@ -399,9 +399,9 @@ func (r *report) left(l leftSession) {
 }
 
 func (r *report) summary() {
-	fmt.Fprintf(r.w, "\nwritten: rows +%d ~%d -%d; data files +%d ~%d -%d; workspace paths +%d ~%d -%d\n",
+	fmt.Fprintf(r.w, "\nwritten: rows +%d ~%d -%d; data files +%d ~%d -%d; session file paths +%d ~%d -%d\n",
 		r.Rows.Added, r.Rows.Changed, r.Rows.Removed, r.Files.Added, r.Files.Changed, r.Files.Removed,
 		r.Workspace.Added, r.Workspace.Changed, r.Workspace.Removed)
-	fmt.Fprintf(r.w, "checked: %d tables, %d data files, %d workspaces with %d paths; %d sessions not copied; %d mismatches\n",
+	fmt.Fprintf(r.w, "checked: %d tables, %d data files, the files of %d sessions with %d paths; %d sessions not copied; %d mismatches\n",
 		r.Tables, r.DataFiles, r.Workspaces, r.WorkspacePaths, r.Left, r.Mismatches)
 }
