@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 // repoManifest gives a sealed copy of the repository's manifest, next to links to the
@@ -51,12 +53,20 @@ func repoManifest(t *testing.T, extra ...ManifestEntry) string {
 // The repository's manifest, sealed, loads its harness, whose driver answers the handshake.
 func TestRepoManifestLoadsAndItsDriverAnswersTheHandshake(t *testing.T) {
 	reg := Load(repoManifest(t), "")
-	builds := reg.Available()
-	if len(builds) != 1 {
-		entries, problems := reg.Entries()
-		t.Fatalf("available %v; entries %+v; problems %v", builds, entries, problems)
+	// The shipped manifest lists builtin and mcode. mcode's availability depends on whether its
+	// core bundle is built (the image builds it; a bare go-test checkout may not have it), so this
+	// test checks the always-available bundled engine, builtin.
+	var decl contracts.HarnessDeclaration
+	found := false
+	for _, b := range reg.Available() {
+		if b.ID == "builtin" {
+			decl, found = b, true
+		}
 	}
-	decl := builds[0]
+	if !found {
+		entries, problems := reg.Entries()
+		t.Fatalf("builtin not available; entries %+v; problems %v", entries, problems)
+	}
 	if len(decl.WorkerArtifactSHA256) != 64 || len(decl.DriverDigest) != 64 {
 		t.Fatalf("digests %q %q", decl.WorkerArtifactSHA256, decl.DriverDigest)
 	}
@@ -71,9 +81,15 @@ func TestRepoManifestLoadsAndItsDriverAnswersTheHandshake(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	pool.Warmup(ctx)
-	if len(reg.Available()) != 1 {
+	builtinUp := false
+	for _, b := range reg.Available() {
+		if b.ID == "builtin" {
+			builtinUp = true
+		}
+	}
+	if !builtinUp {
 		entries, _ := reg.Entries()
-		t.Fatalf("the handshake failed: %+v", entries)
+		t.Fatalf("the builtin handshake failed: %+v", entries)
 	}
 	dp1, err := pool.Acquire(ctx, decl, "sess_a", false)
 	if err != nil {
