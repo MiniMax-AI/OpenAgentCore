@@ -37,12 +37,16 @@ export function newDrive(params, peer) {
     // request carries (not re-drained); `claimed` are the seqs this drive has drained but whose user
     // record is not yet appended. Durable consumption is the user record's `use:` key (history.mjs).
     steering: { carried: new Set(), claimed: new Set() },
+    // The type of each input this drive takes, by seq, so its user record is written as that
+    // input's consumption (history.mjs): a late custom tool result stays a user.custom_tool_result.
+    inputTypes: new Map(),
+    // The names of the offered tools the caller runs (the agent's custom tools).
+    clientTools: new Set(),
     bell: new Set(),
     cancelled: false,
     interrupted: false,
     heldResult: null,
     statusRunning: false,
-    requiresActionWritten: false,
     pendingResults: new Map(),
     turnId: `turn-${randomUUID().slice(0, 12)}`,
     ports: null,
@@ -65,9 +69,10 @@ export async function runDrive(engine, drive, facade) {
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
   const pending = pendingToolCalls(records);
-  // Only a user.message starts a turn. A sandbox notice (system.message) wakes an idle thread (the
-  // store treats it as a client-wake event) but never starts a turn of its own: it rides along with
-  // the next turn as steering, and on a bare wake the turn-continuation guard below idles again.
+  // Only a user message (or a late custom tool result, see startsTurn) starts a turn. A sandbox
+  // notice (system.message) wakes an idle thread (the store treats it as a client-wake event) but
+  // never starts a turn of its own: it rides along with the next turn as steering, and on a bare
+  // wake the turn-continuation guard below idles again.
   const firstMessage = inputs.find((e) => startsTurn(e));
 
   // DECIDE.
@@ -242,6 +247,7 @@ function newTurnRequest(drive, inputEvent) {
   const attachments = imageAttachments(inputEvent);
   // The request carries this input, so steering must not re-drain it.
   drive.steering.carried.add(inputEvent.seq);
+  drive.inputTypes.set(inputEvent.seq, inputEvent.type);
   return {
     input: { text, ...(attachments.length > 0 ? { attachments } : {}) },
     genuineUserQueryText: text,

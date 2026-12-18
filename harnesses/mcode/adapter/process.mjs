@@ -12,8 +12,9 @@ import { newDrive, runDrive } from './drive.mjs';
 import { createApproval } from './approvals.mjs';
 import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
+import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
-const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1'];
+const CAPABILITIES = ['custom_tools.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'submit_custom_tool_result.v1'];
 // Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
 // built-in window trigger is used.
 const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
@@ -105,6 +106,21 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     approval: (drive, ledger) => createApproval(drive, ledger),
 
     ping: () => ({ protocol: 1, capabilities: CAPABILITIES, active_drives: drives.size }),
+
+    // A user.custom_tool_result the caller posts (submit_custom_tool_result.v1). The server calls
+    // it on a driver of its own, with no drive, so it reads and records through the answer.log.*
+    // callbacks; the store commits res:<id>, which wakes the thread and ends the call's wait.
+    submitCustomToolResult: (params) => {
+      const scopeId = params.scope_id || 'answer';
+      const call = (method, args) => peer.call(method, { scope_id: scopeId, ...args });
+      const answerStore = {
+        toolUse: (sessionId, toolUseId) => call('answer.log.toolUse', { sessionId, toolUseId }),
+        context: (ref) => call('answer.log.context', { ref }),
+        getToolResult: (sessionId, toolUseId) => call('answer.log.getToolResult', { sessionId, toolUseId }),
+        recordClientToolResult: (ref, write) => call('answer.log.recordClientToolResult', { ref, write }),
+      };
+      return submitCustomToolResult(answerStore, { sessionId: params.session_id, threadId: params.thread_id || 'main' }, params.input);
+    },
 
     drive: async (params) => {
       const drive = newDrive(params, peer);

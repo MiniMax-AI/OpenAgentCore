@@ -44,10 +44,12 @@ export function continuationSpec(H, records) {
   return { resumeFrom: 'tail' };
 }
 
-// Whether an input event starts a new turn: a user.message with content. A sandbox notice
-// (system.message) or any other input type never starts a turn; a notice rides along as steering.
+// Whether an input event starts a new turn: a user.message with content, or a custom tool result
+// the caller posted after its call was closed, which the store delivers as a message, as builtin
+// takes it. A sandbox notice (system.message) or any other input type never starts a turn; a
+// notice rides along as steering.
 export function startsTurn(ev) {
-  if (ev?.type !== 'user.message') return false;
+  if (ev?.type !== 'user.message' && ev?.type !== 'user.custom_tool_result') return false;
   const b = ev.body || {};
   if (typeof b.text === 'string' && b.text.length > 0) return true;
   if (typeof b.content === 'string' && b.content.length > 0) return true;

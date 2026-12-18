@@ -38,6 +38,11 @@ export function createPermissions(drive, agent, approval) {
         if (input.toolName === 'skill') {
           return { behavior: 'allow', reason: 'the skill tool is always available' };
         }
+        // A custom tool is the agent's own entry, not the toolset's; its call waits for the
+        // caller's result, so it is not asked about.
+        if (drive.clientTools?.has(input.toolName)) {
+          return { behavior: 'allow', reason: 'the caller runs this tool' };
+        }
         const { perm } = evaluateToolPermission(agent, input.toolName);
         if (perm === 'ask') {
           return { behavior: 'ask', reason: `the agent policy asks for ${input.toolName}`, ruleContents: [input.toolName], ruleMatchers: [{ kind: 'tool' }] };

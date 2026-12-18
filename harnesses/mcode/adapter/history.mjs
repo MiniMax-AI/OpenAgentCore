@@ -10,7 +10,12 @@
 //
 // A toolResult record writes `res:<id>` (the committed result OAC reuses on a re-run) and then the
 // context record, builtin's order. The committed result carries the core's own ToolResult in
-// `core`, stashed by the gate (calls.mjs), so a re-run returns the exact object the model saw.
+// `core`, stashed by the gate (calls.mjs), so a re-run returns the exact object the model saw. The
+// record of a custom tool's result that the caller posted is a user.custom_tool_result naming the
+// caller's event, as on builtin; any other result is an agent.tool_result.
+//
+// An input other than a user message (a custom tool result the caller posted after its call was
+// closed) is consumed under its own type, which the drive noted when it took the input.
 
 import { maybeCrash } from './crash.mjs';
 
@@ -38,19 +43,14 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
           const m = USER_MSG_ID.exec(String(record.message_id ?? ''));
           const seq = m ? m[1] : undefined;
           events.push({
-            type: 'user.message',
+            type: (seq && drive.inputTypes?.get(Number(seq))) || 'user.message',
             affects: 'context',
             ...(seq ? { dedupeKey: `use:${threadId}:sevt_${seq}` } : {}),
             body: { ...(seq ? { input_event_id: `sevt_${seq}` } : {}), record },
           });
         } else if (role === 'toolResult') {
           await commitToolResultFact(ports, drive, record);
-          events.push({
-            type: 'agent.tool_result',
-            affects: 'context',
-            toolUseId: record.message.toolCallId,
-            body: { record },
-          });
+          events.push({ ...(await toolResultEvent(ports, drive, record)), affects: 'context', toolUseId: record.message.toolCallId });
         } else {
           // assistant, custom, compactionSummary: a plain context record.
           events.push({ type: 'agent.message', affects: 'context', body: { msg_id: record.message_id, record } });
@@ -63,7 +63,7 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
         throw mapRevisionConflict(H, err);
       }
       // C10: a toolResult record is committed to the context; the driver dies before the next step.
-      if (events.some((e) => e.type === 'agent.tool_result')) maybeCrash('C10');
+      if (events.some((e) => e.toolUseId)) maybeCrash('C10');
       logEvent({ op: 'history.append', sessionId, revision: input.expectedRevision, count: events.length });
     },
 
@@ -160,6 +160,21 @@ async function commitToolResultFact(ports, drive, record) {
   await ports.writer.putToolResult(toolUseId, raw);
   // C9: res:<id> is written; the driver dies before the toolResult context record is appended.
   maybeCrash('C9');
+}
+
+// The context event of a toolResult record: a user.custom_tool_result that names the caller's
+// event when the result of a custom tool's call is the one the caller posted, else an
+// agent.tool_result. A custom call closed some other way (superseded, interrupted) is an
+// agent.tool_result, as on builtin.
+async function toolResultEvent(ports, drive, record) {
+  const toolUseId = record.message.toolCallId;
+  if (toolUseId && drive.clientTools?.has(record.message.toolName)) {
+    const res = await ports.log.events.byDedupe(drive.ref.sessionId, `res:${toolUseId}`).catch(() => null);
+    if (res?.type === 'user.custom_tool_result') {
+      return { type: 'user.custom_tool_result', body: { input_event_id: `sevt_${res.seq}`, record } };
+    }
+  }
+  return { type: 'agent.tool_result', body: { record } };
 }
 
 // A context entry for one record in a compaction batch: a reference to the record already in the

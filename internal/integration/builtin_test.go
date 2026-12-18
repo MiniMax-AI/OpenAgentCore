@@ -286,22 +286,33 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 	return s
 }
 
-func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
-	decl, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
-	}
+// behaviorMatrix is an installation of decl with a scripted model, a user and its key, an
+// environment, and two agents on decl: agID has the built-in tools and the custom tool
+// lookup_weather, and askConfirmAgID's built-in tools all ask first.
+type behaviorMatrix struct {
+	st                   *testStack
+	llm                  *scriptedAnthropicServer
+	ctx                  context.Context
+	grp, key             string
+	agID, askConfirmAgID string
+	createAgent          func(name string, extra map[string]any) string
+	createSession        func(agentID, title string) string
+	waitTurnAfter        func(sid string, minSeq int64)
+	headSeq              func(sid string) int64
+	postMsg              func(sid, text string)
+}
+
+func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behaviorMatrix {
 	st := newTestStack(t, nil, decl)
 	llm := newScriptedAnthropicServer(t)
 	ctx := context.Background()
 
-	const grp = "g2-group"
-	const keyName = "g2-key"
+	grp := "g2-group"
 	u, _, err := st.builtin.CreateUser(ctx, "g2@test.local", "pass123456", grp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ak, err := st.builtin.CreateAPIKey(ctx, grp, u.UserID, keyName, 0)
+	ak, err := st.builtin.CreateAPIKey(ctx, grp, u.UserID, "g2-key", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,6 +419,20 @@ func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
 			t.Fatalf("post msg %d: %s", c, raw)
 		}
 	}
+	return &behaviorMatrix{
+		st: st, llm: llm, ctx: ctx, grp: grp, key: key, agID: agID, askConfirmAgID: askConfirmAgID,
+		createAgent: createAgent, createSession: createSession, waitTurnAfter: waitTurnAfter, headSeq: headSeq, postMsg: postMsg,
+	}
+}
+
+func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
+	decl, err := repoHarness(t, "builtin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newBehaviorMatrix(t, decl)
+	st, llm, ctx, grp, key, agID := m.st, m.llm, m.ctx, m.grp, m.key, m.agID
+	createAgent, createSession, waitTurnAfter, headSeq, postMsg := m.createAgent, m.createSession, m.waitTurnAfter, m.headSeq, m.postMsg
 
 	// 1. Plain text + multi-turn + thinking dialect projection (/v1 vs /cma/v1).
 	t.Run("PlainTextMultiTurnAndThinkingProjection", func(t *testing.T) {
@@ -561,70 +586,6 @@ func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
 		}
 		waitSessionStatus(t, st, key, sidDismiss, "idle")
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidDismiss, ThreadID: "main"})
-	})
-
-	// 3. Custom tool & tool_confirmation deny.
-	t.Run("CustomToolAndToolConfirmationDeny", func(t *testing.T) {
-		sidCustom := createSession(agID, "custom-tool")
-		cSeq := headSeq(sidCustom)
-		postMsg(sidCustom, "[g2:custom-tool]")
-		waitTurnAfter(sidCustom, cSeq)
-		cSeq2 := headSeq(sidCustom)
-		cCode, _, _, cRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidCustom+"/events", key, nil, map[string]any{
-			"events": []map[string]any{{
-				"type":               "user.custom_tool_result",
-				"custom_tool_use_id": "tu_cust_1",
-				"content":            []map[string]any{{"type": "text", "text": "sunny 24C"}},
-			}},
-		})
-		if cCode != 200 {
-			t.Fatalf("submit custom_tool_result failed %d: %s", cCode, cRaw)
-		}
-		waitTurnAfter(sidCustom, cSeq2)
-		_, _, _, cEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidCustom+"/events?order=asc", key, nil, nil)
-		if !strings.Contains(cEv, "weather result: sunny") {
-			t.Fatalf("expected custom tool continuation, got: %s", cEv)
-		}
-		// Duplicate custom_tool_result must propagate ToolCallClosedError with Ref and ToolUseID intact.
-		dupIn, _ := json.Marshal(map[string]any{
-			"type":               "user.custom_tool_result",
-			"custom_tool_use_id": "tu_cust_1",
-			"content":            []map[string]any{{"type": "text", "text": "duplicate"}},
-		})
-		_, dupErr := st.answerPool.SubmitCustomToolResult(ctx, decl, contracts.SubmitCustomToolResultParams{
-			SessionID: sidCustom,
-			ThreadID:  contracts.MainThreadID,
-			Input:     contracts.RawJSON(dupIn),
-		})
-		var closedErr *store.ToolCallClosedError
-		if !errors.As(dupErr, &closedErr) || closedErr.ToolUseID != "tu_cust_1" || closedErr.Ref.SessionID != sidCustom {
-			t.Fatalf("expected ToolCallClosedError{SessionID:%s ToolUseID:tu_cust_1}, got err=%v (%+v)", sidCustom, dupErr, closedErr)
-		}
-
-		// Tool confirmation deny on always_ask sandbox agent
-		sidConf := createSession(askConfirmAgID, "confirm-deny")
-		confSeq := headSeq(sidConf)
-		postMsg(sidConf, "[g2:confirm-deny]")
-		waitTurnAfter(sidConf, confSeq)
-		confSeq2 := headSeq(sidConf)
-		dCode, _, _, dRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidConf+"/events", key, nil, map[string]any{
-			"events": []map[string]any{{
-				"type":         "user.tool_confirmation",
-				"tool_use_id":  "tu_bash_deny_1",
-				"result":       "deny",
-				"deny_message": "blocked by user policy",
-			}},
-		})
-		if dCode != 200 {
-			t.Fatalf("deny confirmation failed %d: %s", dCode, dRaw)
-		}
-		waitTurnAfter(sidConf, confSeq2)
-		_, _, _, dEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidConf+"/events?order=asc", key, nil, nil)
-		if !strings.Contains(dEv, "observed tool denial") {
-			t.Fatalf("expected LLM response after denial, got: %s", dEv)
-		}
-		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCustom, ThreadID: "main"})
-		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidConf, ThreadID: "main"})
 	})
 
 	// An agent has the tools its definition lists. One that lists none is offered none, and
@@ -908,6 +869,83 @@ func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
 		}
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidSkill, ThreadID: "main"})
 	})
+}
+
+// A custom tool's call waits for the caller's result, and a built-in tool that asks waits for the
+// user's confirmation, on every engine.
+func TestBehaviorMatrixOnEachEngine(t *testing.T) {
+	for _, row := range engineRows {
+		t.Run(row.id, func(t *testing.T) {
+			decl := row.harness(t)
+			m := newBehaviorMatrix(t, decl)
+			st, ctx, key, agID, askConfirmAgID := m.st, m.ctx, m.key, m.agID, m.askConfirmAgID
+			createSession, waitTurnAfter, headSeq := m.createSession, m.waitTurnAfter, m.headSeq
+			postMsg := m.postMsg
+
+			t.Run("CustomToolAndToolConfirmationDeny", func(t *testing.T) {
+				sidCustom := createSession(agID, "custom-tool")
+				cSeq := headSeq(sidCustom)
+				postMsg(sidCustom, "[g2:custom-tool]")
+				waitTurnAfter(sidCustom, cSeq)
+				cSeq2 := headSeq(sidCustom)
+				cCode, _, _, cRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidCustom+"/events", key, nil, map[string]any{
+					"events": []map[string]any{{
+						"type":               "user.custom_tool_result",
+						"custom_tool_use_id": "tu_cust_1",
+						"content":            []map[string]any{{"type": "text", "text": "sunny 24C"}},
+					}},
+				})
+				if cCode != 200 {
+					t.Fatalf("submit custom_tool_result failed %d: %s", cCode, cRaw)
+				}
+				waitTurnAfter(sidCustom, cSeq2)
+				_, _, _, cEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidCustom+"/events?order=asc", key, nil, nil)
+				if !strings.Contains(cEv, "weather result: sunny") {
+					t.Fatalf("expected custom tool continuation, got: %s", cEv)
+				}
+				// Duplicate custom_tool_result must propagate ToolCallClosedError with Ref and ToolUseID intact.
+				dupIn, _ := json.Marshal(map[string]any{
+					"type":               "user.custom_tool_result",
+					"custom_tool_use_id": "tu_cust_1",
+					"content":            []map[string]any{{"type": "text", "text": "duplicate"}},
+				})
+				_, dupErr := st.answerPool.SubmitCustomToolResult(ctx, decl, contracts.SubmitCustomToolResultParams{
+					SessionID: sidCustom,
+					ThreadID:  contracts.MainThreadID,
+					Input:     contracts.RawJSON(dupIn),
+				})
+				var closedErr *store.ToolCallClosedError
+				if !errors.As(dupErr, &closedErr) || closedErr.ToolUseID != "tu_cust_1" || closedErr.Ref.SessionID != sidCustom {
+					t.Fatalf("expected ToolCallClosedError{SessionID:%s ToolUseID:tu_cust_1}, got err=%v (%+v)", sidCustom, dupErr, closedErr)
+				}
+
+				// Tool confirmation deny on always_ask sandbox agent
+				sidConf := createSession(askConfirmAgID, "confirm-deny")
+				confSeq := headSeq(sidConf)
+				postMsg(sidConf, "[g2:confirm-deny]")
+				waitTurnAfter(sidConf, confSeq)
+				confSeq2 := headSeq(sidConf)
+				dCode, _, _, dRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidConf+"/events", key, nil, map[string]any{
+					"events": []map[string]any{{
+						"type":         "user.tool_confirmation",
+						"tool_use_id":  "tu_bash_deny_1",
+						"result":       "deny",
+						"deny_message": "blocked by user policy",
+					}},
+				})
+				if dCode != 200 {
+					t.Fatalf("deny confirmation failed %d: %s", dCode, dRaw)
+				}
+				waitTurnAfter(sidConf, confSeq2)
+				_, _, _, dEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidConf+"/events?order=asc", key, nil, nil)
+				if !strings.Contains(dEv, "observed tool denial") {
+					t.Fatalf("expected LLM response after denial, got: %s", dEv)
+				}
+				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCustom, ThreadID: "main"})
+				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidConf, ThreadID: "main"})
+			})
+		})
+	}
 }
 
 func TestRealModelSmoke(t *testing.T) {

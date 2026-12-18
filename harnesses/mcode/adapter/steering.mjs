@@ -12,9 +12,10 @@ import { maybeCrash } from './crash.mjs';
 
 const SEVT = /sevt_(\d+)/;
 
-// The inputs a running turn can absorb: a user message, or a sandbox notice carrying text.
+// The inputs a running turn can absorb: a user message, a custom tool result delivered as a
+// message, or a sandbox notice carrying text.
 function isSteerable(ev) {
-  if (ev?.type === 'user.message') return true;
+  if (ev?.type === 'user.message' || ev?.type === 'user.custom_tool_result') return true;
   if (ev?.type === 'system.message') return typeof ev?.body?.text === 'string' && ev.body.text.length > 0;
   return false;
 }
@@ -59,6 +60,7 @@ export function createSteering(drive) {
       const out = [];
       for (const ev of await pending()) {
         state.claimed.add(ev.seq);
+        drive.inputTypes.set(ev.seq, ev.type);
         out.push(steeringMessage(ev));
       }
       // S4: the driver dies after a message is drained and claimed (in memory), before its user
