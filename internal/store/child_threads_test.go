@@ -306,3 +306,53 @@ func TestStartChildThread(t *testing.T) {
 		t.Fatalf("encoded: %s", rpc.Data)
 	}
 }
+
+// A parent the store stops (its runs exhausted, its budget reached) with a child's end unrecorded
+// is not claimable again for that end, or it would be claimed only to be stopped again; a later
+// end of a child wakes it once.
+func TestStoppedParentIsNotWokenAgain(t *testing.T) {
+	stops := map[string]func(t *testing.T, w *childWorld, claim *contracts.RunClaim){
+		"its runs are exhausted": func(t *testing.T, w *childWorld, claim *contracts.RunClaim) {
+			if err := w.rq.Release(w.ctx, w.main, claim.Epoch, contracts.RunReleaseOptions{LastError: "no driver", Stop: true}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"its budget is reached": func(t *testing.T, w *childWorld, claim *contracts.RunClaim) {
+			if _, err := w.sl.SettleBudgetReached(w.ctx, w.main, contracts.Ownership{Kind: contracts.OwnershipThread, Generation: claim.Epoch}); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.rq.Release(w.ctx, w.main, claim.Epoch, contracts.RunReleaseOptions{ResetAttempts: true}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			w := newChildWorld(t, 3)
+			w.claimChild(t)
+			w.post(t, w.child, "session.status_running", `{}`)
+			w.post(t, w.child, "session.status_idle", `{"stop_reason":{"type":"end_turn"}}`)
+			claim, err := w.rq.ClaimThread(w.ctx, w.main, "runner", 30_000)
+			if err != nil || claim == nil {
+				t.Fatalf("claim main: %v", err)
+			}
+			stop(t, w, claim)
+			h := w.head(t, w.main)
+			if h.WakeAt != nil {
+				t.Fatalf("a stopped parent is claimable again: %+v", h)
+			}
+			if rebuilt, err := RebuildHead(w.ctx, w.es, w.main); err != nil || rebuilt.WakeAt != nil {
+				t.Fatalf("RebuildHead(main) = %+v %v", rebuilt, err)
+			}
+			w.post(t, w.child, "session.status_running", `{}`)
+			w.post(t, w.child, "session.status_idle", `{"stop_reason":{"type":"end_turn"}}`)
+			h = w.head(t, w.main)
+			if h.WakeAt == nil {
+				t.Fatalf("a child's later end did not wake its stopped parent: %+v", h)
+			}
+			if rebuilt, err := RebuildHead(w.ctx, w.es, w.main); err != nil || rebuilt.WakeAt == nil || *rebuilt.WakeAt != *h.WakeAt {
+				t.Fatalf("RebuildHead(main) = %+v %v, live %d", rebuilt, err, *h.WakeAt)
+			}
+		})
+	}
+}

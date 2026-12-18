@@ -69,13 +69,14 @@ export async function runDrive(engine, drive, facade) {
   const agent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
   drive.callables = !isChild(drive) && agent ? await resolveCallables(drive, agent) : [];
   drive.subagents = drive.callables.length > 0;
-  // A child's turn that ended and this thread has not recorded becomes an input of this thread (or
-  // the record of a foreground task whose call already has its result).
-  await recordChildCompletions(H, drive);
 
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
+  // A child's turn that ended and this thread has not recorded becomes an input of this thread (or
+  // the record of a foreground task whose call is not open any more). One that fails to record
+  // keeps this thread woken, and a later drive records it.
+  await recordChildCompletions(H, drive, new Set(pendingToolCalls(records).map((c) => c.id))).catch(() => {});
   // The context revision is the seq of the latest context-advancing event. A kept record after a
   // compaction keeps its original (older) seq, so the revision, not the last record's seq, is the
   // boundary for "did a closing idle follow the context".

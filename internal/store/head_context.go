@@ -926,8 +926,10 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 		}
 		_ = json.Unmarshal(ev.Body, &b)
 		next.WakeAt = b.WakeAt
-		if err := keepWokenForChildren(ctx, r, ref, &next); err != nil {
-			return head, err
+		if rearmsForChildren(ev) {
+			if err := keepWokenForChildren(ctx, r, ref, &next, 0); err != nil {
+				return head, err
+			}
 		}
 	case IsClosureEvent(ev) || ev.Type == "session.thread_status_terminated":
 		next.Status = contracts.ThreadStatusIdle
@@ -940,8 +942,10 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 			if left {
 				next.WakeAt = &ev.CreatedAt
 			}
-			if err := keepWokenForChildren(ctx, r, ref, &next); err != nil {
-				return head, err
+			if rearmsForChildren(ev) {
+				if err := keepWokenForChildren(ctx, r, ref, &next, 0); err != nil {
+					return head, err
+				}
 			}
 		}
 	}
@@ -1357,7 +1361,7 @@ func RebuildHead(ctx context.Context, r eventReader, ref contracts.ThreadRef) (c
 	}
 	if statusIdx >= 0 && (status == contracts.ThreadStatusYielded || IsClosureEvent(events[statusIdx])) {
 		h := contracts.ThreadHead{WakeAt: wakeAt}
-		if err := keepWokenForChildren(ctx, r, ref, &h); err != nil {
+		if err := keepWokenForChildren(ctx, r, ref, &h, childWakeFloor(events[statusIdx])); err != nil {
 			return contracts.ThreadHead{}, err
 		}
 		wakeAt = h.WakeAt

@@ -184,9 +184,8 @@ func turnEnds(evs []contracts.StoredEvent) []turnEnd {
 }
 
 // earliestUnrecordedChildEnd gives when the earliest completion of a child of ref that ref has
-// not recorded ended, or nil when there is none. A thread that is idle or yielded with one is
-// woken from that time.
-func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contracts.ThreadRef) (*int64, error) {
+// not recorded, and that ended at or after floor, ended; nil when there is none.
+func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contracts.ThreadRef, floor int64) (*int64, error) {
 	if contracts.IsGraderThreadID(ref.ThreadID) {
 		return nil, nil
 	}
@@ -199,7 +198,7 @@ func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contract
 	}
 	var at *int64
 	for _, c := range all {
-		if !c.Recorded && (at == nil || c.EndedAt < *at) {
+		if !c.Recorded && c.EndedAt >= floor && (at == nil || c.EndedAt < *at) {
 			v := c.EndedAt
 			at = &v
 		}
@@ -207,9 +206,36 @@ func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contract
 	return at, nil
 }
 
-// keepWokenForChildren lowers head's wake to the earliest unrecorded child completion, if any.
-func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.ThreadRef, head *contracts.ThreadHead) error {
-	at, err := earliestUnrecordedChildEnd(ctx, r, ref)
+// rearmsForChildren reports whether a closing idle or yield keeps its thread woken for every
+// unrecorded child completion. A closure the store writes to stop a thread that cannot run
+// (retries exhausted, budget reached) does not, or the thread would be claimed only to be stopped
+// again: after it, only a child's later end wakes the thread, once.
+func rearmsForChildren(ev contracts.StoredEvent) bool {
+	if !IsClosureEvent(ev) {
+		return ev.Type == "session.status_yielded"
+	}
+	var b struct {
+		StopReason struct {
+			Type string `json:"type"`
+		} `json:"stop_reason"`
+	}
+	_ = json.Unmarshal(ev.Body, &b)
+	return b.StopReason.Type != "retries_exhausted" && b.StopReason.Type != "budget_reached"
+}
+
+// childWakeFloor gives the time from which an unrecorded child completion wakes a thread whose
+// last status event is last: all of them after a closure or yield that re-arms, only the later
+// ones after one that does not.
+func childWakeFloor(last contracts.StoredEvent) int64 {
+	if rearmsForChildren(last) {
+		return 0
+	}
+	return last.CreatedAt
+}
+
+// keepWokenForChildren lowers head's wake to the earliest unrecorded child completion from floor.
+func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.ThreadRef, head *contracts.ThreadHead, floor int64) error {
+	at, err := earliestUnrecordedChildEnd(ctx, r, ref, floor)
 	if err != nil || at == nil {
 		return err
 	}
@@ -218,6 +244,8 @@ func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.Thre
 	}
 	return nil
 }
+
+var statusEventTypes = []string{"session.status_running", "session.status_yielded", "session.status_idle", "session.thread_status_terminated"}
 
 // wakeParentOnChildEndTx makes the parent of the child tx writes claimable when the batch just
 // appended may have ended a turn the parent has not recorded. A running parent is left alone: its
@@ -247,8 +275,17 @@ func wakeParentOnChildEndTx(ctx context.Context, tx *EventTx, appended []contrac
 	if head.ArchivedAt != nil || head.DeletedAt != nil || head.Status == contracts.ThreadStatusRunning {
 		return nil
 	}
+	lim := 1
+	last, err := tx.Read(ctx, parentRef, contracts.EventQuery{Types: statusEventTypes, Order: "desc", Limit: &lim})
+	if err != nil {
+		return err
+	}
+	floor := int64(0)
+	if len(last) == 1 {
+		floor = childWakeFloor(last[0])
+	}
 	next := head
-	if err := keepWokenForChildren(ctx, tx, parentRef, &next); err != nil {
+	if err := keepWokenForChildren(ctx, tx, parentRef, &next, floor); err != nil {
 		return err
 	}
 	if int64PtrEqual(next.WakeAt, head.WakeAt) {

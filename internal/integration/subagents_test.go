@@ -49,6 +49,7 @@ type subagentWorld struct {
 	env      string
 	lead     string
 	modelLog string
+	es       *store.EventStore
 }
 
 func newSubagentWorld(t *testing.T, row engineRow) *subagentWorld {
@@ -81,7 +82,29 @@ func newSubagentWorld(t *testing.T, row engineRow) *subagentWorld {
 	lead := agent("lead", "LEAD-SYSTEM", "", map[string]any{"multiagent": map[string]any{
 		"type": "coordinator", "agents": []any{map[string]any{"type": "agent", "id": helper}, map[string]any{"type": "agent", "id": careful}},
 	}})
-	return &subagentWorld{in: in, env: env["id"].(string), lead: lead, modelLog: logPath}
+	// The session's stream reports the session idle only once every thread is; main's own events
+	// are read from the database.
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return &subagentWorld{in: in, env: env["id"].(string), lead: lead, modelLog: logPath, es: store.NewEventStore(db, nil)}
+}
+
+// mainLog gives main's own events of the given types, in order.
+func (w *subagentWorld) mainLog(sid string, types ...string) []contracts.StoredEvent {
+	w.in.t.Helper()
+	evs, err := w.es.Read(context.Background(), contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{Types: types})
+	if err != nil {
+		w.in.t.Fatal(err)
+	}
+	return evs
+}
+
+// isDelivery reports whether ev is a child's end delivered to main (not its consumption).
+func isDelivery(ev contracts.StoredEvent) bool {
+	return ev.Type == "agent.thread_message_received" && strings.Contains(string(ev.Body), "background-task-finished") && !strings.Contains(string(ev.Body), `"record"`)
 }
 
 func (w *subagentWorld) session(first string) string {
@@ -183,18 +206,18 @@ func subagentsRun(t *testing.T, row engineRow) {
 		if !strings.Contains(out, `status="succeeded"`) {
 			t.Fatalf("task_output: %s", out)
 		}
-		// Main's own events (the session's stream reports the session idle only once every thread is).
-		firstIdle, delivery := -1, -1
-		for i, e := range w.threadEventList(sid, "main") {
-			if e["type"] == "session.status_idle" && firstIdle < 0 {
-				firstIdle = i
+		// Main closed its first turn on the receipt, and the child's end came after.
+		var firstIdle, delivery int64
+		for _, e := range w.mainLog(sid, "session.status_idle", "agent.thread_message_received") {
+			if e.Type == "session.status_idle" && firstIdle == 0 {
+				firstIdle = e.Seq
 			}
-			if e["type"] == "agent.thread_message_received" && strings.Contains(fmt.Sprint(e["content"]), "<background-task-finished>") && delivery < 0 {
-				delivery = i
+			if isDelivery(e) && delivery == 0 {
+				delivery = e.Seq
 			}
 		}
-		if firstIdle < 0 || delivery < firstIdle {
-			t.Fatalf("the lead was not idle before the child's end woke it (idle %d, delivery %d):\n%s", firstIdle, delivery, w.threadEvents(sid, "main"))
+		if firstIdle == 0 || delivery < firstIdle {
+			t.Fatalf("the lead was not idle before the child's end woke it (idle %d, delivery %d)", firstIdle, delivery)
 		}
 		// One child, named for the task call, listed with its parent and agent.
 		children := w.threads(sid)
@@ -222,6 +245,39 @@ func subagentsRun(t *testing.T, row engineRow) {
 				t.Fatalf("task_append made a new thread: %d children", n)
 			}
 		})
+	})
+
+	t.Run("a task that ends while the lead runs joins the lead's turn", func(t *testing.T) {
+		sid := w.session("[task:helper|bg|{bash:sleep 3; printf JOINMARK}]")
+		w.waitResult(sid, "task", "<task_background")
+		for deadline := time.Now().Add(20 * time.Second); len(w.mainLog(sid, "session.status_idle")) == 0; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the lead's first turn did not end")
+			}
+		}
+		in.send(sid, message("[bash:sleep 8; printf LEADMARK]"))
+		w.waitResult(sid, "task_output", "error=false: JOINMARK")
+		// From the second message on, main's closing idles and deliveries: the delivery came
+		// before that turn closed, and no turn of its own followed.
+		var after []string
+		for deadline := time.Now().Add(20 * time.Second); len(after) < 2 && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			after = nil
+			seen := false
+			for _, e := range w.mainLog(sid, "user.message", "session.status_idle", "agent.thread_message_received") {
+				switch {
+				case e.Type == "user.message" && strings.Contains(string(e.Body), "LEADMARK") && !strings.Contains(string(e.Body), `"record"`):
+					seen = true
+				case seen && e.Type == "session.status_idle":
+					after = append(after, "idle")
+				case seen && isDelivery(e):
+					after = append(after, "delivery")
+				}
+			}
+		}
+		time.Sleep(time.Second) // a turn of its own would close after this one
+		if n := len(w.mainLog(sid, "session.status_idle")); len(after) != 2 || after[0] != "delivery" || n != 2 {
+			t.Fatalf("the delivery did not join the running turn: %v, %d closing idles", after, n)
+		}
 	})
 
 	t.Run("a foreground task returns its child's result to the call", func(t *testing.T) {

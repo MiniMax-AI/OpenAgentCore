@@ -249,21 +249,20 @@ function completionRecord(H, c, { foreground, terminalTotal, text }) {
 const isForegroundEnd = (c) => c.foreground && (c.task_id || c.tool_use_id) === c.tool_use_id;
 
 // Records every end of a child's turn this thread has not recorded: a background task's as its
-// delivery, a foreground task's whose call already has its result as a plain record. A foreground
-// task whose call is still open is recorded by that call when it runs again.
-export async function recordChildCompletions(H, drive) {
-  if (!drive.subagents) return;
+// delivery, a foreground task's as a plain record. A foreground task whose call is still open
+// (openCalls, the ids the context leaves pending) is recorded by that call when it runs again.
+// It records whether or not this thread may delegate now: an end left unrecorded keeps the
+// thread woken (store rule).
+export async function recordChildCompletions(H, drive, openCalls) {
+  if (isChild(drive)) return;
   const all = (await drive.ports.log.childCompletions()) ?? [];
+  if (all.length > 0) drive.hasChildren = true;
   let terminalTotal = all.filter((c) => !isForegroundEnd(c) && c.recorded).length;
   for (const c of all) {
     if (c.recorded) continue;
     const foreground = isForegroundEnd(c);
-    if (foreground) {
-      const res = await drive.ports.log.getToolResult(drive.ref.sessionId, c.tool_use_id).catch(() => null);
-      if (!res) continue;
-    } else {
-      terminalTotal += 1;
-    }
+    if (foreground && (openCalls === undefined || openCalls.has(c.tool_use_id))) continue;
+    if (!foreground) terminalTotal += 1;
     await drive.ports.log.postEvent(completionRecord(H, c, { foreground, terminalTotal }));
   }
 }

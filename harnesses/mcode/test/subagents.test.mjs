@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, taskDescription, createTaskTools, statusOf } from '../adapter/subagents.mjs';
+import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
 
 const coreEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
 const tool = (name) => ({ def: { name }, impl: { execute: async () => ({}) } });
@@ -58,4 +58,96 @@ test("a finished turn's stop reason is a task status", () => {
   assert.equal(statusOf({ type: 'interrupted' }), 'canceled');
   assert.equal(statusOf({ type: 'archived' }), 'canceled');
   assert.equal(statusOf({ type: 'retries_exhausted' }), 'failed');
+});
+
+// A drive whose ports answer from fixed facts and record what is written.
+function stubDrive({ completions = [], results = {}, uses = [], startThread } = {}) {
+  const posted = [];
+  const started = [];
+  const drive = {
+    ref: { sessionId: 's', threadId: 'main' },
+    coreSessionId: 's',
+    ports: {
+      log: {
+        childCompletions: async () => completions,
+        getToolResult: async (_sid, id) => results[id] ?? null,
+        postEvent: async (event) => posted.push(event),
+        read: async () => uses,
+        startThread: startThread ?? (async (...args) => started.push(args)),
+      },
+    },
+  };
+  return { drive, posted, started };
+}
+
+const end = (over) => ({ thread_id: 'sthr_t1', event_id: 'sevt_9', seq: 9, ended_at: 1000, stop_reason: { type: 'end_turn' }, task_id: 't1', tool_use_id: 't1', agent_name: 'helper', description: 'look', foreground: false, dedupe_key: 'tdone:sthr_t1:sevt_9', recorded: false, ...over });
+
+test("a child's end is recorded once: a background task's as the core's delivery, a foreground one's when its call is not open", async () => {
+  const H = await import(coreEntry);
+  const { drive, posted } = stubDrive({
+    completions: [
+      end(),
+      end({ thread_id: 'sthr_t2', task_id: 't2', tool_use_id: 't2', foreground: true, dedupe_key: 'tdone:sthr_t2:sevt_4' }),
+      end({ thread_id: 'sthr_t3', task_id: 't3', tool_use_id: 't3', foreground: true, dedupe_key: 'tdone:sthr_t3:sevt_5' }),
+      end({ thread_id: 'sthr_t4', task_id: 't4', tool_use_id: 't4', recorded: true, dedupe_key: 'tdone:sthr_t4:sevt_6' }),
+    ],
+  });
+  // No callable agents now (drive.subagents unset): the ends are recorded all the same.
+  await recordChildCompletions(H, drive, new Set(['t3']));
+  assert.deepEqual(posted.map((e) => e.dedupeKey), ['tdone:sthr_t1:sevt_9', 'tdone:sthr_t2:sevt_4']);
+  const [bg, fg] = posted;
+  assert.equal(bg.type, 'agent.thread_message_received');
+  assert.equal(bg.body.delivery, 'message');
+  assert.deepEqual(bg.body.origin, { kind: 'background-task-terminal', taskIds: ['t1'], observedTerminalCount: 2 });
+  assert.equal(bg.body.content[0].text, H.buildBackgroundTaskDeliveryPrompt([{ taskId: 't1', status: 'succeeded', description: 'look', endedAt: 1000 }]));
+  assert.equal(fg.body.delivery, 'tool_result');
+  // A child thread records nothing.
+  const child = stubDrive({ completions: [end()] });
+  child.drive.ref.threadId = 'sthr_x';
+  await recordChildCompletions(H, child.drive, new Set());
+  assert.equal(child.posted.length, 0);
+});
+
+test('the background reminder lists finished background tasks whose output was not read', async () => {
+  const { drive } = stubDrive({
+    completions: [end({ ended_at: 2000 }), end({ thread_id: 'sthr_t2', task_id: 't2', tool_use_id: 't2', ended_at: 1000, stop_reason: { type: 'interrupted' } }), end({ thread_id: 'sthr_t3', task_id: 't3', tool_use_id: 't3', foreground: true })],
+    uses: [{ body: { tool_use_id: 'u1', tool_name: 'task_output', input: { task_id: 't1' } } }, { body: { tool_use_id: 'u2', tool_name: 'task_output', input: { task_id: 't2' } } }],
+    results: { u1: { result: { is_error: false } }, u2: { result: { is_error: true } } },
+  });
+  drive.subagents = true;
+  const facts = await createBackgroundReminders(drive).buildBackground({});
+  assert.deepEqual(facts, { tasks: [{ taskId: 't2', status: 'canceled', endedAtMs: 1000 }], undeliveredTotal: 1, terminalTotal: 2 });
+});
+
+test('task refuses a model other than the agent\'s and a session past its child limit, with the core\'s own error shape', async () => {
+  const H = await import(coreEntry);
+  const callables = [{ name: 'helper', description: '', snapshot: { name: 'helper', model: { id: 'm1' } } }];
+  const limited = stubDrive({
+    startThread: async () => {
+      const err = new Error('Session s already has 25 child threads, the most a session may have.');
+      err.data = { name: 'ThreadLimitError' };
+      throw err;
+    },
+  });
+  const [task] = createTaskTools(H, limited.drive, { name: 'lead' }, callables);
+  const ctx = { toolCallId: 'call_1', sessionId: 's', canConsumeBackgroundTaskOutput: true };
+  const over = await task.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: 'helper', run_in_background: true });
+  assert.equal(over.isError, true);
+  assert.match(over.text, /<task_error code="SUBAGENT_LIMIT_REACHED">Session s already has 25 child threads/);
+
+  const ok = stubDrive();
+  const [task2] = createTaskTools(H, ok.drive, { name: 'lead' }, callables);
+  const model = await task2.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: 'helper', model: 'other/m9', run_in_background: true });
+  assert.equal(model.isError, true);
+  assert.match(model.text, /helper runs on its own model \(m1\); omit model\./);
+  const effort = await task2.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: 'helper', effort: 'high', run_in_background: true });
+  assert.match(effort.text, /omit effort/);
+  const unknown = await task2.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: 'nobody', run_in_background: true });
+  assert.match(unknown.text, /Unknown agent: nobody/);
+  assert.equal(ok.started.length, 0);
+  const started = await task2.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: 'helper', model: 'm1', run_in_background: true });
+  assert.match(started.text, /<task_background task_id="call_1" session_id="sthr_call_1">/);
+  assert.equal(ok.started.length, 1);
+  assert.equal(ok.started[0][0], 'sthr_call_1');
+  assert.equal(ok.started[0][1].agent.model.id, 'm1');
 });

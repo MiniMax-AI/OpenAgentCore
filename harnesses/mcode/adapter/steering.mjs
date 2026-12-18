@@ -53,7 +53,7 @@ export function createSteering(drive) {
   // Unconsumed steerable inputs the request does not already carry and this drive has not claimed.
   // A child's turn that ended while this turn runs is recorded first, so it joins this turn.
   const pending = async () => {
-    await recordChildCompletions(drive.H, drive).catch(() => {});
+    if (drive.subagents || drive.hasChildren) await recordChildCompletions(drive.H, drive).catch(() => {});
     const inputs = await ports.log.unconsumedInputs().catch(() => []);
     return (Array.isArray(inputs) ? inputs : [])
       .filter((e) => isSteerable(e) && !state.carried.has(e.seq) && !state.claimed.has(e.seq))
