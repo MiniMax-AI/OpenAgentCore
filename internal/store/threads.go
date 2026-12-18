@@ -358,11 +358,16 @@ func (s *SessionMetadataStore) ArchiveSessionThread(ctx context.Context, groupID
 		return nil, &ThreadNotFoundError{Ref: ref}
 	}
 
+	parent, _, _, err := parentOf(ctx, s.events, ref)
+	if err != nil {
+		return nil, err
+	}
+
 	var touched []contracts.Ring
 	dedupeKey := contracts.DedupeThreadArchived(threadID)
 
 	err = s.events.WithLockedTx(ctx, func(tx *sql.Tx, lockThread func(contracts.ThreadRef) (*EventTx, error)) error {
-		etx, err := lockThread(ref)
+		etx, _, err := lockChildThenParent(lockThread, ref, parent)
 		if err != nil {
 			return err
 		}

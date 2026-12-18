@@ -221,6 +221,25 @@ func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.Thre
 	return nil
 }
 
+// lockChildThenParent locks a child thread's head row and then its parent's. A transaction that
+// writes to both takes them this way before any run_leases or work row: the store's lock order
+// (contracts.CompareThreadLockOrder) puts a child before main. A child's end wakes its parent
+// inside the child's transaction, and only when that transaction already holds the parent.
+func lockChildThenParent(lock func(contracts.ThreadRef) (*EventTx, error), child, parent contracts.ThreadRef) (*EventTx, *EventTx, error) {
+	if contracts.CompareThreadLockOrder(child.ThreadID, parent.ThreadID) >= 0 {
+		return nil, nil, &InvalidInputError{Message: "a child thread's id must sort before its parent's"}
+	}
+	childTx, err := lock(child)
+	if err != nil {
+		return nil, nil, err
+	}
+	parentTx, err := lock(parent)
+	if err != nil {
+		return nil, nil, err
+	}
+	return childTx, parentTx, nil
+}
+
 var statusEventTypes = []string{"session.status_running", "session.status_yielded", "session.status_idle", "session.thread_status_terminated"}
 
 func wakeParentOnChildEndTx(ctx context.Context, tx *EventTx, appended []contracts.StoredEvent) error {
@@ -237,6 +256,9 @@ func wakeParentOnChildEndTx(ctx context.Context, tx *EventTx, appended []contrac
 	parentRef, _, ok, err := parentOf(ctx, tx, tx.Ref())
 	if err != nil || !ok {
 		return err
+	}
+	if !tx.holds(parentRef) {
+		return fmt.Errorf("%s/%s ended in a transaction that did not lock its parent %s first", parentRef.SessionID, tx.Ref().ThreadID, parentRef.ThreadID)
 	}
 	ptx, err := tx.Lock(parentRef)
 	if err != nil {
@@ -296,20 +318,13 @@ func (l *MySQLSessionLog) StartChildThreadFenced(ctx context.Context, scopeRef c
 	started := false
 	var rings []contracts.Ring
 	err = l.events.WithLockedTx(ctx, func(tx *sql.Tx, lockThread func(contracts.ThreadRef) (*EventTx, error)) error {
-		if contracts.CompareThreadLockOrder(childID, scopeRef.ThreadID) > 0 {
-			return &InvalidInputError{Message: "a child thread's id must sort before its parent's"}
-		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO sessions (session_id, thread_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE session_id = session_id`,
 			childRef.SessionID, childRef.ThreadID,
 		); err != nil {
 			return err
 		}
-		childTx, err := lockThread(childRef)
-		if err != nil {
-			return err
-		}
-		stx, err := lockThread(scopeRef)
+		childTx, stx, err := lockChildThenParent(lockThread, childRef, scopeRef)
 		if err != nil {
 			return err
 		}

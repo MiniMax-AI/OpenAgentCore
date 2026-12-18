@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -208,7 +212,7 @@ func TestUntakenThreadMessageRunsTheThreadAgain(t *testing.T) {
 	in, _ := w.es.ByDedupe(w.ctx, w.child.SessionID, contracts.DedupeThreadMessage("toolu_1"))
 	if _, err := w.sl.PostEvent(w.ctx, w.child, contracts.NewEvent{Type: "agent.thread_message_received", Affects: "context",
 		DedupeKey: contracts.DedupeInputUse(w.child.ThreadID, EventIDOf(in.Seq)),
-		Body: contracts.RawJSON(fmt.Sprintf(`{"input_event_id":%q,"record":{"message_id":"msg-user-v1-%d","turn_id":"t1","message":{"role":"user","content":[{"type":"text","text":"work"}],"timestamp":1}}}`, EventIDOf(in.Seq), in.Seq))}); err != nil {
+		Body:      contracts.RawJSON(fmt.Sprintf(`{"input_event_id":%q,"record":{"message_id":"msg-user-v1-%d","turn_id":"t1","message":{"role":"user","content":[{"type":"text","text":"work"}],"timestamp":1}}}`, EventIDOf(in.Seq), in.Seq))}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.sl.PostEvent(w.ctx, w.child, contracts.NewEvent{Type: "agent.thread_message_received", DedupeKey: contracts.DedupeThreadMessage("toolu_2"),
@@ -335,5 +339,106 @@ func TestStoppedParentIsNotWokenAgain(t *testing.T) {
 				t.Fatalf("RebuildHead(main) = %+v %v, live %d", rebuilt, err, *h.WakeAt)
 			}
 		})
+	}
+}
+
+func TestParentAndChildWritesDoNotDeadlock(t *testing.T) {
+	w := newChildWorld(t, 3)
+	ctx := w.ctx
+	claim, err := w.rq.ClaimThread(ctx, w.main, "runner", 120_000)
+	if err != nil || claim == nil {
+		t.Fatalf("claim main: %+v %v", claim, err)
+	}
+	own := contracts.Ownership{Kind: contracts.OwnershipThread, Generation: claim.Epoch}
+	input := func(id string) contracts.NewEvent {
+		return contracts.NewEvent{Type: "agent.thread_message_received", DedupeKey: contracts.DedupeThreadMessage(id),
+			Body: contracts.RawJSON(fmt.Sprintf(`{"task_id":%q,"tool_use_id":%q,"delivery":"message","content":[{"type":"text","text":"go"}]}`, id, id))}
+	}
+	start := func(id string) error {
+		_, err := w.sl.StartChildThreadFenced(ctx, w.main, own, "sthr_"+id, contracts.RawJSON(`{"agent_name":"helper"}`), input(id), nil)
+		return err
+	}
+	const rounds = 40
+	archived := make([]string, 8)
+	for i := range archived {
+		archived[i] = fmt.Sprintf("toolu_a%d", i)
+		if err := start(archived[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	running := contracts.NewEvent{Type: "session.status_running", Body: contracts.RawJSON(`{}`)}
+	idle := contracts.NewEvent{Type: "session.status_idle", Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`)}
+	writers := map[string]func(i int) error{
+		"the child's writer closes a turn": func(int) error {
+			if _, err := w.sl.PostEvent(ctx, w.child, running); err != nil {
+				return err
+			}
+			_, err := w.sl.PostEvent(ctx, w.child, idle)
+			return err
+		},
+		"a transaction holding the child and main closes the child's turn": func(int) error {
+			return w.es.WithLockedTx(ctx, func(_ *sql.Tx, lock func(contracts.ThreadRef) (*EventTx, error)) error {
+				childTx, _, err := lockChildThenParent(lock, w.child, w.main)
+				if err != nil {
+					return err
+				}
+				_, err = AppendAndAdvanceTx(ctx, childTx, []contracts.NewEvent{running, idle})
+				return err
+			})
+		},
+		"main starts a child or repeats a start": func(i int) error {
+			if i%2 == 0 {
+				return start("toolu_1")
+			}
+			return start(fmt.Sprintf("toolu_s%d", i%12))
+		},
+		"main appends to the child": func(i int) error {
+			_, err := w.sl.PostEventFenced(ctx, w.main, own, w.child, input(fmt.Sprintf("toolu_append_%d", i)))
+			return err
+		},
+		"main closes a turn": func(int) error {
+			for _, ev := range []contracts.NewEvent{running, idle} {
+				if _, err := w.sl.PostEventFenced(ctx, w.main, own, w.main, ev); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"a child is archived": func(i int) error {
+			if i >= len(archived) {
+				return nil
+			}
+			_, err := w.sessions.ArchiveSessionThread(ctx, w.group, w.main.SessionID, "sthr_"+archived[i], w.segs)
+			return err
+		},
+	}
+	errs := make(chan error, len(writers)*rounds)
+	var wg sync.WaitGroup
+	for name, write := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < rounds; i++ {
+				if err := write(i); err != nil {
+					errs <- fmt.Errorf("%s (round %d): %w", name, i, err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		var my *mysql.MySQLError
+		if errors.As(err, &my) && my.Number == 1213 {
+			t.Errorf("deadlock: %v", err)
+		} else {
+			t.Errorf("%v", err)
+		}
+	}
+	if err := w.es.Write(ctx, w.child, func(tx *EventTx) error {
+		_, err := AppendAndAdvanceTx(ctx, tx, []contracts.NewEvent{running, idle})
+		return err
+	}); err == nil || !strings.Contains(err.Error(), "did not lock its parent") {
+		t.Fatalf("a transaction holding only the child ended its turn: %v", err)
 	}
 }
