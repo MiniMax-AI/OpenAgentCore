@@ -23,8 +23,6 @@ test('a child thread never gets task, task_append, todowrite or ask_user, whatev
   assert.deepEqual([...CHILD_BLOCKED_TOOLS].sort(), ['ask_user', 'task', 'task_append', 'todowrite']);
 });
 
-// The tools a thread's run offers: what the scope contributes, with the core's own question tools
-// added by the core's withUserQuestionTools, as the core assembles them.
 async function offeredTools(H, threadId, agent) {
   const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: threadId });
   drive.ports = { session: { getNetworking: async () => ({ type: 'unrestricted' }) } };

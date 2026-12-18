@@ -804,8 +804,6 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	// The turn completes: the blocked tool_search result goes back and the model answers.
 	in.waitFor(sid, `"end_turn"`)
 
-	// The core offered both disclosure tools, and every other offered tool is one the adapter gates,
-	// or ask_user, which the core builds over the adapter's question port.
 	reqs := readModelLog(t, logPath)
 	offered := map[string]bool{}
 	for _, r := range reqs {

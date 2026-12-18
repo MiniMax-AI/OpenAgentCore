@@ -1,5 +1,3 @@
-// The question port behind the core's own ask_user: the tool is the core's (built by its
-// withUserQuestionTools), and these tests drive it through that tool against a session double.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +14,6 @@ const question = {
 };
 const ANSWER = '<questionnaire-response>\n  <answer step="env">Staging</answer>\n</questionnaire-response>';
 
-// A session double: the events the port appends, the inputs not yet taken, and the res:<id> the
-// caller's answer commits.
 function session() {
   const appended = [];
   const state = { requested: false, res: null, result: undefined, inputs: [] };

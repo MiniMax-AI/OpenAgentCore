@@ -766,8 +766,6 @@ func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
 	})
 }
 
-// A custom tool's call waits for the caller's result, a built-in tool that asks waits for the
-// user's confirmation, and ask_user waits for the user's answer, on every engine.
 func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 	for _, row := range engineRows {
 		t.Run(row.id, func(t *testing.T) {
@@ -855,9 +853,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				return map[string]any{"answers": []map[string]any{{"stepId": step, "selectedOptionIds": []string{option}, "selectedOther": false}}}
 			}
 
-			// ask_user: a sync question waits on the user and its answer continues the turn; a bad
-			// answer is a 400 and a second one a 409; an async question's answer, and one sent after
-			// a newer message, arrive as messages; a dismissed one is dropped.
 			t.Run("AskUserAnswerPoolMatrix", func(t *testing.T) {
 				t.Run("SyncAnswerContinuesTheTurn", func(t *testing.T) {
 					sid := createSession(agID, "ask-sync")
@@ -897,9 +892,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
 				})
 
-				// A message sent instead of an answer closes the question unanswered and joins the
-				// turn: the model call after the question has the message, and no turn of its own
-				// follows for it. An answer sent after that arrives as a message.
 				t.Run("MessageInsteadJoinsTheTurn", func(t *testing.T) {
 					sid := createSession(agID, "ask-sync-late")
 					seq := headSeq(sid)
@@ -935,22 +927,17 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
 				})
 
-				// A question stays open while its engine restarts, and an answer posted after is used.
 				t.Run("OpenAcrossRestart", func(t *testing.T) {
 					sid := createSession(agID, "ask-restart")
 					seq := headSeq(sid)
 					postMsg(sid, "[g2:ask-sync]")
 					waitTurnAfter(sid, seq)
-					// Kill the engine while the question waits, and give the runner time to drive the
-					// session again on a new process before the answer comes.
 					st.driverPool.CloseAll()
 					time.Sleep(2 * time.Second)
 					assertAskShown(t, m.events(sid), "tu_ask_sync_1", "Pick target?")
 					if code, raw := answer(sid, "tu_ask_sync_1", pick("env_step", "prod")); code != 200 {
 						t.Fatalf("expected 200 for the answer after the restart, got %d: %s", code, raw)
 					}
-					// The answer ends the turn, whichever run of the engine takes it; a run that
-					// started on the restart may idle requires_action once more before it does.
 					evs := m.events(sid)
 					for deadline := time.Now().Add(15 * time.Second); stopReason(evs) != "end_turn" && time.Now().Before(deadline); evs = m.events(sid) {
 						time.Sleep(50 * time.Millisecond)
@@ -968,9 +955,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 	}
 }
 
-// assertAskShown fails t unless the session shows the question as clients see builtin's ask_user:
-// an agent.custom_tool_use named ask_user that carries it, and the session idle requires_action
-// listing it.
 func assertAskShown(t *testing.T, evs []map[string]any, id, question string) {
 	t.Helper()
 	if askUses(evs, id) != 1 {
@@ -986,7 +970,6 @@ func assertAskShown(t *testing.T, evs []map[string]any, id, question string) {
 	}
 }
 
-// lastIdle gives the session's latest session.status_idle event.
 func lastIdle(evs []map[string]any) map[string]any {
 	var idle map[string]any
 	for _, e := range evs {
@@ -997,14 +980,12 @@ func lastIdle(evs []map[string]any) map[string]any {
 	return idle
 }
 
-// stopReason gives the type of the latest idle's stop reason.
 func stopReason(evs []map[string]any) string {
 	reason, _ := lastIdle(evs)["stop_reason"].(map[string]any)
 	typ, _ := reason["type"].(string)
 	return typ
 }
 
-// askUses counts the session's ask_user uses with the tool use id.
 func askUses(evs []map[string]any, id string) int {
 	n := 0
 	for _, e := range evs {
@@ -1015,7 +996,6 @@ func askUses(evs []map[string]any, id string) int {
 	return n
 }
 
-// askReplies gives the texts of the scripted model's replies after a question.
 func askReplies(evs []map[string]any) []string {
 	var out []string
 	for _, e := range evs {
@@ -1026,7 +1006,6 @@ func askReplies(evs []map[string]any) []string {
 	return out
 }
 
-// hasToolResult says whether the call has an agent.tool_result.
 func hasToolResult(evs []map[string]any, id string) bool {
 	for _, e := range evs {
 		if e["type"] == "agent.tool_result" && e["tool_use_id"] == id {

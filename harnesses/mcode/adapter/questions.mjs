@@ -1,11 +1,3 @@
-// The core's question port (UserQuestionHost). The core builds its own ask_user tool from it, with
-// its own schema, description and results; the port only puts the question on the session and reads
-// the answer back, as builtin's ask_user does for clients. A question is an agent.custom_tool_use
-// (req:<id>) named ask_user. A sync one waits on the user: the thread idles requires_action listing
-// it, and the user.custom_tool_result the caller posts commits res:<id>, which is the answer. An
-// async one returns at once, and an answer posted later arrives as a message. Its request id is the
-// tool call id, so a re-run after a crash or a hold finds the question already asked and its answer
-// once posted.
 import { waitForUser, supersededByUser } from './approvals.mjs';
 
 const STOPPED = 'The turn stopped before the question was answered.';
@@ -14,8 +6,6 @@ export function createQuestions(drive, ledger) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
 
-  // The outcome once the call is closed: the caller's answer, or unanswered when an earlier run of
-  // this call closed it without one.
   const closed = async (X) => {
     const res = await ports.log.events.byDedupe(sid, `res:${X}`).catch(() => null);
     if (!res) return undefined;
@@ -56,7 +46,6 @@ export function createQuestions(drive, ledger) {
       if (signal?.aborted) throw new Error(STOPPED);
       const now = await closed(X);
       if (now) return now;
-      // A newer user message closes the question unanswered; the turn takes the message as steering.
       if (await supersededByUser(ports)) return { kind: 'new_message' };
       const answer = await waitForUser(drive, X, () => closed(X));
       if (answer.interrupted) throw new Error(STOPPED);
@@ -65,9 +54,7 @@ export function createQuestions(drive, ledger) {
   };
 }
 
-// The question as clients read builtin's: every step and option has the id an answer names (the
-// core's schema leaves them optional, "generated when omitted"), filled the same way on every run
-// and kept where the model gave a unique one, and a multiple-choice step says multiSelect.
+// The core's schema leaves step and option ids optional, "generated when omitted".
 export function withIds(input) {
   const steps = Array.isArray(input?.steps) ? input.steps : [];
   const stepIds = ids(steps, (i) => `q${i + 1}`);
