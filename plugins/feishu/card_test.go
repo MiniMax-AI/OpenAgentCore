@@ -122,7 +122,7 @@ func TestMarkdownImagesNeverReachACard(t *testing.T) {
 	}
 }
 
-func TestStoppedDroppedQueuedAndPlainCards(t *testing.T) {
+func TestStoppedMergedAndPlainCards(t *testing.T) {
 	v := viewOf(evSay("Half way."), evTool("toolu_1", "bash", `{"command":"sleep 9"}`), evResult("toolu_1", true))
 	stopped := turnCard(false, cardStopped, v, "")
 	if title, tags := cardShape(t, stopped); title != "已停止" || strings.Join(tags, ",") != "markdown,hr,collapsible_panel" || !strings.Contains(stopped, "Half way.") || !strings.Contains(stopped, "已按要求停止") {
@@ -131,10 +131,18 @@ func TestStoppedDroppedQueuedAndPlainCards(t *testing.T) {
 	if !strings.Contains(stopped, "<font color='red'>失败</font>") {
 		t.Errorf("a failed step is not marked: %s", stopped)
 	}
-	for status, want := range map[string]string{cardQueued: "排队中", cardDropped: "已取消"} {
-		if title, tags := cardShape(t, turnCard(false, status, view{}, "")); title != want || len(tags) != 1 {
-			t.Errorf("%s card: %s %v", status, title, tags)
-		}
+	// A card whose turn a later message joined keeps what it showed, and says nothing more
+	// unless it showed nothing.
+	merged := turnCard(false, cardMerged, v, "")
+	if title, tags := cardShape(t, merged); title != "已并入下一条" || strings.Join(tags, ",") != "markdown,hr,collapsible_panel" || !strings.Contains(merged, "Half way.") || strings.Contains(merged, "结果见下一条回复") {
+		t.Errorf("merged card: %s", merged)
+	}
+	silent := viewOf(evTool("toolu_1", "bash", `{"command":"sleep 9"}`))
+	if title, tags := cardShape(t, turnCard(false, cardMerged, silent, "")); title != "已并入下一条" || strings.Join(tags, ",") != "collapsible_panel" {
+		t.Errorf("merged card of steps only: %s %v", title, tags)
+	}
+	if empty := turnCard(false, cardMerged, view{}, ""); !strings.Contains(empty, "结果见下一条回复。") {
+		t.Errorf("merged card of nothing: %s", empty)
 	}
 	en := turnCard(true, cardFailed, v, failureReason(true, "retries_exhausted", view{Error: "fetch failed"}))
 	for _, want := range []string{"Failed", "This did not finish. Reason: the model call failed, also after retrying. fetch failed", "Send another message to try again.", "Steps (1)"} {

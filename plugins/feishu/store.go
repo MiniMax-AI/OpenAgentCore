@@ -228,7 +228,7 @@ const (
 	kindUnsupported = "unsupported" // too long: answered with a note
 
 	stateNew     = "new"     // stored, nothing sent yet
-	stateQueued  = "queued"  // has its card, waits for the session to be idle
+	stateQueued  = "queued"  // has its card, is to be posted
 	statePosting = "posting" // being posted to the session
 	stateRunning = "running" // posted; its turn is being followed
 	stateDone    = "done"

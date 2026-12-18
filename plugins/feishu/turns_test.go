@@ -206,51 +206,98 @@ func TestADeliveryRepeatedIsAnsweredOnce(t *testing.T) {
 	}
 }
 
-func TestMessagesWaitWhileATurnRuns(t *testing.T) {
+func TestAMessageSentWhileATurnRunsJoinsIt(t *testing.T) {
 	w := newWorld(t)
 	w.addBot()
 	w.say("om_1", "ou_a", "first")
 	waitFor(t, "the first turn", func() bool { return len(w.server.posts(1)) == 1 })
-	w.server.emit(1, evRunning, evTool("toolu_1", "bash", `{"command":"sleep 60"}`))
+	w.server.emit(1, evRunning, evSay("Looking."), evTool("toolu_1", "bash", `{"command":"sleep 60"}`))
+	waitFor(t, "the first card to show its step", func() bool { return strings.Contains(w.feishu.card(1), "处理中 · 1 步") })
 
+	// The second message goes to the Agent at once, and its card is the one any message gets.
 	w.say("om_2", "ou_a", "second")
-	w.say("om_3", "ou_a", "third")
-	waitFor(t, "the waiting messages to get their cards", func() bool { return strings.Contains(w.feishu.card(3), "排队中") })
-	settle()
-	// A running session would take them into the turn it is in, so they are not posted yet.
-	if posts := w.server.posts(1); len(posts) != 1 {
-		t.Fatalf("posted while the turn runs: %q", posts)
-	}
-	if card := w.feishu.card(2); !strings.Contains(card, "排队中") {
-		t.Errorf("card of the waiting message: %s", card)
+	waitFor(t, "the second message to reach the running session", func() bool { return len(w.server.posts(1)) == 2 })
+	if card := w.feishu.card(2); !strings.Contains(card, "处理中") {
+		t.Errorf("card of the second message: %s", card)
 	}
 
-	// The plugin restarts; the queue is in the database.
+	// The plugin stops before it wrote down that it posted the message, and is back before
+	// the Agent takes the message in. Once it has, the first card closes and the second goes
+	// on with the turn.
+	w.svc.Close()
+	if _, err := w.svc.db.Exec("UPDATE plugin_feishu_messages SET state = 'posting', start_seq = 0 WHERE message_id = 'om_2'"); err != nil {
+		t.Fatal(err)
+	}
 	w.start()
-	w.server.emit(1, evResult("toolu_1", false), evSay("First done."), evIdle("end_turn"))
-	waitFor(t, "the second message to be posted once the session is idle", func() bool { return len(w.server.posts(1)) == 2 })
+	w.server.emit(1, evResult("toolu_1", false), evTake, evTool("toolu_2", "bash", `{"command":"echo two"}`))
+	waitFor(t, "the first card to close", func() bool { return strings.Contains(w.feishu.card(1), "已并入下一条") })
+	waitFor(t, "the second card to show the turn", func() bool { return strings.Contains(w.feishu.card(2), "处理中 · 1 步") })
+
+	// The plugin restarts in the middle of the turn. A third message is taken in after the
+	// Agent has answered, and the turn goes on for it.
+	w.start()
+	w.say("om_3", "ou_a", "third")
+	waitFor(t, "the third message to reach the running session", func() bool { return len(w.server.posts(1)) == 3 })
+	w.server.emit(1, evResult("toolu_2", false), evSay("Two done."), evTake, evSay("Three done."), evIdle("end_turn"))
+	waitFor(t, "the answer", func() bool { return strings.Contains(w.feishu.card(3), "Three done.") })
+	waitFor(t, "the second card to close", func() bool { return strings.Contains(w.feishu.card(2), "已并入下一条") })
 	settle()
-	if posts := w.server.posts(1); len(posts) != 2 || !strings.HasSuffix(posts[1], "\nsecond") {
-		t.Fatalf("after the first turn: %q", posts)
+
+	cards := map[int][]string{
+		1: {"已并入下一条", "Looking.", "sleep 60"},
+		2: {"已并入下一条", "Two done.", "echo two"},
+		3: {"已完成", "Three done."},
 	}
-	waitFor(t, "the second card to leave the queue", func() bool { return strings.Contains(w.feishu.card(2), "处理中") })
-	w.finish(1, 2, "Second done.")
-	waitFor(t, "the third message, last", func() bool { return len(w.server.posts(1)) == 3 })
-	if posts := w.server.posts(1); !strings.HasSuffix(posts[2], "\nthird") {
-		t.Errorf("order: %q", posts)
+	for n, wants := range cards {
+		for _, want := range wants {
+			if !strings.Contains(w.feishu.card(n), want) {
+				t.Errorf("card %d lacks %q: %s", n, want, w.feishu.card(n))
+			}
+		}
 	}
-	w.finish(1, 3, "Third done.")
-	if cards := len(w.feishu.sent()); cards != 3 {
-		t.Errorf("%d cards for three messages", cards)
+	for _, text := range []string{"Looking.", "Two done.", "Three done.", "sleep 60", "echo two"} {
+		if n := w.feishu.showing(text); n != 1 {
+			t.Errorf("%q was on %d cards", text, n)
+		}
 	}
-	for i, want := range []string{"First done.", "Second done.", "Third done."} {
-		if card := w.feishu.card(i + 1); !strings.Contains(card, want) || !strings.Contains(card, "已完成") {
-			t.Errorf("card %d: %s", i+1, card)
+	if sent, posts := w.feishu.sent(), w.server.posts(1); len(sent) != 3 || len(posts) != 3 {
+		t.Errorf("%d cards and %d posts for three messages", len(sent), len(posts))
+	}
+}
+
+func TestAMessageTheTurnEndedWithoutGetsATurnOfItsOwn(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "first")
+	waitFor(t, "the first turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evTool("toolu_1", "bash", `{"command":"sleep 1"}`))
+	w.say("om_2", "ou_a", "second")
+	waitFor(t, "the second message to reach the running session", func() bool { return len(w.server.posts(1)) == 2 })
+
+	// The turn ends before the Agent takes the message in.
+	w.server.emit(1, evResult("toolu_1", false), evSay("First done."), evIdle("end_turn"))
+	waitFor(t, "the first answer", func() bool { return strings.Contains(w.feishu.card(1), "First done.") })
+	settle()
+	if card := w.feishu.card(2); !strings.Contains(card, "处理中") || strings.Contains(card, "First done.") {
+		t.Errorf("card of the message not taken in: %s", card)
+	}
+
+	// The plugin restarts, and then the session runs a turn for the message.
+	w.start()
+	w.server.emit(1, evRunning, evSay("Second done."), evIdle("end_turn"))
+	waitFor(t, "the second answer", func() bool { return strings.Contains(w.feishu.card(2), "Second done.") })
+	settle()
+	for n, want := range []string{"First done.", "Second done."} {
+		if card := w.feishu.card(n + 1); !strings.Contains(card, "已完成") || !strings.Contains(card, want) {
+			t.Errorf("card %d: %s", n+1, card)
+		}
+		if shown := w.feishu.showing(want); shown != 1 {
+			t.Errorf("%q was on %d cards", want, shown)
 		}
 	}
 }
 
-func TestStopInterruptsAndDropsWhatWaits(t *testing.T) {
+func TestStopStopsTheTurnAndWhatJoinedIt(t *testing.T) {
 	w := newWorld(t)
 	w.addBot()
 	w.say("om_stop_idle", "ou_a", " /stop ")
@@ -260,24 +307,25 @@ func TestStopInterruptsAndDropsWhatWaits(t *testing.T) {
 	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
 	w.server.emit(1, evRunning, evSay("Starting."), evTool("toolu_1", "bash", `{"command":"sleep 600"}`))
 	w.say("om_2", "ou_a", "then this")
-	waitFor(t, "the waiting message's card", func() bool { return strings.Contains(w.feishu.card(3), "排队中") })
+	waitFor(t, "the second message to reach the running session", func() bool { return len(w.server.posts(1)) == 2 })
 
 	// Feishu's rich-text box may have formatted the command.
 	w.say("om_stop", "ou_a", "**/stop**")
-	waitFor(t, "the turn's card to say it was stopped", func() bool { return strings.Contains(w.feishu.card(2), "已停止") })
-	waitFor(t, "the waiting message to be cancelled", func() bool { return strings.Contains(w.feishu.card(3), "已取消") })
 	waitFor(t, "the answer to the stop", func() bool { return strings.Contains(w.feishu.card(4), "已停止。") })
-	if card := w.feishu.card(2); !strings.Contains(card, "Starting.") || !strings.Contains(card, "已按要求停止") {
-		t.Errorf("stopped card: %s", card)
+	// The Agent took the second message in as it stopped: the turn ends on its card.
+	waitFor(t, "the turn's card to say it was stopped", func() bool { return strings.Contains(w.feishu.card(3), "已按要求停止") })
+	waitFor(t, "the first card to close", func() bool { return strings.Contains(w.feishu.card(2), "已并入下一条") })
+	if card := w.feishu.card(2); !strings.Contains(card, "Starting.") {
+		t.Errorf("first card: %s", card)
 	}
 	settle()
-	if posts := w.server.posts(1); len(posts) != 1 {
-		t.Errorf("a dropped message was posted: %q", posts)
+	if n := w.server.count(1, "user.interrupt"); n != 1 {
+		t.Errorf("%d interrupts for one stop", n)
 	}
 
 	// The conversation goes on in the same session.
 	w.say("om_3", "ou_a", "now this")
-	waitFor(t, "the next message in the same session", func() bool { return len(w.server.posts(1)) == 2 })
+	waitFor(t, "the next message in the same session", func() bool { return len(w.server.posts(1)) == 3 })
 	if w.server.sessionCount() != 1 {
 		t.Errorf("stop started a new session")
 	}
@@ -290,16 +338,16 @@ func TestClearStartsANewSession(t *testing.T) {
 	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
 	w.server.emit(1, evRunning, evTool("toolu_1", "bash", `{"command":"sleep 600"}`))
 	w.say("om_2", "ou_a", "and the venue")
-	waitFor(t, "the waiting message's card", func() bool { return strings.Contains(w.feishu.card(2), "排队中") })
+	waitFor(t, "the second message to reach the running session", func() bool { return len(w.server.posts(1)) == 2 })
 
 	w.say("om_clear", "ou_a", "/clear")
 	waitFor(t, "the answer to the clear", func() bool { return strings.Contains(w.feishu.card(3), "已清空上下文") })
-	waitFor(t, "the running turn to be stopped", func() bool { return strings.Contains(w.feishu.card(1), "已停止") })
-	waitFor(t, "the waiting message to be cancelled", func() bool { return strings.Contains(w.feishu.card(2), "已取消") })
+	waitFor(t, "the running turn to be stopped", func() bool { return strings.Contains(w.feishu.card(2), "已停止") })
+	waitFor(t, "the first card to close", func() bool { return strings.Contains(w.feishu.card(1), "已并入下一条") })
 
 	w.say("om_3", "ou_a", "what do you remember?")
 	waitFor(t, "a new session", func() bool { return len(w.server.posts(2)) == 1 })
-	if posts := w.server.posts(1); len(posts) != 1 {
+	if posts := w.server.posts(1); len(posts) != 2 {
 		t.Errorf("the cleared session got %q", posts)
 	}
 	w.finish(2, 4, "Nothing yet.")

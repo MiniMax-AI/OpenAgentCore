@@ -267,13 +267,22 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Errorf("card after the restart: %s", card)
 	}
 
-	// A message sent while a turn runs waits, and then gets a turn and a reply of its own.
+	// A message sent while a turn runs joins it: the Agent takes it in at its next step, and
+	// the turn's answer is on one card, the later message's.
 	say("om_6", "Run `sleep 3 && echo slow-$((3+3))`")
 	answered(6, "处理中 · 1 步")
-	say("om_7", "Run `echo waited-$((4+4))`")
-	answered(7, "排队中")
-	answered(6, "The command printed: slow-6")
-	answered(7, "The command printed: waited-8")
+	say("om_7", "Run `echo joined-$((4+4))`")
+	answered(6, "已并入下一条")
+	answered(7, "The command printed: joined-8")
+	if card := feishu.card(6); !strings.Contains(card, "sleep 3") || strings.Contains(card, "The command printed") {
+		t.Errorf("the card of the message that was joined: %s", card)
+	}
+	if card := feishu.card(7); !strings.Contains(card, "处理过程（1 步）") || strings.Contains(card, "sleep 3") {
+		t.Errorf("the card of the message that joined: %s", card)
+	}
+	if n, m := feishu.showing("The command printed: joined-8"), feishu.showing("The command printed: slow-6"); n != 1 || m != 0 {
+		t.Errorf("the answer is on %d cards, an answer to the first message alone on %d", n, m)
+	}
 
 	// /stop interrupts the running turn.
 	say("om_8", "[g4:slow-bash]")

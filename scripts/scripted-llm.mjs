@@ -62,13 +62,17 @@ export function startScriptedLLM(options = {}) {
         break;
       }
     }
-    const lastToolResult = [...lastNonReminder].reverse().find((b) => b?.type === "tool_result");
-    if (lastToolResult) {
+    // A message the engine took in while a tool ran follows the tool's result in the same user
+    // turn. The model answers that message.
+    const resultAt = lastNonReminder.findLastIndex((b) => b?.type === "tool_result");
+    const takenIn = lastNonReminder.slice(resultAt + 1).filter((b) => b?.type === "text" && !isReminderOnly([b]));
+    if (resultAt >= 0 && takenIn.length === 0) {
       return {
         type: "text",
-        text: `The command printed: ${textOf(lastToolResult.content).trim()}`,
+        text: `The command printed: ${textOf(lastNonReminder[resultAt].content).trim()}`,
       };
     }
+    if (resultAt >= 0) lastNonReminder = takenIn;
 
     // An image is answered with what it is, which shows that it reached the model.
     const images = lastNonReminder.map(imageOf).filter(Boolean);

@@ -11,13 +11,13 @@ import (
 
 // What a card says about its turn.
 const (
-	cardQueued    = "queued"
 	cardRunning   = "running"
 	cardCompleted = "completed"
 	cardFailed    = "failed"
 	cardStopped   = "stopped"
 	cardWaiting   = "waiting" // stopped for a tool confirmation or a custom tool result
-	cardDropped   = "dropped" // cancelled before it started
+	cardMerged    = "merged"  // a later message joined the turn, and its card goes on with it
+	cardDropped   = "dropped" // not run: too old to answer, or Feishu refused the card
 )
 
 const (
@@ -189,9 +189,6 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 		return pick(english, "（图片："+alt+"）", "(image: "+alt+")")
 	})
 	switch status {
-	case cardQueued:
-		title, color = pick(english, "排队中", "Queued"), "grey"
-		body = pick(english, "前一条消息处理完后开始。", "Starts when the previous message is done.")
 	case cardRunning:
 		title, color = pick(english, "处理中", "Working"), "blue"
 		if total > 0 {
@@ -211,9 +208,12 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 	case cardStopped:
 		title, color = pick(english, "已停止", "Stopped"), "grey"
 		body = strings.TrimSpace(text + "\n\n" + grey(pick(english, "已按要求停止。", "Stopped as asked.")))
-	case cardDropped:
-		title, color = pick(english, "已取消", "Cancelled"), "grey"
-		body = pick(english, "这条消息还没开始处理就被取消了。", "This message was cancelled before it started.")
+	case cardMerged:
+		title, color = pick(english, "已并入下一条", "Merged into the next message"), "grey"
+		body = text
+		if body == "" && total == 0 {
+			body = grey(pick(english, "结果见下一条回复。", "The result is in the next reply."))
+		}
 	case cardWaiting:
 		title, color = pick(english, "需要处理", "Needs a change"), "orange"
 		body = strings.TrimSpace(text + "\n\n" + reason)
@@ -249,13 +249,16 @@ func turnCard(english bool, status string, v view, reason string) string {
 			shown = append([]string{grey(pick(english, fmt.Sprintf("更早的 %d 步已省略", skipped), fmt.Sprintf("%d earlier steps left out", skipped)))}, lines...)
 		}
 		switch {
-		case len(lines) == 0 || status == cardQueued || status == cardDropped:
+		case len(lines) == 0:
 		case status == cardRunning:
 			for _, line := range lines[max(0, len(lines)-recentSteps):] {
 				elements = append(elements, map[string]any{"tag": "markdown", "content": line})
 			}
 		default:
-			elements = append(elements, map[string]any{"tag": "hr"}, panel(
+			if body != "" {
+				elements = append(elements, map[string]any{"tag": "hr"})
+			}
+			elements = append(elements, panel(
 				grey(pick(english, fmt.Sprintf("处理过程（%d 步）", total), fmt.Sprintf("Steps (%d)", total))), strings.Join(shown, "\n")))
 		}
 		return toJSON(map[string]any{
