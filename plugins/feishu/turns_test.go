@@ -233,11 +233,14 @@ func TestAMessageSentWhileATurnRunsJoinsIt(t *testing.T) {
 	waitFor(t, "the first card to close", func() bool { return strings.Contains(w.feishu.card(1), "已并入下一条") })
 	waitFor(t, "the second card to show the turn", func() bool { return strings.Contains(w.feishu.card(2), "处理中 · 1 步") })
 
-	// The plugin restarts in the middle of the turn. A third message is taken in after the
+	// The plugin restarts in the middle of the turn. A message from outside the chat is taken
+	// in, which leaves the answer on the second card. A third message is taken in after the
 	// Agent has answered, and the turn goes on for it.
 	w.start()
+	w.server.post(1, "a note from the API")
+	w.server.emit(1, evTake)
 	w.say("om_3", "ou_a", "third")
-	waitFor(t, "the third message to reach the running session", func() bool { return len(w.server.posts(1)) == 3 })
+	waitFor(t, "the third message to reach the running session", func() bool { return len(w.server.posts(1)) == 4 })
 	w.server.emit(1, evResult("toolu_2", false), evSay("Two done."), evTake, evSay("Three done."), evIdle("end_turn"))
 	waitFor(t, "the answer", func() bool { return strings.Contains(w.feishu.card(3), "Three done.") })
 	waitFor(t, "the second card to close", func() bool { return strings.Contains(w.feishu.card(2), "已并入下一条") })
@@ -260,8 +263,8 @@ func TestAMessageSentWhileATurnRunsJoinsIt(t *testing.T) {
 			t.Errorf("%q was on %d cards", text, n)
 		}
 	}
-	if sent, posts := w.feishu.sent(), w.server.posts(1); len(sent) != 3 || len(posts) != 3 {
-		t.Errorf("%d cards and %d posts for three messages", len(sent), len(posts))
+	if sent, posts := w.feishu.sent(), w.server.posts(1); len(sent) != 3 || len(posts) != 4 {
+		t.Errorf("%d cards and %d posts for three messages and a note", len(sent), len(posts))
 	}
 }
 
@@ -329,6 +332,29 @@ func TestStopStopsTheTurnAndWhatJoinedIt(t *testing.T) {
 	if w.server.sessionCount() != 1 {
 		t.Errorf("stop started a new session")
 	}
+}
+
+func TestAMessageAfterAStopWaitsForTheStop(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.server.edit(func() { w.server.slowStop = true })
+	w.say("om_1", "ou_a", "a long task")
+	waitFor(t, "the turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.emit(1, evRunning, evTool("toolu_1", "bash", `{"command":"sleep 600"}`))
+	w.say("om_stop", "ou_a", "/stop")
+	waitFor(t, "the answer to the stop", func() bool { return strings.Contains(w.feishu.card(2), "已停止。") })
+
+	// Posted before the turn has stopped, the message could be taken into it and stopped too.
+	w.say("om_2", "ou_a", "do this instead")
+	w.start()
+	settle()
+	if posts := w.server.posts(1); len(posts) != 1 {
+		t.Errorf("posted while the turn was stopping: %q", posts)
+	}
+	w.server.emit(1, evTake, evIdle("interrupted"))
+	waitFor(t, "the turn to stop", func() bool { return strings.Contains(w.feishu.card(1), "已按要求停止") })
+	waitFor(t, "the message after the stop", func() bool { return len(w.server.posts(1)) == 2 })
+	w.finish(1, 3, "Done instead.")
 }
 
 func TestClearStartsANewSession(t *testing.T) {

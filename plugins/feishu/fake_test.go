@@ -231,6 +231,7 @@ type fakeServer struct {
 	sandbox  bool   // whether the installation has a sandbox online
 	full     string // set: uploads are refused with this message
 	down     int    // not 0: user messages are not taken, the server answers 503 and counts here
+	slowStop bool   // an interrupt stops the turn when the test emits it, not at once
 }
 
 type fakeFile struct {
@@ -391,16 +392,10 @@ func newFakeServer(t *testing.T) *fakeServer {
 		running := sess.running()
 		id := s.append(sess, req.Events[0])
 		if ev.Type == "user.message" {
-			last := &sess.events[len(sess.events)-1]
-			last.posted, last.waiting = true, true
-			var blocks struct {
-				Content []map[string]any `json:"content"`
-			}
-			_ = json.Unmarshal(req.Events[0], &blocks)
-			sess.posts, sess.contents = append(sess.posts, ev.text()), append(sess.contents, blocks.Content)
+			sess.posted(req.Events[0])
 		}
 		// The builtin engine stops a running turn on an interrupt, taking in what waits first.
-		if ev.Type == "user.interrupt" && running {
+		if ev.Type == "user.interrupt" && running && !s.slowStop {
 			sess.take()
 			s.append(sess, json.RawMessage(`{"type":"session.status_idle","stop_reason":{"type":"interrupted"}}`))
 		}
@@ -509,6 +504,29 @@ func (sess *fakeSession) running() bool {
 		}
 	}
 	return false
+}
+
+// posted marks the user message just appended as posted, and keeps what it says.
+func (sess *fakeSession) posted(raw json.RawMessage) {
+	last := &sess.events[len(sess.events)-1]
+	last.posted, last.waiting = true, true
+	var ev sessionEvent
+	var blocks struct {
+		Content []map[string]any `json:"content"`
+	}
+	_ = json.Unmarshal(raw, &ev)
+	_ = json.Unmarshal(raw, &blocks)
+	sess.posts, sess.contents = append(sess.posts, ev.text()), append(sess.contents, blocks.Content)
+}
+
+// post sends a user message to the nth session from outside the chat, as through the API.
+func (s *fakeServer) post(n int, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[s.order[n-1]]
+	raw, _ := json.Marshal(map[string]any{"type": "user.message", "content": []any{textBlock(text)}})
+	s.append(sess, raw)
+	sess.posted(raw)
 }
 
 // take is the Agent taking in the user messages that wait.

@@ -266,6 +266,14 @@ func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]mes
 	return out, rows.Err()
 }
 
+// lastStop returns the row ID of the conversation's latest /stop, or 0.
+func (s *Service) lastStop(ctx context.Context, conversationID int64) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM plugin_feishu_messages
+		WHERE state = 'done' AND conversation_id = ? AND kind = 'command' AND body = '/stop'`, conversationID).Scan(&id)
+	return id, err
+}
+
 // setMessage writes the fields a turn changes, but only while the message is still in the
 // state the caller saw, and reports whether it wrote anything.
 func (s *Service) setMessage(ctx context.Context, m *message, state, outcome, fromState string) (bool, error) {

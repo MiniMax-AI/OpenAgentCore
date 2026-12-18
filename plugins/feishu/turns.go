@@ -69,6 +69,11 @@ func (s *Service) advance(convID int64, wait bool) {
 	if err != nil {
 		return
 	}
+	stop, err := s.lastStop(ctx, convID)
+	if err != nil {
+		return
+	}
+	var running int64 // the latest message that is running
 	for i := range open {
 		m := &open[i]
 		if m.State == stateNew {
@@ -76,15 +81,24 @@ func (s *Service) advance(convID int64, wait bool) {
 				s.retryLater(rt, m, "answered", err)
 				return // keep the order; the sweep tries again
 			}
+			if m.Kind == kindCommand && m.Body == "/stop" {
+				stop = m.ID
+			}
 		}
 		switch m.State {
 		case stateQueued, statePosting:
+			// A message after a /stop waits for the turn it stops to end. Posted sooner, it
+			// could be taken into that turn and stopped with it.
+			if running != 0 && running < stop && stop < m.ID {
+				continue
+			}
 			if err := s.startTurn(ctx, rt, b, conv, m); err != nil {
 				s.retryLater(rt, m, "started", err)
 				return
 			}
 		case stateRunning:
 			s.follow(rt, conv, *m)
+			running = m.ID
 		}
 	}
 }
@@ -184,8 +198,9 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 	return pick(rt.english, "已清空这个话题的上下文，接着在这里发消息即可开始新对话。", "Context cleared for this topic. Your next message here starts a new conversation."), nil
 }
 
-// sourceLine tells the Agent where a message came from. Its message ID is also how a
-// message already posted is recognised after a lost answer (postedMarker).
+// sourceLine tells the Agent where a message came from. It is also how the plugin knows a
+// message in the session as one from the chat (sourceHead), and its message ID how a message
+// already posted is recognised after a lost answer (postedMarker).
 //
 // It is a plain sentence on purpose. A bracketed line of key=value pairs reads to a model
 // like the context some other product injects, and one model then answered as that product.
@@ -194,8 +209,10 @@ func sourceLine(conv *conversation, m *message) string {
 	if conv.ChatType != "p2p" {
 		where = "a topic of a Feishu group"
 	}
-	return fmt.Sprintf("This message was sent to you in %s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	return fmt.Sprintf(sourceHead+"%s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
 }
+
+const sourceHead = "This message was sent to you in "
 
 func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 
@@ -380,8 +397,9 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			case !taken:
 				continue
-			case ev.Type == "user.message":
-				// A later message joined the turn: the turn goes on, and ends, on its card.
+			case ev.Type == "user.message" && strings.Contains(ev.text(), sourceHead):
+				// A later message from the chat joined the turn: the turn goes on, and ends,
+				// on its card.
 				return finish(cardMerged, "")
 			}
 			v.apply(ev)
