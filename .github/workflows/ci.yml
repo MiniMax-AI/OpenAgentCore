@@ -91,8 +91,6 @@ jobs:
             ./internal/webhooks \
             ./internal/sandbox \
             ./cmd/...
-      # The mcode tests run the engine's core, built from the tag core.lock.json pins and checked
-      # against it, as the image builds it. Without it they skip.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
