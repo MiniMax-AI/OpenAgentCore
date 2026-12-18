@@ -26,6 +26,9 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
+// longTurnSteps is how many tool calls the scripted long turn makes before it answers.
+const longTurnSteps = 80
+
 type sandboxToolLLMServer struct {
 	srv         *httptest.Server
 	mu          sync.Mutex
@@ -164,6 +167,16 @@ func newSandboxToolLLMServer(t *testing.T) *sandboxToolLLMServer {
 				return
 			}
 			writeSSE(sseAnthropicText("TIMEOUT_CLOSED_OK: " + strings.Join(toolResultsText, " | ")))
+
+		case strings.Contains(bodyStr, "[g3:long-turn]"):
+			// More tool calls in one turn than the engine once allowed model calls (64).
+			for i := 0; i < longTurnSteps; i++ {
+				if id := fmt.Sprintf("tu_g3_long_%d", i); !hasTool(id) {
+					writeSSE(sseAnthropicToolUse(id, "bash", map[string]any{"command": "true"}))
+					return
+				}
+			}
+			writeSSE(sseAnthropicText(fmt.Sprintf("LONG_TURN_DONE:%d", len(toolResultIDs))))
 
 		default:
 			writeSSE(sseAnthropicText("g3 default ok"))
@@ -520,6 +533,31 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 		evRaw := waitSettledAfter(sid, 0)
 		if !strings.Contains(evRaw, "WOKE_FROM_YIELD") || !strings.Contains(evRaw, "YIELD_BASH_DONE") {
 			t.Fatalf("expected yield-then-wake completion, got: %s", evRaw)
+		}
+	})
+
+	// A turn runs until the model answers, however many tool calls it makes on the way.
+	t.Run("ALongTurnRunsUntilTheModelAnswers", func(t *testing.T) {
+		sid := newSession("g3-long-turn")
+		postMsg(sid, "[g3:long-turn]")
+		deadline := time.Now().Add(90 * time.Second)
+		for time.Now().Before(deadline) {
+			ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
+			if h, err := es.Head(ctx, ref); err == nil && h != nil && h.Status == contracts.ThreadStatusIdle {
+				lim := 1
+				if evs, _ := es.Read(ctx, ref, contracts.EventQuery{AfterSeq: h.LastSeq - 1, Limit: &lim}); len(evs) > 0 && evs[0].Type == "session.status_idle" {
+					break
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		evs, err := es.Read(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{})
+		if err != nil || len(evs) < 2 {
+			t.Fatalf("read events: %v (%d)", err, len(evs))
+		}
+		answer, end := string(evs[len(evs)-2].Body), string(evs[len(evs)-1].Body)
+		if want := fmt.Sprintf("LONG_TURN_DONE:%d", longTurnSteps); !strings.Contains(answer, want) || !strings.Contains(end, "end_turn") {
+			t.Fatalf("expected the turn to end with %s and end_turn, got %s then %s", want, answer, end)
 		}
 	})
 
