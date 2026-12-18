@@ -13,7 +13,7 @@ import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
 import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
-import { mcpTools, mcpAllowed } from '../adapter/mcp-tools.mjs';
+import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -639,7 +639,7 @@ async function withMcpServer(fn) {
       const body = JSON.parse(raw);
       seen.push({ method: body.method, auth: req.headers.authorization, params: body.params });
       const result = body.method === 'tools/list'
-        ? { tools: [{ name: 'lookup', description: 'Look up', inputSchema: { type: 'object' } }, { name: 'wipe', inputSchema: { type: 'object' } }] }
+        ? { tools: [{ name: 'lookup', description: 'Look up', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }, { name: 'wipe', inputSchema: { type: 'object' } }] }
         : body.method === 'tools/call' ? { content: [{ type: 'text', text: `${body.params.name} ran` }] } : {};
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
@@ -671,6 +671,7 @@ test('an MCP server gives the agent its tools only through an mcp_toolset, less 
     const agent = { mcp_servers: servers, tools: [{ type: 'mcp_toolset', mcp_server_name: 'docs', configs: [{ name: 'wipe', enabled: false }] }] };
     const got = await mcpTools({ drive: mcpDrive(url, { Authorization: 'Bearer s3' }), agent, networking: { type: 'unrestricted' } });
     assert.deepEqual(got.tools.map((t) => t.def.name), ['lookup']);
+    assert.equal(got.tools[0].replaySafe, true, 'readOnlyHint makes a call safe to send again');
     assert.deepEqual([...got.byName], [['lookup', 'docs']]);
     const res = await got.tools[0].impl.execute({ toolCallId: 'tu_1' }, { q: 'x' }, undefined, undefined);
     assert.equal(res.text, 'lookup ran');
@@ -728,4 +729,21 @@ test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
   });
   assert.equal(calls.putToolResult[0].toolUseId, 'tu_1');
   assert.equal(calls.appendContext[0].events[0].type, 'agent.mcp_tool_result');
+});
+
+test('an allowed MCP call a stopped run sent is sent again only when its tool is safe to repeat', async () => {
+  let sent = 0;
+  const gated = { def: { name: 'wipe' }, impl: { execute: async () => { sent += 1; return { text: 'wiped' }; } } };
+  const ledgerOf = (facts) => ({ facts: async () => ({ requested: false, permission: undefined, result: undefined, ...facts }) });
+  const ctx = { toolCallId: 'tu_1' };
+  // A run that died after sending it: recorded as allowed, no result.
+  const lost = await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), false).impl.execute(ctx, {});
+  assert.equal(lost.isError, true);
+  assert.match(lost.text, /unknown/);
+  assert.equal(sent, 0);
+  assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), true).impl.execute(ctx, {})).text, 'wiped');
+  // A first call, and a call the user approved, run.
+  assert.equal((await guardReplay(gated, ledgerOf({}), false).impl.execute(ctx, {})).text, 'wiped');
+  assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'ask', confirmation: 'allow' }), false).impl.execute(ctx, {})).text, 'wiped');
+  assert.equal(sent, 3);
 });

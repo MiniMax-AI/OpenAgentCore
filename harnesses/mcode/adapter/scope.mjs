@@ -13,7 +13,7 @@ import { createSteering } from './steering.mjs';
 import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
-import { mcpTools } from './mcp-tools.mjs';
+import { mcpTools, guardReplay } from './mcp-tools.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -158,7 +158,12 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         drive.mcpTools = new Map([...mcp.byName].filter(([name]) => !taken.has(name)));
         return {
           tools: {
-            nativeTools: [...own, ...mcp.tools.filter((tool) => drive.mcpTools.has(tool.def.name)).map((tool) => gate(tool, drive, ledger))],
+            nativeTools: [
+              ...own,
+              ...mcp.tools
+                .filter((tool) => drive.mcpTools.has(tool.def.name))
+                .map(({ replaySafe, ...tool }) => guardReplay(gate(tool, drive, ledger), ledger, replaySafe)),
+            ],
             mcpEntries: [],
             threadGoalTools: [],
             cuRuntimeAvailable: false,

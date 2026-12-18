@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -317,4 +319,125 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			t.Errorf("a denied call reached the MCP server: %v", got)
 		}
 	})
+}
+
+// The mcode driver dies right after an MCP server ran an allowed call. The run after the restart
+// offers the same system prompt and tools, and sends the call again only when the tool's
+// annotations say it changes nothing; otherwise the call's result says its outcome is unknown.
+func TestMcodeMCPCallAfterCrash(t *testing.T) {
+	row := engineRows[slices.IndexFunc(engineRows, func(r engineRow) bool { return r.id == "mcode" })]
+	for _, tc := range []struct{ tool, result string }{{"wipe", "unknown"}, {"lookup", "lookup ran"}} {
+		t.Run(tc.tool, func(t *testing.T) {
+			decl := row.harness(t)
+			sentinel := filepath.Join(t.TempDir(), "crash")
+			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=M1", "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
+			ctx := context.Background()
+			var mu sync.Mutex
+			var called, prefixes []string
+			mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					ID     any    `json:"id"`
+					Method string `json:"method"`
+					Params struct {
+						Name string `json:"name"`
+					} `json:"params"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				var result any = map[string]any{}
+				switch req.Method {
+				case "tools/list":
+					result = map[string]any{"tools": []map[string]any{
+						{"name": "lookup", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
+						{"name": "wipe", "inputSchema": map[string]any{"type": "object"}},
+					}}
+				case "tools/call":
+					mu.Lock()
+					called = append(called, req.Params.Name)
+					mu.Unlock()
+					result = map[string]any{"content": []map[string]any{{"type": "text", "text": req.Params.Name + " ran"}}}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+			}))
+			defer mcp.Close()
+			// A model that calls the tool, then answers once it has a result. It keeps the system
+			// prompt and tools of each request.
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req struct {
+					System json.RawMessage `json:"system"`
+					Tools  json.RawMessage `json:"tools"`
+				}
+				_ = json.Unmarshal(raw, &req)
+				mu.Lock()
+				prefixes = append(prefixes, string(req.System)+string(req.Tools))
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/event-stream")
+				if strings.Contains(string(raw), `"tool_result"`) {
+					fmt.Fprint(w, sseAnthropicText("done"))
+					return
+				}
+				fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", tc.tool, map[string]any{}))
+			}))
+			defer model.Close()
+
+			const grp = "mcp-crash"
+			u, _, err := st.builtin.CreateUser(ctx, "mcp-crash@test.local", "pass123456", grp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ak, err := st.builtin.CreateAPIKey(ctx, grp, u.UserID, "k", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := func(method, path string, body any) map[string]any {
+				t.Helper()
+				code, _, resp, raw := httpJSON(t, method, st.srv.URL+path, ak.PlainKey, nil, body)
+				if code != http.StatusOK {
+					t.Fatalf("%s %s: %d %s", method, path, code, raw)
+				}
+				return resp
+			}
+			if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{ModelAlias: "m", ProviderType: "anthropic-messages", UpstreamModel: "m", BaseURL: model.URL, APIKey: "none"}); err != nil {
+				t.Fatal(err)
+			}
+			env := call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}})["id"]
+			agent := call("POST", "/v1/agents", map[string]any{
+				"name": "a", "model": "m", "harness": map[string]any{"id": decl.ID},
+				"mcp_servers": []map[string]any{{"type": "url", "name": "docs", "url": mcp.URL}},
+				"tools":       []map[string]any{{"type": "mcp_toolset", "mcp_server_name": "docs", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_allow"}}}},
+			})["id"]
+			sid := call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env})["id"].(string)
+			call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "go"}}}}})
+
+			ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
+			var result map[string]any
+			for deadline := time.Now().Add(90 * time.Second); result == nil && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+				messages, _ := st.es.Read(ctx, ref, contracts.EventQuery{Types: []string{"agent.message"}})
+				if h, _ := st.es.Head(ctx, ref); len(messages) == 0 || h == nil || h.Status != contracts.ThreadStatusIdle {
+					continue
+				}
+				for _, ev := range call("GET", "/v1/sessions/"+sid+"/events?order=asc&limit=200", nil)["data"].([]any) {
+					if ev := ev.(map[string]any); ev["type"] == "agent.mcp_tool_result" {
+						result = ev
+					}
+				}
+			}
+			if _, err := os.Stat(sentinel); err != nil {
+				t.Fatal("the driver did not die after the call")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			content, _ := json.Marshal(result["content"])
+			if !strings.Contains(string(content), tc.result) {
+				t.Errorf("result %v", result)
+			}
+			if want := map[string][]string{"wipe": {"wipe"}, "lookup": {"lookup", "lookup"}}[tc.tool]; !slices.Equal(called, want) {
+				t.Errorf("the MCP server was called with %v, want %v", called, want)
+			}
+			if len(prefixes) != 2 || prefixes[0] != prefixes[1] {
+				t.Errorf("the run after the restart was offered something else: %d requests", len(prefixes))
+			}
+		})
+	}
 }

@@ -39,6 +39,9 @@ An agent on `mcode` gets what it had on `builtin`:
   under its permission policy (a call asks when it states none). The driver calls
   the server with the headers OAC resolves from the session's vaults; the core's
   own MCP client is not used, and no credential reaches the sandbox or the model.
+  An allowed call that a run sent before its driver died is sent again only when
+  the tool's annotations say `readOnlyHint` or `idempotentHint`; otherwise its
+  result says the outcome is unknown, so the model checks before calling again.
 - Context compaction by the core, committed to OAC so a later drive in any process
   resumes from the events alone.
 - One `span.model_request_end` per model request, compaction included, counted once.

@@ -7,6 +7,7 @@
 import { createMcpPool } from './runtime/mcp.mjs';
 import { safeMcpFetch } from './web-fetch.mjs';
 import { evaluateMcpToolPermission } from './permissions.mjs';
+import { maybeCrash } from './crash.mjs';
 
 // Whether the session's networking lets the agent reach MCP servers, as builtin decides it. When
 // the networking cannot be read, it does not.
@@ -22,7 +23,8 @@ function toolsetNames(agent, serverName) {
 
 // The core tools for the agent's MCP servers, ungated, and a map of each tool's name to its
 // server's name. A server that no mcp_toolset names gives none, nor does one whose tools cannot be
-// listed; a tool its toolset turns off is left out.
+// listed; a tool its toolset turns off is left out. A tool whose annotations say it changes
+// nothing or can be repeated (readOnlyHint, idempotentHint) is marked `replaySafe`.
 export async function mcpTools({ drive, agent, networking }) {
   const byName = new Map();
   const tools = [];
@@ -45,6 +47,7 @@ export async function mcpTools({ drive, agent, networking }) {
       if (!tool?.name || byName.has(tool.name) || !evaluateMcpToolPermission(agent, server.name, tool.name).enabled) continue;
       byName.set(tool.name, server.name);
       tools.push({
+        replaySafe: tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true,
         def: {
           name: tool.name,
           description: tool.description || `MCP tool ${tool.name}`,
@@ -58,6 +61,8 @@ export async function mcpTools({ drive, agent, networking }) {
             } catch (err) {
               return result(tool.name, [{ type: 'text', text: `mcp error: ${err?.message || String(err)}` }], true);
             }
+            // M1: the server ran the call; the driver dies before the result is recorded.
+            maybeCrash('M1');
             const content = Array.isArray(raw?.content) ? raw.content : [{ type: 'text', text: typeof raw === 'string' ? raw : JSON.stringify(raw ?? {}) }];
             return result(tool.name, content, Boolean(raw?.isError));
           },
@@ -66,6 +71,31 @@ export async function mcpTools({ drive, agent, networking }) {
     }
   }
   return { tools, byName };
+}
+
+// Wraps a gated MCP tool. A call the gate already recorded as allowed but with no result was sent
+// by a run that died before its result was recorded, so whether the server ran it is unknown. It
+// is sent again only when the tool is replaySafe; otherwise the model is told the outcome is
+// unknown, so it checks before calling again. A call that waited for the user's approval is
+// recorded when it asks, not when it is sent, so it cannot be told apart this way and runs once
+// approved, as on builtin.
+export function guardReplay(gated, ledger, replaySafe) {
+  if (replaySafe) return gated;
+  return {
+    ...gated,
+    impl: {
+      ...gated.impl,
+      execute: async (ctx, input, signal, onUpdate) => {
+        const X = ctx?.toolCallId;
+        const f = X ? await ledger.facts(X) : undefined;
+        if (f && f.result === undefined && f.requested && f.permission === 'allow') {
+          const name = gated.def?.name;
+          return result(name, [{ type: 'text', text: `The call to ${name} was sent, but the engine stopped before its result came back, so whether it took effect is unknown. Check before calling it again.` }], true);
+        }
+        return gated.impl.execute(ctx, input, signal, onUpdate);
+      },
+    },
+  };
 }
 
 function result(name, content, isError) {
