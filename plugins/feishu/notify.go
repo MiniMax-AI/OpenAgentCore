@@ -24,13 +24,15 @@ var (
 
 // The visible result may be a refusal before the turn even started. Only
 // questions the chat can answer carry the requester into the next turn.
-func (s *Service) finishCard(ctx context.Context, m *message, status string, v view, firstAttempt int64, shown bool) error {
+func (s *Service) finishCard(ctx context.Context, m *message, status string, shown bool) error {
 	next := stateDone
-	if shown && m.Notify && (status == cardCompleted || status == cardWaiting || status == cardFailed) {
-		next, m.NoticeAt = stateNotice, firstAttempt
-		if _, question := questionBody(v.answer()); status == cardCompleted && question {
-			status = outcomeQuestion
+	if shown && m.Notify && (status == cardCompleted || status == outcomeQuestion || status == cardWaiting || status == cardFailed) {
+		next = stateNotice
+		if m.NoticeAt == 0 {
+			m.NoticeAt = now()
 		}
+	} else if status == outcomeQuestion {
+		status = cardCompleted
 	}
 	_, err := s.setMessage(ctx, m, next, status, m.State)
 	return err
@@ -42,11 +44,11 @@ func (s *Service) finishCard(ctx context.Context, m *message, status string, v v
 func (q *message) responders(topic string, turn []*message) []string {
 	var ids []string
 	for i, msg := range turn {
-		if msg.CreatedAt < q.NoticeAt {
+		in := msg.input()
+		if in.SentAt < q.NoticeAt {
 			continue
 		}
-		parent := msg.input().ParentID
-		if parent != "" && parent != topic {
+		if parent := in.ParentID; parent != "" && parent != topic {
 			if parent != q.CardID && parent != q.NoticeID {
 				continue
 			}
@@ -78,7 +80,7 @@ func (s *Service) topicMentions(ctx context.Context, conv *conversation, m *mess
 		}
 		// A rejected submission can close a visible question, but never joins a turn.
 		if prev.StartSeq == 0 {
-			rejectedAt = prev.CreatedAt
+			rejectedAt = prev.input().SentAt
 			continue
 		}
 		if prev.Outcome == outcomeQuestion && rejectedAt < prev.NoticeAt {

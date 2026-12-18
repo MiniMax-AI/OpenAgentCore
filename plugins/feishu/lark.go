@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -174,11 +175,13 @@ func (t larkTransport) Run(ctx context.Context, handle func(context.Context, Mes
 			return nil
 		}
 		msg, sender := e.Event.Message, e.Event.Sender
+		sentAt, _ := strconv.ParseInt(deref(msg.CreateTime), 10, 64)
 		m := Message{
 			TenantKey:    e.TenantKey(),
 			SenderType:   deref(sender.SenderType),
 			SenderTenant: deref(sender.TenantKey),
 			MessageID:    deref(msg.MessageId),
+			SentAt:       sentAt,
 			RootID:       deref(msg.RootId),
 			ThreadID:     deref(msg.ThreadId),
 			ParentID:     deref(msg.ParentId),

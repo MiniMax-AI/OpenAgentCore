@@ -101,7 +101,7 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	case written && command(c.Text) != "":
 		kind, body = kindCommand, command(c.Text)
 	default:
-		b, err := json.Marshal(stored{Kind: m.Kind, Content: m.Content, Mentions: m.Mentions, ParentID: m.ParentID})
+		b, err := json.Marshal(stored{Kind: m.Kind, Content: m.Content, Mentions: m.Mentions, ParentID: m.ParentID, SentAt: m.SentAt})
 		if err != nil {
 			return err
 		}
@@ -147,16 +147,20 @@ type stored struct {
 	Content  string    `json:"content"`
 	Mentions []Mention `json:"mentions,omitempty"`
 	ParentID string    `json:"parent_id,omitempty"`
+	SentAt   int64     `json:"sent_at,omitempty"`
 }
 
 func (m *message) input() stored {
 	if m.Kind == kindMessage {
 		var in stored
 		if json.Unmarshal([]byte(m.Body), &in) == nil {
+			if in.SentAt <= 0 {
+				in.SentAt = m.CreatedAt
+			}
 			return in
 		}
 	}
-	return stored{Kind: "text", Content: toJSON(map[string]string{"text": m.Body})}
+	return stored{Kind: "text", Content: toJSON(map[string]string{"text": m.Body}), SentAt: m.CreatedAt}
 }
 
 // content is a message read: its text, and what it carries besides text.

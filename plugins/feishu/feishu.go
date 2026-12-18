@@ -31,6 +31,7 @@ type Message struct {
 	SenderType   string // "user" for a person
 	SenderTenant string
 	MessageID    string
+	SentAt       int64  // Feishu message creation time, in milliseconds
 	RootID       string // the first message of the topic this one replies in
 	ParentID     string // the message this one replies to
 	ThreadID     string // the Feishu thread ID, when present
