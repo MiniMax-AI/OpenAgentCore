@@ -674,6 +674,8 @@ func main() {
 				log.Fatalf("init e2b sandbox provider: %v", eErr)
 			}
 			prov = ep
+			// On E2B the template is the image.
+			imageRef = e2bCfg.Template
 		default:
 			log.Fatalf("unsupported -sandbox-provider %q (want none|fake|microsandbox|docker|e2b)", *sandboxProvider)
 		}
@@ -1117,6 +1119,7 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 			log.Fatalf("init e2b sandbox provider: %v", err)
 		}
 		prov = ep
+		imageRef = cfg.E2B.Template
 	default:
 		log.Fatalf("unsupported -sandbox-provider %q for dispatcher role", cfg.SandboxProvider)
 	}

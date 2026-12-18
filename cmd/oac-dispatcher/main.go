@@ -157,6 +157,8 @@ func main() {
 			log.Fatalf("init e2b sandbox provider: %v", err)
 		}
 		prov = ep
+		// On E2B the template is the image.
+		imageRef = strings.TrimSpace(*e2bTemplate)
 	}
 
 	table, err := dispatcher.NewFileSandboxTable(*stateFile, nil)

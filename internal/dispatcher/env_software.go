@@ -16,10 +16,12 @@ import (
 
 // An environment's software reaches a sandbox in one of two ways, by what the provider can
 // do. A provider that builds images (Docker) installs it once, in a build, and every sandbox
-// starts from the image. The others (MicroSandbox, E2B) keep no image: a build installs the
-// software in a sandbox of its own to prove that it installs, and each new session sandbox
-// installs it again before its worker starts. A provider that can do neither runs commands
-// on the host, and nothing is installed there.
+// starts from the image. MicroSandbox keeps no image: a build installs the software in a
+// sandbox of its own to prove that it installs, and each new session sandbox installs it
+// again before its worker starts. E2B does both: a build makes a template, which a new
+// sandbox starts from, and a sandbox without it, one made before the build or moved from
+// another installation, installs the software before its worker starts. A provider that
+// can do none of this runs commands on the host, and nothing is installed there.
 
 const (
 	// envInstallTimeout bounds one build, and one installation at a sandbox start.
@@ -78,19 +80,17 @@ func (d *Dispatcher) software(ctx context.Context, work *contracts.WorkItem) (sa
 	if spec == nil {
 		return sw, nil
 	}
-	if b, ok := d.provider.(sandbox.EnvironmentImageBuilder); ok {
-		img, err := b.BuildEnvironmentImage(ctx, sandbox.EnvImageRequest{
-			EnvironmentID: work.Spec.EnvironmentID,
-			BaseImage:     d.cfg.ImageRef,
-			Spec:          *spec,
-		}, d.logWriter())
+	req := sandbox.EnvImageRequest{EnvironmentID: work.Spec.EnvironmentID, BaseImage: d.cfg.ImageRef, Spec: *spec}
+	installs := sandbox.ProviderCapabilities(d.provider).InstallAtStart
+	if b, ok := d.provider.(sandbox.EnvironmentImageBuilder); ok && !installs {
+		img, err := b.BuildEnvironmentImage(ctx, req, d.logWriter())
 		if err != nil {
 			return sw, err
 		}
 		sw.image = img.Ref
 		return sw, nil
 	}
-	if !sandbox.ProviderCapabilities(d.provider).InstallAtStart {
+	if !installs {
 		return sw, nil
 	}
 	image, err := d.installImage(*spec)
@@ -101,6 +101,16 @@ func (d *Dispatcher) software(ctx context.Context, work *contracts.WorkItem) (sa
 	sw.plan = sandbox.EnvPlan(*spec)
 	sw.script = sandbox.EnvScript(sw.plan, sandbox.EnvDigest(image, sw.plan))
 	sw.env = sandbox.EnvVars(sw.plan)
+	// What a build kept has the software, which the script then finds there.
+	if f, ok := d.provider.(sandbox.EnvironmentImageFinder); ok {
+		ref, err := f.FindEnvironmentImage(ctx, req)
+		if err != nil {
+			d.reportErr(fmt.Errorf("session %s: look for the build of environment %s: %w", work.SessionID, work.Spec.EnvironmentID, err))
+		}
+		if ref != "" {
+			sw.image = ref
+		}
+	}
 	return sw, nil
 }
 
