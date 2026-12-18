@@ -91,6 +91,20 @@ jobs:
             ./internal/webhooks \
             ./internal/sandbox \
             ./cmd/...
+      # The mcode tests run the engine's core, built from the tag core.lock.json pins and checked
+      # against it, as the image builds it. Without it they skip.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the mcode core and run its tests
+        run: |
+          corepack enable && corepack prepare pnpm@9.12.0 --activate
+          lock=harnesses/mcode/core.lock.json
+          git clone --depth 1 --branch "$(node -p "require('./$lock').tag")" https://github.com/MiniMax-AI/minimax-code /tmp/mcode-checkout
+          test "$(git -C /tmp/mcode-checkout rev-parse HEAD)" = "$(node -p "require('./$lock').commit")"
+          (cd /tmp/mcode-checkout && pnpm install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code)
+          node harnesses/mcode/build/build-core.mjs /tmp/mcode-checkout harnesses/mcode/core "$lock"
+          (cd harnesses/mcode && node --test)
       # The end-to-end suites drive the real harness, so its worker bundle is built first.
       - name: Go tests of the remaining packages
         run: |
