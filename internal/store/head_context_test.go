@@ -49,11 +49,25 @@ func TestAMessageTheTurnClosedOnRunsTheThreadAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	post := func(ref contracts.ThreadRef, text string) *contracts.StoredEvent {
+		t.Helper()
+		ev, err := sl.PostMessage(ctx, ref, contracts.RawJSON(`[{"type":"text","text":"`+text+`"}]`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
 	late := func(ref contracts.ThreadRef) func() {
-		return func() {
-			if _, err := sl.PostMessage(ctx, ref, contracts.RawJSON(`[{"type":"text","text":"one more thing"}]`)); err != nil {
-				t.Fatal(err)
-			}
+		return func() { post(ref, "one more thing") }
+	}
+	// take records that the engine running the turn at epoch took the input in.
+	take := func(ref contracts.ThreadRef, epoch int64, in *contracts.StoredEvent) {
+		t.Helper()
+		id := EventIDOf(in.Seq)
+		w := sl.Bind(ref, &contracts.Ownership{Kind: contracts.OwnershipThread, Generation: epoch})
+		if _, err := w.Append(ctx, []contracts.NewEvent{{Type: in.Type, Affects: "context", DedupeKey: contracts.DedupeInputUse(ref.ThreadID, id),
+			Body: contracts.RawJSON(`{"input_event_id":"` + id + `","record":{"message_id":"msg-user-v1-` + id + `","turn_id":"turn_` + id + `","message":{"role":"user","content":[]}}}`)}}, contracts.AppendOptions{}); err != nil {
+			t.Fatal(err)
 		}
 	}
 	sameHead := func(ref contracts.ThreadRef) {
@@ -95,22 +109,51 @@ func TestAMessageTheTurnClosedOnRunsTheThreadAgain(t *testing.T) {
 	if err := sl.CreateThread(ctx, taken); err != nil {
 		t.Fatal(err)
 	}
-	turn(taken, 1, func() {
-		ev, err := sl.PostMessage(ctx, taken, contracts.RawJSON(`[{"type":"text","text":"one more thing"}]`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := EventIDOf(ev.Seq)
-		w := sl.Bind(taken, &contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1})
-		if _, err := w.Append(ctx, []contracts.NewEvent{{Type: "user.message", Affects: "context", DedupeKey: contracts.DedupeInputUse(taken.ThreadID, id),
-			Body: contracts.RawJSON(`{"input_event_id":"` + id + `","record":{"message_id":"msg-user-v1-` + id + `","turn_id":"turn_1","message":{"role":"user","content":[{"type":"text","text":"one more thing"}]}}}`)}}, contracts.AppendOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}, "end_turn")
+	turn(taken, 1, func() { take(taken, 1, post(taken, "one more thing")) }, "end_turn")
 	if runnable(taken) {
 		t.Error("a turn that took the message in runs the thread again")
 	}
 	sameHead(taken)
+
+	// An engine that takes one message a turn answers the messages that came during a turn
+	// one after another.
+	oldest := contracts.ThreadRef{SessionID: "sess_late_oldest", ThreadID: contracts.MainThreadID}
+	if err := sl.CreateThread(ctx, oldest); err != nil {
+		t.Fatal(err)
+	}
+	msgs := []*contracts.StoredEvent{post(oldest, "a")}
+	turn(oldest, 1, func() {
+		take(oldest, 1, msgs[0])
+		msgs = append(msgs, post(oldest, "b"), post(oldest, "c"))
+	}, "end_turn")
+	for i, in := range msgs[1:] {
+		if !runnable(oldest) {
+			t.Errorf("message %d of 3 is left without a turn", i+2)
+			break
+		}
+		sameHead(oldest)
+		turn(oldest, int64(i+2), func() { take(oldest, int64(i+2), in) }, "end_turn")
+	}
+	if runnable(oldest) {
+		t.Error("the thread runs again once every message has had its turn")
+	}
+	sameHead(oldest)
+
+	// A notice, such as that the sandbox was restarted, rides along with the next turn and
+	// does not start one of its own.
+	notice := contracts.ThreadRef{SessionID: "sess_late_notice", ThreadID: contracts.MainThreadID}
+	if err := sl.CreateThread(ctx, notice); err != nil {
+		t.Fatal(err)
+	}
+	turn(notice, 1, func() {
+		if _, err := sl.PostEvent(ctx, notice, contracts.NewEvent{Type: "system.message", Body: contracts.RawJSON(`{"text":"The sandbox was restarted."}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}, "end_turn")
+	if runnable(notice) {
+		t.Error("a notice the turn closed on runs the thread again")
+	}
+	sameHead(notice)
 
 	// A turn that closes waiting for a tool confirmation takes the message in once the
 	// confirmation comes.
