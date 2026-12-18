@@ -1,13 +1,16 @@
 # Build and run from source
 
-`scripts/install-mode-a.sh` builds the Console, the worker bundle, `oac-server` and
+`scripts/install-mode-a.sh` builds the Console, the engines, `oac-server` and
 `oac-dispatcher`, and puts them in one directory with a control script:
 [Mode A](./deployment-modes.md#mode-a-one-process) on this machine.
 
 ## Requirements
 
 - Linux
-- Go 1.25 or newer, Node.js 22 or newer, and `pnpm`
+- Go 1.25 or newer, Node.js 22 or newer, `pnpm` and `git`
+- Access to GitHub: the `mcode` engine's core is built from the MiniMax Code tag that
+  `harnesses/mcode/core.lock.json` pins, checked out into `OAC_CACHE_DIR` (`~/.oac/cache`)
+  once
 - MySQL 8.0. The server uses the one [the tests start](../AGENTS.md#before-you-finish-a-change)
   unless `OAC_MYSQL_DSN` names another.
 
@@ -72,9 +75,10 @@ The script builds both binaries with the `microsandbox` tag,
 and unpacks the runtime into `msb-home/` in the installation directory. During the build it
 creates a `vendor/` directory and removes it again.
 
-If `MSB_OCI_IMAGE_DIR` names a directory with an OCI image layout, the script loads it into
-the runtime as the sandbox image, `node:22-bookworm-slim` unless `OAC_MSB_IMAGE` says
-otherwise.
+A microVM starts from `OAC_MSB_IMAGE`, by default the core image of the checkout's latest
+release tag (`ghcr.io/minimax-ai/openagentcore/core:<tag>`), pulled on the first session. It
+has `bash` and `rg`, which the `mcode` engine's tools need. If `MSB_OCI_IMAGE_DIR` names a
+directory with an OCI image layout, the script loads it into the runtime under that name.
 
 ### A separate dispatcher
 
