@@ -17,15 +17,9 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// The sub-agent checks run each engine that declares subagents.v1 against a real server, sandbox
-// and scripted model: a lead agent hands tasks to its callable agents with the engine's own task
-// tools, and a child is a thread of the lead's session.
-
-// installRow puts the row's build of the repository's manifest into the installation, as its
-// default.
 func (in *installation) installRow(row engineRow) {
 	in.t.Helper()
-	row.harness(in.t) // skips when the engine is not built
+	row.harness(in.t)
 	m, err := harness.ReadManifest("../../harnesses/harnesses.json")
 	if err != nil {
 		in.t.Fatal(err)
@@ -42,8 +36,6 @@ func (in *installation) installRow(row engineRow) {
 	in.t.Fatalf("the repository's manifest does not list %s", row.id)
 }
 
-// subagentWorld is an installation with a lead agent whose callable agents are helper (its tools
-// run at once) and careful (its tools ask first), all on the scripted model.
 type subagentWorld struct {
 	in       *installation
 	env      string
@@ -82,8 +74,6 @@ func newSubagentWorld(t *testing.T, row engineRow) *subagentWorld {
 	lead := agent("lead", "LEAD-SYSTEM", "", map[string]any{"multiagent": map[string]any{
 		"type": "coordinator", "agents": []any{map[string]any{"type": "agent", "id": helper}, map[string]any{"type": "agent", "id": careful}},
 	}})
-	// The session's stream reports the session idle only once every thread is; main's own events
-	// are read from the database.
 	db, err := store.OpenMySQL(context.Background(), in.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +82,6 @@ func newSubagentWorld(t *testing.T, row engineRow) *subagentWorld {
 	return &subagentWorld{in: in, env: env["id"].(string), lead: lead, modelLog: logPath, es: store.NewEventStore(db, nil)}
 }
 
-// mainLog gives main's own events of the given types, in order.
 func (w *subagentWorld) mainLog(sid string, types ...string) []contracts.StoredEvent {
 	w.in.t.Helper()
 	evs, err := w.es.Read(context.Background(), contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{Types: types})
@@ -102,7 +91,6 @@ func (w *subagentWorld) mainLog(sid string, types ...string) []contracts.StoredE
 	return evs
 }
 
-// isDelivery reports whether ev is a child's end delivered to main (not its consumption).
 func isDelivery(ev contracts.StoredEvent) bool {
 	return ev.Type == "agent.thread_message_received" && strings.Contains(string(ev.Body), "background-task-finished") && !strings.Contains(string(ev.Body), `"record"`)
 }
@@ -112,7 +100,6 @@ func (w *subagentWorld) session(first string) string {
 	return w.in.call("POST", "/v1/sessions", map[string]any{"agent": w.lead, "environment_id": w.env, "initial_events": []any{message(first)}}, 200)["id"].(string)
 }
 
-// threads gives the session's threads other than main, as GET /v1/sessions/{id}/threads lists them.
 func (w *subagentWorld) threads(sid string) []map[string]any {
 	w.in.t.Helper()
 	var out []map[string]any
@@ -139,7 +126,6 @@ func (w *subagentWorld) threadEventList(sid, tid string) []map[string]any {
 	return out.Data
 }
 
-// toolResults gives the content of each result of a call of name on main, in order.
 func (w *subagentWorld) toolResults(sid, name string) []string {
 	w.in.t.Helper()
 	_, evs := w.in.events(sid)
@@ -165,7 +151,6 @@ func (w *subagentWorld) toolResults(sid, name string) []string {
 	return out
 }
 
-// waitResult waits for a result of a call of name on main that holds text, and gives it.
 func (w *subagentWorld) waitResult(sid, name, text string) string {
 	w.in.t.Helper()
 	return w.waitResultWithin(sid, name, text, 60*time.Second)
@@ -200,13 +185,10 @@ func subagentsRun(t *testing.T, row engineRow) {
 	t.Run("a background task runs in a child thread and its end wakes the lead", func(t *testing.T) {
 		sid := w.session("[task:helper|bg|{bash:sleep 2; printf BGMARK}]")
 		receipt := w.waitResult(sid, "task", "<task_background")
-		// The lead's turn ends on the receipt before the child does; the child's end starts the
-		// lead's next turn, whose task_output reads the child's result.
 		out := w.waitResult(sid, "task_output", "error=false: BGMARK")
 		if !strings.Contains(out, `status="succeeded"`) {
 			t.Fatalf("task_output: %s", out)
 		}
-		// Main closed its first turn on the receipt, and the child's end came after.
 		var firstIdle, delivery int64
 		for _, e := range w.mainLog(sid, "session.status_idle", "agent.thread_message_received") {
 			if e.Type == "session.status_idle" && firstIdle == 0 {
@@ -219,17 +201,14 @@ func subagentsRun(t *testing.T, row engineRow) {
 		if firstIdle == 0 || delivery < firstIdle {
 			t.Fatalf("the lead was not idle before the child's end woke it (idle %d, delivery %d)", firstIdle, delivery)
 		}
-		// One child, named for the task call, listed with its parent and agent.
 		children := w.threads(sid)
 		if len(children) != 1 || !strings.HasPrefix(fmt.Sprint(children[0]["id"]), "sthr_") || children[0]["parent_thread_id"] != "main" ||
 			fmt.Sprint(children[0]["agent"].(map[string]any)["name"]) != "helper" || !strings.Contains(receipt, fmt.Sprint(children[0]["id"])) {
 			t.Fatalf("threads %v, receipt %s", children, receipt)
 		}
-		// The child's own events: its task, and its command run in the session's sandbox.
 		if raw := w.threadEvents(sid, fmt.Sprint(children[0]["id"])); !strings.Contains(raw, "error=false: BGMARK") {
 			t.Fatalf("the child's events: %s", raw)
 		}
-		// The end is delivered once.
 		if n := strings.Count(mustEvents(in, sid), `\u003cbackground-task-finished\u003e\nLocal`); n != 1 {
 			t.Fatalf("the end was delivered %d times", n)
 		}
@@ -257,8 +236,6 @@ func subagentsRun(t *testing.T, row engineRow) {
 		}
 		in.send(sid, message("[bash:sleep 8; printf LEADMARK]"))
 		w.waitResult(sid, "task_output", "error=false: JOINMARK")
-		// From the second message on, main's closing idles and deliveries: the delivery came
-		// before that turn closed, and no turn of its own followed.
 		var after []string
 		for deadline := time.Now().Add(20 * time.Second); len(after) < 2 && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			after = nil
@@ -274,7 +251,7 @@ func subagentsRun(t *testing.T, row engineRow) {
 				}
 			}
 		}
-		time.Sleep(time.Second) // a turn of its own would close after this one
+		time.Sleep(time.Second)
 		if n := len(w.mainLog(sid, "session.status_idle")); len(after) != 2 || after[0] != "delivery" || n != 2 {
 			t.Fatalf("the delivery did not join the running turn: %v, %d closing idles", after, n)
 		}
@@ -382,8 +359,6 @@ func subagentsRun(t *testing.T, row engineRow) {
 	})
 }
 
-// TestSubagentsCrashReentry: a driver that dies after a task call started its child, before the
-// call returned, reaches the same child when the call runs again.
 func TestSubagentsCrashReentry(t *testing.T) {
 	for _, row := range engineRows {
 		if !row.subagents {

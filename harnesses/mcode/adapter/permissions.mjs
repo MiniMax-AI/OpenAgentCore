@@ -44,8 +44,6 @@ export function createPermissions(drive, agent, approval) {
         if (input.toolName === 'skill') {
           return { behavior: 'allow', reason: 'the skill tool is always available' };
         }
-        // The task tools hand work to the agent's callable agents, which ask for their own tools;
-        // delegating grants nothing, so it is not asked about.
         if (TASK_TOOL_NAMES.has(input.toolName)) {
           return { behavior: 'allow', reason: 'delegation runs under the callable agent\'s own policy' };
         }

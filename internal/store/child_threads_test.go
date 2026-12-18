@@ -10,8 +10,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-// childWorld is a session whose main thread started one child thread with a task, and then went
-// idle: the state a parent is in while its background task runs.
 type childWorld struct {
 	ctx      context.Context
 	es       *EventStore
@@ -82,7 +80,6 @@ func (w *childWorld) head(t *testing.T, ref contracts.ThreadRef) contracts.Threa
 	return *h
 }
 
-// claimChild takes the child's run lease, as a runner does when its input wakes it.
 func (w *childWorld) claimChild(t *testing.T) *contracts.RunClaim {
 	t.Helper()
 	claim, err := w.rq.Claim(w.ctx, "runner", 30_000, 3)
@@ -92,8 +89,6 @@ func (w *childWorld) claimChild(t *testing.T) *contracts.RunClaim {
 	return claim
 }
 
-// The end of a child's turn, whichever way it ends, makes its idle parent claimable, and nothing
-// is written to the parent for it: the parent's own run reads the end.
 func TestChildEndWakesParent(t *testing.T) {
 	ends := map[string]func(t *testing.T, w *childWorld){
 		"the child's turn ends": func(t *testing.T, w *childWorld) {
@@ -151,7 +146,6 @@ func TestChildEndWakesParent(t *testing.T) {
 					t.Fatalf("the child's end was pushed to main as %s: %v %v", key, ev, err)
 				}
 			}
-			// A parent that closes without recording the end stays woken.
 			w.post(t, w.main, "session.status_running", `{}`)
 			w.post(t, w.main, "session.status_idle", `{"stop_reason":{"type":"end_turn"}}`)
 			if h := w.head(t, w.main); h.WakeAt == nil {
@@ -161,7 +155,6 @@ func TestChildEndWakesParent(t *testing.T) {
 	}
 }
 
-// Archiving the session ends an open turn of each child too.
 func TestSessionArchiveEndsChildTurns(t *testing.T) {
 	w := newChildWorld(t, 3)
 	w.claimChild(t)
@@ -175,8 +168,6 @@ func TestSessionArchiveEndsChildTurns(t *testing.T) {
 	}
 }
 
-// The parent records an end once, under its key; then it is no longer woken for it. A closing idle
-// a driver re-asserts with no turn open ends nothing.
 func TestChildCompletionsAreRecordedOnce(t *testing.T) {
 	w := newChildWorld(t, 3)
 	w.claimChild(t)
@@ -210,13 +201,10 @@ func TestChildCompletionsAreRecordedOnce(t *testing.T) {
 	}
 }
 
-// A message from another thread that came during a turn and was not taken runs the thread again
-// when the turn closes, as a user message does.
 func TestUntakenThreadMessageRunsTheThreadAgain(t *testing.T) {
 	w := newChildWorld(t, 3)
 	w.claimChild(t)
 	w.post(t, w.child, "session.status_running", `{}`)
-	// The turn takes its first input.
 	in, _ := w.es.ByDedupe(w.ctx, w.child.SessionID, contracts.DedupeThreadMessage("toolu_1"))
 	if _, err := w.sl.PostEvent(w.ctx, w.child, contracts.NewEvent{Type: "agent.thread_message_received", Affects: "context",
 		DedupeKey: contracts.DedupeInputUse(w.child.ThreadID, EventIDOf(in.Seq)),
@@ -271,14 +259,12 @@ func TestStartChildThread(t *testing.T) {
 	if agent, err := ThreadAgent(ctx, es, child); err != nil || !strings.Contains(string(agent), `"m2"`) {
 		t.Fatalf("ThreadAgent: %s %v", agent, err)
 	}
-	// Again, as after a crash: nothing new.
 	if started, err := sl.StartChildThreadFenced(ctx, m, own, "sthr_tu_0", contracts.RawJSON(`{}`), input("tu_0"), nil); err != nil || started {
 		t.Fatalf("a repeat started a thread: %v %v", started, err)
 	}
 	if again, _ := es.Read(ctx, child, contracts.EventQuery{}); len(again) != 2 {
 		t.Fatalf("a repeat wrote events: %+v", again)
 	}
-	// A stale holder starts nothing.
 	stale := contracts.Ownership{Kind: contracts.OwnershipThread, Generation: claim.Epoch + 1}
 	var lost *OwnershipLostError
 	if _, err := sl.StartChildThreadFenced(ctx, m, stale, "sthr_tu_x", contracts.RawJSON(`{}`), input("tu_x"), nil); !errors.As(err, &lost) {
@@ -287,11 +273,9 @@ func TestStartChildThread(t *testing.T) {
 	if h, _ := es.Head(ctx, contracts.ThreadRef{SessionID: s.SessionID, ThreadID: "sthr_tu_x"}); h != nil {
 		t.Fatalf("a stale holder left a thread: %+v", h)
 	}
-	// A child does not start threads.
 	if _, err := sl.StartChildThreadFenced(ctx, child, own, "sthr_tu_y", contracts.RawJSON(`{}`), input("tu_y"), nil); err == nil {
 		t.Fatal("a child started a thread")
 	}
-	// A session has at most contracts.MaxChildThreads children.
 	for i := 1; i < contracts.MaxChildThreads; i++ {
 		id := fmt.Sprintf("tu_%d", i)
 		if _, err := sl.StartChildThreadFenced(ctx, m, own, "sthr_"+id, contracts.RawJSON(`{}`), input(id), nil); err != nil {
@@ -307,9 +291,6 @@ func TestStartChildThread(t *testing.T) {
 	}
 }
 
-// A parent the store stops (its runs exhausted, its budget reached) with a child's end unrecorded
-// is not claimable again for that end, or it would be claimed only to be stopped again; a later
-// end of a child wakes it once.
 func TestStoppedParentIsNotWokenAgain(t *testing.T) {
 	stops := map[string]func(t *testing.T, w *childWorld, claim *contracts.RunClaim){
 		"its runs are exhausted": func(t *testing.T, w *childWorld, claim *contracts.RunClaim) {

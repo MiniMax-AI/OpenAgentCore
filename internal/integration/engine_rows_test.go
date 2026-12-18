@@ -14,10 +14,8 @@ type engineRow struct {
 	id string
 	// needs is a file the engine runs from that a checkout builds apart; without it the row is
 	// skipped.
-	needs    string
-	ownTools []string
-	// subagents: the engine runs an agent's sub-agents (subagents.v1), so the sub-agent checks run
-	// on it. builtin's task tool is not wired to the store, and goes with builtin.
+	needs     string
+	ownTools  []string
 	subagents bool
 }
 

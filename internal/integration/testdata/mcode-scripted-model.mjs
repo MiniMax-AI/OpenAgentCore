@@ -9,10 +9,6 @@
 //   [grep:PAT]       -> one grep-tool call
 //   [glob:PAT]       -> one glob-tool call
 //   [edit:PATH|A|B]  -> one edit-tool call (replace A with B in PATH)
-//   [task:AGENT|MODE|PROMPT] -> one task call (MODE bg or fg; {} in PROMPT stand for [])
-//   [append:TEXT]    -> one task_append call to the last task ({} in TEXT stand for [])
-//   [stop]           -> one task_stop call for the last task
-//   <background-task-finished> -> one task_output call for each task it names
 //   a tool result in the last message -> text "TOOL_RESULT <id> error=<bool>: <first 200 chars>"
 //   anything else    -> text "OK"
 // Usage: node mcode-scripted-model.mjs <port> [<logfile>]
@@ -114,7 +110,6 @@ function choose(req) {
   const userText = lastBlocks.map((b) => (b?.type === 'text' ? b.text : '')).join('\n');
   const id = () => `toolu_scripted_${n}_${Math.random().toString(36).slice(2, 8)}`;
   let m;
-  // Sub-agents. The last task is the last task_id a tool result of the conversation named.
   const brackets = (x) => x.replace(/\{/g, '[').replace(/\}/g, ']');
   const lastTaskId = () => {
     const all = msgs.flatMap((x) => blocks(x.content)).filter((b) => b?.type === 'tool_result').map((b) => textOf(b.content)).join('\n');

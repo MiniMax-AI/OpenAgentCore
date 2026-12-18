@@ -11,14 +11,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-// A child thread is a thread of a session that another thread of it started: its
-// session.thread_created record (thr:<thread>) names the parent. A child's turn ends at a closing
-// session.status_idle that is not requires_action, or at its archiving while a turn is open. Each
-// end is a completion its parent records once, with an event keyed tdone:<child>:<end event id>.
-// While a completion is unrecorded, the parent is claimable: a child's end wakes an idle or yielded
-// parent, and a parent that closes or yields with one unrecorded stays woken. Nothing is written to
-// the parent for it; the parent's own run reads the completions and records them.
-
 // ThreadLimitError is returned when a session already has contracts.MaxChildThreads child threads.
 type ThreadLimitError struct {
 	Ref   contracts.ThreadRef
@@ -58,8 +50,6 @@ type childThreadRecord struct {
 	Foreground     bool   `json:"foreground"`
 }
 
-// parentOf gives the parent of a child thread from its session.thread_created record, or false
-// when the thread is not a child.
 func parentOf(ctx context.Context, r contracts.EventReader, ref contracts.ThreadRef) (contracts.ThreadRef, childThreadRecord, bool, error) {
 	if ref.ThreadID == contracts.MainThreadID || contracts.IsGraderThreadID(ref.ThreadID) {
 		return contracts.ThreadRef{}, childThreadRecord{}, false, nil
@@ -132,10 +122,6 @@ type turnEnd struct {
 	taskID     string
 }
 
-// turnEnds reads the ends of a thread's turns from its status and input events, in order. A turn
-// is open from a status_running, a requires_action pause or an untaken input until a closing idle,
-// or until the thread is archived. A closing idle with no open turn (a driver re-asserting the
-// idle of a turn already closed) ends nothing.
 func turnEnds(evs []contracts.StoredEvent) []turnEnd {
 	var out []turnEnd
 	open := false
@@ -183,8 +169,6 @@ func turnEnds(evs []contracts.StoredEvent) []turnEnd {
 	return out
 }
 
-// earliestUnrecordedChildEnd gives when the earliest completion of a child of ref that ref has
-// not recorded, and that ended at or after floor, ended; nil when there is none.
 func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contracts.ThreadRef, floor int64) (*int64, error) {
 	if contracts.IsGraderThreadID(ref.ThreadID) {
 		return nil, nil
@@ -206,10 +190,6 @@ func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contract
 	return at, nil
 }
 
-// rearmsForChildren reports whether a closing idle or yield keeps its thread woken for every
-// unrecorded child completion. A closure the store writes to stop a thread that cannot run
-// (retries exhausted, budget reached) does not, or the thread would be claimed only to be stopped
-// again: after it, only a child's later end wakes the thread, once.
 func rearmsForChildren(ev contracts.StoredEvent) bool {
 	if !IsClosureEvent(ev) {
 		return ev.Type == "session.status_yielded"
@@ -223,9 +203,6 @@ func rearmsForChildren(ev contracts.StoredEvent) bool {
 	return b.StopReason.Type != "retries_exhausted" && b.StopReason.Type != "budget_reached"
 }
 
-// childWakeFloor gives the time from which an unrecorded child completion wakes a thread whose
-// last status event is last: all of them after a closure or yield that re-arms, only the later
-// ones after one that does not.
 func childWakeFloor(last contracts.StoredEvent) int64 {
 	if rearmsForChildren(last) {
 		return 0
@@ -233,7 +210,6 @@ func childWakeFloor(last contracts.StoredEvent) int64 {
 	return last.CreatedAt
 }
 
-// keepWokenForChildren lowers head's wake to the earliest unrecorded child completion from floor.
 func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.ThreadRef, head *contracts.ThreadHead, floor int64) error {
 	at, err := earliestUnrecordedChildEnd(ctx, r, ref, floor)
 	if err != nil || at == nil {
@@ -247,11 +223,6 @@ func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.Thre
 
 var statusEventTypes = []string{"session.status_running", "session.status_yielded", "session.status_idle", "session.thread_status_terminated"}
 
-// wakeParentOnChildEndTx makes the parent of the child tx writes claimable when the batch just
-// appended may have ended a turn the parent has not recorded. A running parent is left alone: its
-// own closing idle or yield keeps it woken (stepHead). The parent's row is locked after the
-// child's, which is the canonical order; every path that closes a child locks main before any
-// run_leases row.
 func wakeParentOnChildEndTx(ctx context.Context, tx *EventTx, appended []contracts.StoredEvent) error {
 	ends := false
 	for _, ev := range appended {
@@ -325,7 +296,6 @@ func (l *MySQLSessionLog) StartChildThreadFenced(ctx context.Context, scopeRef c
 	started := false
 	var rings []contracts.Ring
 	err = l.events.WithLockedTx(ctx, func(tx *sql.Tx, lockThread func(contracts.ThreadRef) (*EventTx, error)) error {
-		// sessions rows in lock order: the child's sorts before the scope's (main).
 		if contracts.CompareThreadLockOrder(childID, scopeRef.ThreadID) > 0 {
 			return &InvalidInputError{Message: "a child thread's id must sort before its parent's"}
 		}

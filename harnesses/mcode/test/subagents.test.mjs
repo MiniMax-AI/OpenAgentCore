@@ -1,5 +1,3 @@
-// Sub-agents: the child tool guard, the callable agents an agent names, and the task tool's
-// description, against the built core's own task tools.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +58,6 @@ test("a finished turn's stop reason is a task status", () => {
   assert.equal(statusOf({ type: 'retries_exhausted' }), 'failed');
 });
 
-// A drive whose ports answer from fixed facts and record what is written.
 function stubDrive({ completions = [], results = {}, uses = [], startThread } = {}) {
   const posted = [];
   const started = [];
@@ -92,7 +89,6 @@ test("a child's end is recorded once: a background task's as the core's delivery
       end({ thread_id: 'sthr_t4', task_id: 't4', tool_use_id: 't4', recorded: true, dedupe_key: 'tdone:sthr_t4:sevt_6' }),
     ],
   });
-  // No callable agents now (drive.subagents unset): the ends are recorded all the same.
   await recordChildCompletions(H, drive, new Set(['t3']));
   assert.deepEqual(posted.map((e) => e.dedupeKey), ['tdone:sthr_t1:sevt_9', 'tdone:sthr_t2:sevt_4']);
   const [bg, fg] = posted;
@@ -101,7 +97,6 @@ test("a child's end is recorded once: a background task's as the core's delivery
   assert.deepEqual(bg.body.origin, { kind: 'background-task-terminal', taskIds: ['t1'], observedTerminalCount: 2 });
   assert.equal(bg.body.content[0].text, H.buildBackgroundTaskDeliveryPrompt([{ taskId: 't1', status: 'succeeded', description: 'look', endedAt: 1000 }]));
   assert.equal(fg.body.delivery, 'tool_result');
-  // A child thread records nothing.
   const child = stubDrive({ completions: [end()] });
   child.drive.ref.threadId = 'sthr_x';
   await recordChildCompletions(H, child.drive, new Set());

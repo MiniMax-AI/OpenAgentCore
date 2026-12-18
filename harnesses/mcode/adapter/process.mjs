@@ -1,10 +1,9 @@
 // The driver's engine: it loads the unmodified core bundle, builds one Harness for the process,
 // and keeps a facade per core session (the events and artifacts ports a session's runs share by
 // object identity) and a Drive per active `drive` call. The core keys its state by session, so each
-// thread of an OAC session is a core session of its own: main is the OAC session id, and a child
-// thread is `<session>/<thread>` (newDrive). The id never leaves this process. It owns the runner RPC callbacks (ping, drive,
-// cancel, ring). Nothing it holds survives the process; a new process rebuilds it and continues
-// each session from OAC events alone.
+// thread of an OAC session is a core session of its own. It owns the runner RPC callbacks (ping,
+// drive, cancel, ring). Nothing it holds survives the process; a new process rebuilds it and
+// continues each session from OAC events alone.
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createRunnerPorts } from './runner-ports.mjs';
@@ -25,7 +24,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
   const H = await import(entry);
 
-  const facades = new Map(); // core session id -> facade
+  const facades = new Map();
   const drives = new Map(); // scopeId -> drive
 
   const getDriveForSession = (sessionId) => facades.get(sessionId)?.current ?? null;

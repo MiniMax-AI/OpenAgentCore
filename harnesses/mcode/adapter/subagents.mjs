@@ -1,30 +1,8 @@
-// Sub-agents (subagents.v1). The model gets MiniMax Code's own task tools (task, task_append,
-// task_query, task_output, task_stop: the core's LocalTask* classes, unmodified) over the host port
-// they ask for: LocalTaskAdapter, LocalTaskAppendAdapter and LocalTaskControlAdapter. A task's
-// child is a thread of the same OAC session, `sthr_<task tool_use_id>`, that shares the session's
-// event log and sandbox and runs one of the agent's callable agents. OAC holds every fact: the
-// child's session.thread_created record and its inputs (agent.thread_message_received, tmsg:<call>)
-// are written by runner.log.startThread or onto the child, a task's state is read back from the
-// child's events, and a finished turn of a child is read with runner.log.childCompletions and
-// recorded by its parent once (tdone:<child>:<event>). Nothing here survives the process.
-//
-// A task is one turn of a child: the turn the input with task_id equal to its own call id started
-// (the task call itself, or a task_append that found the child idle). A task_append that finds the
-// child busy joins the turn it is running and carries that task's id.
-//
-// A background task's end reaches the parent as MiniMax Code's own <background-task-finished>
-// delivery (buildBackgroundTaskDeliveryPrompt, with its background-task-terminal origin): the parent
-// records it as an input, so it starts a turn on an idle parent and joins a running one. The core's
-// background reminder (buildBackground) lists finished tasks whose output the parent has not read.
-// A foreground task waits for its child in the call; past the hold the drive yields, the store
-// wakes it when the child ends, and the re-run of the call returns the child's result.
-
 import { maybeCrash } from './crash.mjs';
 
 export const TASK_TOOL_NAMES = new Set(['task', 'task_append', 'task_query', 'task_output', 'task_stop']);
 // MiniMax Code's rule for a task child (the core's task-child surface): it does not delegate, keep
-// a todo list or ask the user. This engine offers neither todowrite nor ask_user today; the guard
-// keeps them off a child when it does.
+// a todo list or ask the user.
 export const CHILD_BLOCKED_TOOLS = new Set(['task', 'task_append', 'todowrite', 'ask_user']);
 
 const CHILD_PREFIX = 'sthr_';
@@ -34,14 +12,11 @@ const REMINDER_TASKS = 10;
 
 export const isChild = (drive) => drive.ref.threadId !== 'main';
 
-// The tools a child thread may have: every tool but the ones a task child never gets.
 export function withoutChildBlockedTools(drive, tools) {
   if (!isChild(drive)) return tools;
   return tools.filter((tool) => !CHILD_BLOCKED_TOOLS.has(tool?.def?.name));
 }
 
-// The agents an agent may hand a task to, as its multiagent block (or a bare multiagent_20261001
-// tool, which names the agent itself) lists them.
 export function callableRefs(agent) {
   const ma = agent?.multiagent;
   if (ma && typeof ma === 'object') {
@@ -55,7 +30,6 @@ export function callableRefs(agent) {
   return tools.some((t) => t?.type === 'multiagent_20261001') ? [{ type: 'self' }] : [];
 }
 
-// The callable agents with the snapshot each child runs: {type: self} is the agent itself.
 export async function resolveCallables(drive, agent) {
   const out = [];
   for (const ref of callableRefs(agent)) {
@@ -77,7 +51,7 @@ export async function resolveCallables(drive, agent) {
 
 // The task tool's description with its role directory (the core's explore/worker/verifier lines)
 // replaced by the callable agents in the same "- name — description" form; the rest is the core's
-// text, unchanged. A description of another shape is kept as it is.
+// text, unchanged.
 export function taskDescription(description, callables) {
   const head = '## Agent types\n';
   const at = description.indexOf(head);
@@ -96,7 +70,6 @@ function findCallable(callables, requested) {
   return callables.find((c) => c.name === bare) ?? callables.find((c) => c.name.toLowerCase() === bare.toLowerCase());
 }
 
-// A finished turn's status as MiniMax Code's task status.
 export function statusOf(stopReason) {
   const type = stopReason?.type;
   if (type === 'end_turn') return 'succeeded';
@@ -107,8 +80,6 @@ export function statusOf(stopReason) {
 const textOfContent = (content) =>
   Array.isArray(content) ? content.map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('') : typeof content === 'string' ? content : '';
 
-// The tasks of this thread's children, from their records and events: each task's child, the input
-// that started it, and the end of its turn when it has one.
 async function loadTasks(drive) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
@@ -163,7 +134,6 @@ function backgroundTask(drive, t) {
   };
 }
 
-// The last assistant text of a task's turn so far (its final text once the turn has ended).
 async function taskText(drive, t) {
   const opts = { types: ['agent.message'], afterSeq: t.input.seq, order: 'asc' };
   if (t.end) opts.beforeSeq = t.end.seq;
@@ -178,9 +148,6 @@ async function taskText(drive, t) {
   return text;
 }
 
-// Waits until the task's turn ends (resolves its completion), the wait passes waitMs (resolves
-// undefined), the drive is interrupted, or the drive is fenced (rejects). With count, the wait is
-// one the hold may abandon the drive for.
 async function waitForEnd(drive, threadId, taskId, { waitMs, count, signal } = {}) {
   const deadline = waitMs === undefined ? Infinity : Date.now() + waitMs;
   if (count) drive.waits.children.add(taskId);
@@ -213,8 +180,6 @@ async function waitForEnd(drive, threadId, taskId, { waitMs, count, signal } = {
   }
 }
 
-// The <background-task-finished> delivery of one finished background task, or the record of a
-// foreground task's end (its result is the call's own), written on this thread once.
 function completionRecord(H, c, { foreground, terminalTotal, text }) {
   const taskId = c.task_id || c.tool_use_id;
   const status = statusOf(c.stop_reason);
@@ -248,11 +213,6 @@ function completionRecord(H, c, { foreground, terminalTotal, text }) {
 
 const isForegroundEnd = (c) => c.foreground && (c.task_id || c.tool_use_id) === c.tool_use_id;
 
-// Records every end of a child's turn this thread has not recorded: a background task's as its
-// delivery, a foreground task's as a plain record. A foreground task whose call is still open
-// (openCalls, the ids the context leaves pending) is recorded by that call when it runs again.
-// It records whether or not this thread may delegate now: an end left unrecorded keeps the
-// thread woken (store rule).
 export async function recordChildCompletions(H, drive, openCalls) {
   if (isChild(drive)) return;
   const all = (await drive.ports.log.childCompletions()) ?? [];
@@ -267,9 +227,6 @@ export async function recordChildCompletions(H, drive, openCalls) {
   }
 }
 
-// The core's background reminder facts: this thread's finished background tasks whose output it
-// has not read with task_output, oldest first. A read is a committed task_output call that did not
-// fail, so the read confirmation the core asks for holds once its turn is committed.
 export function createBackgroundReminders(drive) {
   return {
     buildBackground: async () => {
@@ -306,7 +263,6 @@ function failure(code, status, message) {
   return err;
 }
 
-// The three host ports the core's task tools take.
 export function createTaskPorts(H, drive, agent, callables) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
@@ -315,7 +271,6 @@ export function createTaskPorts(H, drive, agent, callables) {
 
   const findTask = async (taskId) => (await loadTasks(drive)).find((t) => t.taskId === taskId);
 
-  // Starts the task's child, or finds it after a crash: the same call gives the same thread.
   const dispatch = async (ctx, input, mode) => {
     const X = ctx?.toolCallId;
     const requestedAgentName = String(input.agent_name ?? '');
@@ -361,8 +316,6 @@ export function createTaskPorts(H, drive, agent, callables) {
       }
       throw err;
     }
-    // T1: the child exists with its first input; the driver dies before the call returns. The
-    // re-run of the call reaches the same child.
     maybeCrash('T1');
     return { status: 'started', requestedAgentName, resolvedAgentName: callable.name, agentDisplayName: callable.name, taskId: X, subSessionId: threadId };
   };
@@ -451,7 +404,6 @@ export function createTaskPorts(H, drive, agent, callables) {
       const t = await findTask(taskId);
       if (!t) return undefined;
       if (t.end) return backgroundTask(drive, t);
-      // The task's turn is open: interrupt the child, which closes the turn interrupted.
       await ports.log.postEventTo(t.ref, { type: 'user.interrupt', dedupeKey: `tstp:${ctx?.toolCallId ?? taskId}`, body: {} });
       return { ...backgroundTask(drive, t), status: 'stopping' };
     },
@@ -466,7 +418,6 @@ function pick(obj, keys) {
   return out;
 }
 
-// The five task tools for a thread that may delegate, built from the core's own classes.
 export function createTaskTools(H, drive, agent, callables) {
   const { taskAdapter, appendAdapter, controlAdapter } = createTaskPorts(H, drive, agent, callables);
   const task = H.toRuntimeTool(new H.LocalTaskTool(taskAdapter));

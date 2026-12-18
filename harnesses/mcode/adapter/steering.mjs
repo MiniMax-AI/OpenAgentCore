@@ -13,8 +13,6 @@ import { recordChildCompletions } from './subagents.mjs';
 
 const SEVT = /sevt_(\d+)/;
 
-// The inputs a running turn can absorb: a user message, a custom tool result delivered as a
-// message, a message from another thread of the session, or a sandbox notice carrying text.
 function isSteerable(ev) {
   if (ev?.type === 'user.message' || ev?.type === 'user.custom_tool_result' || ev?.type === 'agent.thread_message_received') return true;
   if (ev?.type === 'system.message') return typeof ev?.body?.text === 'string' && ev.body.text.length > 0;
@@ -34,7 +32,6 @@ function steerText(ev) {
 function steeringMessage(ev) {
   const text = steerText(ev);
   const attachments = ev.type === 'user.message' ? imageAttachments(ev) : [];
-  // A child's finished task joins its parent's running turn as the core's background delivery.
   const origin = ev.body?.origin?.kind === 'background-task-terminal' ? ev.body.origin : undefined;
   return {
     producerId: origin ? 'background-task-delivery' : 'cloud-steer',
@@ -51,7 +48,6 @@ export function createSteering(drive) {
   const state = drive.steering;
 
   // Unconsumed steerable inputs the request does not already carry and this drive has not claimed.
-  // A child's turn that ended while this turn runs is recorded first, so it joins this turn.
   const pending = async () => {
     if (drive.subagents || drive.hasChildren) await recordChildCompletions(drive.H, drive).catch(() => {});
     const inputs = await ports.log.unconsumedInputs().catch(() => []);

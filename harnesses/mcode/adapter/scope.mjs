@@ -141,7 +141,6 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         // The agent's custom tools, which the caller runs; a call waits for the caller's result.
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
         drive.clientTools = new Set(clientTools.map((tool) => tool.def.name));
-        // MiniMax Code's task tools, for a thread that has agents to hand work to (subagents.mjs).
         const taskTools = drive.subagents ? createTaskTools(H, drive, agent, drive.callables).map((tool) => gate(tool, drive, ledger)) : [];
         const own = withoutChildBlockedTools(drive, [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
@@ -169,8 +168,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
             mcpEntries: [],
             threadGoalTools: [],
             cuRuntimeAvailable: false,
-            // The core's own task authority for a host without its desktop profile: a thread with
-            // agents to hand work to may delegate, a child thread never does.
+            // The core's own task authority for a host without its desktop profile.
             catalog: { delegationAuthority: Boolean(drive.subagents) && !isChild(drive) },
             ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
           },

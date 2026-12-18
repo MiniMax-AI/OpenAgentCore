@@ -1918,9 +1918,6 @@ func marshalJSONNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSpace(buf.Bytes()), nil
 }
 
-// reportGraderStopTx records on main that an outcome grader thread stopped without a verdict
-// (span.outcome_evaluation_end, failed), inside the grader's locked transaction. A sub-agent
-// thread gets no report: its parent reads the end of its turn (ChildCompletions).
 // Caller must invoke this while LockRankSessions is active (before LockRankRunLeases writes on main).
 func reportGraderStopTx(
 	ctx context.Context,

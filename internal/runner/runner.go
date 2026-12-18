@@ -394,8 +394,6 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("missing session agent: %v", err)})
 		return
 	}
-	// A child thread runs the agent its session.thread_created record names, on that agent's
-	// model; any other thread runs the session's agent, on the session's model.
 	var childAgent contracts.RawJSON
 	if r.events != nil {
 		if childAgent, err = store.ThreadAgent(ctx, r.events, ref); err != nil {

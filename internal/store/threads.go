@@ -387,8 +387,6 @@ func (s *SessionMetadataStore) ArchiveSessionThread(ctx context.Context, groupID
 			return &ThreadBusyError{Ref: ref, Message: fmt.Sprintf("Thread %s cannot be archived while %s.", threadID, head.Status)}
 		}
 
-		// A turn still open (waiting on a confirmation, or an input not yet taken) is closed first,
-		// so the thread's parent reads its end like any other.
 		var appended []contracts.StoredEvent
 		settled, err := isThreadIdleAndSettled(ctx, etx, ref)
 		if err != nil {

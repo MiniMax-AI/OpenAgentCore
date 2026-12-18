@@ -1027,9 +1027,9 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 // never takes one is not run forever. A turn that waits for a tool confirmation has not ended:
 // it takes new input once the confirmation comes, and the turn it resumes closes for it.
 //
-// Only a user message, or a message from another thread of the session, counts. A notice, such
-// as that the sandbox was restarted, rides along with the next turn and does not start one of its
-// own. settled is the thread's settled seq before the closure: no input before it is left untaken.
+// A notice, such as that the sandbox was restarted, rides along with the next turn and does not
+// start one of its own. settled is the thread's settled seq before the closure: no input before it
+// is left untaken.
 func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent, settled int64) (bool, error) {
 	waits := func(ev contracts.StoredEvent) bool {
 		var b struct {

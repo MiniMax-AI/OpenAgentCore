@@ -1039,9 +1039,6 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		return map[string]any{"ok": true}, nil
 
 	case "runner.log.startThread":
-		// Starts a child thread of the scope's thread (subagents.v1): its rows, its
-		// session.thread_created record and its first input in one transaction fenced on the
-		// scope's lease, and the request of the call that starts it when that is not recorded yet.
 		var p struct {
 			ThreadID string              `json:"threadId"`
 			Created  contracts.RawJSON   `json:"created"`
@@ -1073,8 +1070,6 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		return map[string]any{"started": started, "threadId": p.ThreadID}, nil
 
 	case "runner.log.childCompletions":
-		// Every end of a turn of the scope thread's children, each saying whether the scope's
-		// thread recorded it (an event keyed tdone:<child>:<event id>).
 		if err := requireRunnerScope(); err != nil {
 			return nil, err
 		}
@@ -1484,8 +1479,6 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		return appendSessionSystemSuffix(ctx, cb, p.SessionID, raw), nil
 
 	case "runner.agents.getThreadAgent":
-		// The agent a thread runs: a child thread's from its session.thread_created record, any
-		// other thread's the session's.
 		var p struct {
 			Ref contracts.ThreadRef `json:"ref"`
 		}

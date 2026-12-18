@@ -104,8 +104,7 @@ const photon = createRequire(path.join(root, 'third_party/pi-mono/packages/codin
 // ship in one module graph with one copy of the module state the catalog window keeps. Nothing in
 // the checkout is edited; the entry only re-exports the checkout's unmodified sources. The
 // re-exports are absent from the harness index, so bundling them here adds them without a second
-// bundle. The task tools (agent-tools/desktop) and the delivery prompt (the product host's
-// background-task module) are what sub-agents need; they add about 18 KB.
+// bundle.
 const entryDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'mcode-core-entry-'));
 const harnessEntry = path.join(entryDir, 'harness-entry.ts');
 fs.writeFileSync(

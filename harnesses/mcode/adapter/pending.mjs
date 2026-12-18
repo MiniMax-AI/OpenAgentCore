@@ -44,11 +44,8 @@ export function continuationSpec(H, records) {
   return { resumeFrom: 'tail' };
 }
 
-// Whether an input event starts a new turn: a user.message with content, a custom tool result the
-// caller posted after its call was closed, which the store delivers as a message, as builtin takes
-// it, or a message from another thread of the session (a task for a child, a finished task for its
-// parent). A sandbox notice (system.message) or any other input type never starts a turn; a notice
-// rides along as steering.
+// A sandbox notice (system.message) or any other input type never starts a turn; a notice rides
+// along as steering.
 export function startsTurn(ev) {
   if (ev?.type !== 'user.message' && ev?.type !== 'user.custom_tool_result' && ev?.type !== 'agent.thread_message_received') return false;
   const b = ev.body || {};

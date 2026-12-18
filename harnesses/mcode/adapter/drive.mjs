@@ -20,7 +20,6 @@ export function newDrive(params, peer) {
   return {
     scopeId: params.scope_id,
     ref,
-    // The session id the core knows this thread by (see process.mjs).
     coreSessionId: ref.threadId === 'main' ? ref.sessionId : `${ref.sessionId}/${ref.threadId}`,
     llm: params.llm || {},
     holdMs: Number(params.hold_ms) > 0 ? Number(params.hold_ms) : 30_000,
@@ -65,7 +64,6 @@ export async function runDrive(engine, drive, facade) {
   const ports = drive.ports;
   drive.H = H;
 
-  // The agent this thread runs (a child's own), and whether it may hand work to other agents.
   const agent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
   drive.callables = !isChild(drive) && agent ? await resolveCallables(drive, agent) : [];
   drive.subagents = drive.callables.length > 0;
@@ -73,9 +71,6 @@ export async function runDrive(engine, drive, facade) {
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
-  // A child's turn that ended and this thread has not recorded becomes an input of this thread (or
-  // the record of a foreground task whose call is not open any more). One that fails to record
-  // keeps this thread woken, and a later drive records it.
   await recordChildCompletions(H, drive, new Set(pendingToolCalls(records).map((c) => c.id))).catch(() => {});
   // The context revision is the seq of the latest context-advancing event. A kept record after a
   // compaction keeps its original (older) seq, so the revision, not the last record's seq, is the
@@ -205,9 +200,7 @@ function startSupervisor(drive) {
   };
 }
 
-// Abandons the core run with fenced ports. For an approval the requires_action is already written,
-// so the session waits for the user; for a foreground task the thread yields with no wake time, and
-// the store wakes it when the child's turn ends; for a sandbox operation it yields with a wake time.
+// Abandons the core run with fenced ports.
 async function abandon(drive) {
   if (drive.waits.approvals.size > 0) {
     drive.heldResult = { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
@@ -265,7 +258,6 @@ function stopReasonOf() {
 function newTurnRequest(drive, inputEvent) {
   const text = textOfInput(inputEvent);
   const attachments = imageAttachments(inputEvent);
-  // A child's finished task reaches its parent with the core's background-task origin.
   const origin = inputEvent.body?.origin?.kind === 'background-task-terminal' ? inputEvent.body.origin : undefined;
   // The request carries this input, so steering must not re-drain it.
   drive.steering.carried.add(inputEvent.seq);

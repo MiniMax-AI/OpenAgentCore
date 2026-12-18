@@ -546,8 +546,6 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 	if err := rq1.Release(ctx, fgChild, fgClaim.Epoch, contracts.RunReleaseOptions{LastError: "fg child boom"}); err != nil {
 		t.Fatalf("Release fgChild retries_exhausted: %v", err)
 	}
-	// Nothing is written to main for it: the end of the child's turn wakes main, whose own run
-	// reads it (ChildCompletions).
 	if resEv, err := es.ByDedupe(ctx, s1.SessionID, contracts.DedupeToolResult("toolu_r4_fg")); err != nil || resEv != nil {
 		t.Fatalf("a foreground child's end must not be pushed to main as res:toolu_r4_fg, ev=%v err=%v", resEv, err)
 	}

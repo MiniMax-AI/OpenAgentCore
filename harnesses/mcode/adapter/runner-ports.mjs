@@ -23,11 +23,7 @@ export function createRunnerPorts(peer, drive) {
     // A keyed event (dedupe by body-carried key): postEvent returns the stored row on a repeat, so
     // the same key written twice is one event. Usage spans use it (mr:<callId>:<attempt>).
     postEvent: (event) => rpc('runner.log.postEvent', { ref, event }),
-    // The same onto another thread of the session (main only: an input or an interrupt for a child).
     postEventTo: (r, event) => rpc('runner.log.postEvent', { ref: r, event }),
-    // Sub-agents (subagents.v1). startThread starts a child thread of this thread in one
-    // transaction: its rows, its session.thread_created record and its first input. childCompletions
-    // gives each end of a child's turn and whether this thread recorded it (tdone:<child>:<event>).
     startThread: (threadId, created, input, request) => rpc('runner.log.startThread', { threadId, created, input, ...(request ? { request } : {}) }),
     childCompletions: () => rpc('runner.log.childCompletions', {}),
     unconsumedInputs: (r = ref) => rpc('runner.log.unconsumedInputs', { ref: r }),
@@ -63,7 +59,6 @@ export function createRunnerPorts(peer, drive) {
 
   const agents = {
     getSessionAgent: (sessionId) => rpc('runner.agents.getSessionAgent', { sessionId: sessionId ?? ref.sessionId }),
-    // The agent this thread runs: a child's from its session.thread_created record.
     getThreadAgent: (r = ref) => rpc('runner.agents.getThreadAgent', { ref: r }),
     getAgent: (agentRef) => rpc('runner.agents.getAgent', { ref: agentRef }),
   };
