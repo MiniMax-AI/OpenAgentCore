@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -481,6 +482,78 @@ func TestMcodeCompactionCrash(t *testing.T) {
 				t.Fatalf("%s: no compaction committed after recovery", point)
 			}
 		})
+	}
+}
+
+// TestMcodePreviews is the U6 check: the live preview frames for a streamed message carry the same
+// event ids as the committed agent.thinking and agent.message events, and the first delta arrives
+// before the message ends (the safety port holds nothing back).
+func TestMcodePreviews(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "warmup")
+	in.waitFor(sid, `"end_turn"`)
+
+	// Open the SSE stream before sending, so no preview frame is missed.
+	sseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(sseCtx, "GET",
+		in.url+"/v1/sessions/"+sid+"/events/stream?event_deltas[]=agent.message&event_deltas[]=agent.thinking", nil)
+	req.Header.Set("x-api-key", in.adminKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE connect: %v", err)
+	}
+	defer resp.Body.Close()
+	in.send(sid, message("[think]"))
+
+	var thinkStartID, msgStartID, thinkFinalID, msgFinalID string
+	deltaBeforeMessage, sawMessageFinal := false, false
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var f map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &f) != nil {
+			continue
+		}
+		switch f["type"] {
+		case "event_start":
+			ev, _ := f["event"].(map[string]any)
+			id, _ := ev["id"].(string)
+			switch ev["type"] {
+			case "agent.thinking":
+				thinkStartID = id
+			case "agent.message":
+				msgStartID = id
+			}
+		case "event_delta":
+			if !sawMessageFinal {
+				deltaBeforeMessage = true
+			}
+		case "agent.thinking":
+			thinkFinalID, _ = f["id"].(string)
+		case "agent.message":
+			msgFinalID, _ = f["id"].(string)
+			sawMessageFinal = true
+		case "session.status_idle":
+			goto done
+		}
+	}
+done:
+	if thinkStartID == "" || thinkStartID != thinkFinalID {
+		t.Fatalf("thinking preview id %q != committed id %q", thinkStartID, thinkFinalID)
+	}
+	if msgStartID == "" || msgStartID != msgFinalID {
+		t.Fatalf("message preview id %q != committed id %q", msgStartID, msgFinalID)
+	}
+	if !deltaBeforeMessage {
+		t.Fatal("no preview delta arrived before the message ended; the stream was held")
 	}
 }
 

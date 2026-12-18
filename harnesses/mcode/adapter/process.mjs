@@ -42,6 +42,10 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke); the
       // adapter contributes no MCP or deferred tools, so builtin parity offers neither.
       toolPolicyGuard: disclosureToolGuard(),
+      // Give each assistant message a display id equal to its record's message_id, so a streamed
+      // chunk's msg_id matches the committed event's id and the live previews share ids with the
+      // final agent.message and agent.thinking events (as on builtin).
+      alignAssistantMessageIds: true,
     },
     compaction: {
       // The core's own trigger (about 95% of the window less an output reserve). A test may set an

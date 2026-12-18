@@ -114,8 +114,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         },
       }),
     },
+    // The gateway safety form: a check only, no reviewContent. A local reviewContent makes the core
+    // hold every streamed chunk until the message ends; without it the chunks stream live.
     safety: {
-      reviewContent: async () => ({ pass: true }),
       check: async () => ({ kind: 'pass' }),
     },
     // One span.model_request_end per physical request, token counts included, for the agent turn
