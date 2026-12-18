@@ -608,13 +608,14 @@ async function main() {
     opResult: (payload) => client.call('sandbox.opResult', [scrub(payload)], { requestID: payload.op_id }),
   };
 
+  const onError = (e) => console.error('[mcode-worker]', scrubText(e?.message ?? String(e), secretPlaceholders));
   const reason = await runOpsWorker({
     rpc,
     executor,
     signal: stop.signal,
     waitMs,
-    onNewCall: () => fetchSessionFiles(client, workspaceRoot, scrub),
-    onError: (e) => console.error('[mcode-worker]', scrubText(e?.message ?? String(e), secretPlaceholders)),
+    onNewCall: sessionFileFetcher(client, workspaceRoot, onError),
+    onError,
   });
 
   clearInterval(hb);
@@ -624,28 +625,42 @@ async function main() {
   process.exit(0);
 }
 
-// Stage the session's attached files into the sandbox (resources.resolve lists them, resources.read
-// returns each in pieces), so the core's read tool finds a file attached after the sandbox started.
-async function fetchSessionFiles(client, workspaceRoot, scrub) {
-  const files = await client.call('resources.resolve', [], {});
-  for (const f of Array.isArray(files) ? files : []) {
-    const target = f.mount_path && f.mount_path.startsWith('/') ? rootfsPath(f.mount_path) : path.join(workspaceRoot, f.mount_path || f.filename || f.file_id);
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    let offset = 0;
-    const fd = await fsp.open(target, 'w');
+// A sandbox is given the session's files when it is created. One attached after that (an image a
+// user posted, a file from a chat) is fetched here before the next tool call runs: once, and only
+// while nothing is at its path, so a file the agent has changed stays as it is. client is the
+// worker's RPC client (resources.resolve lists the files, resources.read returns each in pieces).
+export function sessionFileFetcher(client, workspaceRoot, onError) {
+  const done = new Set();
+  return async () => {
+    let files;
     try {
-      for (;;) {
-        const piece = await client.call('resources.read', [f.file_id, offset], {});
-        const buf = Buffer.from(piece?.data ?? '', 'base64');
-        if (buf.length === 0) break;
-        await fd.write(buf, 0, buf.length, offset);
-        offset += buf.length;
-        if (buf.length < 4 << 20) break;
-      }
-    } finally {
-      await fd.close();
+      files = await client.call('resources.resolve', [], {});
+    } catch (err) {
+      onError?.(err);
+      return;
     }
-  }
+    for (const f of Array.isArray(files) ? files : []) {
+      const target = f.mount_path && f.mount_path.startsWith('/') ? rootfsPath(f.mount_path) : path.join(workspaceRoot, f.mount_path || f.filename || f.file_id);
+      if (done.has(target)) continue;
+      try {
+        if (!fs.existsSync(target)) {
+          await fsp.mkdir(path.dirname(target), { recursive: true });
+          const part = `${target}.part`;
+          await fsp.writeFile(part, '');
+          for (let offset = 0; offset < f.size_bytes;) {
+            const piece = Buffer.from((await client.call('resources.read', [f.file_id, offset], {}))?.data ?? '', 'base64');
+            if (piece.length === 0) throw new Error(`file ${f.file_id} ends at byte ${offset} of ${f.size_bytes}`);
+            await fsp.appendFile(part, piece);
+            offset += piece.length;
+          }
+          await fsp.rename(part, target);
+        }
+        done.add(target);
+      } catch (err) {
+        onError?.(err);
+      }
+    }
+  };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
