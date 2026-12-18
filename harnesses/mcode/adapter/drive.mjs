@@ -209,7 +209,7 @@ function wakeBell(drive) {
   }
 }
 
-async function mapOutcome(drive, outcome) {
+export async function mapOutcome(drive, outcome) {
   const ports = drive.ports;
   const status = outcome?.status;
   if (status === 'completed') {
@@ -226,6 +226,13 @@ async function mapOutcome(drive, outcome) {
     return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
   }
   const err = outcome?.error;
+  // A failure the core calls final, such as a request the model's provider refused, ends the turn
+  // here. The runner would run it again, and it would fail the same way.
+  if (err?.retryable === false) {
+    const error = { type: 'server_error', message: String(err.message ?? err) };
+    await ports.writer.append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'retries_exhausted' }, error } }], {});
+    return done(null);
+  }
   return { error: err ? String(err?.message ?? err) : 'the engine run failed' };
 }
 

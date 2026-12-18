@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
-import { closingStopReason, newDrive, runDrive } from '../adapter/drive.mjs';
+import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
@@ -744,4 +744,14 @@ test('a model saved without a key is called with no credential, and one with a k
     globalThis.fetch = realFetch;
   }
   assert.deepEqual(sent, [[['x-route', 'a']]]);
+});
+
+test('a failure the core calls final stops the turn, and another is left for the runner to run again', async () => {
+  const appended = [];
+  const drive = { ports: { writer: { append: async (evs) => appended.push(...evs) } } };
+  const refused = Object.assign(new Error('deterministic 400 model error'), { retryable: false });
+  assert.deepEqual(await mapOutcome(drive, { status: 'failed', error: refused }), { error: 'deterministic 400 model error', stop: true });
+  const overloaded = Object.assign(new Error('overloaded'), { retryable: true });
+  assert.deepEqual(await mapOutcome(drive, { status: 'failed', error: overloaded }), { error: 'overloaded' });
+  assert.deepEqual(appended, []);
 });
