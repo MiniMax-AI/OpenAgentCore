@@ -3,8 +3,7 @@
 `mcode` runs the unmodified MiniMax Code engine core as a second OAC engine. Its
 tools' file and process operations run in the session's sandbox over the generic
 `sandbox_ops.v1` channel, and OAC's session events are the engine's only recovery
-source. The engine is not the default; `builtin` stays the default, and an agent
-selects `mcode` with `{"harness": {"id": "mcode"}}`.
+source. It is the default engine: an agent that names no harness runs on `mcode`.
 
 ## Layout
 

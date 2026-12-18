@@ -56,11 +56,26 @@ export function startScriptedLLM(options = {}) {
     callCounter += 1;
     const msgs = Array.isArray(reqBody.messages) ? reqBody.messages : [];
     let lastNonReminder = [];
+    let lastAt = -1;
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
       if (!isReminderOnly(msgs[i]?.content)) {
         lastNonReminder = blocksOf(msgs[i]?.content);
+        lastAt = i;
         break;
       }
+    }
+    // An engine may take a notice in as a user message of its own, right after the tool's result.
+    // It asks for nothing, so the model answers that result, as it does for a notice that follows
+    // the result in the same user turn.
+    const before = lastAt > 0 ? msgs[lastAt - 1] : undefined;
+    const noticeText = textOf(lastNonReminder);
+    if (
+      before?.role === "user" &&
+      blocksOf(before.content).some((b) => b?.type === "tool_result") &&
+      lastNonReminder.every((b) => b?.type === "text") &&
+      !/`[^`]+`|\[g4:/u.test(noticeText)
+    ) {
+      lastNonReminder = blocksOf(before.content);
     }
     // A message the engine took in while a tool ran follows the tool's result in the same user
     // turn. The model answers it when it asks for a command. A notice taken in the same way,

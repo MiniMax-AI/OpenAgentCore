@@ -11,6 +11,7 @@ import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs'
 import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
+import { gate } from '../adapter/calls.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -490,4 +491,31 @@ test('pendingToolCalls returns open calls of the last assistant record', () => {
   ];
   assert.deepEqual(pendingToolCalls(records), [{ id: 'b', name: 'read' }]);
   assert.deepEqual(pendingToolCalls([{ message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }]), []);
+});
+
+test('a call OAC closed is answered with the result OAC recorded, however the tool reported it', async () => {
+  const told = { content: [{ type: 'text', text: 'The sandbox could not be started: the build failed' }], is_error: true };
+  for (const how of ['returns', 'throws']) {
+    const drive = { pendingResults: new Map() };
+    let reads = 0;
+    const ledger = {
+      facts: async () => ({ requested: true, permission: 'allow', result: reads++ === 0 ? undefined : told }),
+      request: async () => {},
+    };
+    const tool = {
+      def: { name: 'bash' },
+      impl: {
+        // What compute does on a closed operation, then what the core's tool does with the error.
+        execute: async () => {
+          (drive.closedCalls ??= new Set()).add('tu_1');
+          const err = Object.assign(new Error('tool call tu_1 is closed'), { name: 'ToolCallClosedError' });
+          if (how === 'throws') throw err;
+          return { tool_name: 'bash', content: [{ type: 'text', text: err.message }], isError: true, text: err.message };
+        },
+      },
+    };
+    const result = await gate(tool, drive, ledger).impl.execute({ toolCallId: 'tu_1' }, {}, undefined, undefined);
+    assert.equal(result.text, 'The sandbox could not be started: the build failed', how);
+    assert.equal(result.isError, true, how);
+  }
 });

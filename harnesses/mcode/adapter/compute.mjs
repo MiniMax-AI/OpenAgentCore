@@ -78,7 +78,12 @@ export function createOpsCompute(drive, network = 'none') {
           if (r.error) throw nodeError(r.error);
           return r.result;
         }
-        if (r?.state === 'closed') throw new CallClosedError(req.tool_use_id);
+        if (r?.state === 'closed') {
+          // OAC closed the call, usually with a result of its own (why the sandbox could not start).
+          // The gate answers with that result, whatever the core's tool makes of this error.
+          if (req.tool_use_id) (drive.closedCalls ??= new Set()).add(req.tool_use_id);
+          throw new CallClosedError(req.tool_use_id);
+        }
         if (r?.state === 'no_sandbox') throw nodeError({ code: 'EUNAVAILABLE', message: 'the session has no running sandbox' });
         // C7: the operation is running in the live sandbox; the driver dies mid-command.
         if (req.tool_use_id) maybeCrash('C7');

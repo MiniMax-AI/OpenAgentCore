@@ -78,17 +78,26 @@ export function gate(tool, drive, ledger) {
         // An allow tool reaches the gate with no req: yet (an ask tool's req: was written by the
         // approval port before the core called execute). req: precedes the first operation.
         if (!f.requested) await ledger.request(X, name, input, 'allow');
+        // A call OAC closed while it ran is answered with the result OAC recorded, whether the
+        // core's tool threw the closure or turned it into a result of its own.
+        const closedResult = async () => {
+          if (!drive.closedCalls?.has(X)) return undefined;
+          const after = await ledger.facts(X);
+          return after.result !== undefined ? toToolResult(after.result, name, X) : undefined;
+        };
+        let result;
         try {
-          const result = await callContext.run({ toolUseId: X, run: { seq: 0 } }, () => tool.impl.execute(ctx, input, signal, onUpdate));
-          drive.pendingResults.set(X, result);
-          return result;
+          result = await callContext.run({ toolUseId: X, run: { seq: 0 } }, () => tool.impl.execute(ctx, input, signal, onUpdate));
         } catch (err) {
-          if (err?.name === 'ToolCallClosedError') {
-            const after = await ledger.facts(X);
-            if (after.result !== undefined) return toToolResult(after.result, name, X);
-          }
+          if (err?.name === 'ToolCallClosedError') (drive.closedCalls ??= new Set()).add(X);
+          const recorded = await closedResult();
+          if (recorded) return recorded;
           throw err;
         }
+        const recorded = await closedResult();
+        if (recorded) return recorded;
+        drive.pendingResults.set(X, result);
+        return result;
       },
     },
   };

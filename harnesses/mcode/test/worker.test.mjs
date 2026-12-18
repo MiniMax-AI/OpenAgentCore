@@ -282,3 +282,17 @@ test('a session file that ends short is reported and not put at its path', async
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('a command runs with the sandbox home and workspace, not the worker process home', async () => {
+  const ws = tmpWorkspace();
+  const home = tmpWorkspace();
+  try {
+    const ex = createOpExecutor({ workspaceRoot: ws, home, baseEnv: { PATH: process.env.PATH, HOME: '/var/lib/elsewhere' } });
+    const outcome = await ex.execute({ kind: 'exec', args: { command: 'printf "%s|%s" "$HOME" "$WORKSPACE"' } });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.result.stdout, `${home}|${ws}`);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
