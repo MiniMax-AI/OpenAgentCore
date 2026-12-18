@@ -100,7 +100,13 @@ jobs:
         run: |
           corepack enable && corepack prepare pnpm@9.12.0 --activate
           lock=harnesses/mcode/core.lock.json
-          git clone --depth 1 --branch "$(node -p "require('./$lock').tag")" https://github.com/MiniMax-AI/minimax-code /tmp/mcode-checkout
+          tag=$(node -p "require('./$lock').tag")
+          for try in 1 2 3; do
+            rm -rf /tmp/mcode-checkout
+            timeout 180 git clone --depth 1 --branch "$tag" https://github.com/MiniMax-AI/minimax-code /tmp/mcode-checkout && break
+            [ "$try" = 3 ] && exit 1
+            sleep 20
+          done
           test "$(git -C /tmp/mcode-checkout rev-parse HEAD)" = "$(node -p "require('./$lock').commit")"
           (cd /tmp/mcode-checkout && pnpm install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code)
           node harnesses/mcode/build/build-core.mjs /tmp/mcode-checkout harnesses/mcode/core "$lock"

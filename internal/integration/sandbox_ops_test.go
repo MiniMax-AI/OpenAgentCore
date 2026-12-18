@@ -138,14 +138,20 @@ type splitInstallation struct {
 	adminKey string
 }
 
-func freePort(t *testing.T) string {
+// freePorts returns n distinct loopback addresses. Every listener stays open until all n are
+// chosen, so the kernel cannot hand the same port out twice.
+func freePorts(t testing.TB, n int) []string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	addrs := make([]string, n)
+	for i := range addrs {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		addrs[i] = ln.Addr().String()
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	return addrs
 }
 
 func (s *splitInstallation) spawn(name string, env []string, args ...string) {
@@ -227,7 +233,8 @@ func newSplitInstallationWith(t *testing.T, setup func(*installation)) *splitIns
 	}
 	node, _ := exec.LookPath("node")
 
-	addr, rpc, worker := freePort(t), freePort(t), freePort(t)
+	ports := freePorts(t, 3)
+	addr, rpc, worker := ports[0], ports[1], ports[2]
 	s.url = "http://" + addr
 	workerURL := "http://" + worker + "/rpc"
 
