@@ -23,9 +23,9 @@ export function createApproval(drive, ledger) {
       if (existing === 'allow') return 'allowOnce';
       if (existing === 'deny') return 'deny';
 
-      // A pending interrupt or a newer user message denies the ask (builtin's reason text).
-      const inputs = await ports.log.unconsumedInputs().catch(() => []);
-      if (inputs.some((e) => e?.type === 'user.interrupt')) return 'deny';
+      // A pending interrupt or a newer unconsumed user message supersedes the ask and denies it,
+      // as on builtin. The turn's own input is already consumed, so any user.message here is new.
+      if (await supersededByUser(ports)) return 'deny';
 
       const f = await ledger.facts(X);
       if (f.result !== undefined) return 'deny';
@@ -35,7 +35,7 @@ export function createApproval(drive, ledger) {
 
       drive.waits.approvals.add(X);
       try {
-        return await waitForConfirmation(drive, X, confirmationOf);
+        return await waitForConfirmation(drive, X, confirmationOf, () => supersededByUser(ports));
       } finally {
         drive.waits.approvals.delete(X);
       }
@@ -54,9 +54,16 @@ async function ensureRequiresAction(drive) {
     .catch(() => {});
 }
 
-// Resolves when the confirmation arrives (woken by the ring, polled as a backstop), or rejects when
-// the drive is fenced (a hold or a cancel) or interrupted.
-function waitForConfirmation(drive, toolUseId, confirmationOf) {
+// Whether an unconsumed user message (new steering) is waiting; the turn's own input is already
+// consumed, so one here supersedes the ask as on builtin.
+async function supersededByUser(ports) {
+  const inputs = await ports.log.unconsumedInputs().catch(() => []);
+  return (Array.isArray(inputs) ? inputs : []).some((e) => e?.type === 'user.interrupt' || e?.type === 'user.message');
+}
+
+// Resolves when the confirmation arrives (woken by the ring, polled as a backstop), denies when a
+// new user message supersedes the ask or an interrupt lands, or rejects when the drive is fenced.
+function waitForConfirmation(drive, toolUseId, confirmationOf, superseded) {
   return new Promise((resolve, reject) => {
     let done = false;
     const finish = (fn, v) => {
@@ -79,6 +86,7 @@ function waitForConfirmation(drive, toolUseId, confirmationOf) {
       const c = await confirmationOf(toolUseId).catch(() => undefined);
       if (c === 'allow') finish(resolve, 'allowOnce');
       else if (c === 'deny') finish(resolve, 'deny');
+      else if (await superseded().catch(() => false)) finish(resolve, 'deny');
     };
     const onBell = () => void check();
     drive.bell.add(onBell);

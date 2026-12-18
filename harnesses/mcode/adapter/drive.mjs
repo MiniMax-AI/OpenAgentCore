@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { buildRunScope } from './scope.mjs';
 import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
-import { pendingToolCalls, continuationSpec, pendingInterrupt } from './pending.mjs';
+import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from './pending.mjs';
 import { imageAttachments } from './media.mjs';
 import { settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
@@ -33,6 +33,10 @@ export function newDrive(params, peer) {
     lease: new AbortController(),
     detach: new AbortController(),
     waits: { models: 0, ops: 0, approvals: new Set() },
+    // Steering claims live in memory for this drive only. `carried` is the input seq the turn's own
+    // request carries (not re-drained); `claimed` are the seqs this drive has drained but whose user
+    // record is not yet appended. Durable consumption is the user record's `use:` key (history.mjs).
+    steering: { carried: new Set(), claimed: new Set() },
     bell: new Set(),
     cancelled: false,
     interrupted: false,
@@ -56,7 +60,9 @@ export async function runDrive(engine, drive, facade) {
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
   const pending = pendingToolCalls(records);
-  const firstMessage = inputs.find((e) => e && hasText(e));
+  // Only a user.message starts a turn. A sandbox notice (system.message) rides along with the next
+  // turn as steering; it never starts one of its own (the store does not wake the thread for it).
+  const firstMessage = inputs.find((e) => startsTurn(e));
 
   // DECIDE.
   let request;
@@ -221,6 +227,8 @@ function stopReasonOf() {
 function newTurnRequest(drive, inputEvent) {
   const text = textOfInput(inputEvent);
   const attachments = imageAttachments(inputEvent);
+  // The request carries this input, so steering must not re-drain it.
+  drive.steering.carried.add(inputEvent.seq);
   return {
     input: { text, ...(attachments.length > 0 ? { attachments } : {}) },
     genuineUserQueryText: text,
@@ -260,14 +268,6 @@ async function resolveNetwork(ports) {
   } catch {
     return 'none';
   }
-}
-
-function hasText(ev) {
-  const b = ev?.body || {};
-  if (typeof b.text === 'string' && b.text.length > 0) return true;
-  if (typeof b.content === 'string' && b.content.length > 0) return true;
-  if (Array.isArray(b.content) && b.content.length > 0) return true;
-  return false;
 }
 
 function textOfInput(ev) {

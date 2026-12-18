@@ -4,9 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
-import { pendingToolCalls, continuationSpec } from '../adapter/pending.mjs';
+import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
+import { createSteering } from '../adapter/steering.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -330,6 +331,58 @@ test('the asset materializer hands the core the bytes inline and reads no file',
   assert.equal(r.inlineMedia.id, '1-0');
   assert.equal(r.inlineMedia.data, 'QUJD');
   assert.equal(r.inlineMedia.sizeBytes, 3);
+});
+
+function steerDrive(unconsumed) {
+  const drive = {
+    ref: { sessionId: 's', threadId: 'main' },
+    steering: { carried: new Set(), claimed: new Set() },
+    ports: { log: { unconsumedInputs: async () => unconsumed } },
+  };
+  return drive;
+}
+
+test('drainSteering drains every pending user message and notice, in seq order, once each', async () => {
+  const inputs = [
+    { seq: 2, type: 'user.message', body: { content: [{ type: 'text', text: 'first' }] } },
+    { seq: 4, type: 'system.message', body: { text: 'the sandbox was restarted' } },
+    { seq: 3, type: 'user.message', body: { content: [{ type: 'text', text: 'second' }] } },
+  ];
+  const drive = steerDrive(inputs);
+  const control = createSteering(drive);
+  const drained = await control.drainSteering();
+  // All three, oldest first; the notice rides along as a steering message.
+  assert.deepEqual(drained.map((m) => m.userMessageId), ['msg-user-v1-2', 'msg-user-v1-3', 'msg-user-v1-4']);
+  assert.equal(drained[0].genuineUserQueryText, 'first');
+  assert.equal(drained[2].genuineUserQueryText, 'the sandbox was restarted');
+  // Claimed, so a second drain returns nothing.
+  assert.deepEqual(await control.drainSteering(), []);
+  // restoreSteering unclaims, so they drain again.
+  await control.restoreSteering(drained);
+  assert.equal((await control.drainSteering()).length, 3);
+});
+
+test('drainSteering does not re-drain the input the request already carries', async () => {
+  const drive = steerDrive([{ seq: 7, type: 'user.message', body: { content: [{ type: 'text', text: 'carried' }] } }]);
+  drive.steering.carried.add(7);
+  assert.deepEqual(await createSteering(drive).drainSteering(), []);
+});
+
+test('startsTurn starts a turn only for a user.message with content, never a notice', () => {
+  assert.equal(startsTurn({ type: 'user.message', body: { content: [{ type: 'text', text: 'hi' }] } }), true);
+  assert.equal(startsTurn({ type: 'user.message', body: { content: [{ type: 'image', source: {} }] } }), true);
+  // A sandbox notice carries text but must not start a turn.
+  assert.equal(startsTurn({ type: 'system.message', body: { text: 'the sandbox was restarted' } }), false);
+  assert.equal(startsTurn({ type: 'user.message', body: { content: [] } }), false);
+});
+
+test('tryBeginClose holds for a pending message and closes when final', async () => {
+  const drive = steerDrive([{ seq: 9, type: 'user.message', body: { content: [{ type: 'text', text: 'late' }] } }]);
+  const control = createSteering(drive);
+  assert.deepEqual(await control.tryBeginClose({}), { closed: false, reason: 'steer-pending' });
+  assert.deepEqual(await control.tryBeginClose({ final: true }), { closed: true });
+  const empty = createSteering(steerDrive([]));
+  assert.deepEqual(await empty.tryBeginClose({}), { closed: true });
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {

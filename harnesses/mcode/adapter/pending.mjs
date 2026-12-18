@@ -44,6 +44,17 @@ export function continuationSpec(H, records) {
   return { resumeFrom: 'tail' };
 }
 
+// Whether an input event starts a new turn: a user.message with content. A sandbox notice
+// (system.message) or any other input type never starts a turn; a notice rides along as steering.
+export function startsTurn(ev) {
+  if (ev?.type !== 'user.message') return false;
+  const b = ev.body || {};
+  if (typeof b.text === 'string' && b.text.length > 0) return true;
+  if (typeof b.content === 'string' && b.content.length > 0) return true;
+  if (Array.isArray(b.content) && b.content.length > 0) return true;
+  return false;
+}
+
 // The oldest unconsumed user.interrupt event, or null. A raw interrupt carries no input_event_id;
 // the adapter writes a consumption event (same type, with input_event_id sevt_<seq>) to settle it.
 export function pendingInterrupt(events) {

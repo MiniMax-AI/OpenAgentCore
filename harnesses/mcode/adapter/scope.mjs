@@ -9,6 +9,7 @@ import { gate } from './calls.mjs';
 import { createPermissions, evaluateToolPermission } from './permissions.mjs';
 import { createTurnUsageRecorder } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
+import { createSteering } from './steering.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -75,7 +76,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
   const host = {
     events: facade.events,
     history: historyProvider,
-    control: staticTurnControl(),
+    control: createSteering(drive),
     session: {
       get: async (sessionId) =>
         sessionId === drive.ref.sessionId
@@ -153,14 +154,3 @@ const NO_REMINDERS = {
   confirmBackgroundTaskReads: () => [],
 };
 
-function staticTurnControl() {
-  return {
-    drainSteering: async () => [],
-    ackSteering: async () => undefined,
-    restoreSteering: async () => undefined,
-    tryBeginClose: async () => ({ closed: true }),
-    cancelClose: async () => true,
-    sealAbnormalTerminal: async () => undefined,
-    toolResultTail: { open: async () => true, closeAndClaim: async () => [], ack: async () => undefined },
-  };
-}

@@ -552,6 +552,67 @@ func TestMcodeImages(t *testing.T) {
 	}
 }
 
+// waitUntilRunning waits until a command matching the marker is running in the fake sandbox.
+func waitUntilRunning(t *testing.T, marker string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		out, _ := exec.Command("pgrep", "-f", marker).Output()
+		if strings.TrimSpace(string(out)) != "" {
+			return
+		}
+	}
+	t.Fatalf("the command %q never started", marker)
+}
+
+// TestMcodeSteering is the U8 check: every message that arrives while a turn runs joins it, drained
+// once each at a boundary, and a sandbox notice rides along without starting a turn of its own.
+func TestMcodeSteering(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	// A short bash hold gives a window to post during the turn; it completes so the turn reaches
+	// the boundary that drains the posted messages.
+	sid := mcodeAgentSession(in, modelURL, "[bash:sleep 4; printf STEERHELD]")
+	waitUntilRunning(t, "sleep 4")
+	// Three messages posted at once while the plugin would post them.
+	in.send(sid, message("[remember:STEER1]"), message("[remember:STEER2]"), message("[remember:STEER3]"))
+	for _, mark := range []string{"STEER1", "STEER2", "STEER3"} {
+		in.waitFor(sid, "Noted "+mark)
+	}
+	// Each message was consumed exactly once: one input record plus the three steered.
+	_, evs := in.events(sid)
+	userMsgs := 0
+	for _, e := range evs {
+		if e["type"] == "user.message" {
+			userMsgs++
+		}
+	}
+	if userMsgs != 4 {
+		t.Fatalf("want 4 user.message records (1 input + 3 steered), got %d:\n%s", userMsgs, mustEvents(in, sid))
+	}
+	// A sandbox notice (system.message), which a client cannot post, does not start a turn of its
+	// own and rides along as steering. That is covered by the startsTurn and drainSteering node
+	// tests, since a direct store write races the running server's cached head seq.
+}
+
+// TestMcodeApprovalSuperseded is the U8 check (graft 5): a user message that arrives while a tool
+// call waits for approval denies the call, and the message is answered in the same turn.
+func TestMcodeApprovalSuperseded(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAskSession(in, modelURL, "[bash:printf SHOULDNOTRUN]")
+	in.waitFor(sid, `"requires_action"`)
+	// A new user message supersedes the waiting ask.
+	in.send(sid, message("[remember:SUPERSEDE]"))
+	in.waitFor(sid, "Noted SUPERSEDE")
+	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: SHOULDNOTRUN") {
+		t.Fatalf("the superseded command ran:\n%s", raw)
+	}
+}
+
 // TestMcodePreviews is the U6 check: the live preview frames for a streamed message carry the same
 // event ids as the committed agent.thinking and agent.message events, and the first delta arrives
 // before the message ends (the safety port holds nothing back).
