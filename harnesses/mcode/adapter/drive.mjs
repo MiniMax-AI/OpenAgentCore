@@ -57,13 +57,17 @@ export async function runDrive(engine, drive, facade) {
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
-  const lastRecordSeq = located.length > 0 ? located[located.length - 1].seq || 0 : 0;
+  // The context revision is the seq of the latest context-advancing event. A kept record after a
+  // compaction keeps its original (older) seq, so the revision, not the last record's seq, is the
+  // boundary for "did a closing idle follow the context".
+  const contextSeq = Number(ctxHead?.revision) || 0;
   const inputs = await ports.log.unconsumedInputs();
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
   const pending = pendingToolCalls(records);
-  // Only a user.message starts a turn. A sandbox notice (system.message) rides along with the next
-  // turn as steering; it never starts one of its own (the store does not wake the thread for it).
+  // Only a user.message starts a turn. A sandbox notice (system.message) wakes an idle thread (the
+  // store treats it as a client-wake event) but never starts a turn of its own: it rides along with
+  // the next turn as steering, and on a bare wake the turn-continuation guard below idles again.
   const firstMessage = inputs.find((e) => startsTurn(e));
 
   // DECIDE.
@@ -78,14 +82,18 @@ export async function runDrive(engine, drive, facade) {
     request = newTurnRequest(drive, firstMessage);
   } else {
     // Continue an interrupted turn, but only when no closing idle follows the tail. A turn that
-    // already ended (/stop, a failure, or a normal close) must not be resumed by a spurious wake,
-    // such as a sandbox notice; a requires_action idle is in place and does not close the turn.
-    const spec = (await closedAfterTail(ports, lastRecordSeq)) ? null : continuationSpec(H, records);
+    // already ended (/stop, a failure, or a normal close) must not be resumed by a spurious wake
+    // such as a sandbox notice (which wakes an idle thread); a requires_action idle is in place and
+    // does not close the turn.
+    const closingReason = await closingStopReason(ports, contextSeq);
+    const spec = closingReason ? null : continuationSpec(H, records);
     if (spec) {
       request = continuationRequest(drive, spec);
     } else {
-      // The context ends in a finished turn (or is empty): idle only, do not re-sample.
-      await ensureIdle(ports, { type: 'end_turn' });
+      // Nothing to continue: re-assert the turn's own closing idle (keeping interrupted/end_turn),
+      // or close a finished-but-unidled or empty context (e.g. C11). A spurious wake returns the
+      // head to idle, unchanged, and does not re-sample the model.
+      await ensureIdle(ports, closingReason ?? { type: 'end_turn' });
       return done(null);
     }
   }
@@ -242,14 +250,17 @@ function newTurnRequest(drive, inputEvent) {
   };
 }
 
-// Whether a closing idle (not a requires_action pause) was written after the last context record,
-// which means the turn ended and must not be continued.
-export async function closedAfterTail(ports, seq) {
+// The stop reason of the closing idle written after the context tail, or null if the turn is still
+// open. A requires_action pause does not close the turn. A closed turn must not be continued by a
+// spurious wake (a sandbox notice wakes an idle thread), and its reason is re-asserted unchanged so
+// an interrupted turn stays interrupted.
+export async function closingStopReason(ports, seq) {
   const idles = await ports.log.read(undefined, { types: ['session.status_idle'], afterSeq: seq, order: 'asc' }).catch(() => []);
-  return (Array.isArray(idles) ? idles : []).some((e) => {
+  const closing = (Array.isArray(idles) ? idles : []).filter((e) => {
     const type = e?.body?.stop_reason?.type;
     return (e.seq || 0) > seq && type && type !== 'requires_action';
   });
+  return closing.length ? closing[closing.length - 1].body.stop_reason : null;
 }
 
 function continuationRequest(drive, continuation) {

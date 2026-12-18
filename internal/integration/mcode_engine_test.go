@@ -635,6 +635,51 @@ func TestMcodeSteering(t *testing.T) {
 	// tests, since a direct store write races the running server's cached head seq.
 }
 
+// TestMcodeSteeringCrash is the U8 S4 check: a driver that dies after draining a steering message,
+// before its record, loses nothing — the input stays unconsumed and the next drive answers it.
+func TestMcodeSteeringCrash(t *testing.T) {
+	sentinel := filepath.Join(t.TempDir(), "crash-S4")
+	os.Setenv("OAC_MCODE_CRASH_AT", "S4")
+	os.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+	defer os.Unsetenv("OAC_MCODE_CRASH_AT")
+	defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[bash:sleep 4; printf HELD]")
+	waitUntilRunning(t, "sleep 4")
+	in.send(sid, message("[remember:S4MARK]"))
+	recovered := false
+	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if strings.Contains(mustEvents(in, sid), "Noted S4MARK") {
+			recovered = true
+			break
+		}
+	}
+	if !recovered {
+		t.Fatalf("the steered message was lost across the S4 crash:\n%s", in.log)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatal("S4 never fired; the drain boundary was not reached")
+	}
+	// The message was answered exactly once.
+	_, evs := in.events(sid)
+	noted := 0
+	for _, e := range evs {
+		if e["type"] == "agent.message" {
+			for _, b := range e["content"].([]any) {
+				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "Noted S4MARK") {
+					noted++
+				}
+			}
+		}
+	}
+	if noted != 1 {
+		t.Fatalf("the steered message was answered %d times, want once", noted)
+	}
+}
+
 // TestMcodeApprovalSuperseded is a U8 check: a user message that arrives while a tool
 // call waits for approval denies the call, and the message is answered in the same turn.
 func TestMcodeApprovalSuperseded(t *testing.T) {
@@ -838,12 +883,13 @@ func TestMcodeParityDryRun(t *testing.T) {
 		t.Fatalf("export produced no turns: %+v", exported)
 	}
 
-	// replay: a crafted task set covering the parity dimensions (a skill, a web_fetch, a mid-run
-	// message, a /stop, and a task forced past the window).
+	// replay: a crafted task set covering the parity dimensions (a skill, a web_fetch, a tool the
+	// adapter refuses, a mid-run message, a /stop, and a task forced past the window).
 	tasks := []map[string]any{
 		{"label": "text", "model": "default", "messages": []any{"[remember:PX]"}},
 		{"label": "skill", "model": "default", "skills": []any{map[string]any{"type": "custom", "skill_id": skillID}}, "messages": []any{"[skill:parity-skill]"}},
 		{"label": "web_fetch", "model": "default", "messages": []any{"[fetch:" + target.URL + "/]"}},
+		{"label": "toolsearch", "model": "default", "messages": []any{"[toolsearch]"}},
 		{"label": "mid-tool", "model": "default", "scripted": "mid_tool", "messages": []any{"[bash:sleep 3; printf HELD]", "[remember:MIDMSG]"}},
 		{"label": "stop", "model": "default", "scripted": "stop_bash", "messages": []any{"[bash:sleep 28573; printf X]"}},
 		{"label": "past-window", "model": "default", "messages": []any{"[big:50000]", "[remember:PW]"}},
@@ -858,20 +904,20 @@ func TestMcodeParityDryRun(t *testing.T) {
 		t.Fatalf("report: %v", err)
 	}
 	reportText := string(md)
+	t.Logf("parity report:\n%s", reportText)
+	// Value-bearing assertions, so the dry run proves the tool measured the real facts.
 	for _, want := range []string{
-		"parity report", "## Task 1", "## Result:",
-		"token usage is nonzero", "web_fetch_requests match", "final stop reason matches",
-		"skill body reached the model", "mid-run message answered in one turn", "mcode compactions",
+		"parity report", "## Result: no unexpected differences",
+		"web_fetch_requests match (builtin=1 mcode=1)", // the fetch ran and was counted once on both
+		"skill body reached the model (tool result): true",
+		"mcode compactions: 1",                     // the past-window task compacted on mcode
+		"mcode tool_search/mcp_invoke calls refused: 1", // the model reached for tool_search; mcode refused it
+		"final stop reason matches (builtin=interrupted mcode=interrupted)", // the /stop task
 	} {
 		if !strings.Contains(reportText, want) {
 			t.Fatalf("report missing %q:\n%s", want, reportText)
 		}
 	}
-	// The dry run must surface no unexpected difference between the engines.
-	if !strings.Contains(reportText, "## Result: no unexpected differences") {
-		t.Fatalf("parity dry run found unexpected differences:\n%s", reportText)
-	}
-	t.Logf("parity report:\n%s", reportText)
 }
 
 func runParity(t *testing.T, env []string, args ...string) {

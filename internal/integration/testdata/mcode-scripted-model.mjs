@@ -293,6 +293,8 @@ const server = http.createServer((req, res) => {
       systemRole: completions ? (body.messages?.find((mm) => mm.role === 'system' || mm.role === 'developer')?.role ?? null) : null,
       availableSkills: /<available_skills>/.test(sys),
       systemHead: sys.slice(0, 600),
+      // The tokens this request reports, so a parity run can sum the log against session usage.
+      usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens },
       reply: out,
     });
     if (completions) writeCompletions(res, out, !!body.stream, opts);

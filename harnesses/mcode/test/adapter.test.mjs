@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
-import { closedAfterTail } from '../adapter/drive.mjs';
+import { closingStopReason, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
@@ -414,17 +414,43 @@ test('the vendored web_fetch fetcher is a byte copy of builtin, so mcode fetches
   }
 });
 
-test('closedAfterTail sees a closing idle after the tail but not a requires_action pause', async () => {
+test('closingStopReason returns the closing idle after the tail, not a requires_action pause', async () => {
   const ports = (idles) => ({ log: { read: async () => idles } });
-  // A plain idle after the tail: the turn closed.
-  assert.equal(await closedAfterTail(ports([{ seq: 9, body: { stop_reason: { type: 'end_turn' } } }]), 5), true);
-  // An interrupt close counts too.
-  assert.equal(await closedAfterTail(ports([{ seq: 9, body: { stop_reason: { type: 'interrupted' } } }]), 5), true);
+  // A plain idle after the tail: the turn closed end_turn.
+  assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'end_turn' } } }]), 5), { type: 'end_turn' });
+  // An interrupt close is reported as interrupted, so it can be re-asserted unchanged.
+  assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'interrupted' } } }]), 5), { type: 'interrupted' });
   // A requires_action pause is in place, not a close.
-  assert.equal(await closedAfterTail(ports([{ seq: 9, body: { stop_reason: { type: 'requires_action' } } }]), 5), false);
+  assert.equal(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'requires_action' } } }]), 5), null);
   // An idle before the tail (an earlier turn) does not count.
-  assert.equal(await closedAfterTail(ports([{ seq: 3, body: { stop_reason: { type: 'end_turn' } } }]), 5), false);
-  assert.equal(await closedAfterTail(ports([]), 5), false);
+  assert.equal(await closingStopReason(ports([{ seq: 3, body: { stop_reason: { type: 'end_turn' } } }]), 5), null);
+  assert.equal(await closingStopReason(ports([]), 5), null);
+});
+
+test('a bare wake on a turn that closed interrupted re-idles interrupted and does not re-sample', async () => {
+  // The /stop case: the tail is the interrupt tool result (seq 4), the closing idle interrupted
+  // follows it (seq 5). A notice then wakes the idle thread; DECIDE must re-idle, not continue.
+  const appended = [];
+  let sampled = false;
+  const ports = {
+    log: {
+      context: async () => ({ revision: 4, records: [{ record: { role: 'assistant', content: [{ type: 'text', text: 'stopped' }] } }] }),
+      unconsumedInputs: async () => [{ type: 'system.message', seq: 6, body: { text: 'the sandbox was restarted' } }],
+      interrupts: async () => [],
+      read: async () => [{ seq: 5, body: { stop_reason: { type: 'interrupted' } } }],
+    },
+    writer: { append: async (evs) => { appended.push(...evs); } },
+  };
+  const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
+  drive.ports = ports;
+  // H.inspectContinuationHistory would be the only re-sample path; mark it so a call is caught.
+  const engine = { H: { inspectContinuationHistory: () => { sampled = true; return { resumeFrom: 'tail' }; } } };
+  const reply = await runDrive(engine, drive, null);
+  assert.equal(reply.closed, true);
+  assert.equal(sampled, false, 'a closed turn must not be re-sampled by a bare wake');
+  const idles = appended.filter((e) => e.type === 'session.status_idle');
+  assert.equal(idles.length, 1, 'exactly one idle re-asserted');
+  assert.deepEqual(idles[0].body.stop_reason, { type: 'interrupted' }, 'interrupted is preserved, not rewritten to end_turn');
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {

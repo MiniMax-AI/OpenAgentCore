@@ -207,11 +207,11 @@ function compare(task, b, m, modelLog) {
   // Card: both answer (or both error), and mcode's steps are builtin's plus maybe `skill`.
   flag(b.card.answer === m.card.answer || (b.card.error && m.card.error), `both produce an answer (builtin=${b.card.answer} mcode=${m.card.answer})`);
   const mSteps = m.card.steps.filter((s) => s !== 'skill');
-  flag(sameStepMultiset(b.card.steps.filter((s) => s !== 'skill'), mSteps) || task.scripted != null, `step names match aside from skill (builtin=${JSON.stringify(b.card.steps)} mcode=${JSON.stringify(m.card.steps)})`);
+  flag(sameStepMultiset(b.card.steps.filter((s) => s !== 'skill'), mSteps), `step names match aside from skill (builtin=${JSON.stringify(b.card.steps)} mcode=${JSON.stringify(m.card.steps)})`);
   flag(b.card.failed.length === m.card.failed.length, `failed-step count matches (builtin=${b.card.failed.length} mcode=${m.card.failed.length})`);
 
   // Final stop reason matches (mcode never surfaces max_tokens; /stop is interrupted on both).
-  flag(b.card.stop === m.card.stop || task.scripted != null, `final stop reason matches (builtin=${b.card.stop} mcode=${m.card.stop})`);
+  flag(b.card.stop === m.card.stop, `final stop reason matches (builtin=${b.card.stop} mcode=${m.card.stop})`);
 
   // Usage: nonzero tokens on both; and equal to the model log's sum when a log is given.
   flag((b.usage.input_tokens || 0) > 0 && (m.usage.input_tokens || 0) > 0, `token usage is nonzero (builtin=${b.usage.input_tokens} mcode=${m.usage.input_tokens})`);
@@ -224,13 +224,20 @@ function compare(task, b, m, modelLog) {
   if (task.scripted === 'mid_tool') flag(b.idles === m.idles, `mid-run message answered in one turn (builtin idles=${b.idles} mcode idles=${m.idles})`);
 
   // Observed differences a person reads in the card pairs: thinking, images, the skill body reaching
-  // the model, compaction, and the disclosure-tool and max_tokens counters (both expected 0).
+  // the model, compaction, and the counters the owner decides from.
   expect(hasType(m.events, 'agent.thinking'), 'mcode agent.thinking present');
   expect(firstRequestImages(m.events), 'mcode image blocks on the first user record');
   expect(skillBodyReached(m.events), 'mcode skill body reached the model (tool result)');
   expect(countType(m.events, 'agent.thread_context_compacted'), 'mcode compactions');
-  expect(countDisclosureCalls(m.events), 'mcode tool_search/mcp_invoke calls (expect 0)');
-  expect(countMaxTokens(m.events), 'mcode max_tokens stops drawn as failed (expect 0)');
+  // How often the model reached for a tool the adapter refuses; a nonzero count says a revisit is
+  // worth it. A refused call leaves the refusal as the tool result, with no agent.tool_use.
+  expect(countDisclosureCalls(m.events), 'mcode tool_search/mcp_invoke calls refused');
+  // Failed reads of the attachment reminder's path (an image the core did not inline); if common,
+  // revisit by storing the image as a session file.
+  expect(countReminderPathReadErrors(m.events), 'mcode failed reads of the reminder path');
+  // mcode ends a max_tokens turn end_turn, so a max_tokens stop is not visible in events (the
+  // model-request log would show it). See DEPARTURES.
+  expect('not observable in events', 'mcode max_tokens stops');
   return { notes, unexpected };
 }
 
@@ -240,8 +247,20 @@ function sameStepMultiset(a, b) {
 }
 function hasType(evs, t) { return evs.some((e) => e.type === t); }
 function countType(evs, t) { return evs.filter((e) => e.type === t).length; }
-function countDisclosureCalls(evs) { return evs.filter((e) => e.type === 'agent.tool_use' && (e.name === 'tool_search' || e.name === 'mcp_invoke')).length; }
-function countMaxTokens(evs) { return evs.filter((e) => e.type === 'session.status_idle' && e.stop_reason?.type === 'max_tokens').length; }
+// A refused disclosure tool leaves its refusal as the tool result (no agent.tool_use), so count
+// tool results whose text is the adapter's refusal for tool_search or mcp_invoke.
+function countDisclosureCalls(evs) {
+  return evs.filter((e) => e.type === 'agent.tool_result' && Array.isArray(e.content) && e.content.some((b) => /(tool_search|mcp_invoke) is not available/.test(b.text || ''))).length;
+}
+// Failed read tool calls whose path looks like an attachment reminder's name (<seq>-<k>.<ext>).
+function countReminderPathReadErrors(evs) {
+  const errored = new Set(evs.filter((e) => e.type === 'agent.tool_result' && e.is_error === true).map((e) => e.tool_use_id));
+  return evs.filter((e) => {
+    if (e.type !== 'agent.tool_use' || e.name !== 'read' || !errored.has(e.id)) return false;
+    const path = e.input?.file_path || e.input?.path || '';
+    return /(^|\/)\d+-\d+\.[a-z0-9]+$/i.test(path);
+  }).length;
+}
 function firstRequestImages(evs) {
   const u = evs.find((e) => e.type === 'user.message');
   return Array.isArray(u?.content) ? u.content.filter((b) => b?.type === 'image').length : 0;

@@ -8,6 +8,7 @@
 // starts the next drive. A sandbox notice (system.message) rides along with the next turn as a
 // steering message but never wakes the thread on its own, so it does not start a turn.
 import { imageAttachments } from './media.mjs';
+import { maybeCrash } from './crash.mjs';
 
 const SEVT = /sevt_(\d+)/;
 
@@ -60,6 +61,10 @@ export function createSteering(drive) {
         state.claimed.add(ev.seq);
         out.push(steeringMessage(ev));
       }
+      // S4: the driver dies after a message is drained and claimed (in memory), before its user
+      // record is written. The claim is lost, the input stays unconsumed in OAC, and the next drive
+      // takes it.
+      if (out.length > 0) maybeCrash('S4');
       return out;
     },
     ackSteering: async () => undefined,
