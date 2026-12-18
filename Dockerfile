@@ -99,7 +99,7 @@ COPY harnesses/harnesses.json /opt/oac/harnesses/harnesses.json
 RUN oac-server -seal-harness-manifest /opt/oac/harnesses/harnesses.json
 ENV OAC_CONSOLE_DIR=/opt/oac/console \
     OAC_HARNESS_MANIFEST=/opt/oac/harnesses/harnesses.json \
-    OAC_DEFAULT_HARNESS=builtin \
+    OAC_DEFAULT_HARNESS=mcode \
     OAC_MSB_RUNTIME=/opt/oac/msb \
     MICROSANDBOX_FFI_PATH=/opt/oac/msb/ffi/libmicrosandbox_go_ffi.so
 # Runs as a normal user. The state directories exist so that the volumes mounted there,

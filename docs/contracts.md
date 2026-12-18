@@ -418,7 +418,7 @@ entry that fails is not available: the reason is logged, and administrators see 
 | Setting | Flag | |
 |---|---|---|
 | `OAC_HARNESS_MANIFEST` | `-harness-manifest` | The manifest. Without it no harness is installed. |
-| `OAC_DEFAULT_HARNESS` | `-default-harness` | `id` or `id@version`: the harness of an agent that names none. The image and the Mode A control script set `builtin`. |
+| `OAC_DEFAULT_HARNESS` | `-default-harness` | `id` or `id@version`: the harness of an agent that names none. The image and the Mode A control script set `mcode`. |
 
 When the default is not set, not installed or not available, a session of an agent that
 names no harness is refused at creation with the reason. No other harness takes its place.
@@ -480,7 +480,7 @@ A driver reports each model request with a `span.model_request_end` event whose
 the only place the server reads tokens from. A driver that meters each physical attempt keys the
 event `mr:<call_id>:<attempt>`, so a retried or re-run request counts once.
 
-A driver reads two optional fields the server fills for it, both ignored by the bundled engine: a
+A driver reads two optional fields the server fills for it, both ignored by `builtin`: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),
 and a skill record's `mount_path` (where the dispatcher mounts that skill's files).
 

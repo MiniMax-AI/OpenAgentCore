@@ -29,7 +29,7 @@ The installation directory holds:
 | Path | Content |
 |---|---|
 | `bin/` | `oac-server`, `oac-dispatcher` and the control script `oac-ctl` |
-| `console/`, `harnesses/` | The Console, and the `builtin` harness with its sealed [manifest](./contracts.md#manifest) |
+| `console/`, `harnesses/` | The Console, and the harnesses with their sealed [manifest](./contracts.md#manifest) |
 | `config.env` | Settings, read by `oac-ctl` |
 | `data/` | `secrets.json` (the [secrets](./deployment-modes.md#secrets)), uploaded files, the log and the PID file |
 
