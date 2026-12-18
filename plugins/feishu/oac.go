@@ -220,12 +220,12 @@ func (c *oacClient) deleteFile(ctx context.Context, group, fileID string) error 
 
 // sessionEvent is a session event, reduced to the fields a card is drawn from.
 type sessionEvent struct {
-	ID        string          `json:"id"`
-	Type      string          `json:"type"`
-	Name      string          `json:"name"`
-	MCPServer string          `json:"mcp_server_name"`
-	Input     json.RawMessage `json:"input"`
-	Content   []struct {
+	At           time.Time `json:"processed_at"`
+	PreviewBytes int64     `json:"-"` // count bytes without forwarding any draft text
+	ID           string    `json:"id"`
+	Type         string    `json:"type"`
+	Name         string    `json:"name"`
+	Content      []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
@@ -236,9 +236,6 @@ type sessionEvent struct {
 		Type     string   `json:"type"`
 		EventIDs []string `json:"event_ids"`
 	} `json:"stop_reason"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
 }
 
 func (e *sessionEvent) text() string {
@@ -338,7 +335,7 @@ func (c *oacClient) stream(ctx context.Context, group, sessionID string, afterSe
 func (c *oacClient) streamOnce(ctx context.Context, group, sessionID string, afterSeq int64, deliver func(sessionEvent)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/sessions/%s/events/stream?after_seq=%d", c.base, url.PathEscape(sessionID), afterSeq), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/sessions/%s/events/stream?after_seq=%d&event_deltas=agent.message&event_deltas=agent.thinking", c.base, url.PathEscape(sessionID), afterSeq), nil)
 	if err != nil {
 		return err
 	}
@@ -373,10 +370,27 @@ func (c *oacClient) streamOnce(ctx context.Context, group, sessionID string, aft
 		case strings.HasPrefix(line, "data: "):
 			data = line[6:]
 		case line == "":
-			// Only frames with an ID are session events; pings and previews have none.
+			// Only frames with an ID are committed events. For a live TPS estimate
+			// count the bytes of the current draft, including thinking deltas.
 			var ev sessionEvent
 			if id != "" && json.Unmarshal([]byte(data), &ev) == nil {
 				deliver(ev)
+			} else if id == "" {
+				var p struct {
+					Type  string
+					ID    string `json:"event_id"`
+					Delta struct {
+						Thinking string
+						Content  struct{ Text string }
+					}
+				}
+				if json.Unmarshal([]byte(data), &p) == nil && p.Type == "event_delta" {
+					// A request's thinking and text blocks share the message ID.
+					msg, _, _ := strings.Cut(p.ID, ":")
+					if n := len(p.Delta.Thinking) + len(p.Delta.Content.Text); n > 0 && msg != "" {
+						deliver(sessionEvent{ID: msg, Type: p.Type, PreviewBytes: int64(n)})
+					}
+				}
 			}
 			id, data = "", ""
 		}

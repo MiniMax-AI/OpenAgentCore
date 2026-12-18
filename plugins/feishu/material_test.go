@@ -66,7 +66,7 @@ func TestAnImageIsSavedForTheAgentAndShownToAModelThatReadsImages(t *testing.T) 
 
 	w.modelReadsImages(true)
 	got := w.posted(1, 1, private("om_1", "image", `{"image_key":"img_a"}`))
-	want := "This message was sent to you in a Feishu private chat (message om_1, from ou_a). Your final reply is delivered there automatically.\n" +
+	want := "This message was sent to you in a Feishu private chat (message om_1, from ou_a). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.\n" +
 		"This message carries:\n- image 1 (image/png, 20 bytes): /mnt/session/uploads/om_1/image-1.png, also attached here as an image"
 	if got != want {
 		t.Errorf("posted:\n%s\nwant:\n%s", got, want)

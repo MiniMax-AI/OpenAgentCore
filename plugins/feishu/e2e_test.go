@@ -220,7 +220,7 @@ func TestAgainstARealServer(t *testing.T) {
 	// A private message makes a session and ends as one card with the scripted reply.
 	say("om_1", "Run `echo feishu-$((6*7)) $REGION $TOKEN` and tell me what it printed.")
 	answered(1, "The command printed: feishu-42 cn-north [REDACTED_SECRET:TOKEN]")
-	if card := feishu.card(1); !strings.Contains(card, "已完成") || !strings.Contains(card, "处理过程（1 步）") || !strings.Contains(card, "echo feishu-") {
+	if card := feishu.card(1); !strings.Contains(card, "已完成") || !strings.Contains(card, "处理过程 · 1 步") || strings.Contains(card, "echo feishu-") || !strings.Contains(card, "总耗时") || !strings.Contains(card, "沙箱启动") || !strings.Contains(card, "TPS ") || strings.Contains(card, "TPS —") || strings.Contains(card, "TPS ≈") {
 		t.Errorf("final card: %s", card)
 	}
 	list := sessions()
@@ -236,6 +236,9 @@ func TestAgainstARealServer(t *testing.T) {
 	// A second message goes on in the same session.
 	say("om_2", "Run `echo again-$((5+5))`")
 	answered(2, "The command printed: again-10")
+	if c := feishu.card(2); !strings.Contains(c, "沙箱复用") {
+		t.Errorf("second turn: %s", c)
+	}
 	if n := len(sessions()); n != 1 {
 		t.Fatalf("%d sessions after the second message", n)
 	}
@@ -255,7 +258,10 @@ func TestAgainstARealServer(t *testing.T) {
 
 	// The plugin is restarted in the middle of a turn; the same card still gets the result.
 	say("om_5", "Run `sleep 4 && echo late-$((20+3))`")
-	answered(5, "处理中 · 1 步")
+	answered(5, "处理中 · 正在运行 · 1 步")
+	if c := feishu.card(5); !strings.Contains(c, " · 已用 ") || !strings.Contains(c, "TPS ") || strings.Contains(c, "TPS —") {
+		t.Errorf("progress: %s", c)
+	}
 	stopPlugin()
 	t.Log("plugin stopped in the middle of the turn")
 	startPlugin()
@@ -263,21 +269,21 @@ func TestAgainstARealServer(t *testing.T) {
 	if cards := len(feishu.sent()); cards != 5 {
 		t.Errorf("%d cards for five messages", cards)
 	}
-	if card := feishu.card(5); strings.Count(card, "sleep 4") != 1 || !strings.Contains(card, "处理过程（1 步）") {
+	if card := feishu.card(5); strings.Count(card, "运行命令") != 1 || strings.Contains(card, "sleep 4") || !strings.Contains(card, "处理过程 · 1 步") {
 		t.Errorf("card after the restart: %s", card)
 	}
 
 	// A message sent while a turn runs joins it: the Agent takes it in at its next step, and
 	// the turn's answer is on one card, the later message's.
 	say("om_6", "Run `sleep 3 && echo slow-$((3+3))`")
-	answered(6, "处理中 · 1 步")
+	answered(6, "处理中 · 正在运行 · 1 步")
 	say("om_7", "Run `echo joined-$((4+4))`")
 	answered(6, "已并入下一条")
 	answered(7, "The command printed: joined-8")
-	if card := feishu.card(6); !strings.Contains(card, "sleep 3") || strings.Contains(card, "The command printed") {
+	if card := feishu.card(6); !strings.Contains(card, "运行命令") || strings.Contains(card, "sleep 3") || strings.Contains(card, "The command printed") {
 		t.Errorf("the card of the message that was joined: %s", card)
 	}
-	if card := feishu.card(7); !strings.Contains(card, "处理过程（1 步）") || strings.Contains(card, "sleep 3") {
+	if card := feishu.card(7); !strings.Contains(card, "处理过程 · 1 步") || strings.Contains(card, "sleep 3") {
 		t.Errorf("the card of the message that joined: %s", card)
 	}
 	if n, m := feishu.showing("The command printed: joined-8"), feishu.showing("The command printed: slow-6"); n != 1 || m != 0 {
@@ -286,7 +292,7 @@ func TestAgainstARealServer(t *testing.T) {
 
 	// /stop interrupts the running turn.
 	say("om_8", "[g4:slow-bash]")
-	answered(8, "处理中 · 1 步")
+	answered(8, "处理中 · 正在运行 · 1 步")
 	say("om_9", "/stop")
 	answered(9, "已停止。")
 	answered(8, "已按要求停止")
@@ -310,7 +316,7 @@ func TestAgainstARealServer(t *testing.T) {
 	feishu.has("om_file", "file_1", "file", []byte("the report says forty-two\n"))
 	feishu.deliver(t, testApp, private("om_file", "file", `{"file_key":"file_1","file_name":"Q3 report.txt"}`))
 	answered(12, "The command printed: This message was sent to you in a Feishu private chat (message om_file")
-	say("om_read", "Run `cd \"$OAC_FAKE_ROOTFS/mnt/session/uploads\" && cat om_file/Q3_report.txt && wc -c < om_image/image-1.png`")
+	say("om_read", "Run `cd \"$OAC_FAKE_ROOTFS/mnt/session/uploads\" && cat om_file/Q3_report.txt && wc -c < om_image/image-1.png | tr -d ' '`")
 	answered(13, "the report says forty-two")
 	if card := feishu.card(13); !strings.Contains(card, fmt.Sprintf("\\n%d", len(pngBytes))) {
 		t.Errorf("the image in the sandbox is not the image sent: %s", card)
@@ -342,8 +348,8 @@ func TestAgainstARealServer(t *testing.T) {
 	say("om_12", "/clear")
 	answered(15, "已清空上下文")
 	say("om_13", "Run `echo asked-$((9+9))`")
-	answered(16, "始终允许")
-	if card := feishu.card(16); !strings.Contains(card, "需要处理") || !strings.Contains(card, "echo asked-") {
+	answered(16, "需要先确认")
+	if card := feishu.card(16); !strings.Contains(card, "需要处理") || !strings.Contains(card, "运行命令") || strings.Contains(card, "echo asked-") {
 		t.Errorf("waiting card: %s", card)
 	}
 

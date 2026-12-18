@@ -33,6 +33,7 @@ type Message struct {
 	MessageID    string
 	RootID       string // the first message of the topic this one replies in
 	ParentID     string // the message this one replies to
+	ThreadID     string // the Feishu thread ID, when present
 	ChatID       string
 	ChatType     string // p2p | group
 	Kind         string // text, post, image, file, ...
@@ -58,9 +59,9 @@ type Transport interface {
 type Operations interface {
 	// BotInfo also proves the credentials: it needs a tenant token.
 	BotInfo(ctx context.Context) (name, openID string, err error)
-	// ReplyCard replies to a message with a card and returns the card's message ID. Calls
+	// ReplyCard replies to a message with a card and returns its message and thread IDs. Calls
 	// with the same uuid send at most one card.
-	ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, error)
+	ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, string, error)
 	// UpdateCard replaces a card in place.
 	UpdateCard(ctx context.Context, messageID, card string) error
 	// Fetch returns a message of a chat the bot is in.

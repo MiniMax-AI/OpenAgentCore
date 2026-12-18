@@ -1,11 +1,12 @@
 package feishu
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -24,27 +25,26 @@ const (
 	// Feishu rejects a card above about 30 KB of JSON.
 	cardBudget = 28000
 	bodyBudget = 12000
-	// A running card shows only the latest steps; the full list comes with the result.
+	// A running card folds the older rows and leaves the most recent ones open.
 	recentSteps = 4
 	// Steps kept for a turn. More than fit in a card anyway.
-	maxSteps    = 300
-	lineColumns = 60
+	maxSteps = 300
 )
 
 // view is what a turn has produced so far, built from its events in order.
 type view struct {
-	Text    string // the Agent's text since its last tool call
-	Before  string // its text before that, shown while nothing follows
-	Steps   []step // tool calls, oldest first
-	Skipped int    // older steps no longer in Steps
-	Error   string // the last error the session reported
+	Preparing bool
+	Metrics   string
+	Text      string // the Agent's text since its last tool call
+	Before    string // its text before that, shown while nothing follows
+	Steps     []step // thinking markers and tool calls, oldest first
+	Skipped   int    // older steps no longer in Steps
 }
 
 type step struct {
-	ID     string
-	Line   string
-	Failed bool
-	Custom bool // a custom tool: its result has to come from outside
+	ID, Name                       string
+	Start, End                     time.Time
+	Thinking, Done, Failed, Custom bool
 }
 
 func (v *view) apply(ev sessionEvent) {
@@ -53,84 +53,26 @@ func (v *view) apply(ev sessionEvent) {
 		if t := ev.text(); t != "" {
 			v.Text = strings.TrimSpace(v.Text + "\n\n" + t)
 		}
+	case "agent.thinking":
+		// Only the fact that the model thought, never what it thought.
+		v.Steps = append(v.Steps, step{Thinking: true})
 	case "agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use":
 		if v.Text != "" {
 			v.Before, v.Text = v.Text, ""
 		}
-		v.Steps = append(v.Steps, step{ID: ev.ID, Line: toolLine(ev), Custom: ev.Type == "agent.custom_tool_use"})
-		if len(v.Steps) > maxSteps {
-			v.Steps, v.Skipped = v.Steps[1:], v.Skipped+1
-		}
+		v.Steps = append(v.Steps, step{ID: ev.ID, Name: ev.Name, Start: ev.At, Custom: ev.Type == "agent.custom_tool_use"})
 	case "agent.tool_result", "agent.mcp_tool_result":
-		for i := len(v.Steps) - 1; i >= 0 && ev.IsError; i-- {
-			if id := v.Steps[i].ID; id == ev.ToolUseID || id == ev.MCPToolUseID {
-				v.Steps[i].Failed = true
+		for i := len(v.Steps) - 1; i >= 0; i-- {
+			st := &v.Steps[i]
+			if st.ID != "" && (st.ID == ev.ToolUseID || st.ID == ev.MCPToolUseID) {
+				st.Failed, st.Done, st.End = ev.IsError, true, ev.At
 				break
 			}
 		}
-	case "session.error":
-		if ev.Error != nil {
-			v.Error = ev.Error.Message
-		}
 	}
-}
-
-// toolLine is a tool call on one line: the tool, then its command or first argument.
-func toolLine(ev sessionEvent) string {
-	name := ev.Name
-	if ev.MCPServer != "" {
-		name = ev.MCPServer + " · " + name
+	if len(v.Steps) > maxSteps {
+		v.Steps, v.Skipped = v.Steps[1:], v.Skipped+1
 	}
-	var args map[string]json.RawMessage
-	_ = json.Unmarshal(ev.Input, &args)
-	arg := args["command"]
-	if arg == nil {
-		// The first argument as the model wrote it; a map would lose that order.
-		dec := json.NewDecoder(bytes.NewReader(ev.Input))
-		if _, err := dec.Token(); err == nil && dec.More() {
-			if _, err := dec.Token(); err == nil {
-				_ = dec.Decode(&arg)
-			}
-		}
-	}
-	detail := string(arg)
-	var s string
-	if json.Unmarshal(arg, &s) == nil {
-		detail = s
-	}
-	// Markdown and Feishu tags stay literal inside a line.
-	detail = strings.NewReplacer("<", "", ">", "", "`", "'").Replace(clip(detail, lineColumns-columns(name)))
-	return strings.TrimSpace("<font color='grey'>" + name + "</font> " + detail)
-}
-
-// Wide (CJK and full-width) characters take two columns in a card.
-func columns(s string) int {
-	n := 0
-	for _, r := range s {
-		if r >= 0x1100 && !(r >= 0x2000 && r <= 0x206f) {
-			n++
-		}
-		n++
-	}
-	return n
-}
-
-// clip puts s on one line of at most limit columns.
-func clip(s string, limit int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if columns(s) <= limit {
-		return s
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range s {
-		used += columns(string(r))
-		if used > limit-1 {
-			break
-		}
-		b.WriteRune(r)
-	}
-	return b.String() + "…"
 }
 
 // toJSON encodes a card. Cards are full of <font> tags; left unescaped they take a sixth of
@@ -180,6 +122,7 @@ func grey(s string) string { return "<font color='grey'>" + s + "</font>" }
 // of a failure in plain words, or for a waiting card what the turn waits for.
 func cardText(english bool, status string, v view, reason string) (title, color, body string) {
 	total := v.Skipped + len(v.Steps)
+	var notice string
 	text := v.Text
 	if text == "" {
 		text = v.Before
@@ -191,23 +134,44 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 	switch status {
 	case cardRunning:
 		title, color = pick(english, "处理中", "Working"), "blue"
-		if total > 0 {
-			title += pick(english, fmt.Sprintf(" · %d 步", total), fmt.Sprintf(" · %d steps", total))
+		stage := pick(english, "正在思考", "Thinking")
+		switch {
+		case v.Preparing:
+			stage = pick(english, "正在准备工作环境", "Preparing the environment")
+		case v.Text != "":
+			stage = pick(english, "正在整理回复", "Writing a reply")
+		case len(v.Steps) > 0 && !v.Steps[len(v.Steps)-1].Thinking:
+			stage = pick(english, "正在整理结果", "Reviewing results")
+			for _, st := range v.Steps {
+				if !st.Thinking && !st.Done {
+					stage = pick(english, "正在运行", "Running tools")
+					break
+				}
+			}
 		}
 		body = text
-		if body == "" && total == 0 {
-			// A card needs a body.
-			body = grey(pick(english, "正在处理，请稍候。", "Working on it."))
+		if total > 0 {
+			title += " · " + stage + " · " + stepCount(english, total)
+		} else if body == "" {
+			body = "**" + stage + "**"
 		}
 	case cardCompleted:
 		title, color = pick(english, "已完成", "Done"), "green"
 		body = text
+		// A question is a normal answer. It grants no tool permissions.
+		if head, rest, ok := strings.Cut(text, "\n"); ok && strings.TrimSpace(rest) != "" {
+			switch strings.Trim(head, " #*：:「」\r") {
+			case "需要你补充信息", "Input needed":
+				title, color = pick(english, "需要你补充信息", "Input needed"), "orange"
+				body, notice = strings.TrimSpace(rest), grey(pick(english, "直接回复这条消息即可继续。", "Reply here to continue."))
+			}
+		}
 		if body == "" {
 			body = pick(english, "已完成处理。", "Finished.")
 		}
 	case cardStopped:
 		title, color = pick(english, "已停止", "Stopped"), "grey"
-		body = strings.TrimSpace(text + "\n\n" + grey(pick(english, "已按要求停止。", "Stopped as asked.")))
+		body, notice = text, grey(pick(english, "已按要求停止。", "Stopped as asked."))
 	case cardMerged:
 		title, color = pick(english, "已并入下一条", "Merged into the next message"), "grey"
 		body = text
@@ -216,85 +180,193 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 		}
 	case cardWaiting:
 		title, color = pick(english, "需要处理", "Needs a change"), "orange"
-		body = strings.TrimSpace(text + "\n\n" + reason)
+		body, notice = text, reason
 	default:
 		title, color = pick(english, "执行失败", "Failed"), "red"
-		body = strings.TrimSpace(text + "\n\n" + pick(english, "这次没有完成。原因：", "This did not finish. Reason: ") + reason +
-			"\n\n" + grey(pick(english, "直接再发一条消息即可重试。", "Send another message to try again.")))
+		body = text
+		notice = excerpt(reason, bodyBudget/2, english) +
+			"\n\n" + grey(pick(english, "直接再发一条消息即可重试。", "Send another message to try again."))
+	}
+	// Reserve space for the action the sender can take, even on the plain fallback.
+	if notice != "" {
+		body = excerpt(body, bodyBudget-jsonSize(notice)-4, english)
+		return title, color, strings.TrimSpace(body + "\n\n" + notice)
 	}
 	return title, color, excerpt(body, bodyBudget, english)
 }
 
-// turnCard draws the one card of a turn: a coloured status line, the Agent's text, and its
-// tool calls, the latest few while it runs and all of them, folded, once it has ended.
-func turnCard(english bool, status string, v view, reason string) string {
-	title, color, body := cardText(english, status, v, reason)
-	total := v.Skipped + len(v.Steps)
-
-	lines := make([]string, len(v.Steps))
-	for i, st := range v.Steps {
-		lines[i] = st.Line
-		if st.Failed {
-			lines[i] += " <font color='red'>" + pick(english, "失败", "failed") + "</font>"
-		}
+func stepCount(english bool, n int) string {
+	if english && n == 1 {
+		return "1 step"
 	}
-	skipped := v.Skipped
-	build := func() string {
-		var elements []any
-		if body != "" {
-			elements = append(elements, map[string]any{"tag": "markdown", "content": body})
-		}
-		shown := lines
-		if skipped > 0 {
-			shown = append([]string{grey(pick(english, fmt.Sprintf("更早的 %d 步已省略", skipped), fmt.Sprintf("%d earlier steps left out", skipped)))}, lines...)
-		}
-		switch {
-		case len(lines) == 0:
-		case status == cardRunning:
-			for _, line := range lines[max(0, len(lines)-recentSteps):] {
-				elements = append(elements, map[string]any{"tag": "markdown", "content": line})
-			}
-		default:
-			if body != "" {
-				elements = append(elements, map[string]any{"tag": "hr"})
-			}
-			elements = append(elements, panel(
-				grey(pick(english, fmt.Sprintf("处理过程（%d 步）", total), fmt.Sprintf("Steps (%d)", total))), strings.Join(shown, "\n")))
-		}
-		return toJSON(map[string]any{
-			"schema": "2.0",
-			// update_multi lets the card be updated in place.
-			"config": map[string]any{"update_multi": true, "summary": map[string]string{"content": title}},
-			"header": map[string]any{"title": map[string]string{"tag": "plain_text", "content": title}, "template": color},
-			"body":   map[string]any{"padding": "12px 16px 12px 16px", "vertical_spacing": "6px", "elements": elements},
-		})
-	}
-	card := build()
-	// Too large: the oldest steps go first, and the card says how many.
-	for over := len(card) - cardBudget; over > 0 && len(lines) > 0; over = len(card) - cardBudget {
-		freed := 0
-		for len(lines) > 0 && freed < over+200 {
-			freed += jsonSize(lines[0]) + 2
-			lines, skipped = lines[1:], skipped+1
-		}
-		card = build()
-	}
-	return card
+	return fmt.Sprintf(pick(english, "%d 步", "%d steps"), n)
 }
 
-// panel is a folded, tinted block: the steps of a finished turn.
-func panel(title, content string) map[string]any {
-	return map[string]any{
-		"tag": "collapsible_panel", "expanded": false, "vertical_spacing": "4px", "padding": "0px 12px 8px 12px",
-		"background_color": "grey-50", "border": map[string]string{"color": "grey-50", "corner_radius": "8px"},
+func markdown(text string) map[string]string {
+	return map[string]string{"tag": "markdown", "content": text}
+}
+
+// Consecutive tool calls share one row. Keep arguments and results out of
+// the card, including the part that is initially folded in a group chat.
+func actions(english, running bool, calls []step) any {
+	var lines []string
+	var failed int
+	var lastEnd time.Time
+	bash, done := true, true
+	for _, st := range calls {
+		bash = bash && st.Name == "bash"
+		if st.End.After(lastEnd) {
+			lastEnd = st.End
+		}
+		line := pick(english, "调用工具", "Tool call")
+		switch st.Name {
+		case "bash":
+			line = pick(english, "运行命令", "Run command")
+		case "read":
+			line = pick(english, "读取文件", "Read file")
+		case "web_fetch":
+			line = pick(english, "读取网页", "Fetch page")
+		case "write", "edit":
+			line = pick(english, "编辑文件", "Edit file")
+		case "grep", "glob":
+			line = pick(english, "搜索文件", "Search files")
+		}
+		line = grey(line)
+		switch {
+		case st.Failed:
+			failed++
+			line += " <font color='red'>" + pick(english, "失败", "Failed") + "</font>"
+		case !st.Done:
+			done = false
+			label := pick(english, "未完成", "Incomplete")
+			if running {
+				label = pick(english, "进行中", "In progress")
+			}
+			line += " " + grey(label)
+		}
+		if st.Done && !st.Start.IsZero() && !st.End.Before(st.Start) {
+			line += " " + grey(fmt.Sprintf("%.1fs", st.End.Sub(st.Start).Seconds()))
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 1 {
+		return markdown(lines[0])
+	}
+	label := pick(english, "调用 %d 次工具", "%d tool calls")
+	if bash {
+		label = pick(english, "运行 %d 条命令", "%d commands")
+	}
+	title := grey(fmt.Sprintf(label, len(lines)))
+	if failed > 0 {
+		title += fmt.Sprintf(" <font color='red'>"+pick(english, "失败 %d 次", "%d failed")+"</font>", failed)
+	}
+	if !done && running {
+		title += " " + grey(pick(english, "进行中", "In progress"))
+	} else if done && !calls[0].Start.IsZero() && !lastEnd.Before(calls[0].Start) {
+		title += " " + grey(fmt.Sprintf("%.1fs", lastEnd.Sub(calls[0].Start).Seconds()))
+	}
+	if n := len(lines) - 16; n > 0 {
+		lines = append([]string{omitted(english, n)}, lines[n:]...)
+	}
+	return panel(title, []any{markdown(strings.Join(lines, "\n"))}, false)
+}
+
+func omitted(english bool, n int) string {
+	return grey(fmt.Sprintf(pick(english, "更早的 %d 步已省略", "%d earlier steps left out"), n))
+}
+
+// turnCard updates one card in place. Give the answer and footer priority
+// over older steps, leaving room for the header and both levels of panels.
+func turnCard(english bool, status string, v view, reason string) string {
+	title, color, body := cardText(english, status, v, reason)
+	running := status == cardRunning
+	var rows []any
+	budget := cardBudget - jsonSize(body) - jsonSize(v.Metrics) - 2400
+	end := len(v.Steps)
+	for end > 0 && len(rows) < 40 {
+		i := end - 1
+		var row any
+		if v.Steps[i].Thinking {
+			row = markdown(grey(pick(english, "思考", "Thinking")))
+		} else {
+			for i > 0 && !v.Steps[i-1].Thinking {
+				i--
+			}
+			row = actions(english, running, v.Steps[i:end])
+		}
+		budget -= len(toJSON(row)) + 1
+		if budget < 0 {
+			break
+		}
+		rows = append(rows, row)
+		end = i
+	}
+	slices.Reverse(rows)
+	if n := end + v.Skipped; n > 0 {
+		rows = append([]any{markdown(omitted(english, n))}, rows...)
+	}
+
+	var elements []any
+	if body != "" {
+		elements = append(elements, markdown(body))
+	}
+	rule := map[string]string{"tag": "hr"}
+	if running {
+		if n := len(rows) - recentSteps; n > 0 {
+			elements = append(elements, panel(grey(pick(english, "更早的步骤", "Earlier steps")), rows[:n], true), rule)
+			rows = rows[n:]
+		}
+		elements = append(elements, rows...)
+		if v.Metrics != "" {
+			elements = append(elements, rule)
+		}
+	} else {
+		if body != "" && (len(rows) > 0 || v.Metrics != "") {
+			elements = append(elements, rule)
+		}
+		if status == cardFailed {
+			for i := len(v.Steps) - 1; i >= 0; i-- {
+				if v.Steps[i].Failed {
+					elements = append(elements, actions(english, false, v.Steps[i:i+1]))
+					break
+				}
+			}
+		}
+		if len(rows) > 0 {
+			label := pick(english, "处理过程 · ", "Progress · ") + stepCount(english, len(v.Steps)+v.Skipped)
+			elements = append(elements, panel(grey(label), rows, true))
+		}
+	}
+	if v.Metrics != "" {
+		footer := markdown(grey(v.Metrics))
+		footer["text_size"] = "notation"
+		elements = append(elements, footer)
+	}
+	return toJSON(map[string]any{
+		"schema": "2.0",
+		"config": map[string]any{"update_multi": true, "summary": map[string]string{"content": title}},
+		"header": map[string]any{"title": map[string]string{"tag": "plain_text", "content": title}, "template": color},
+		"body":   map[string]any{"padding": "12px 16px 12px 16px", "vertical_spacing": "6px", "elements": elements},
+	})
+}
+
+func panel(title string, children []any, block bool) map[string]any {
+	p := map[string]any{
+		"tag": "collapsible_panel", "expanded": false, "vertical_spacing": "4px",
+		"padding": pick(block, "0px 0px 4px 0px", "0px 12px 8px 12px"),
 		"header": map[string]any{
 			"title": map[string]string{"tag": "markdown", "content": title},
-			"width": "fill", "padding": "8px 12px 8px 12px",
+			"width": "fill", "padding": pick(block, "2px 0px 2px 0px", "8px 12px 8px 12px"),
 			"icon":          map[string]string{"tag": "standard_icon", "token": "down-small-ccm_outlined", "size": "16px 16px"},
 			"icon_position": "right", "icon_expanded_angle": -180,
 		},
-		"elements": []any{map[string]string{"tag": "markdown", "content": content}},
+		"elements": children,
 	}
+	if block {
+		p["background_color"] = "grey-50"
+		p["border"] = map[string]string{"color": "grey-50", "corner_radius": "8px"}
+	}
+	return p
 }
 
 var fontTag = regexp.MustCompile(`</?font[^>]*>`)
@@ -303,6 +375,9 @@ var fontTag = regexp.MustCompile(`</?font[^>]*>`)
 // It is what a person gets when Feishu does not take the full card.
 func plainCard(english bool, status string, v view, reason string) string {
 	title, color, body := cardText(english, status, v, reason)
+	if v.Metrics != "" {
+		body = strings.TrimSpace(body + "\n\n" + v.Metrics)
+	}
 	return toJSON(map[string]any{
 		"schema": "2.0",
 		"config": map[string]any{"update_multi": true},
@@ -330,32 +405,39 @@ func plainNote(text string) string {
 	})
 }
 
-// waitingReason says what a turn stopped for and what to change, since this version cannot
-// answer from the chat.
+// A single stop may ask for both tool approvals and client-supplied results.
 func waitingReason(english bool, v view, eventIDs []string) string {
+	var questions, custom int
 	for _, st := range v.Steps {
-		for _, id := range eventIDs {
-			if st.ID == id && st.Custom {
-				return pick(english,
-					"Agent 调用了一个自定义工具，要由外部程序把结果交回来，聊天里暂时做不到。要在飞书里使用这个 Agent，请从它的工具里去掉自定义工具，然后重新发送消息。",
-					"The Agent called a custom tool, whose result has to be sent back by a program of yours; that cannot be done from this chat yet. To use this Agent here, remove the custom tool from its tools and send your message again.")
+		if st.Custom && slices.Contains(eventIDs, st.ID) {
+			if st.Name == "ask_user" {
+				questions++
+			} else {
+				custom++
 			}
 		}
 	}
-	return pick(english,
-		"Agent 要执行的工具需要先确认，聊天里暂时还不能确认。请把这个 Agent 的工具权限改成“始终允许”，然后重新发送消息。",
-		"The Agent asked for confirmation before running a tool, and that cannot be given from this chat yet. Set the Agent's tool permission to always allow, then send your message again.")
+	var reasons []string
+	if len(eventIDs) == 0 || len(eventIDs) > questions+custom {
+		reasons = append(reasons, pick(english, "工具调用需要先确认，飞书里暂时无法审批。", "A tool call needs approval. Chat replies cannot grant it."))
+	}
+	if questions > 0 {
+		reasons = append(reasons, pick(english, "Agent 正在等待回答，飞书无法提交该工具的结果。", "The agent needs an answer through a tool that chat cannot respond to."))
+	}
+	if custom > 0 {
+		reasons = append(reasons, pick(english, "自定义工具正在等待外部程序返回结果。", "A custom tool is waiting for a result from an external program."))
+	}
+	return strings.Join(append(reasons, pick(english, "请在 OAC 中查看这个会话。", "Check the session in OAC.")), " ")
 }
 
-// failureReason turns the way a turn stopped into plain words.
-func failureReason(english bool, stop string, v view) string {
-	switch {
-	case stop == "retries_exhausted":
-		return strings.TrimSpace(pick(english, "调用模型没有成功，重试后仍然失败。", "the model call failed, also after retrying.") + " " + v.Error)
-	case stop == "max_turns":
-		return pick(english, "步数到了上限，Agent 在完成前停下了。", "the Agent reached its step limit before finishing.")
-	case v.Error != "":
-		return v.Error
+// A provider error can echo requests. Only local explanations belong in a chat.
+func failureReason(english bool, stop string) string {
+	switch stop {
+	case "retries_exhausted":
+		return pick(english, "调用模型没有成功，请在 OAC 中检查模型配置和会话记录。", "The model call failed. Check the model and session in OAC.")
+	case "max_turns":
+		return pick(english, "步数到了上限，Agent 在完成前停下了。", "The agent reached its step limit before finishing.")
+	default:
+		return pick(english, "会话意外结束，请在 OAC 中查看详情。", "The session ended unexpectedly. Check the session in OAC.")
 	}
-	return pick(english, "对话以 "+stop+" 结束。", "the session stopped with "+stop+".")
 }

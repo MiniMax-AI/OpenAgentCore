@@ -74,12 +74,27 @@ One bot is one agent.
   conversation: whoever has mentioned the bot there is answered without mentioning it again.
 - `/clear` starts over, `/stop` stops what is running, `/help` lists the commands.
 
-The bot answers with one card that it keeps up to date while the agent works, and that ends
-as the reply with the steps folded under it. A message sent while the agent works goes to it
-at once and joins the work: the earlier card stops at 已并入下一条 (merged into the next
-message), and the new message's card carries on to the reply. If the agent finished before
-taking the message in, the message gets a turn and a reply of its own. Each conversation is
-a session; it is in the Console under Sessions like any other.
+The bot updates one card in place. A reply to the card stays in the same topic.
+A message sent while the agent works reaches it at once. When it joins the task, the
+earlier card says 已并入下一条 (merged into the next message) and the new card carries
+the answer. If the agent finished before taking the message in, the message gets a turn
+and a reply of its own. Each conversation is a session in the Console under Sessions.
+
+## Reading a reply card
+
+- A blue card shows the current stage and recent steps. Expand a group of tool calls to
+  see individual actions, failures and durations. The step list omits command arguments,
+  file paths, tool output and the text of the model's reasoning.
+- A green card puts the answer above the folded steps. A red card shows a failure.
+  An orange **Input needed** card asks a question you can answer in the chat. The plugin
+  suggests this heading to the agent. A reply cannot approve a tool that requires permission.
+- While the agent works, elapsed time and output tokens per second (TPS) refresh about
+  every three seconds. A leading `≈` marks an estimate for an unfinished model request,
+  using about four UTF-8 bytes per token. Once usage arrives it replaces the estimate.
+- The final footer shows TPS for the main thread, sandbox creation time or reuse, and total
+  time since the message reached the plugin. Sandbox creation time adds up the recorded
+  attempts, including retries and failures. TPS divides reported output tokens by time
+  spent on model requests, excluding tools. A dash means the measurement is unavailable.
 
 ## What a message carries
 
@@ -102,7 +117,6 @@ person and in the agent's message.
 Limits:
 
 - The agent answers in text: it cannot send files or images to the chat.
-- An agent whose tools ask for permission cannot be answered from the chat; give such an
-  agent tools that are always allowed.
+- Tool approvals are handled outside the chat. Grant only the permissions the agent needs.
 - Private text chats have been used with a real Feishu tenant. Group topics, and everything
   under "What a message carries", have so far been tested against a simulated Feishu only.

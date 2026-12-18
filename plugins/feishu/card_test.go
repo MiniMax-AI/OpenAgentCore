@@ -37,80 +37,81 @@ func cardShape(t *testing.T, card string) (title string, tags []string) {
 	return c.Header.Title.Content, tags
 }
 
-func TestARunningCardShowsTheLatestSteps(t *testing.T) {
+func TestARunningCardGroupsCallsAndFoldsEarlierSteps(t *testing.T) {
 	events := []string{evSay("Checking the build.")}
-	for i := 1; i <= 6; i++ {
-		events = append(events, evTool(fmt.Sprintf("toolu_%d", i), "bash", fmt.Sprintf(`{"command":"make step-%d","description":"build"}`, i)))
+	for i := range 3 {
+		events = append(events, `{"type":"agent.thinking","thinking":"private notes"}`)
+		for j := range 2 {
+			id := fmt.Sprintf("toolu_%d_%d", i, j)
+			events = append(events, evTool(id, "bash", `{"command":"make private"}`))
+			if i != 2 || j == 0 {
+				events = append(events, evResult(id, i == 0))
+			}
+		}
 	}
 	card := turnCard(false, cardRunning, viewOf(events...), "")
 	title, tags := cardShape(t, card)
-	// The text said before the tools stays visible while nothing newer was said.
-	if title != "处理中 · 6 步" || strings.Join(tags, ",") != "markdown,markdown,markdown,markdown,markdown" || !strings.Contains(card, "Checking the build.") {
-		t.Errorf("running card: %s %v %s", title, tags, card)
+	if title != "处理中 · 正在运行 · 9 步" || strings.Join(tags, ",") != "markdown,collapsible_panel,hr,markdown,collapsible_panel,markdown,collapsible_panel" || !strings.Contains(card, "Checking the build.") {
+		t.Fatalf("running card: %s %v %s", title, tags, card)
 	}
-	for i := 1; i <= 6; i++ {
-		if got, want := strings.Contains(card, fmt.Sprintf("make step-%d", i)), i > 2; got != want {
-			t.Errorf("step %d on the running card: %v", i, got)
-		}
+	if strings.Contains(card, "private") || !strings.Contains(card, "更早的步骤") || strings.Count(card, "运行 2 条命令") != 3 || !strings.Contains(card, "失败 2 次") {
+		t.Errorf("progress: %s", card)
 	}
-	if title, _ := cardShape(t, turnCard(true, cardRunning, viewOf(events...), "")); title != "Working · 6 steps" {
-		t.Errorf("a Lark bot's running card is titled %q", title)
+	en := turnCard(true, cardRunning, viewOf(events...), "")
+	if title, _ := cardShape(t, en); title != "Working · Running tools · 9 steps" || strings.Contains(en, "思考") || !strings.Contains(en, "Earlier steps") {
+		t.Errorf("Lark: %s", en)
 	}
-	// Nothing to show yet is still a card Feishu takes.
 	if _, tags := cardShape(t, turnCard(false, cardRunning, view{}, "")); len(tags) != 1 {
 		t.Errorf("empty running card: %v", tags)
 	}
 }
 
-func TestAToolCallIsOneLine(t *testing.T) {
-	for _, c := range []struct{ event, want string }{
-		{evTool("t", "bash", `{"description":"list","command":"ls\n  -la   /tmp"}`), "<font color='grey'>bash</font> ls -la /tmp"},
-		// Without a command, the first argument as the model wrote it.
-		{evTool("t", "read", `{"path":"/workspace/a.txt","limit":20}`), "<font color='grey'>read</font> /workspace/a.txt"},
-		{evTool("t", "grep", `{"limit":20,"pattern":"x"}`), "<font color='grey'>grep</font> 20"},
-		{evTool("t", "noargs", `{}`), "<font color='grey'>noargs</font>"},
-		// Markup in an argument stays text.
-		{evTool("t", "bash", "{\"command\":\"echo `id` <b>\"}"), "<font color='grey'>bash</font> echo 'id' b"},
-		{`{"id":"t","type":"agent.mcp_tool_use","name":"search","mcp_server_name":"docs","input":{"query":"q"}}`, "<font color='grey'>docs · search</font> q"},
-	} {
-		if got := viewOf(c.event).Steps[0].Line; got != c.want {
-			t.Errorf("%s\n got %q\nwant %q", c.event, got, c.want)
+func TestToolStepsShowDurationWithoutArgumentsOrOutput(t *testing.T) {
+	v := viewOf(
+		`{"id":"r","type":"agent.tool_use","name":"read","input":{"path":"/private/file"},"processed_at":"2026-01-01T00:00:01Z"}`,
+		`{"type":"agent.tool_result","tool_use_id":"r","content":[{"type":"text","text":"private output"}],"processed_at":"2026-01-01T00:00:02.200Z"}`,
+		evTool("w", "web_fetch", `{"url":"https://example.org/private"}`),
+		`{"id":"m","type":"agent.mcp_tool_use","name":"search","mcp_server_name":"docs","input":{"query":"private"},"processed_at":"2026-01-01T00:00:02.300Z"}`,
+		`{"type":"agent.mcp_tool_result","mcp_tool_use_id":"m","is_error":true,"processed_at":"2026-01-01T00:00:03.400Z"}`,
+	)
+	for _, status := range []string{cardRunning, cardCompleted, cardFailed, cardWaiting} {
+		c := turnCard(false, status, v, "")
+		if strings.Contains(c, "private") || !strings.Contains(c, "读取文件") || !strings.Contains(c, "1.2s") || !strings.Contains(c, "1.1s") || !strings.Contains(c, "读取网页") || !strings.Contains(c, "失败 1 次") {
+			t.Fatal(c)
 		}
-	}
-	long := viewOf(evTool("t", "bash", `{"command":"`+strings.Repeat("好", 200)+`"}`)).Steps[0].Line
-	if !strings.HasSuffix(long, "…") || columns(long) > lineColumns+len("<font color='grey'></font>")+1 {
-		t.Errorf("a long command is not clipped to one line: %d columns", columns(long))
 	}
 }
 
 func TestALargeCardIsClippedAndSaysSo(t *testing.T) {
 	var events []string
-	for i := 1; i <= 400; i++ {
-		events = append(events, evTool(fmt.Sprintf("toolu_%d", i), "bash", fmt.Sprintf(`{"command":"echo %d %s"}`, i, strings.Repeat("长", 40))))
+	for i := range 400 {
+		name := "bash"
+		if i == 0 {
+			name = "read"
+		}
+		if i == 399 {
+			name = "web_fetch"
+		}
+		events = append(events, evTool(fmt.Sprintf("toolu_%d", i), name, `{"command":"private"}`))
 	}
 	events = append(events, evSay(strings.Repeat("很长的回复。", 3000)))
 	v := viewOf(events...)
-	for _, status := range []string{cardRunning, cardCompleted, cardFailed, cardStopped, cardWaiting} {
-		card := turnCard(false, status, v, "原因")
-		if len(card) > cardBudget {
-			t.Errorf("%s card is %d bytes, over Feishu's limit", status, len(card))
-		}
-		cardShape(t, card)
-	}
 	card := turnCard(false, cardCompleted, v, "")
-	// The reply is cut with a note; the step count stays true; the oldest steps go first.
-	if !strings.Contains(card, "内容较长，已截取") || !strings.Contains(card, "处理过程（400 步）") {
-		t.Errorf("clipped card lacks its notes: %.300s", card)
+	if !strings.Contains(card, "内容较长，已截取") || !strings.Contains(card, "处理过程 · 400 步") || !strings.Contains(card, "读取网页") || strings.Contains(card, "读取文件") {
+		t.Errorf("clipped card lacks its notes or latest step: %.300s", card)
 	}
-	if !strings.Contains(card, "echo 400 ") || strings.Contains(card, "echo 1 ") {
-		t.Error("the newest step must stay and the oldest go")
+	if strings.Count(card, "运行命令") != 15 || !strings.Contains(card, "更早的 100 步已省略") || !strings.Contains(card, "更早的 284 步已省略") {
+		t.Error("the card does not account for all omitted steps")
 	}
-	var left int
-	if _, err := fmt.Sscanf(card[strings.Index(card, "更早的 "):], "更早的 %d 步已省略", &left); err != nil || left < 100 || left >= 400 {
-		t.Errorf("the card does not say how many steps were left out: %d %v", left, err)
+	for i := range v.Steps {
+		v.Steps[i].Thinking = i%3 == 0
 	}
-	if kept := strings.Count(card, "echo "); kept+left != 400 {
-		t.Errorf("%d steps shown and %d said to be left out, of 400", kept, left)
+	for _, status := range []string{cardRunning, cardCompleted, cardStopped, cardFailed, cardWaiting, cardMerged} {
+		got := turnCard(false, status, v, "原因")
+		if len(got) > cardBudget || strings.Contains(got, "private") {
+			t.Errorf("%s card: %d bytes", status, len(got))
+		}
+		cardShape(t, got)
 	}
 }
 
@@ -144,13 +145,13 @@ func TestStoppedMergedAndPlainCards(t *testing.T) {
 	if empty := turnCard(false, cardMerged, view{}, ""); !strings.Contains(empty, "结果见下一条回复。") {
 		t.Errorf("merged card of nothing: %s", empty)
 	}
-	en := turnCard(true, cardFailed, v, failureReason(true, "retries_exhausted", view{Error: "fetch failed"}))
-	for _, want := range []string{"Failed", "This did not finish. Reason: the model call failed, also after retrying. fetch failed", "Send another message to try again.", "Steps (1)"} {
+	en := turnCard(true, cardFailed, v, failureReason(true, "retries_exhausted"))
+	for _, want := range []string{"Failed", "The model call failed. Check the model and session in OAC.", "Send another message to try again.", "Progress · 1 step"} {
 		if !strings.Contains(en, want) {
 			t.Errorf("English failed card lacks %q: %s", want, en)
 		}
 	}
-	if got := waitingReason(true, v, []string{"toolu_1"}); !strings.Contains(got, "always allow") {
+	if got := waitingReason(true, v, []string{"toolu_1"}); !strings.Contains(got, "Chat replies cannot grant") {
 		t.Errorf("waiting reason: %s", got)
 	}
 	// The plain card carries the same result with nothing for Feishu to parse.
@@ -169,6 +170,60 @@ func TestCommandsAreRecognisedExactly(t *testing.T) {
 	for _, text := range []string{"/clear now", "please /stop", "/answer x", "**重点** 明天开会", "/"} {
 		if got := command(text); got != "" {
 			t.Errorf("%q is taken as the command %s", text, got)
+		}
+	}
+}
+
+func TestQuestionHeadingOnlyChangesTheCompletedCard(t *testing.T) {
+	v := viewOf(evSay("Input needed\n\nWhich team?"))
+	for _, render := range []func(bool, string, view, string) string{turnCard, plainCard} {
+		c := render(true, cardCompleted, v, "")
+		if title, _ := cardShape(t, c); title != "Input needed" || !strings.Contains(c, "Reply here to continue.") || !strings.Contains(c, "Which team?") {
+			t.Fatal(c)
+		}
+		if title, _ := cardShape(t, render(true, cardWaiting, v, "review")); title != "Needs a change" {
+			t.Fatal("a heading displaced a permission request")
+		}
+	}
+	for _, reply := range []string{"Input needed", "The heading is Input needed\nThanks.", "All done.\n需要你补充信息"} {
+		if title, _ := cardShape(t, turnCard(false, cardCompleted, viewOf(evSay(reply)), "")); title != "已完成" {
+			t.Fatal(reply)
+		}
+	}
+}
+
+func TestLongBodyKeepsTheActionNeeded(t *testing.T) {
+	v := viewOf(evSay("Input needed\n" + strings.Repeat("很长", 4000)))
+	for _, tc := range []struct{ status, reason, want string }{
+		{cardCompleted, "", "直接回复"},
+		{cardWaiting, waitingReason(false, v, nil), "飞书里暂时无法审批"},
+		{cardFailed, "网络超时", "网络超时"},
+		{cardStopped, "", "已按要求停止"},
+	} {
+		for _, render := range []func(bool, string, view, string) string{turnCard, plainCard} {
+			got := render(false, tc.status, v, tc.reason)
+			if !strings.Contains(got, tc.want) || len(got) > cardBudget {
+				t.Errorf("%s lost %q", tc.status, tc.want)
+			}
+		}
+	}
+}
+
+func TestAskUserDoesNotInviteToolApprovalInChat(t *testing.T) {
+	v := viewOf(`{"id":"ask","type":"agent.custom_tool_use","name":"ask_user","input":{"question":"private"}}`)
+	c := turnCard(false, cardWaiting, v, waitingReason(false, v, []string{"ask"}))
+	if !strings.Contains(c, "OAC") || strings.Contains(c, "去掉") || strings.Contains(c, "直接回复") || strings.Contains(c, "private") {
+		t.Fatal(c)
+	}
+}
+
+func TestAQuestionAndAnApprovalCanBePendingTogether(t *testing.T) {
+	v := viewOf(`{"id":"ask","type":"agent.custom_tool_use","name":"ask_user"}`, evTool("bash", "bash", "{}"))
+	v.Metrics = "TPS 40.0 · 沙箱 — · 总耗时 6.00s"
+	for _, render := range []func(bool, string, view, string) string{turnCard, plainCard} {
+		c := render(false, cardWaiting, v, waitingReason(false, v, []string{"ask", "bash"}))
+		if !strings.Contains(c, "需要先确认") || !strings.Contains(c, "等待回答") || !strings.Contains(c, v.Metrics) || strings.Contains(c, "直接回复") {
+			t.Fatal(c)
 		}
 	}
 }

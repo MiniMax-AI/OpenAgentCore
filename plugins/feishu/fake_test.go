@@ -95,23 +95,27 @@ func (b *fakeBot) TenantToken(context.Context) (string, error) {
 	return "t-" + b.appID, nil
 }
 
-func (b *fakeBot) ReplyCard(_ context.Context, messageID string, inThread bool, card, uuid string) (string, error) {
+func (b *fakeBot) ReplyCard(_ context.Context, messageID string, inThread bool, card, uuid string) (string, string, error) {
+	threadID := ""
+	if inThread {
+		threadID = "omt_" + messageID
+	}
 	b.f.mu.Lock()
 	defer b.f.mu.Unlock()
 	if b.f.failSend != nil {
-		return "", b.f.failSend
+		return "", "", b.f.failSend
 	}
 	if id := b.f.byUUID[uuid]; id != "" {
-		return id, nil
+		return id, threadID, nil
 	}
 	if b.f.recalled[messageID] {
-		return "", fmt.Errorf("%w: code 230011", ErrRefused)
+		return "", "", fmt.Errorf("%w: code 230011", ErrRefused)
 	}
 	id := fmt.Sprintf("om_card_%d", len(b.f.replies)+1)
 	b.f.byUUID[uuid] = id
 	b.f.replies = append(b.f.replies, fakeReply{To: messageID, InThread: inThread, CardID: id})
 	b.f.cards[id] = []string{card}
-	return id, nil
+	return id, threadID, nil
 }
 
 func (b *fakeBot) UpdateCard(_ context.Context, messageID, card string) error {

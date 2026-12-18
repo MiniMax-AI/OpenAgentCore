@@ -73,16 +73,16 @@ func (o larkOps) BotInfo(ctx context.Context) (string, string, error) {
 	return out.Bot.Name, out.Bot.OpenID, nil
 }
 
-func (o larkOps) ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, error) {
+func (o larkOps) ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, string, error) {
 	resp, err := o.client.Im.V1.Message.Reply(ctx, larkim.NewReplyMessageReqBuilder().MessageId(messageID).
 		Body(larkim.NewReplyMessageReqBodyBuilder().MsgType("interactive").Content(card).ReplyInThread(inThread).Uuid(uuid).Build()).Build())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !resp.Success() || resp.Data == nil || resp.Data.MessageId == nil {
-		return "", larkError("send the card", resp.ApiResp, resp.CodeError)
+		return "", "", larkError("send the card", resp.ApiResp, resp.CodeError)
 	}
-	return *resp.Data.MessageId, nil
+	return *resp.Data.MessageId, deref(resp.Data.ThreadId), nil
 }
 
 func (o larkOps) UpdateCard(ctx context.Context, messageID, card string) error {
@@ -171,6 +171,7 @@ func (t larkTransport) Run(ctx context.Context, handle func(context.Context, Mes
 			SenderTenant: deref(sender.TenantKey),
 			MessageID:    deref(msg.MessageId),
 			RootID:       deref(msg.RootId),
+			ThreadID:     deref(msg.ThreadId),
 			ParentID:     deref(msg.ParentId),
 			ChatID:       deref(msg.ChatId),
 			ChatType:     deref(msg.ChatType),

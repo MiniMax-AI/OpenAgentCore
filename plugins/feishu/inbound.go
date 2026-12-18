@@ -29,7 +29,8 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	// A bot that may read all group messages gets every one of them. Most are not for it,
 	// and that is decided here, before the database is asked anything: without a mention,
 	// only a reply inside a topic can be.
-	if all || (!private && !mentioned && (others || m.RootID == "")) {
+	reply := m.RootID != "" || m.ParentID != "" || m.ThreadID != ""
+	if all || (!private && !mentioned && (others || !reply)) {
 		return nil
 	}
 	b, err := s.getBot(ctx, rt.id)
@@ -51,6 +52,27 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	conv, err := s.getConversation(ctx, "bot_id = ? AND chat_id = ? AND topic = ?", b.ID, m.ChatID, topic)
 	if err != nil {
 		return err
+	}
+	// Some replies name just a card, a parent or a thread. Resolve them
+	// within the bot and group before applying the same participant check.
+	if !private && conv == nil && reply {
+		// Prefer an explicit root, and never guess between conflicting topics.
+		parent, thread := m.RootID, ""
+		if parent == "" {
+			parent, thread = m.ParentID, m.ThreadID
+		}
+		conv, err = s.getConversation(ctx, `id = (
+			SELECT MIN(c.id) FROM plugin_feishu_conversations c
+			JOIN plugin_feishu_messages m ON m.conversation_id = c.id AND m.bot_id = c.bot_id
+			WHERE c.bot_id = ? AND c.chat_id = ? AND c.chat_type = 'group'
+			AND ((? <> '' AND m.thread_id = ?) OR (? <> '' AND ? IN (c.topic, m.message_id, m.card_id)))
+			HAVING COUNT(DISTINCT c.id) = 1)`, b.ID, m.ChatID, thread, thread, parent, parent)
+		if err != nil {
+			return err
+		}
+		if conv != nil {
+			topic = conv.Topic
+		}
 	}
 	if !private && !mentioned {
 		// And then only from someone who has mentioned the bot in this topic before.
@@ -108,8 +130,8 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	}
 	// The unique key on (bot, message) is what makes a redelivered event harmless, also
 	// when it reaches another instance of the plugin.
-	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO plugin_feishu_messages (bot_id, conversation_id, message_id, sender_id, kind, body, state, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.ID, convID, m.MessageID, m.SenderID, kind, body, stateNew, now()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO plugin_feishu_messages (bot_id, conversation_id, message_id, sender_id, kind, body, state, created_at, thread_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, b.ID, convID, m.MessageID, m.SenderID, kind, body, stateNew, now(), m.ThreadID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

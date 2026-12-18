@@ -122,7 +122,9 @@ func replyTo(conv *conversation, m *message) (string, bool) {
 // while a turn is running; an ordinary message gets its card and is then posted.
 func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m *message) error {
 	target, inThread := replyTo(conv, m)
-	card := turnCard(rt.english, cardRunning, view{}, "")
+	timing := cardTiming{received: m.CreatedAt}
+	initial := view{Preparing: conv.SessionID == "", Metrics: timing.footer(rt.english, time.Now(), "")}
+	card := turnCard(rt.english, cardRunning, initial, "")
 	outcome := ""
 	switch {
 	case time.Since(time.UnixMilli(m.CreatedAt)) > cardSendWindow:
@@ -140,7 +142,7 @@ func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m
 	}
 	// The uuid makes a retry after a lost answer return the card already sent. It is made
 	// from Feishu's own message ID, so it means the same message whatever database this is.
-	id, err := rt.ops.ReplyCard(ctx, target, inThread, card, cardUUID(m.MessageID))
+	id, threadID, err := rt.ops.ReplyCard(ctx, target, inThread, card, cardUUID(m.MessageID))
 	if errors.Is(err, ErrRefused) {
 		// Nothing can be shown for this message, e.g. it was recalled: it is not run either.
 		log.Printf("feishu: bot %s: message %s cannot be answered: %v", rt.id, m.MessageID, err)
@@ -150,6 +152,10 @@ func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m
 		return err
 	}
 	m.CardID = id
+	// A mention outside a topic gets its thread ID only when we reply.
+	if inThread && threadID != "" {
+		m.ThreadID = threadID
+	}
 	next := stateQueued
 	if outcome != "" {
 		next = stateDone
@@ -209,7 +215,7 @@ func sourceLine(conv *conversation, m *message) string {
 	if conv.ChatType != "p2p" {
 		where = "a topic of a Feishu group"
 	}
-	return fmt.Sprintf(sourceHead+"%s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	return fmt.Sprintf(sourceHead+"%s %s from %s). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
 }
 
 const sourceHead = "This message was sent to you in "
@@ -222,7 +228,10 @@ func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conversation, m *message) error {
 	fail := func(ae *apiError) error {
 		s.posted(m)
-		_ = rt.ops.UpdateCard(ctx, m.CardID, turnCard(rt.english, cardFailed, view{}, ae.Message))
+		reason := pick(rt.english,
+			"OAC 无法处理这条消息（HTTP %d），请检查 Agent 和环境配置。",
+			"OAC could not accept the message (HTTP %d). Check the agent and environment.")
+		_ = rt.ops.UpdateCard(ctx, m.CardID, turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status)))
 		_, err := s.setMessage(ctx, m, stateDone, cardFailed, m.State)
 		return err
 	}
@@ -265,7 +274,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		out, err := s.compose(ctx, rt, conv, m, in, fresh)
 		if err == nil && out.note != "" {
 			target, inThread := replyTo(conv, m)
-			if _, err = rt.ops.ReplyCard(ctx, target, inThread, plainNote(out.note), cardUUID(m.MessageID+" note")); errors.Is(err, ErrRefused) {
+			if _, _, err = rt.ops.ReplyCard(ctx, target, inThread, plainNote(out.note), cardUUID(m.MessageID+" note")); errors.Is(err, ErrRefused) {
 				err = nil
 			}
 		}
@@ -341,6 +350,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 	tick := time.NewTicker(s.cardEvery)
 	defer tick.Stop()
 	var v view
+	timing := cardTiming{received: m.CreatedAt}
 	// The session's log shows a message where the Agent takes it in, which may be in the
 	// middle of a turn or after it. What comes before is not this message's turn.
 	taken, dirty, shown := false, false, ""
@@ -382,18 +392,21 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				return false
 			}
 			log.Printf("feishu: bot %s: session %s can no longer be read: %v", rt.id, m.SessionID, err)
-			reason := err.Error()
+			reason := pick(rt.english, "暂时无法读取会话，请在 OAC 中查看详情。", "The session could not be read. Check it in OAC.")
 			if ae := refused(err); ae != nil && ae.Status == http.StatusNotFound {
-				reason = pick(rt.english, "这个对话在服务端已经不存在了，再发一条消息会开始新的对话。", "the conversation no longer exists on the server. Send another message to start a new one.")
+				reason = pick(rt.english, "这个对话在服务端已经不存在了，再发一条消息会开始新的对话。", "The conversation no longer exists on the server. Send another message to start a new one.")
 			}
 			return finish(cardFailed, reason)
 		case ev := <-events:
 			switch {
 			case ev.Type == streamStart:
-				v, taken = view{}, false
+				v, taken, dirty = view{}, false, false
+				timing.taken, timing.spans = 0, nil
+				timing.live.observe(ev)
 				continue
 			case ev.Type == "user.message" && seqOf(ev.ID) == m.StartSeq:
-				taken = true
+				taken, dirty = true, true
+				timing.taken = ev.At.UnixMilli()
 				continue
 			case !taken:
 				continue
@@ -402,10 +415,22 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				// on its card.
 				return finish(cardMerged, "")
 			}
+			// After a failed trace read, the next draft fragment can request a fresh sample.
+			if timing.live.observe(ev) || timing.spans == nil {
+				dirty = true
+			}
+			if ev.PreviewBytes > 0 {
+				continue
+			}
 			v.apply(ev)
 			dirty = true
 			if ev.Type != "session.status_idle" || ev.StopReason == nil {
 				continue
+			}
+			if !ev.At.IsZero() {
+				timing.idleID = ev.ID
+				timing.spans = s.oac.timingSpans(ctx, rt.group, m.SessionID, 1200*time.Millisecond)
+				v.Metrics = timing.footer(rt.english, ev.At, ev.StopReason.Type)
 			}
 			switch stop := ev.StopReason.Type; stop {
 			case "end_turn":
@@ -415,14 +440,16 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			case "requires_action":
 				return finish(cardWaiting, waitingReason(rt.english, v, ev.StopReason.EventIDs))
 			default:
-				return finish(cardFailed, failureReason(rt.english, stop, v))
+				return finish(cardFailed, failureReason(rt.english, stop))
 			}
 		case <-tick.C:
-			if !dirty {
-				continue
+			if dirty {
+				timing.spans = s.oac.timingSpans(ctx, rt.group, m.SessionID, 400*time.Millisecond)
+				dirty = false
 			}
-			dirty = false
-			if card := turnCard(rt.english, cardRunning, v, ""); card != shown && rt.ops.UpdateCard(ctx, m.CardID, card) == nil {
+			running := v
+			running.Metrics = timing.footer(rt.english, time.Now(), "")
+			if card := turnCard(rt.english, cardRunning, running, ""); card != shown && rt.ops.UpdateCard(ctx, m.CardID, card) == nil {
 				shown = card
 			}
 		}
