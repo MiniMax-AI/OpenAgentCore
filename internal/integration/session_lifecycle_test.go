@@ -1388,19 +1388,35 @@ func TestPoisonPillLivenessAndGracefulShutdown(t *testing.T) {
 	// Subcase A: Non-shutdown shared-driver crash ([directive:exit_process]) + co-tenant ([directive:brief_hold]).
 	// Healthy co-tenant completes in-place inside an isolated single-session driver while holding its lease;
 	// poison-pill exhausts and isolates cleanly without wedging healthy co-tenants.
-	stA := newTestStack(t, nil)
+	holdDir := t.TempDir()
+	stA := newTestStack(t, []string{"FAKE_HARNESS_HOLD_DIR=" + holdDir})
 	keyA, envA, agA := seedGroupAndEnvAgent(t, stA, "grp_pp_exit", "exit@example.com", "fake-model", "")
 	_, _, sCrash, _ := httpJSON(t, "POST", stA.srv.URL+"/v1/sessions", keyA, nil, map[string]any{"agent": agA, "environment_id": envA})
 	_, _, sHealthy, _ := httpJSON(t, "POST", stA.srv.URL+"/v1/sessions", keyA, nil, map[string]any{"agent": agA, "environment_id": envA})
 	crashSID, healthySID := sCrash["id"].(string), sHealthy["id"].(string)
+	waitHold := func(scopeID string) {
+		t.Helper()
+		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(holdDir, scopeID)); err == nil {
+				return
+			}
+		}
+		t.Fatalf("timed out waiting for the brief hold of scope %s", scopeID)
+	}
 
 	_, _, _, _ = httpJSON(t, "POST", stA.srv.URL+"/v1/sessions/"+healthySID+"/events", keyA, nil, map[string]any{
 		"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "[directive:brief_hold]"}}}},
 	})
-	waitSessionStatus(t, stA, keyA, healthySID, "running")
+	// The healthy hold lasts until the release file exists, which is made only after the hold has
+	// moved from the shared driver to an isolated one, so it cannot finish before the shared driver exits.
+	waitHold("sc_" + healthySID + "_main_1_0")
 	_, _, _, _ = httpJSON(t, "POST", stA.srv.URL+"/v1/sessions/"+crashSID+"/events", keyA, nil, map[string]any{
 		"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "[directive:exit_process]"}}}},
 	})
+	waitHold("sc_" + healthySID + "_main_1_iso")
+	if err := os.WriteFile(filepath.Join(holdDir, "release"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	hDeadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(hDeadline) {
