@@ -43,11 +43,12 @@ export function createEventPorts(getDrive, logEvent = () => {}) {
   // adapter maps its thinking_content and msg_content to builtin's preview entries so PreviewToCMA
   // turns them into event_start and event_delta frames. The chunk's msg_id equals the record's
   // message_id (alignAssistantMessageIds), so the preview ids match the committed events'. tool
-  // call chunks and the final agent_message (type 2) emit nothing, as on builtin.
+  // call chunks and the final agent_message (type 2) emit nothing, as on builtin. Previews belong
+  // to the session, not a thread, so only main streams them: a child's would reset main's.
   const stream = {
     projectRuntimeEvent: async ({ event }) => {
       const drive = getDrive();
-      if (!drive || event?.type !== 1) return undefined;
+      if (!drive || event?.type !== 1 || drive.ref.threadId !== 'main') return undefined;
       const chunk = parseChunk(event);
       if (!chunk) return undefined;
       const entries = previewEntries(drive, chunk);

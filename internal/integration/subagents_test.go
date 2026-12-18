@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 // The sub-agent checks run each engine that declares subagents.v1 against a real server, sandbox
@@ -142,7 +145,12 @@ func (w *subagentWorld) toolResults(sid, name string) []string {
 // waitResult waits for a result of a call of name on main that holds text, and gives it.
 func (w *subagentWorld) waitResult(sid, name, text string) string {
 	w.in.t.Helper()
-	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
+	return w.waitResultWithin(sid, name, text, 60*time.Second)
+}
+
+func (w *subagentWorld) waitResultWithin(sid, name, text string, within time.Duration) string {
+	w.in.t.Helper()
+	for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
 		for _, r := range w.toolResults(sid, name) {
 			if strings.Contains(r, text) {
 				return r
@@ -225,6 +233,26 @@ func subagentsRun(t *testing.T, row engineRow) {
 		in.waitFor(sid, `"end_turn"`)
 		if strings.Contains(mustEvents(in, sid), "background-task-finished") {
 			t.Fatalf("a foreground task was delivered as a background one:\n%s", mustEvents(in, sid))
+		}
+	})
+
+	t.Run("a foreground task past the hold yields, and its child's end wakes the call", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("waits past the 30 s hold")
+		}
+		sid := w.session("[task:helper|fg|{bash:sleep 33; printf LONGFG}]")
+		res := w.waitResultWithin(sid, "task", "error=false: LONGFG", 120*time.Second)
+		if !strings.Contains(res, "<task_result") {
+			t.Fatalf("task: %s", res)
+		}
+		db, err := store.OpenMySQL(context.Background(), in.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		yields, err := store.NewEventStore(db, nil).Read(context.Background(), contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{Types: []string{"session.status_yielded"}})
+		if err != nil || len(yields) == 0 || !strings.Contains(string(yields[0].Body), `"wake_at":null`) {
+			t.Fatalf("main did not yield while its child ran: %v %v", yields, err)
 		}
 	})
 
