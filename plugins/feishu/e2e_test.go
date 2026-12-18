@@ -68,7 +68,7 @@ func TestAgainstARealServer(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build oac-server: %v\n%s", err, out)
 	}
-	// The manifest of this tree, sealed beside a link to its harness.
+	// The manifest of this tree, sealed beside links to its engines.
 	manifest := filepath.Join(t.TempDir(), "harnesses.json")
 	listed, err := os.ReadFile(filepath.Join(root, "harnesses", "harnesses.json"))
 	if err != nil {
@@ -77,8 +77,16 @@ func TestAgainstARealServer(t *testing.T) {
 	if err := os.WriteFile(manifest, listed, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(root, "harnesses", "builtin"), filepath.Join(filepath.Dir(manifest), "builtin")); err != nil {
+	engines, err := os.ReadDir(filepath.Join(root, "harnesses"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, e := range engines {
+		if e.IsDir() {
+			if err := os.Symlink(filepath.Join(root, "harnesses", e.Name()), filepath.Join(filepath.Dir(manifest), e.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if out, err := exec.Command(serverBin, "-seal-harness-manifest", manifest).CombinedOutput(); err != nil {
 		t.Fatalf("seal the manifest: %v\n%s", err, out)
