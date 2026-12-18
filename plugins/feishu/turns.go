@@ -34,9 +34,9 @@ func (s *Service) sweep() {
 }
 
 // advance moves a conversation's unfinished messages forward, in the order they arrived:
-// answers a command, gives a message its card, starts the next turn once the session is
-// free, and follows a turn that is running. It is safe to call at any time and any number of
-// times; wait says whether to queue behind a call already at work on the conversation.
+// answers a command, gives a message its card, posts it to the session, and follows it. It is
+// safe to call at any time and any number of times; wait says whether to queue behind a call
+// already at work on the conversation.
 func (s *Service) advance(convID int64, wait bool) {
 	s.mu.Lock()
 	lock := s.convLocks[convID]
@@ -69,28 +69,36 @@ func (s *Service) advance(convID int64, wait bool) {
 	if err != nil {
 		return
 	}
-	busy := false // an earlier message has the session
+	stop, err := s.lastStop(ctx, convID)
+	if err != nil {
+		return
+	}
+	var running int64 // the latest message that is running
 	for i := range open {
 		m := &open[i]
 		if m.State == stateNew {
-			if err := s.accept(ctx, rt, conv, m, busy); err != nil {
+			if err := s.accept(ctx, rt, conv, m); err != nil {
 				s.retryLater(rt, m, "answered", err)
 				return // keep the order; the sweep tries again
+			}
+			if m.Kind == kindCommand && m.Body == "/stop" {
+				stop = m.ID
 			}
 		}
 		switch m.State {
 		case stateQueued, statePosting:
-			if busy {
+			// A message after a /stop waits for the turn it stops to end. Posted sooner, it
+			// could be taken into that turn and stopped with it.
+			if running != 0 && running < stop && stop < m.ID {
 				continue
 			}
 			if err := s.startTurn(ctx, rt, b, conv, m); err != nil {
 				s.retryLater(rt, m, "started", err)
 				return
 			}
-			busy = m.State == stateRunning
 		case stateRunning:
 			s.follow(rt, conv, *m)
-			busy = true
+			running = m.ID
 		}
 	}
 }
@@ -111,8 +119,8 @@ func replyTo(conv *conversation, m *message) (string, bool) {
 }
 
 // accept gives a new message its first answer. A command is carried out here, at once, even
-// while a turn is running; an ordinary message gets its card and joins the queue.
-func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m *message, busy bool) error {
+// while a turn is running; an ordinary message gets its card and is then posted.
+func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m *message) error {
 	target, inThread := replyTo(conv, m)
 	card := turnCard(rt.english, cardRunning, view{}, "")
 	outcome := ""
@@ -129,8 +137,6 @@ func (s *Service) accept(ctx context.Context, rt *runtime, conv *conversation, m
 			return err
 		}
 		outcome, card = "command", noteCard(text)
-	case busy:
-		card = turnCard(rt.english, cardQueued, view{}, "")
 	}
 	// The uuid makes a retry after a lost answer return the card already sent. It is made
 	// from Feishu's own message ID, so it means the same message whatever database this is.
@@ -161,35 +167,23 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 			"直接发消息即可对话。\n/clear 清空上下文，下一条消息开始新对话\n/stop 停止正在执行的任务\n/help 显示这段说明",
 			"Send a message to talk to the Agent.\n/clear forgets the context; your next message starts a new conversation\n/stop stops the task that is running\n/help shows this text"), nil
 	}
-	// Everything before the command that has not started is dropped, and the turn that
-	// has is interrupted. The follower of that turn closes its card when the session stops.
+	// Every message before the command has been posted: the session they went to is
+	// interrupted, once. The followers close their cards when the session stops.
 	open, err := s.openMessages(ctx, conv.ID)
 	if err != nil {
 		return "", err
 	}
-	stopped := false
-	for i := range open {
-		prev := &open[i]
-		if prev.ID >= m.ID {
-			break
-		}
-		switch prev.State {
-		case stateRunning, statePosting:
+	stopped := map[string]bool{}
+	for _, prev := range open {
+		if prev.ID < m.ID && prev.SessionID != "" && !stopped[prev.SessionID] {
 			if err := s.oac.interrupt(ctx, rt.group, prev.SessionID); err != nil && refused(err) == nil {
 				return "", err
 			}
-			stopped = true
-		case stateQueued:
-			if ok, err := s.setMessage(ctx, prev, stateDone, cardDropped, stateQueued); err != nil {
-				return "", err
-			} else if ok {
-				_ = rt.ops.UpdateCard(ctx, prev.CardID, turnCard(rt.english, cardDropped, view{}, ""))
-				stopped = true
-			}
+			stopped[prev.SessionID] = true
 		}
 	}
 	if m.Body == "/stop" {
-		if !stopped {
+		if len(stopped) == 0 {
 			return pick(rt.english, "现在没有正在执行的任务。", "Nothing is running right now."), nil
 		}
 		return pick(rt.english, "已停止。", "Stopped."), nil
@@ -204,8 +198,9 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 	return pick(rt.english, "已清空这个话题的上下文，接着在这里发消息即可开始新对话。", "Context cleared for this topic. Your next message here starts a new conversation."), nil
 }
 
-// sourceLine tells the Agent where a message came from. Its message ID is also how a
-// message already posted is recognised after a lost answer (postedMarker).
+// sourceLine tells the Agent where a message came from. It is also how the plugin knows a
+// message in the session as one from the chat (sourceHead), and its message ID how a message
+// already posted is recognised after a lost answer (postedMarker).
 //
 // It is a plain sentence on purpose. A bracketed line of key=value pairs reads to a model
 // like the context some other product injects, and one model then answered as that product.
@@ -214,13 +209,15 @@ func sourceLine(conv *conversation, m *message) string {
 	if conv.ChatType != "p2p" {
 		where = "a topic of a Feishu group"
 	}
-	return fmt.Sprintf("This message was sent to you in %s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	return fmt.Sprintf(sourceHead+"%s %s from %s). Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
 }
+
+const sourceHead = "This message was sent to you in "
 
 func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 
 // startTurn posts a queued message to the conversation's session, creating the session when
-// the conversation has none, and starts following the turn. An error means: try again later.
+// the conversation has none, and starts following it. An error means: try again later.
 // A refusal by the server is final and goes on the card.
 func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conversation, m *message) error {
 	fail := func(ae *apiError) error {
@@ -303,9 +300,11 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 	return nil
 }
 
-// follow reads a running turn's events and keeps its card current until the turn ends. One
-// goroutine per turn; calling it again for the same turn does nothing. All it needs is in
-// the message's row, so a turn found running after a restart is followed the same way.
+// follow keeps a posted message's card current with the turn that takes it in, until that
+// turn ends or a later message joins it; the later message's card then goes on with the turn,
+// so a turn's answer is on one card. One goroutine per message; calling it again for the same
+// message does nothing. All it needs is in the message's row, so a message found running
+// after a restart is followed the same way.
 func (s *Service) follow(rt *runtime, conv *conversation, m message) {
 	s.mu.Lock()
 	if s.following[m.ID] != nil {
@@ -342,8 +341,9 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 	tick := time.NewTicker(s.cardEvery)
 	defer tick.Stop()
 	var v view
-	// The first tick always draws: a card that said "queued" now says "working".
-	dirty, shown := true, ""
+	// The session's log shows a message where the Agent takes it in, which may be in the
+	// middle of a turn or after it. What comes before is not this message's turn.
+	taken, dirty, shown := false, false, ""
 	finish := func(status, reason string) bool {
 		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
 		// The final card matters most. Feishu not answering is waited out: the turn stays
@@ -388,9 +388,19 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			}
 			return finish(cardFailed, reason)
 		case ev := <-events:
-			if ev.Type == streamStart {
-				v = view{}
+			switch {
+			case ev.Type == streamStart:
+				v, taken = view{}, false
 				continue
+			case ev.Type == "user.message" && seqOf(ev.ID) == m.StartSeq:
+				taken = true
+				continue
+			case !taken:
+				continue
+			case ev.Type == "user.message" && strings.Contains(ev.text(), sourceHead):
+				// A later message from the chat joined the turn: the turn goes on, and ends,
+				// on its card.
+				return finish(cardMerged, "")
 			}
 			v.apply(ev)
 			dirty = true

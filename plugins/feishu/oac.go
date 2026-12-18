@@ -268,8 +268,8 @@ func seqOf(eventID string) int64 {
 func textBlock(text string) map[string]any { return map[string]any{"type": "text", "text": text} }
 
 // postMessage sends one user message and returns its position in the session's log, the
-// point its turn is followed from. A session that is running takes a message into the turn
-// it is in instead of starting a new one, so callers post only to an idle session.
+// point it is followed from. A session that is running may take the message into the turn it
+// is in; the log shows the message again where it was taken in, under the same ID.
 func (c *oacClient) postMessage(ctx context.Context, group, sessionID string, content []map[string]any) (int64, error) {
 	var out eventPage
 	if err := c.call(ctx, group, http.MethodPost, "/v1/sessions/"+sessionID+"/events", map[string]any{

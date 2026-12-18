@@ -75,8 +75,11 @@ One bot is one agent.
 - `/clear` starts over, `/stop` stops what is running, `/help` lists the commands.
 
 The bot answers with one card that it keeps up to date while the agent works, and that ends
-as the reply with the steps folded under it. Each conversation is a session; it is in the
-Console under Sessions like any other.
+as the reply with the steps folded under it. A message sent while the agent works goes to it
+at once and joins the work: the earlier card stops at 已并入下一条 (merged into the next
+message), and the new message's card carries on to the reply. If the agent finished before
+taking the message in, the message gets a turn and a reply of its own. Each conversation is
+a session; it is in the Console under Sessions like any other.
 
 ## What a message carries
 

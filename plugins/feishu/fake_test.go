@@ -194,6 +194,22 @@ func (f *fakeFeishu) card(n int) string {
 	return versions[len(versions)-1]
 }
 
+// showing returns how many cards have said text, in any of their versions.
+func (f *fakeFeishu) showing(text string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, versions := range f.cards {
+		for _, card := range versions {
+			if strings.Contains(card, text) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
 func (f *fakeFeishu) sent() []fakeReply {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -215,6 +231,7 @@ type fakeServer struct {
 	sandbox  bool   // whether the installation has a sandbox online
 	full     string // set: uploads are refused with this message
 	down     int    // not 0: user messages are not taken, the server answers 503 and counts here
+	slowStop bool   // an interrupt stops the turn when the test emits it, not at once
 }
 
 type fakeFile struct {
@@ -238,6 +255,10 @@ const testModel = "model_1"
 type fakeEvent struct {
 	id   string
 	json []byte
+	// posted marks a user message where it was posted. As on the real server, the stream
+	// shows it only where the Agent takes it in (take), under the same ID; until then it is
+	// waiting.
+	posted, waiting bool
 }
 
 const testToken = "plugin-secret"
@@ -371,14 +392,11 @@ func newFakeServer(t *testing.T) *fakeServer {
 		running := sess.running()
 		id := s.append(sess, req.Events[0])
 		if ev.Type == "user.message" {
-			var blocks struct {
-				Content []map[string]any `json:"content"`
-			}
-			_ = json.Unmarshal(req.Events[0], &blocks)
-			sess.posts, sess.contents = append(sess.posts, ev.text()), append(sess.contents, blocks.Content)
+			sess.posted(req.Events[0])
 		}
-		// The real server stops a running turn on an interrupt and reports it as such.
-		if ev.Type == "user.interrupt" && running {
+		// The builtin engine stops a running turn on an interrupt, taking in what waits first.
+		if ev.Type == "user.interrupt" && running && !s.slowStop {
+			sess.take()
 			s.append(sess, json.RawMessage(`{"type":"session.status_idle","stop_reason":{"type":"interrupted"}}`))
 		}
 		var echo map[string]any
@@ -393,10 +411,11 @@ func newFakeServer(t *testing.T) *fakeServer {
 		if sess == nil {
 			return
 		}
-		out := []json.RawMessage{}
+		out, seen := []json.RawMessage{}, map[string]bool{}
 		for i := len(sess.events) - 1; i >= 0; i-- {
-			if strings.Contains(string(sess.events[i].json), `"user.message"`) {
-				out = append(out, sess.events[i].json)
+			if ev := sess.events[i]; strings.Contains(string(ev.json), `"user.message"`) && !seen[ev.id] {
+				seen[ev.id] = true
+				out = append(out, ev.json)
 			}
 		}
 		writeJSON(w, 200, map[string]any{"data": out})
@@ -430,7 +449,9 @@ func newFakeServer(t *testing.T) *fakeServer {
 				return // a deleted session's stream ends
 			}
 			for _, ev := range batch {
-				fmt.Fprintf(w, "id: %s\nevent: x\ndata: %s\n\n", ev.id, ev.json)
+				if !ev.posted {
+					fmt.Fprintf(w, "id: %s\nevent: x\ndata: %s\n\n", ev.id, ev.json)
+				}
 			}
 			fmt.Fprint(w, "event: ping\ndata: {}\n\n")
 			w.(http.Flusher).Flush()
@@ -485,6 +506,39 @@ func (sess *fakeSession) running() bool {
 	return false
 }
 
+// posted marks the user message just appended as posted, and keeps what it says.
+func (sess *fakeSession) posted(raw json.RawMessage) {
+	last := &sess.events[len(sess.events)-1]
+	last.posted, last.waiting = true, true
+	var ev sessionEvent
+	var blocks struct {
+		Content []map[string]any `json:"content"`
+	}
+	_ = json.Unmarshal(raw, &ev)
+	_ = json.Unmarshal(raw, &blocks)
+	sess.posts, sess.contents = append(sess.posts, ev.text()), append(sess.contents, blocks.Content)
+}
+
+// post sends a user message to the nth session from outside the chat, as through the API.
+func (s *fakeServer) post(n int, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[s.order[n-1]]
+	raw, _ := json.Marshal(map[string]any{"type": "user.message", "content": []any{textBlock(text)}})
+	s.append(sess, raw)
+	sess.posted(raw)
+}
+
+// take is the Agent taking in the user messages that wait.
+func (sess *fakeSession) take() {
+	for i := range sess.events {
+		if sess.events[i].waiting {
+			sess.events[i].waiting = false
+			sess.events = append(sess.events, fakeEvent{id: sess.events[i].id, json: sess.events[i].json})
+		}
+	}
+}
+
 // edit changes what the server has, e.g. its agents, while the plugin may be calling it.
 func (s *fakeServer) edit(f func()) {
 	s.mu.Lock()
@@ -492,13 +546,34 @@ func (s *fakeServer) edit(f func()) {
 	f()
 }
 
-// emit appends events to the nth session created (from 1), as the Agent's turn would.
+// emit appends events to the nth session created (from 1), as the Agent's turn would. A
+// turn starts by taking in the messages that wait; evTake takes in those that came since.
 func (s *fakeServer) emit(n int, events ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	sess := s.sessions[s.order[n-1]]
 	for _, ev := range events {
-		s.append(s.sessions[s.order[n-1]], json.RawMessage(ev))
+		if ev == evRunning || ev == evTake {
+			sess.take()
+		}
+		if ev != evTake {
+			s.append(sess, json.RawMessage(ev))
+		}
 	}
+}
+
+// count returns how many events of a type the nth session has.
+func (s *fakeServer) count(n int, typ string) int {
+	sess := s.sessionN(n)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := 0
+	for _, ev := range sess.events {
+		if strings.Contains(string(ev.json), `"type":"`+typ+`"`) && !ev.posted {
+			c++
+		}
+	}
+	return c
 }
 
 func (s *fakeServer) sessionN(n int) *fakeSession {
@@ -575,7 +650,10 @@ func evIdle(stop string) string {
 	return fmt.Sprintf(`{"type":"session.status_idle","stop_reason":{"type":%q}}`, stop)
 }
 
-const evRunning = `{"type":"session.status_running"}`
+const (
+	evRunning = `{"type":"session.status_running"}`
+	evTake    = "the Agent takes in the messages that wait"
+)
 
 // world is a plugin wired to a fake Feishu and a fake server, on a database of its own.
 type world struct {

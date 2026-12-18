@@ -926,6 +926,15 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 	case IsClosureEvent(ev) || ev.Type == "session.thread_status_terminated":
 		next.Status = contracts.ThreadStatusIdle
 		next.WakeAt = nil
+		if IsClosureEvent(ev) {
+			left, err := leftInput(ctx, r, ref, ev, next.SettledSeq)
+			if err != nil {
+				return head, err
+			}
+			if left {
+				next.WakeAt = &ev.CreatedAt
+			}
+		}
 	}
 
 	if IsClosureEvent(ev) || ev.Type == "agent.thread_context_compacted" {
@@ -994,6 +1003,75 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 		}
 	}
 	return next, nil
+}
+
+// leftInput reports whether the turn that closure closes left a user message without an answer,
+// so that the thread runs again for it. One such message arrived while the turn ran, after the
+// previous closure, and nothing took it: it came after the engine last looked, and is woken for
+// as a message posted just after the close is. The other is older, when the turn took an input:
+// an engine that takes one message a turn answers the ones that came during a turn one after
+// another. A turn that took nothing does not run again for an older message, so an engine that
+// never takes one is not run forever. A turn that waits for a tool confirmation has not ended:
+// it takes new input once the confirmation comes, and the turn it resumes closes for it.
+//
+// Only a user message counts. A notice, such as that the sandbox was restarted, rides along
+// with the next turn and does not start one of its own. settled is the thread's settled seq
+// before the closure: no input before it is left untaken.
+func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent, settled int64) (bool, error) {
+	waits := func(ev contracts.StoredEvent) bool {
+		var b struct {
+			StopReason struct {
+				Type string `json:"type"`
+			} `json:"stop_reason"`
+		}
+		return json.Unmarshal(ev.Body, &b) == nil && b.StopReason.Type == "requires_action"
+	}
+	if waits(closure) {
+		return false, nil
+	}
+	var previous int64
+	for before, lim := closure.Seq, 16; previous == 0; {
+		idles, err := r.Read(ctx, ref, contracts.EventQuery{Types: []string{"session.status_idle"}, BeforeSeq: before, Order: "desc", Limit: &lim})
+		if err != nil {
+			return false, err
+		}
+		for _, ev := range idles {
+			if IsClosureEvent(ev) && !waits(ev) {
+				previous = ev.Seq
+				break
+			}
+		}
+		if len(idles) < lim {
+			break
+		}
+		before = idles[len(idles)-1].Seq
+	}
+	rows, err := r.Read(ctx, ref, contracts.EventQuery{Types: InputEventTypes, AfterSeq: min(settled, previous), BeforeSeq: closure.Seq})
+	if err != nil {
+		return false, err
+	}
+	taken, took := map[string]bool{}, false
+	for _, row := range rows {
+		var use struct {
+			Record       contracts.RawJSON `json:"record"`
+			InputEventID string            `json:"input_event_id"`
+		}
+		if json.Unmarshal(row.Body, &use) == nil && len(use.Record) > 0 && string(use.Record) != "null" && use.InputEventID != "" {
+			taken[use.InputEventID] = true
+			took = took || row.Seq > previous
+		}
+	}
+	older := false
+	for _, row := range rows {
+		if row.Type != "user.message" || !IsRawInput(row) || taken[EventIDOf(row.Seq)] {
+			continue
+		}
+		if row.Seq > previous {
+			return true, nil
+		}
+		older = true
+	}
+	return older && took, nil
 }
 
 func settledAt(ctx context.Context, r eventReader, ref contracts.ThreadRef, settledSeq int64) (bool, error) {
@@ -1248,6 +1326,15 @@ func RebuildHead(ctx context.Context, r eventReader, ref contracts.ThreadRef) (c
 			}
 			_ = json.Unmarshal(last.Body, &b)
 			wakeAt = b.WakeAt
+		}
+		if IsClosureEvent(last) {
+			left, err := leftInput(ctx, r, ref, last, settledBy(last.Seq-1))
+			if err != nil {
+				return contracts.ThreadHead{}, err
+			}
+			if left {
+				wakeAt = &last.CreatedAt
+			}
 		}
 	}
 	for _, ev := range events[statusIdx+1:] {

@@ -228,7 +228,7 @@ const (
 	kindUnsupported = "unsupported" // too long: answered with a note
 
 	stateNew     = "new"     // stored, nothing sent yet
-	stateQueued  = "queued"  // has its card, waits for the session to be idle
+	stateQueued  = "queued"  // has its card, is to be posted
 	statePosting = "posting" // being posted to the session
 	stateRunning = "running" // posted; its turn is being followed
 	stateDone    = "done"
@@ -264,6 +264,14 @@ func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]mes
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// lastStop returns the row ID of the conversation's latest /stop, or 0.
+func (s *Service) lastStop(ctx context.Context, conversationID int64) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM plugin_feishu_messages
+		WHERE state = 'done' AND conversation_id = ? AND kind = 'command' AND body = '/stop'`, conversationID).Scan(&id)
+	return id, err
 }
 
 // setMessage writes the fields a turn changes, but only while the message is still in the
