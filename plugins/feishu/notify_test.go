@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -143,6 +144,29 @@ func TestTopicMentionsUseTheQuestionActuallyRepliedTo(t *testing.T) {
 	if got := q.responders("root", []*message{reply("ou_b", "root", 9)}); len(got) != 0 {
 		t.Fatal(got)
 	}
+}
+
+func TestTopicMentionsUseOriginalTimesAcrossRedeliveryAndRestart(t *testing.T) {
+	w := newWorld(t)
+	w.svc.notifyNewBots, w.svc.cardEvery = true, 500*time.Millisecond
+	w.addBot()
+	w.posted(1, 1, groupText("root", "", "ou_a", "@_user_1 start", atBot))
+	w.feishu.mu.Lock()
+	w.feishu.dropAck = true
+	w.feishu.mu.Unlock()
+	w.server.emit(1, evRunning, evSay("Input needed\nWhich?"), evIdle("end_turn"))
+	waitFor(t, "visible question", func() bool { return strings.Contains(w.feishu.card(1), "orange") })
+	w.posted(1, 2, groupText("answer", "root", "ou_b", "@_user_1 second", atBot))
+	w.start()
+	w.wantNotice(1, "root", tagA)
+	w.server.emit(1, evRunning, evSay("Input needed\nAnything else?"), evIdle("end_turn"))
+	w.wantNotice(2, "root", tagA+" "+tagB)
+	// Feishu delivered this earlier message late. It cannot be an answer.
+	early := groupText("delayed", "root", "ou_b", "another request")
+	early.SentAt = 1
+	w.posted(1, 3, early)
+	w.finish(1, 3, "Separate result")
+	w.wantNotice(3, "root", tagB)
 }
 
 func TestMentionRetryAfterRestartDoesNotReplayTask(t *testing.T) {
