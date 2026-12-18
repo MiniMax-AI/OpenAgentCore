@@ -645,7 +645,7 @@ func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
 
 	fresh := session(plain, "new")
 	in.waitFor(fresh, "plain text ok")
-	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "builtin", "version": "0.2.0-beta.8"}) {
+	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "builtin", "version": "0.2.0-beta.9"}) {
 		t.Errorf("a new session of the same agent: %v", got)
 	}
 	refused := `the harness \"minimax-code\" is not installed.`

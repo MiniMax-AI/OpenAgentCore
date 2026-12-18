@@ -376,7 +376,7 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "builtin",
-  "version": "0.2.0-beta.8",
+  "version": "0.2.0-beta.9",
   "default": true,
   "dir": "builtin",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
