@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -160,15 +159,7 @@ func (in *installation) manifest(seal bool, entries ...harness.ManifestEntry) {
 func (in *installation) start(defaultHarness string) {
 	in.t.Helper()
 	in.stop()
-	ports := make([]string, 3)
-	for i := range ports {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			in.t.Fatal(err)
-		}
-		ports[i] = ln.Addr().String()
-		ln.Close()
-	}
+	ports := freePorts(in.t, 3)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "OAC_") {
