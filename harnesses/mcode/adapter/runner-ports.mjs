@@ -20,8 +20,6 @@ export function createRunnerPorts(peer, drive) {
 
   const log = {
     context: (r = ref) => rpc('runner.log.context', { ref: r }),
-    // A keyed event (dedupe by body-carried key): postEvent returns the stored row on a repeat, so
-    // the same key written twice is one event. Usage spans use it (mr:<callId>:<attempt>).
     postEvent: (event) => rpc('runner.log.postEvent', { ref, event }),
     postEventTo: (r, event) => rpc('runner.log.postEvent', { ref: r, event }),
     startThread: (threadId, created, input, request) => rpc('runner.log.startThread', { threadId, created, input, ...(request ? { request } : {}) }),
@@ -33,8 +31,6 @@ export function createRunnerPorts(peer, drive) {
     toolUse: (sessionId, toolUseId) => rpc('runner.log.toolUse', { sessionId, toolUseId }),
     getToolResult: (sessionId, toolUseId) => rpc('runner.log.getToolResult', { sessionId, toolUseId }),
     pendingSandboxRequests: (r = ref) => rpc('runner.log.pendingSandboxRequests', { ref: r }),
-    // Compaction lineage: the stored archives (each DerivedArchive with its seq) and one archive's
-    // records (the active context just before that archive, or its explicit entries).
     archives: (r = ref) => rpc('runner.log.archives', { ref: r }),
     archiveRecords: (archive, r = ref) => rpc('runner.log.archiveRecords', { ref: r, archive }),
     events: {
@@ -75,7 +71,6 @@ export function createRunnerPorts(peer, drive) {
     resolveMCP: (url) => rpc('runner.credentials.resolveMCP', { url }),
   };
 
-  // A file of the session at a path under /mnt/session/uploads/ (data in base64), once per path.
   const files = {
     attach: (mountPath, mimeType, data) => rpc('runner.files.attach', { mountPath, mimeType, data }),
   };

@@ -195,8 +195,6 @@ func TestRunnerSandboxCancelOp(t *testing.T) {
 	}
 }
 
-// runner.files.attach puts a file of the scope's own session at a path, while the drive holds the
-// lease, and passes the bytes as they came.
 func TestRunnerFilesAttachUsesTheScopeSession(t *testing.T) {
 	type call struct {
 		group, session, path, mime string

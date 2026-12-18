@@ -556,8 +556,6 @@ func (l *MySQLSessionLog) RecordToolConfirmation(ctx context.Context, ref contra
 			}
 		}
 		bodyMap["tool_use_id"] = toolUseID
-		// Carry the confirmed tool's name from its req: event, so the usage fold can meter a
-		// confirmed web_fetch (an asked-then-allowed call the agent.tool_use allow rule misses).
 		if use, uErr := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeToolUse(toolUseID)); uErr == nil && use != nil {
 			var ub struct {
 				ToolName string `json:"tool_name"`
@@ -1085,11 +1083,6 @@ func (w *boundSessionWriter) PutToolResult(ctx context.Context, toolUseID string
 	return wrote, err
 }
 
-// keepPostedContent gives each user.message in batch that consumes a posted input, and whose record
-// holds other than what was posted (an engine's attachment reminder, its inline copy of an image),
-// the posted content beside the record. The event is listed with it (projection.go), so a client
-// sees what the user sent. The record is not touched: the content is added after the body's last
-// field, byte for byte as the input holds it. An event that carries content already keeps its own.
 func keepPostedContent(ctx context.Context, tx *EventTx, ref contracts.ThreadRef, batch []contracts.NewEvent) error {
 	for i, ev := range batch {
 		if ev.Type != "user.message" {
@@ -1138,7 +1131,6 @@ func keepPostedContent(ctx context.Context, tx *EventTx, ref contracts.ThreadRef
 	return nil
 }
 
-// sameJSON reports whether two JSON values are equal as values.
 func sameJSON(a, b json.RawMessage) bool {
 	var x, y any
 	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {

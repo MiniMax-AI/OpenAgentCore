@@ -17,8 +17,6 @@ import { maybeCrash } from './crash.mjs';
 export function createTurnUsageRecorder(drive) {
   const write = async (scope, attempt) => {
     if (!attempt || drive.fence.state !== 'live') return;
-    // K1: the checkpoint request settled, but the driver dies before its span and the commit. The
-    // next drive finds the context unchanged and compacts again.
     if (scope === 'compaction') maybeCrash('K1');
     const id = `${attempt.callId}:${attempt.requestAttempt}`;
     const usage = attempt.usage || {};
@@ -34,7 +32,6 @@ export function createTurnUsageRecorder(drive) {
       scope,
       outcome: attempt.outcome,
       usage_complete: Boolean(attempt.usageComplete),
-      // The trace view draws a request as failed only on stop_reason "error"; mark any non-success.
       ...(attempt.outcome !== 'success' ? { stop_reason: 'error' } : {}),
     };
     // Recorder writes are best effort: the core swallows a throw, and the dedupe key makes a retry

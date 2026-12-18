@@ -51,8 +51,6 @@ func mcodeDriverEngine(in *installation) {
 	in.manifest(true, e)
 }
 
-// mcodeAndBuiltinEngines installs both the mcode engine and the repository's builtin engine, so a
-// parity run can compare agents that differ only in harness.id.
 func mcodeAndBuiltinEngines(in *installation) {
 	in.t.Helper()
 	if _, err := os.Stat(filepath.Join(mcodeCoreDir, "harness.mjs")); err != nil {
@@ -281,7 +279,6 @@ func TestMcodeRecallAcrossDriverRestart(t *testing.T) {
 	}
 }
 
-// usageSpan is one span.model_request_end: its request id (<callId>:<attempt>), outcome and tokens.
 type usageSpan struct {
 	ModelRequestID string           `json:"model_request_id"`
 	Outcome        string           `json:"outcome"`
@@ -290,7 +287,6 @@ type usageSpan struct {
 	ModelUsage     store.TokenUsage `json:"model_usage"`
 }
 
-// countCompactions returns how many agent.thread_context_compacted events a session has.
 func countCompactions(in *installation, sid string) int {
 	_, evs := in.events(sid)
 	n := 0
@@ -302,7 +298,6 @@ func countCompactions(in *installation, sid string) int {
 	return n
 }
 
-// waitForCompactions waits until the session has at least n compaction events.
 func waitForCompactions(t *testing.T, in *installation, sid string, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
@@ -313,14 +308,7 @@ func waitForCompactions(t *testing.T, in *installation, sid string, n int) {
 	t.Fatalf("session %s never reached %d compactions (have %d):\n%s", sid, n, countCompactions(in, sid), in.log)
 }
 
-// TestMcodeCompaction is the U3 check: the core's own compaction archives the active history to OAC
-// and switches it to the summary in one write; the turn completes; the checkpoint request is
-// metered under scope compaction; and a driver that restarts reads the archive lineage back from
-// OAC and compacts again on top of it (the core's lineage check passes, so each archive's records
-// hash to their declared revision).
 func TestMcodeCompaction(t *testing.T) {
-	// An explicit small trigger so a scripted model compacts without a near-window context. Set
-	// before the server starts so the driver it spawns inherits it.
 	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
 	defer os.Unsetenv("MCODE_COMPACTION_TRIGGER_TOKENS")
 	modelURL := startScriptedModel(t)
@@ -330,14 +318,11 @@ func TestMcodeCompaction(t *testing.T) {
 	sid := mcodeAgentSession(in, modelURL, "[big:50000]")
 	in.waitFor(sid, `"end_turn"`)
 
-	// A small turn now pushes the context over the trigger: compaction fires, the summary replaces
-	// the big reply, and the turn still completes.
 	runTurn(in, sid, "[remember:COMPACTONE]")
 	waitForCompactions(t, in, sid, 1)
 	if raw := mustEvents(in, sid); !strings.Contains(raw, "Noted COMPACTONE") {
 		t.Fatalf("the turn did not complete after compaction:\n%s", raw)
 	}
-	// The checkpoint request is metered under scope compaction.
 	compactionSpans := 0
 	for _, s := range mcodeSpans(t, in, sid) {
 		if s.Scope == "compaction" {
@@ -348,7 +333,6 @@ func TestMcodeCompaction(t *testing.T) {
 		t.Fatalf("no span.model_request_end with scope compaction; the checkpoint was not metered")
 	}
 
-	// A fresh driver process must read the archive lineage from OAC alone and compact again on top.
 	killDriver(in)
 	runTurn(in, sid, "[big:50000]")
 	runTurn(in, sid, "[remember:COMPACTTWO]")
@@ -358,8 +342,6 @@ func TestMcodeCompaction(t *testing.T) {
 	}
 }
 
-// mcodeSpans reads every span.model_request_end a session wrote, in order. The spans are filtered
-// from the public /events view (they feed the trace view), so the test reads them from the store.
 func mcodeSpans(t *testing.T, in *installation, sid string) []usageSpan {
 	t.Helper()
 	db, err := store.OpenMySQL(context.Background(), in.dsn)
@@ -388,7 +370,6 @@ func mcodeSpans(t *testing.T, in *installation, sid string) []usageSpan {
 	return out
 }
 
-// sessionUsage returns the session's folded token usage from GET /v1/sessions/{id}.
 func sessionUsage(in *installation, sid string) store.TokenUsage {
 	in.t.Helper()
 	raw := in.call("GET", "/v1/sessions/"+sid, nil, 200)
@@ -407,9 +388,6 @@ func sessionUsage(in *installation, sid string) store.TokenUsage {
 	}
 }
 
-// TestMcodeUsage is the U2 check: one span.model_request_end per model request, carrying the
-// request's tokens; a 529-then-success call writes two spans under one callId; and the session's
-// folded usage equals the spans' token sum.
 func TestMcodeUsage(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
@@ -418,7 +396,6 @@ func TestMcodeUsage(t *testing.T) {
 	sid := mcodeAgentSession(in, modelURL, "[remember:USAGEMARK]")
 	in.waitFor(sid, "Noted USAGEMARK")
 
-	// One request, one span, carrying the model's reported tokens.
 	spans := mcodeSpans(t, in, sid)
 	if len(spans) != 1 {
 		t.Fatalf("want one span after the first turn, got %d: %+v", len(spans), spans)
@@ -430,12 +407,10 @@ func TestMcodeUsage(t *testing.T) {
 	if spans[0].Outcome != "success" {
 		t.Fatalf("span outcome = %q, want success", spans[0].Outcome)
 	}
-	// Session usage equals the one span's tokens.
 	if got := sessionUsage(in, sid); got != want {
 		t.Fatalf("session usage = %+v, want %+v", got, want)
 	}
 
-	// A 529-then-success turn: one logical call, two physical requests, two spans under one callId.
 	runTurn(in, sid, "[flaky] hi there")
 	spans = mcodeSpans(t, in, sid)
 	byCall := map[string][]usageSpan{}
@@ -462,19 +437,12 @@ func TestMcodeUsage(t *testing.T) {
 	if outcomes["success"] != 1 || flaky[0].ModelRequestID[:len(flaky[0].ModelRequestID)-2] != flaky[1].ModelRequestID[:len(flaky[1].ModelRequestID)-2] {
 		t.Fatalf("flaky call spans not one-success-under-one-callId: %+v", flaky)
 	}
-	// The error attempt added no tokens; the success attempt added one request's worth.
 	want2 := store.TokenUsage{InputTokens: 200, OutputTokens: 22, CacheReadInputTokens: 14, CacheCreationInputTokens: 6}
 	if got := sessionUsage(in, sid); got != want2 {
 		t.Fatalf("session usage after flaky = %+v, want %+v", got, want2)
 	}
 }
 
-// TestMcodeCompactionCrash is part of the U4 check: a driver that dies at a compaction boundary
-// recovers from OAC events alone. K1 (the checkpoint span) and K2 (before the commit batch) leave
-// the context unchanged, so the restart re-compacts; K4 (after the committed batch) continues from
-// the compacted tail. Each point fires once (a sentinel), then the respawned driver finishes the
-// turn. The summary-tail and custom-tail continuation decisions are proven by the
-// continuationSpec node tests, which are deterministic where a scripted mid-crash is not.
 func TestMcodeCompactionCrash(t *testing.T) {
 	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
 	defer os.Unsetenv("MCODE_COMPACTION_TRIGGER_TOKENS")
@@ -490,8 +458,6 @@ func TestMcodeCompactionCrash(t *testing.T) {
 	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
 	agent := in.call("POST", "/v1/agents", map[string]any{"name": "kc", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
 
-	// K1/K2: before the commit, so the restart re-compacts. K4: after the commit, so the restart
-	// continues from the compacted tail.
 	for _, point := range []string{"K1", "K2", "K4"} {
 		t.Run(point, func(t *testing.T) {
 			sentinel := filepath.Join(t.TempDir(), "crash-"+point)
@@ -501,9 +467,6 @@ func TestMcodeCompactionCrash(t *testing.T) {
 			defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
 			in.start("mcode")
 			mark := point + "MARK"
-			// Inflate the context, then a small turn trips compaction, where the crash lands. A
-			// SIGKILLed driver recovers through the server's lease takeover, which is slower than a
-			// clean turn, so wait generously for the recovered answer.
 			s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"],
 				"initial_events": []any{message("[big:50000]")}}, 200)["id"].(string)
 			in.waitFor(s, `"end_turn"`)
@@ -528,7 +491,6 @@ func TestMcodeCompactionCrash(t *testing.T) {
 	}
 }
 
-// imageMessage builds a user.message event with a text marker and one base64 image block.
 func imageMessage(text, mediaType, b64 string) map[string]any {
 	return map[string]any{"type": "user.message", "content": []any{
 		map[string]any{"type": "text", "text": text},
@@ -536,7 +498,6 @@ func imageMessage(text, mediaType, b64 string) map[string]any {
 	}}
 }
 
-// mcodeImageAgentSession wires a model whose info lists image input (or not) and starts a session.
 func mcodeImageAgentSession(in *installation, modelURL string, imageInput bool, first map[string]any) string {
 	in.t.Helper()
 	in.firstAccount()
@@ -555,10 +516,6 @@ func mcodeImageAgentSession(in *installation, modelURL string, imageInput bool, 
 	return in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{first}}, 200)["id"].(string)
 }
 
-// TestMcodeImages is the U7 check: an image on a user message reaches an image model as an image
-// block (all four formats) and a text-only model as none, the image turn issues no sandbox
-// operation, the file the core's reminder names holds the posted bytes in the sandbox, and the
-// listed user.message is what the client posted.
 func TestMcodeImages(t *testing.T) {
 	raw, err := os.ReadFile("testdata/mcode-images.json")
 	if err != nil {
@@ -572,7 +529,6 @@ func TestMcodeImages(t *testing.T) {
 	t.Setenv("MCODE_OP_LOG", opLog)
 	modelURL := startScriptedModel(t)
 
-	// An image model: each format reaches the model as exactly one image block.
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
 	in.start("mcode")
@@ -584,7 +540,6 @@ func TestMcodeImages(t *testing.T) {
 		in.waitFor(sid, "IMAGES=1")
 	}
 
-	// A text-only model: the core omits the image, so the model sees none.
 	in2 := newInstallation(t)
 	mcodeDriverEngine(in2)
 	in2.start("mcode")
@@ -592,15 +547,10 @@ func TestMcodeImages(t *testing.T) {
 	sid2 := mcodeImageAgentSession(in2, modelURL, false, textOnly)
 	in2.waitFor(sid2, "IMAGES=0")
 
-	// No image turn issued a sandbox operation: the image reaches the sandbox as a file of the
-	// session. The op log is created only on the first operation, so an absent or empty file
-	// means none ran.
 	if raw, err := os.ReadFile(opLog); err == nil && len(strings.TrimSpace(string(raw))) != 0 {
 		t.Fatalf("an image turn issued a sandbox operation:\n%s", raw)
 	}
 
-	// The reminder told the model the file at its path is the original: it is, in the sandbox, and
-	// the listed user.message is what the client posted, not the core's record.
 	for _, c := range []struct {
 		in     *installation
 		sid    string
@@ -610,8 +560,6 @@ func TestMcodeImages(t *testing.T) {
 		listedAsPosted(t, c.in, c.sid, "sevt_1", c.posted)
 	}
 
-	// A steered image, posted while a command runs, joins the turn; its file reaches the sandbox
-	// that is already running.
 	before := len(namedPaths(in, sid))
 	in.send(sid, message("[bash:sleep 3; printf STEERIMG]"))
 	waitUntilRunning(t, "STEERIMG")
@@ -632,7 +580,6 @@ func TestMcodeImages(t *testing.T) {
 	listedAsPosted(t, in, sid, strings.Split(strings.TrimPrefix(path, "/mnt/session/uploads/"), "/")[0], steered)
 }
 
-// namedPaths is every attachment path the [img] replies of a session name, in order.
 func namedPaths(in *installation, sid string) []string {
 	var out []string
 	for _, m := range regexp.MustCompile(`PATHS=([^\s",]+)`).FindAllStringSubmatch(mustEvents(in, sid), -1) {
@@ -641,8 +588,6 @@ func namedPaths(in *installation, sid string) []string {
 	return out
 }
 
-// sandboxHolds runs sha256sum on the file at path in the session's sandbox (the fake sandbox keeps
-// its root in $OAC_FAKE_ROOTFS) and waits for the digest of the posted bytes.
 func sandboxHolds(t *testing.T, in *installation, sid, path, b64 string) {
 	t.Helper()
 	sum := sha256.Sum256(mustDecodeB64(t, b64))
@@ -650,7 +595,6 @@ func sandboxHolds(t *testing.T, in *installation, sid, path, b64 string) {
 	in.waitFor(sid, hex.EncodeToString(sum[:]))
 }
 
-// listedAsPosted checks that the session lists the user.message id with the content posted.
 func listedAsPosted(t *testing.T, in *installation, sid, id string, posted map[string]any) {
 	t.Helper()
 	want, _ := json.Marshal(posted["content"])
@@ -675,7 +619,6 @@ func mustDecodeB64(t *testing.T, s string) []byte {
 	return b
 }
 
-// canonicalJSON re-marshals JSON so object keys are sorted, as the server lists them.
 func canonicalJSON(t *testing.T, raw []byte) []byte {
 	t.Helper()
 	var v any
@@ -686,7 +629,6 @@ func canonicalJSON(t *testing.T, raw []byte) []byte {
 	return out
 }
 
-// waitUntilRunning waits until a command matching the marker is running in the fake sandbox.
 func waitUntilRunning(t *testing.T, marker string) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
@@ -698,23 +640,17 @@ func waitUntilRunning(t *testing.T, marker string) {
 	t.Fatalf("the command %q never started", marker)
 }
 
-// TestMcodeSteering is the U8 check: every message that arrives while a turn runs joins it, drained
-// once each at a boundary, and a sandbox notice rides along without starting a turn of its own.
 func TestMcodeSteering(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
 	in.start("mcode")
-	// A short bash hold gives a window to post during the turn; it completes so the turn reaches
-	// the boundary that drains the posted messages.
 	sid := mcodeAgentSession(in, modelURL, "[bash:sleep 4; printf STEERHELD]")
 	waitUntilRunning(t, "sleep 4")
-	// Three messages posted at once while the plugin would post them.
 	in.send(sid, message("[remember:STEER1]"), message("[remember:STEER2]"), message("[remember:STEER3]"))
 	for _, mark := range []string{"STEER1", "STEER2", "STEER3"} {
 		in.waitFor(sid, "Noted "+mark)
 	}
-	// Each message was consumed exactly once: one input record plus the three steered.
 	_, evs := in.events(sid)
 	userMsgs := 0
 	for _, e := range evs {
@@ -725,13 +661,8 @@ func TestMcodeSteering(t *testing.T) {
 	if userMsgs != 4 {
 		t.Fatalf("want 4 user.message records (1 input + 3 steered), got %d:\n%s", userMsgs, mustEvents(in, sid))
 	}
-	// A sandbox notice (system.message), which a client cannot post, does not start a turn of its
-	// own and rides along as steering. That is covered by the startsTurn and drainSteering node
-	// tests, since a direct store write races the running server's cached head seq.
 }
 
-// TestMcodeSteeringCrash is the U8 S4 check: a driver that dies after draining a steering message,
-// before its record, loses nothing — the input stays unconsumed and the next drive answers it.
 func TestMcodeSteeringCrash(t *testing.T) {
 	sentinel := filepath.Join(t.TempDir(), "crash-S4")
 	os.Setenv("OAC_MCODE_CRASH_AT", "S4")
@@ -758,7 +689,6 @@ func TestMcodeSteeringCrash(t *testing.T) {
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Fatal("S4 never fired; the drain boundary was not reached")
 	}
-	// The message was answered exactly once.
 	_, evs := in.events(sid)
 	noted := 0
 	for _, e := range evs {
@@ -775,8 +705,6 @@ func TestMcodeSteeringCrash(t *testing.T) {
 	}
 }
 
-// TestMcodeApprovalSuperseded is a U8 check: a user message that arrives while a tool
-// call waits for approval denies the call, and the message is answered in the same turn.
 func TestMcodeApprovalSuperseded(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
@@ -784,7 +712,6 @@ func TestMcodeApprovalSuperseded(t *testing.T) {
 	in.start("mcode")
 	sid := mcodeAskSession(in, modelURL, "[bash:printf SHOULDNOTRUN]")
 	in.waitFor(sid, `"requires_action"`)
-	// A new user message supersedes the waiting ask.
 	in.send(sid, message("[remember:SUPERSEDE]"))
 	in.waitFor(sid, "Noted SUPERSEDE")
 	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: SHOULDNOTRUN") {
@@ -792,8 +719,6 @@ func TestMcodeApprovalSuperseded(t *testing.T) {
 	}
 }
 
-// TestMcodeDisclosureBlocked is a U9 check on OAC: the core offers tool_search
-// and mcp_invoke (it always does), and the adapter refuses any call to them so none runs ungated.
 func TestMcodeDisclosureBlocked(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
@@ -801,7 +726,6 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	mcodeDriverEngine(in)
 	in.start("mcode")
 	sid := mcodeAgentSession(in, modelURL, "[toolsearch]")
-	// The turn completes: the blocked tool_search result goes back and the model answers.
 	in.waitFor(sid, `"end_turn"`)
 
 	reqs := readModelLog(t, logPath)
@@ -822,8 +746,6 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 		}
 	}
 
-	// The tool_search call was refused: its result is an error carrying the refusal, and no
-	// agent.tool_use for it ever reached the sandbox (its result is the block, not a search).
 	_, evs := in.events(sid)
 	blocked := false
 	for _, e := range evs {
@@ -840,9 +762,6 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	}
 }
 
-// TestMcodeSkills is the U9 check: an agent's skills reach the model as an <available_skills>
-// catalog in the system prompt, the skill tool returns the SKILL.md body with its mount Location,
-// and the skill call records a req: with no dispatch (it never reaches the sandbox).
 func TestMcodeSkills(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
@@ -850,7 +769,6 @@ func TestMcodeSkills(t *testing.T) {
 	mcodeDriverEngine(in)
 	in.start("mcode")
 	in.firstAccount()
-	// A skill with a SKILL.md body and a second file.
 	sk := uploadMultipartHelper(t, in.url+"/v1/skills", in.adminKey, []struct{ Field, Filename, Content string }{
 		{"files[]", "report-writer/SKILL.md", "---\nname: report-writer\ndescription: writes a tidy report\n---\nSKILLBODYMARK: outline, then fill each section."},
 		{"files[]", "report-writer/template.md", "TEMPLATEMARK"},
@@ -868,13 +786,11 @@ func TestMcodeSkills(t *testing.T) {
 	}, 200)
 	sid := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[skill:report-writer]")}}, 200)["id"].(string)
 
-	// The skill tool returned the SKILL.md body and the skill's mount Location.
 	raw := in.waitFor(sid, "SKILLBODYMARK")
 	if !strings.Contains(raw, "Location: /mnt/session/skills/report-writer") {
 		t.Fatalf("the skill result did not name the mount location:\n%s", raw)
 	}
 
-	// The first request carried the <available_skills> catalog naming the skill.
 	sawCatalog := false
 	for _, r := range readModelLog(t, logPath) {
 		if r.AvailableSkills && strings.Contains(r.SystemHead, "report-writer") {
@@ -885,7 +801,6 @@ func TestMcodeSkills(t *testing.T) {
 		t.Fatalf("no request carried the <available_skills> catalog for report-writer")
 	}
 
-	// The skill tool was offered to the model.
 	offered := false
 	for _, r := range readModelLog(t, logPath) {
 		for _, name := range r.Tools {
@@ -898,7 +813,6 @@ func TestMcodeSkills(t *testing.T) {
 		t.Fatal("the skill tool was not offered to the model")
 	}
 
-	// The skill's req: (agent.tool_use) carries no dispatch (it never reaches the sandbox).
 	db, err := store.OpenMySQL(context.Background(), in.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -933,13 +847,9 @@ func TestMcodeSkills(t *testing.T) {
 	}
 }
 
-// TestMcodeParityDryRun is the U12 check: the parity tool runs end to end on a local server with
-// the scripted model. It exports a source session's turns with oac, then replays a crafted task set
-// (text, a skill, a web_fetch, an image, a mid-tool message and a /stop) on builtin and mcode and
-// writes the comparison report. The operator runs it against the trial install after the release.
 func TestMcodeParityDryRun(t *testing.T) {
 	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
-	t.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000") // so the past-window task compacts
+	t.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("PARITYFETCH")) }))
 	defer target.Close()
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
@@ -957,7 +867,6 @@ func TestMcodeParityDryRun(t *testing.T) {
 	})
 	skillID := sk["id"].(string)
 
-	// Build the oac CLI so the export mode has it on PATH, with its config off ~/.config/oac.
 	oacBin := filepath.Join(t.TempDir(), "oac")
 	if out, err := exec.Command("go", "build", "-o", oacBin, "../../cmd/oac").CombinedOutput(); err != nil {
 		t.Fatalf("build oac: %v\n%s", err, out)
@@ -966,7 +875,6 @@ func TestMcodeParityDryRun(t *testing.T) {
 		"PATH="+filepath.Dir(oacBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"OAC_API_URL="+in.url, "OAC_API_KEY="+in.adminKey, "OAC_CONFIG_DIR="+t.TempDir())
 
-	// export: a source session's turns become a task.
 	srcEnv := in.call("POST", "/v1/environments", map[string]any{"name": "src", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
 	srcAgent := in.call("POST", "/v1/agents", map[string]any{"name": "src", "model": "default", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
 	src := in.call("POST", "/v1/sessions", map[string]any{"agent": srcAgent["id"], "environment_id": srcEnv["id"], "initial_events": []any{message("[remember:PARITYSRC]")}}, 200)["id"].(string)
@@ -979,8 +887,6 @@ func TestMcodeParityDryRun(t *testing.T) {
 		t.Fatalf("export produced no turns: %+v", exported)
 	}
 
-	// replay: a crafted task set covering the parity dimensions (a skill, a web_fetch, a tool the
-	// adapter refuses, a mid-run message, a /stop, and a task forced past the window).
 	tasks := []map[string]any{
 		{"label": "text", "model": "default", "messages": []any{"[remember:PX]"}},
 		{"label": "skill", "model": "default", "skills": []any{map[string]any{"type": "custom", "skill_id": skillID}}, "messages": []any{"[skill:parity-skill]"}},
@@ -1001,14 +907,13 @@ func TestMcodeParityDryRun(t *testing.T) {
 	}
 	reportText := string(md)
 	t.Logf("parity report:\n%s", reportText)
-	// Value-bearing assertions, so the dry run proves the tool measured the real facts.
 	for _, want := range []string{
 		"parity report", "## Result: no unexpected differences",
-		"web_fetch_requests match (builtin=1 mcode=1)", // the fetch ran and was counted once on both
+		"web_fetch_requests match (builtin=1 mcode=1)",
 		"skill body reached the model (tool result): true",
-		"mcode compactions: 1",                     // the past-window task compacted on mcode
-		"mcode tool_search/mcp_invoke calls refused: 1", // the model reached for tool_search; mcode refused it
-		"final stop reason matches (builtin=interrupted mcode=interrupted)", // the /stop task
+		"mcode compactions: 1",
+		"mcode tool_search/mcp_invoke calls refused: 1",
+		"final stop reason matches (builtin=interrupted mcode=interrupted)",
 	} {
 		if !strings.Contains(reportText, want) {
 			t.Fatalf("report missing %q:\n%s", want, reportText)
@@ -1044,9 +949,6 @@ func writeJSONFile(t *testing.T, path string, v any) {
 	}
 }
 
-// TestMcodeWebFetch is the U10 check: web_fetch is offered only when the toolset enables it and the
-// networking allows it, it honours allowed_domains and the ask permission, and an allowed or
-// confirmed fetch is metered exactly once.
 func TestMcodeWebFetch(t *testing.T) {
 	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1081,7 +983,6 @@ func TestMcodeWebFetch(t *testing.T) {
 	}
 	fetchURL := target.URL + "/"
 
-	// 1. Enabled + unrestricted: the fetch runs and is counted once.
 	enabled := mkAgent("wf-on", map[string]any{"type": "agent_toolset_20260401"})
 	s1 := session(enabled, unrestricted.(string), "[fetch:"+fetchURL+"]")
 	in.waitFor(s1, "FETCHEDBODY")
@@ -1089,14 +990,11 @@ func TestMcodeWebFetch(t *testing.T) {
 		t.Fatalf("an allowed fetch counted %d times, want 1", n)
 	}
 
-	// 2. Toolset disabled: web_fetch is not offered.
 	off := mkAgent("wf-off", map[string]any{"type": "agent_toolset_20260401", "configs": []any{map[string]any{"name": "web_fetch", "enabled": false}}})
 	in.waitFor(session(off, unrestricted.(string), "[fetch:"+fetchURL+"]"), "NO_WEB_FETCH")
 
-	// 3. Limited networking with no allowed hosts: not offered.
 	in.waitFor(session(enabled, limitedNoHosts.(string), "[fetch:"+fetchURL+"]"), "NO_WEB_FETCH")
 
-	// 4. allowed_domains that excludes the target: the fetch is refused (an error result).
 	restricted := mkAgent("wf-dom", map[string]any{"type": "agent_toolset_20260401", "configs": []any{map[string]any{"name": "web_fetch", "allowed_domains": []any{"example.com"}}}})
 	s4 := session(restricted, unrestricted.(string), "[fetch:"+fetchURL+"]")
 	raw4 := in.waitFor(s4, "TOOL_RESULT")
@@ -1104,7 +1002,6 @@ func TestMcodeWebFetch(t *testing.T) {
 		t.Fatalf("a fetch outside allowed_domains was not refused:\n%s", raw4)
 	}
 
-	// 5. always_ask: the fetch waits, then a confirmation runs it, counted once.
 	asker := mkAgent("wf-ask", map[string]any{"type": "agent_toolset_20260401", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}}})
 	s5 := session(asker, unrestricted.(string), "[fetch:"+fetchURL+"]")
 	in.waitFor(s5, `"requires_action"`)
@@ -1115,8 +1012,6 @@ func TestMcodeWebFetch(t *testing.T) {
 	}
 }
 
-// TestMcodeNoStepCap is the U11 check (porting #1033): a turn runs until the model answers, however
-// many tool calls it makes on the way. The engine runs under UNBOUNDED_HARNESS_LIMITS.
 func TestMcodeNoStepCap(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
@@ -1133,7 +1028,6 @@ func TestMcodeNoStepCap(t *testing.T) {
 	if !strings.Contains(raw, "LONG_TURN_DONE:80") {
 		t.Fatalf("the 80-step turn did not run to the answer:\n%s", in.log)
 	}
-	// The turn made 80 tool calls and then answered, in one turn that ended end_turn.
 	_, evs := in.events(sid)
 	bashCalls := 0
 	for _, e := range evs {
@@ -1150,9 +1044,6 @@ func TestMcodeNoStepCap(t *testing.T) {
 	}
 }
 
-// TestMcodePreviews is the U6 check: the live preview frames for a streamed message carry the same
-// event ids as the committed agent.thinking and agent.message events, and the first delta arrives
-// before the message ends (the safety port holds nothing back).
 func TestMcodePreviews(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
@@ -1161,7 +1052,6 @@ func TestMcodePreviews(t *testing.T) {
 	sid := mcodeAgentSession(in, modelURL, "warmup")
 	in.waitFor(sid, `"end_turn"`)
 
-	// Open the SSE stream before sending, so no preview frame is missed.
 	sseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(sseCtx, "GET",
@@ -1222,10 +1112,6 @@ done:
 	}
 }
 
-// TestMcodeThinking is the U5 check: a configured thinking level and the model config's extra
-// header reach the model request; the committed thinking shows as agent.thinking; a max_tokens stop
-// idles end_turn (not a failed turn); and a thinking level the core does not know does not fail the
-// drive (it is sent as medium carrying the configured word).
 func TestMcodeThinking(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
@@ -1243,7 +1129,6 @@ func TestMcodeThinking(t *testing.T) {
 	sid := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[think]")}}, 200)["id"].(string)
 	in.waitFor(sid, "Thought it through")
 
-	// The request carried a thinking parameter and the model config's extra header.
 	reqs := readModelLog(t, logPath)
 	sawThinking := false
 	for _, r := range reqs {
@@ -1254,13 +1139,10 @@ func TestMcodeThinking(t *testing.T) {
 	if !sawThinking {
 		t.Fatalf("no request carried both a thinking parameter and the extra header: %+v", reqs)
 	}
-	// The committed thinking is projected as agent.thinking.
 	if raw := mustEvents(in, sid); !strings.Contains(raw, `"type":"agent.thinking"`) {
 		t.Fatalf("no agent.thinking event:\n%s", raw)
 	}
 
-	// A max_tokens stop idles end_turn, as builtin does: the turn completes and no idle carries a
-	// max_tokens stop reason (which the Feishu card would draw as failed).
 	raw := runTurn(in, sid, "[maxtokens]")
 	if !strings.Contains(raw, "Reached the output limit") {
 		t.Fatalf("the max_tokens turn did not complete:\n%s", raw)
@@ -1269,7 +1151,6 @@ func TestMcodeThinking(t *testing.T) {
 		t.Fatalf("a max_tokens stop surfaced as its own idle (drawn as failed):\n%s", raw)
 	}
 
-	// A thinking level the core does not know does not fail the drive.
 	in.call("POST", "/v1/model_configs", map[string]any{
 		"model_alias": "oddlevel", "provider_type": "anthropic-messages", "upstream_model": "scripted",
 		"base_url": modelURL, "api_key": "sk-mcode-test", "thinking_level": "turbo",
@@ -1281,8 +1162,6 @@ func TestMcodeThinking(t *testing.T) {
 		t.Fatalf("an unknown thinking level failed the drive:\n%s", oddRaw)
 	}
 
-	// On an OpenAI-protocol model, an unknown level reaches the request as that exact word (through
-	// thinkingLevelMap), and the system-prompt role stays `system`, as builtin's.
 	oaiLog := filepath.Join(t.TempDir(), "oai.jsonl")
 	oaiURL, _ := startScriptedModelLogged(t, oaiLog)
 	in.call("POST", "/v1/model_configs", map[string]any{
@@ -1513,10 +1392,6 @@ func TestMcodeCrashMatrix(t *testing.T) {
 			if n != 1 {
 				t.Fatalf("%s: the command ran %d times, want once:\n%s", point, n, raw)
 			}
-			// U2/U3: a crash during or after a usage-span write never counts a model request
-			// twice. The span's key is <callId>:<attempt>, so a re-run (a new logical call with
-			// its own callId) adds its own span and a retried write of the same attempt is deduped;
-			// either way no two spans share an id.
 			seen := map[string]bool{}
 			for _, sp := range mcodeSpans(t, in, sid) {
 				if seen[sp.ModelRequestID] {
@@ -1632,8 +1507,6 @@ func startScriptedModel(t *testing.T) string {
 	return url
 }
 
-// modelRequest is one logged request to the scripted model: its thinking parameter (null when
-// none), the extra header the model config carried, and the tools it was offered.
 type modelRequest struct {
 	Thinking        json.RawMessage `json:"thinking"`
 	ThinkingHeader  *string         `json:"thinkingHeader"`
@@ -1643,7 +1516,6 @@ type modelRequest struct {
 	SystemRole      string          `json:"systemRole"`
 }
 
-// readModelLog parses the scripted model's request log (one JSON object per line).
 func readModelLog(t *testing.T, path string) []modelRequest {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -1663,8 +1535,6 @@ func readModelLog(t *testing.T, path string) []modelRequest {
 	return out
 }
 
-// startScriptedModelLogged runs the scripted model, optionally writing its request log to logPath,
-// and returns its base URL and the log path.
 func startScriptedModelLogged(t *testing.T, logPath string) (string, string) {
 	t.Helper()
 	node, err := exec.LookPath("node")

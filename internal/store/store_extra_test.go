@@ -750,9 +750,6 @@ func TestAPostedImageIsListedAsAnImage(t *testing.T) {
 	}
 }
 
-// A taken user message is listed with what the client posted. An engine whose record holds more
-// than that (an attachment reminder, an inline copy) carries the posted content on the event; an
-// engine whose record is the posted content carries none. A redaction still wins.
 func TestATakenMessageIsListedAsPosted(t *testing.T) {
 	posted := `[{"type":"text","text":"[img] look"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}]`
 	record := `{"message_id":"msg-user-v1-1","turn_id":"t1","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>\nattachments\n</system-reminder>\n\n[img] look"},{"type":"image","data":"QUJD","mimeType":"image/png"}]}}`
@@ -792,9 +789,6 @@ func TestATakenMessageIsListedAsPosted(t *testing.T) {
 	}
 }
 
-// The store keeps what was posted beside an engine's user record that holds more than that, and
-// the event is listed with it; the record is stored byte for byte as the engine wrote it. A record
-// that is the post (builtin's shape) gets no second copy.
 func TestTheStoreKeepsWhatWasPostedBesideAUserRecord(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)

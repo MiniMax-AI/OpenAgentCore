@@ -1,17 +1,3 @@
-// Parity check for moving an agent from the builtin engine to the mcode engine. It replays the
-// same recorded tasks on two agents that differ only in harness.id, and reports what a client would
-// see from each, side by side, so a person can confirm mcode loses nothing.
-//
-//   node scripts/mcode-parity.mjs export --session <id> --out tasks.json
-//       Pull one session's user turns and agent config (via the oac CLI) into the tasks file.
-//   node scripts/mcode-parity.mjs replay --tasks tasks.json --out report.md [--model-log m.jsonl]
-//       Run each task on builtin and mcode and write the comparison report.
-//
-// Server and credentials come from OAC_API_URL and OAC_API_KEY (or --api-url / --api-key). export
-// shells out to `oac`, honouring OAC_CONFIG_DIR. Nothing here runs a remote host; the operator runs
-// it against the trial install after the release. The card fields are derived from the session
-// events, not from the Feishu plugin's Go renderer (it is not importable from here); see
-// DEPARTURES.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -50,7 +36,6 @@ function api() {
   };
 }
 
-// export: pull one source session into a task (its user turns and the agent's config).
 async function cmdExport(a) {
   const session = a.session;
   const out = a.out || 'tasks.json';
@@ -61,7 +46,7 @@ async function cmdExport(a) {
   const envId = sess.environment_id;
   let networking = { type: 'unrestricted' };
   if (envId) {
-    try { networking = oac(['environments', 'retrieve', String(envId)]).networking || networking; } catch { /* keep default */ }
+    try { networking = oac(['environments', 'retrieve', String(envId)]).networking || networking; } catch {}
   }
   const events = oac(['sessions', 'events', 'list', session, '--limit', '500', '--order', 'asc']);
   const messages = (events.data || [])
@@ -82,7 +67,6 @@ async function cmdExport(a) {
   process.stderr.write(`exported ${messages.length} turns from ${session} to ${out}\n`);
 }
 
-// replay: run each task on builtin and mcode, compare, and write the report.
 async function cmdReplay(a) {
   const call = api();
   const tasks = JSON.parse(fs.readFileSync(a.tasks, 'utf8'));
@@ -101,7 +85,6 @@ async function cmdReplay(a) {
   process.stderr.write(`wrote ${a.out || 'report.md'} (${diffs} unexpected)\n`);
 }
 
-// Run one task on one engine (undefined harness = builtin) and return its observations.
 async function runTask(call, task, harnessId) {
   const model = task.model || process.env.OAC_PARITY_MODEL || 'default';
   const env = await call('POST', '/v1/environments', { name: 'parity', config: { type: 'cloud', networking: task.networking || { type: 'unrestricted' } } });
@@ -109,7 +92,6 @@ async function runTask(call, task, harnessId) {
     name: 'parity-' + (harnessId || 'builtin'),
     model,
     ...(task.system ? { system: task.system } : {}),
-    // The toolset must be present for bash, web_fetch and a skill step to be offered.
     tools: task.tools || [{ type: 'agent_toolset_20260401' }],
     ...(task.skills ? { skills: task.skills } : {}),
     ...(harnessId ? { harness: { id: harnessId } } : {}),
@@ -118,7 +100,6 @@ async function runTask(call, task, harnessId) {
   const messages = normalizeMessages(task.messages);
   const sid = (await call('POST', '/v1/sessions', { agent: agent.id, environment_id: env.id, initial_events: [{ type: 'user.message', content: messages[0] }] })).id;
   if (task.scripted === 'mid_tool') {
-    // messages[0] holds a tool open; a message posted while it runs must join the running turn.
     await waitForRunningTool(call, sid);
     await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.message', content: messages[1] || [{ type: 'text', text: 'and now?' }] }] });
     await settle(call, sid);
@@ -142,8 +123,6 @@ async function readEvents(call, sid) {
   return (await call('GET', `/v1/sessions/${sid}/events?order=asc&limit=500`)).data;
 }
 
-// Wait until a tool call is running (a req: with no result yet), so a steering message or an
-// interrupt lands while it holds the turn, not after it ends.
 async function waitForRunningTool(call, sid, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -172,8 +151,6 @@ function countIdle(evs) {
   return evs.filter((e) => e.type === 'session.status_idle').length;
 }
 
-// The card a client would draw, derived from the session events (final state, ordered step names,
-// failed steps, whether an answer and an error line are present).
 function cardOf(events) {
   const steps = [];
   const failed = [];
@@ -196,47 +173,32 @@ function cardOf(events) {
   return { steps, failed, answer, error, stop };
 }
 
-// Compare the two engines' observations across the dimensions below. mcode may add a
-// `skill` step and may compact; everything else should match.
 function compare(task, b, m, modelLog) {
   const notes = [];
   let unexpected = 0;
   const flag = (ok, msg) => { notes.push(`${ok ? 'OK ' : 'XX '} ${msg}`); if (!ok) unexpected += 1; };
   const expect = (cond, msg) => notes.push(`-- ${msg}: ${cond}`);
 
-  // Card: both answer (or both error), and mcode's steps are builtin's plus maybe `skill`.
   flag(b.card.answer === m.card.answer || (b.card.error && m.card.error), `both produce an answer (builtin=${b.card.answer} mcode=${m.card.answer})`);
   const mSteps = m.card.steps.filter((s) => s !== 'skill');
   flag(sameStepMultiset(b.card.steps.filter((s) => s !== 'skill'), mSteps), `step names match aside from skill (builtin=${JSON.stringify(b.card.steps)} mcode=${JSON.stringify(m.card.steps)})`);
   flag(b.card.failed.length === m.card.failed.length, `failed-step count matches (builtin=${b.card.failed.length} mcode=${m.card.failed.length})`);
 
-  // Final stop reason matches (mcode never surfaces max_tokens; /stop is interrupted on both).
   flag(b.card.stop === m.card.stop, `final stop reason matches (builtin=${b.card.stop} mcode=${m.card.stop})`);
 
-  // Usage: nonzero tokens on both; and equal to the model log's sum when a log is given.
   flag((b.usage.input_tokens || 0) > 0 && (m.usage.input_tokens || 0) > 0, `token usage is nonzero (builtin=${b.usage.input_tokens} mcode=${m.usage.input_tokens})`);
   if (modelLog) expect(modelLog.reduce((n, r) => n + (r.usage?.input_tokens || 0), 0), 'model-log input-token sum (compare against usage totals)');
 
-  // web_fetch outcomes: the same number of requests counted on both.
   flag((b.usage.web_fetch_requests || 0) === (m.usage.web_fetch_requests || 0), `web_fetch_requests match (builtin=${b.usage.web_fetch_requests || 0} mcode=${m.usage.web_fetch_requests || 0})`);
 
-  // A mid-run message joins the one running turn: the same (one extra) idle on both.
   if (task.scripted === 'mid_tool') flag(b.idles === m.idles, `mid-run message answered in one turn (builtin idles=${b.idles} mcode idles=${m.idles})`);
 
-  // Observed differences a person reads in the card pairs: thinking, images, the skill body reaching
-  // the model, compaction, and the counters the owner decides from.
   expect(hasType(m.events, 'agent.thinking'), 'mcode agent.thinking present');
   expect(firstRequestImages(m.events), 'mcode image blocks on the first user record');
   expect(skillBodyReached(m.events), 'mcode skill body reached the model (tool result)');
   expect(countType(m.events, 'agent.thread_context_compacted'), 'mcode compactions');
-  // How often the model reached for a tool the adapter refuses; a nonzero count says a revisit is
-  // worth it. A refused call leaves the refusal as the tool result, with no agent.tool_use.
   expect(countDisclosureCalls(m.events), 'mcode tool_search/mcp_invoke calls refused');
-  // Failed reads of the attachment reminder's path (an image the core did not inline); if common,
-  // revisit by storing the image as a session file.
   expect(countReminderPathReadErrors(m.events), 'mcode failed reads of the reminder path');
-  // mcode ends a max_tokens turn end_turn, so a max_tokens stop is not visible in events (the
-  // model-request log would show it). See DEPARTURES.
   expect('not observable in events', 'mcode max_tokens stops');
   return { notes, unexpected };
 }
@@ -247,12 +209,9 @@ function sameStepMultiset(a, b) {
 }
 function hasType(evs, t) { return evs.some((e) => e.type === t); }
 function countType(evs, t) { return evs.filter((e) => e.type === t).length; }
-// A refused disclosure tool leaves its refusal as the tool result (no agent.tool_use), so count
-// tool results whose text is the adapter's refusal for tool_search or mcp_invoke.
 function countDisclosureCalls(evs) {
   return evs.filter((e) => e.type === 'agent.tool_result' && Array.isArray(e.content) && e.content.some((b) => /(tool_search|mcp_invoke) is not available/.test(b.text || ''))).length;
 }
-// Failed read tool calls whose path looks like an attachment reminder's name (<seq>-<k>.<ext>).
 function countReminderPathReadErrors(evs) {
   const errored = new Set(evs.filter((e) => e.type === 'agent.tool_result' && e.is_error === true).map((e) => e.tool_use_id));
   return evs.filter((e) => {

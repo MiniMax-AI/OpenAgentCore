@@ -287,9 +287,6 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 	return s
 }
 
-// behaviorMatrix is an installation of decl with a scripted model, a user and its key, an
-// environment, and two agents on decl: agID has the built-in tools and the custom tool
-// lookup_weather, and askConfirmAgID's built-in tools all ask first.
 type behaviorMatrix struct {
 	st                   *testStack
 	llm                  *scriptedAnthropicServer

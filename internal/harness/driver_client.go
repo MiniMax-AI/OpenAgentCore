@@ -1113,8 +1113,6 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		return cb.ReadFileText(ctx, resolveGroup(scope.Ref.SessionID), strings.TrimSpace(p.FileID))
 
 	case "runner.files.attach":
-		// A file the drive was handed (an image a user posted) becomes a file of the scope's own
-		// session at mountPath, so the sandbox has it at the path the drive tells its model.
 		if err := verifyScopeLease(); err != nil {
 			return nil, err
 		}

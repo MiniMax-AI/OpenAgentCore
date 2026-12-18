@@ -1,10 +1,3 @@
-// Skills (skills.v1). An agent's skills reach the model through the core's own skill mechanism: a
-// <available_skills> catalog in the system prompt (planPromptSkillCatalog), and the core's `skill`
-// tool (LocalSkillTool) that returns a skill's SKILL.md and its mount location on demand. OAC
-// stores, mounts and lists the skills for every engine; the adapter only reads what it is given.
-
-// The agent's skill records, fetched once per drive. Each record carries the SKILL.md body
-// (skillMd) and where the dispatcher mounts the skill's files (mount_path).
 export async function getSkillRecords(drive, agent) {
   if (drive.skillRecords) return drive.skillRecords;
   const refs = (Array.isArray(agent?.skills) ? agent.skills : [])
@@ -15,7 +8,6 @@ export async function getSkillRecords(drive, agent) {
   return drive.skillRecords;
 }
 
-// A LocalSkillReader for the core's skill tool: one skill's body and its mount location by name.
 export function createSkillReader(records) {
   const byName = new Map((records || []).map((r) => [r.name, r]));
   return {
@@ -27,8 +19,6 @@ export function createSkillReader(records) {
   };
 }
 
-// The <available_skills> catalog and any availability notice for the system prompt, rendered by the
-// core from the skill entries. With no skills it is empty.
 export async function planSkillCatalog(H, { records, sessionId, turnId, systemPrompt, contextWindowTokens, firstTurn }) {
   if (!records || records.length === 0) return { catalog: '', notice: undefined };
   const plan = await H.planPromptSkillCatalog({

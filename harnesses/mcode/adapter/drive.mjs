@@ -36,12 +36,7 @@ export function newDrive(params, peer) {
     lease: new AbortController(),
     detach: new AbortController(),
     waits: { models: 0, ops: 0, approvals: new Set(), children: new Set() },
-    // Steering claims live in memory for this drive only. `carried` is the input seq the turn's own
-    // request carries (not re-drained); `claimed` are the seqs this drive has drained but whose user
-    // record is not yet appended. Durable consumption is the user record's `use:` key (history.mjs).
     steering: { carried: new Set(), claimed: new Set() },
-    // The type of each input this drive takes, by seq, so its user record is written as that
-    // input's consumption (history.mjs): a late custom tool result stays a user.custom_tool_result.
     inputTypes: new Map(),
     answeredBy: new Map(),
     mcpServerOf: new Map(),
@@ -72,18 +67,11 @@ export async function runDrive(engine, drive, facade) {
   const records = located.map((r) => r.record);
   const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
   await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
-  // The context revision is the seq of the latest context-advancing event. A kept record after a
-  // compaction keeps its original (older) seq, so the revision, not the last record's seq, is the
-  // boundary for "did a closing idle follow the context".
   const contextSeq = Number(ctxHead?.revision) || 0;
   const inputs = await ports.log.unconsumedInputs();
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
   const pending = pendingToolCalls(records);
-  // Only a user message (or a late custom tool result, see startsTurn) starts a turn. A sandbox
-  // notice (system.message) wakes an idle thread (the store treats it as a client-wake event) but
-  // never starts a turn of its own: it rides along with the next turn as steering, and on a bare
-  // wake the turn-continuation guard below idles again.
   const firstMessage = inputs.find((e) => startsTurn(e));
 
   // DECIDE.
@@ -97,18 +85,11 @@ export async function runDrive(engine, drive, facade) {
   } else if (firstMessage) {
     request = newTurnRequest(drive, firstMessage);
   } else {
-    // Continue an interrupted turn, but only when no closing idle follows the tail. A turn that
-    // already ended (/stop, a failure, or a normal close) must not be resumed by a spurious wake
-    // such as a sandbox notice (which wakes an idle thread); a requires_action idle is in place and
-    // does not close the turn.
     const closingReason = await closingStopReason(ports, contextSeq);
     const spec = closingReason ? null : continuationSpec(H, records);
     if (spec) {
       request = continuationRequest(drive, spec);
     } else {
-      // Nothing to continue: re-assert the turn's own closing idle (keeping interrupted/end_turn),
-      // or close a finished-but-unidled or empty context (e.g. C11). A spurious wake returns the
-      // head to idle, unchanged, and does not re-sample the model.
       await ensureIdle(ports, closingReason ?? { type: 'end_turn' });
       return done(null);
     }
@@ -248,9 +229,6 @@ async function mapOutcome(drive, outcome) {
   return { error: err ? String(err?.message ?? err) : 'the engine run failed' };
 }
 
-// A completed turn idles end_turn, as builtin does. The core's max_tokens stop reason is not
-// surfaced as its own idle (the Feishu card draws that as a failed turn); the turn produced a
-// reply, so it ends like any other. max_turns cannot occur under UNBOUNDED_HARNESS_LIMITS.
 function stopReasonOf() {
   return { type: 'end_turn' };
 }
@@ -259,7 +237,6 @@ function newTurnRequest(drive, inputEvent) {
   const text = textOfInput(inputEvent);
   const attachments = imageAttachments(inputEvent);
   const origin = inputEvent.body?.origin?.kind === 'background-task-terminal' ? inputEvent.body.origin : undefined;
-  // The request carries this input, so steering must not re-drain it.
   drive.steering.carried.add(inputEvent.seq);
   drive.inputTypes.set(inputEvent.seq, inputEvent.type);
   return {
@@ -272,10 +249,6 @@ function newTurnRequest(drive, inputEvent) {
   };
 }
 
-// The stop reason of the closing idle written after the context tail, or null if the turn is still
-// open. A requires_action pause does not close the turn. A closed turn must not be continued by a
-// spurious wake (a sandbox notice wakes an idle thread), and its reason is re-asserted unchanged so
-// an interrupted turn stays interrupted.
 export async function closingStopReason(ports, seq) {
   const idles = await ports.log.read(undefined, { types: ['session.status_idle'], afterSeq: seq, order: 'asc' }).catch(() => []);
   const closing = (Array.isArray(idles) ? idles : []).filter((e) => {

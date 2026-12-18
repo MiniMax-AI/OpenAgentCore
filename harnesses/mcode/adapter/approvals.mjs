@@ -22,8 +22,6 @@ export function createApproval(drive, ledger) {
       if (existing === 'allow') return 'allowOnce';
       if (existing === 'deny') return 'deny';
 
-      // A pending interrupt or a newer unconsumed user message supersedes the ask and denies it,
-      // as on builtin. The turn's own input is already consumed, so any user.message here is new.
       if (await supersededByUser(ports)) return 'deny';
 
       const f = await ledger.facts(X);
@@ -41,13 +39,6 @@ export function createApproval(drive, ledger) {
   };
 }
 
-// Waits on the user for call X: an ask's confirmation, or the result of a tool the caller runs.
-// It marks the thread requires_action, listing every call the drive waits on, and resolves with
-// {value} once answer() gives one (woken by the ring, polled as a backstop), {superseded} when a
-// newer user message supersedes the call, or {interrupted} on an interrupt. A fenced drive rejects.
-// While it waits the hold watchdog counts it, so a wait past the hold abandons the drive and a
-// later drive asks again. When the last wait ends and the turn goes on, the thread is running
-// again, as it is when builtin's next drive starts.
 export async function waitForUser(drive, X, answer) {
   drive.waits.approvals.add(X);
   let outcome;
@@ -94,8 +85,6 @@ export async function waitForUser(drive, X, answer) {
   }
 }
 
-// Whether an unconsumed user message (new steering) is waiting; the turn's own input is already
-// consumed, so one here supersedes the ask as on builtin.
 export async function supersededByUser(ports) {
   const inputs = await ports.log.unconsumedInputs().catch(() => []);
   return (Array.isArray(inputs) ? inputs : []).some((e) => e?.type === 'user.interrupt' || e?.type === 'user.message');

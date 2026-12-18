@@ -1,12 +1,3 @@
-// HostBinding.control: boundary steering. A user message that arrives while a turn runs joins it at
-// the next step boundary (before a model call, or at the exit after a final answer), as the core's
-// cloud host does. mcode does not preempt a running generation, so a message waits for the
-// generation or tool call in progress, never for the turn's end.
-//
-// The adapter does not guard the closing idle. OAC's store wakes the thread when a closing idle
-// leaves an untaken user message (store `leftInput`), so a message that lands after the close
-// starts the next drive. A sandbox notice (system.message) rides along with the next turn as a
-// steering message but never wakes the thread on its own, so it does not start a turn.
 import { imageAttachments } from './media.mjs';
 import { maybeCrash } from './crash.mjs';
 import { recordChildCompletions } from './subagents.mjs';
@@ -27,8 +18,6 @@ function steerText(ev) {
   return '';
 }
 
-// One AgentHostSteeringMessage. Its userMessageId carries the input seq, so when the core appends
-// the user record OAC writes that input's `use:` consumption, recording and consuming in one write.
 function steeringMessage(ev) {
   const text = steerText(ev);
   const attachments = ev.type === 'user.message' ? imageAttachments(ev) : [];
@@ -47,7 +36,6 @@ export function createSteering(drive) {
   const ports = drive.ports;
   const state = drive.steering;
 
-  // Unconsumed steerable inputs the request does not already carry and this drive has not claimed.
   const pending = async () => {
     if (drive.subagents || drive.hasChildren) {
       // A running turn's foreground task calls record their children's ends themselves. A failed
@@ -70,9 +58,6 @@ export function createSteering(drive) {
         drive.inputTypes.set(ev.seq, ev.type);
         out.push(steeringMessage(ev));
       }
-      // S4: the driver dies after a message is drained and claimed (in memory), before its user
-      // record is written. The claim is lost, the input stays unconsumed in OAC, and the next drive
-      // takes it.
       if (out.length > 0) maybeCrash('S4');
       return out;
     },

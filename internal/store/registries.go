@@ -1755,7 +1755,6 @@ func (r *MySQLSkillRegistry) GetSkills(ctx context.Context, groupID string, refs
 		}
 		out = append(out, rec)
 	}
-	// Tell a driver where each skill's files mount, the same path the dispatcher mounts them at.
 	for i := range out {
 		out[i].MountPath = skillMountPath(skillSlugFromName(out[i].Name))
 	}
@@ -2885,11 +2884,6 @@ func (s *SessionMetadataStore) GetSessionResource(ctx context.Context, groupID, 
 	return nil, &ResourceNotFoundError{Kind: "session_resource", ID: resourceID}
 }
 
-// AttachSessionFile puts data in the session as a file at mountPath, under /mnt/session/uploads/,
-// so an engine can give its Agent a file it was handed, such as an image a user posted. It is keyed
-// by the path: when the session already has a file there it returns that one and stores nothing, so
-// a re-run of the same input attaches nothing new. The file reaches the sandbox as any session file
-// does: mounted when the sandbox starts, and fetched by one that is already running.
 func (s *SessionMetadataStore) AttachSessionFile(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (*SessionFileResource, error) {
 	cleaned, err := contracts.ValidateSessionFileMountPath(mountPath)
 	if err != nil {
@@ -3530,9 +3524,6 @@ func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
 			u.WebFetchRequests++
 		}
 	case "user.tool_confirmation":
-		// An asked-then-allowed web_fetch: its req: was evaluated "ask" (not counted above), so the
-		// allowed confirmation counts it. An always-allowed fetch has no confirmation, so neither
-		// path double-counts.
 		if json.Unmarshal(ev.Body, &b) == nil && b.ToolName == "web_fetch" && b.Result == "allow" {
 			u.WebFetchRequests++
 		}
