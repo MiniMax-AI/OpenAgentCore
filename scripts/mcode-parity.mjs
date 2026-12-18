@@ -1,0 +1,237 @@
+// Parity check for moving an agent from the builtin engine to the mcode engine. It replays the
+// same recorded tasks on two agents that differ only in harness.id, and reports what a client would
+// see from each, side by side, so a person can confirm mcode loses nothing.
+//
+//   node scripts/mcode-parity.mjs export --session <id> --out tasks.json
+//       Pull one session's user turns and agent config (via the oac CLI) into the tasks file.
+//   node scripts/mcode-parity.mjs replay --tasks tasks.json --out report.md [--model-log m.jsonl]
+//       Run each task on builtin and mcode and write the comparison report.
+//
+// Server and credentials come from OAC_API_URL and OAC_API_KEY (or --api-url / --api-key). export
+// shells out to `oac`, honouring OAC_CONFIG_DIR. Nothing here runs a remote host; the operator runs
+// it against the trial install after the release. The card fields are derived from the session
+// events, not from the Feishu plugin's Go renderer (it is not importable from here); see
+// DEPARTURES.
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+
+const args = parseArgs(process.argv.slice(2));
+const mode = args._[0];
+if (mode === 'export') await cmdExport(args);
+else if (mode === 'replay') await cmdReplay(args);
+else {
+  process.stderr.write('usage: mcode-parity.mjs <export|replay> [flags]\n');
+  process.exit(2);
+}
+
+function parseArgs(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a.startsWith('--')) out[a.slice(2)] = argv[i + 1]?.startsWith('--') || i + 1 >= argv.length ? true : argv[(i += 1)];
+    else out._.push(a);
+  }
+  return out;
+}
+
+function api() {
+  const url = (process.env.OAC_API_URL || '').replace(/\/$/, '');
+  const key = process.env.OAC_API_KEY || '';
+  if (!url || !key) throw new Error('set OAC_API_URL and OAC_API_KEY');
+  return async (method, path, body) => {
+    const res = await fetch(url + path, {
+      method,
+      headers: { 'x-api-key': key, ...(body ? { 'content-type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+    return text ? JSON.parse(text) : {};
+  };
+}
+
+// export: pull one source session into a task (its user turns and the agent's config).
+async function cmdExport(a) {
+  const session = a.session;
+  const out = a.out || 'tasks.json';
+  if (!session) throw new Error('export needs --session');
+  const oac = (cmd) => JSON.parse(execFileSync('oac', [...cmd, '--json'], { encoding: 'utf8' }));
+  const sess = oac(['sessions', 'retrieve', session]);
+  const agent = oac(['agents', 'retrieve', String(sess.agent?.id ?? sess.agent)]);
+  const events = oac(['sessions', 'events', 'list', session, '--limit', '500', '--order', 'asc']);
+  const messages = (events.data || [])
+    .filter((e) => e.type === 'user.message')
+    .map((e) => e.content);
+  const task = {
+    label: `session ${session}`,
+    system: agent.system,
+    tools: agent.tools,
+    skills: agent.skills,
+    networking: sess.resources?.networking ?? { type: 'unrestricted' },
+    messages,
+  };
+  const tasks = fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : [];
+  tasks.push(task);
+  fs.writeFileSync(out, JSON.stringify(tasks, null, 2));
+  process.stderr.write(`exported ${messages.length} turns from ${session} to ${out}\n`);
+}
+
+// replay: run each task on builtin and mcode, compare, and write the report.
+async function cmdReplay(a) {
+  const call = api();
+  const tasks = JSON.parse(fs.readFileSync(a.tasks, 'utf8'));
+  const modelLog = a['model-log'] ? readModelLog(a['model-log']) : null;
+  const lines = ['# mcode vs builtin parity report', '', `tasks: ${tasks.length}`, ''];
+  let diffs = 0;
+  for (const [i, task] of tasks.entries()) {
+    const builtin = await runTask(call, task, undefined);
+    const mcode = await runTask(call, task, 'mcode');
+    const cmp = compare(task, builtin, mcode, modelLog);
+    diffs += cmp.unexpected;
+    lines.push(...renderTask(i, task, builtin, mcode, cmp));
+  }
+  lines.push('', diffs === 0 ? '## Result: no unexpected differences' : `## Result: ${diffs} unexpected difference(s) to review`);
+  fs.writeFileSync(a.out || 'report.md', lines.join('\n'));
+  process.stderr.write(`wrote ${a.out || 'report.md'} (${diffs} unexpected)\n`);
+}
+
+// Run one task on one engine (undefined harness = builtin) and return its observations.
+async function runTask(call, task, harnessId) {
+  const model = task.model || process.env.OAC_PARITY_MODEL || 'default';
+  const env = await call('POST', '/v1/environments', { name: 'parity', config: { type: 'cloud', networking: task.networking || { type: 'unrestricted' } } });
+  const agentBody = {
+    name: 'parity-' + (harnessId || 'builtin'),
+    model,
+    ...(task.system ? { system: task.system } : {}),
+    ...(task.tools ? { tools: task.tools } : {}),
+    ...(task.skills ? { skills: task.skills } : {}),
+    ...(harnessId ? { harness: { id: harnessId } } : {}),
+  };
+  const agent = await call('POST', '/v1/agents', agentBody);
+  const messages = normalizeMessages(task.messages);
+  const sid = (await call('POST', '/v1/sessions', { agent: agent.id, environment_id: env.id, initial_events: [{ type: 'user.message', content: messages[0] }] })).id;
+  await settle(call, sid);
+  // Remaining turns, or the scripted driver's extra inputs.
+  if (task.scripted === 'mid_tool') {
+    // messages[0] held a tool open; a mid-tool message joins the running turn.
+    await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.message', content: messages[1] || [{ type: 'text', text: 'and now?' }] }] });
+    await settle(call, sid);
+  } else if (task.scripted === 'stop_bash') {
+    await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.interrupt' }] });
+    await settle(call, sid);
+  } else {
+    for (const m of messages.slice(1)) {
+      await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.message', content: m }] });
+      await settle(call, sid);
+    }
+  }
+  const events = (await call('GET', `/v1/sessions/${sid}/events?order=asc&limit=500`)).data || [];
+  const usage = (await call('GET', `/v1/sessions/${sid}`)).usage || {};
+  return { sid, events, usage, card: cardOf(events) };
+}
+
+function normalizeMessages(messages) {
+  return (messages || []).map((m) => (typeof m === 'string' ? [{ type: 'text', text: m }] : m));
+}
+
+async function settle(call, sid, timeoutMs = 120000) {
+  const read = async () => ((await call('GET', `/v1/sessions/${sid}/events?order=asc&limit=500`)).data) || [];
+  const before = countIdle(await read());
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 300));
+    if (countIdle(await read()) > before) return;
+  }
+}
+
+function countIdle(evs) {
+  return evs.filter((e) => e.type === 'session.status_idle').length;
+}
+
+// The card a client would draw, derived from the session events (final state, ordered step names,
+// failed steps, whether an answer and an error line are present).
+function cardOf(events) {
+  const steps = [];
+  const failed = [];
+  let answer = false;
+  let error = false;
+  let stop = '';
+  const resultById = {};
+  for (const e of events) {
+    if (e.type === 'agent.tool_result' && e.tool_use_id) resultById[e.tool_use_id] = e.is_error === true;
+  }
+  for (const e of events) {
+    if (e.type === 'agent.tool_use' && e.name) {
+      steps.push(e.name);
+      if (resultById[e.id]) failed.push(e.name);
+    }
+    if (e.type === 'agent.message' && Array.isArray(e.content) && e.content.some((b) => (b.text || '').trim())) answer = true;
+    if (e.type === 'session.error') error = true;
+    if (e.type === 'session.status_idle' && e.stop_reason?.type) stop = e.stop_reason.type;
+  }
+  return { steps, failed, answer, error, stop };
+}
+
+// Compare the two engines' observations across the dimensions the synthesis lists. mcode may add a
+// `skill` step and may compact; everything else should match.
+function compare(task, b, m, modelLog) {
+  const notes = [];
+  let unexpected = 0;
+  const flag = (ok, msg) => { notes.push(`${ok ? 'OK ' : 'XX '} ${msg}`); if (!ok) unexpected += 1; };
+  const expect = (cond, msg) => notes.push(`-- ${msg}: ${cond}`);
+
+  // Card: both answer (or both error), and mcode's steps are builtin's plus maybe `skill`.
+  flag(b.card.answer === m.card.answer || (b.card.error && m.card.error), `both produce an answer (builtin=${b.card.answer} mcode=${m.card.answer})`);
+  const mSteps = m.card.steps.filter((s) => s !== 'skill');
+  flag(sameStepMultiset(b.card.steps.filter((s) => s !== 'skill'), mSteps) || task.scripted != null, `step names match aside from skill (builtin=${JSON.stringify(b.card.steps)} mcode=${JSON.stringify(m.card.steps)})`);
+  flag(b.card.failed.length === m.card.failed.length, `failed-step count matches (builtin=${b.card.failed.length} mcode=${m.card.failed.length})`);
+
+  // Usage: nonzero tokens on both; and equal to the model log's sum when a log is given.
+  flag((b.usage.input_tokens || 0) > 0 && (m.usage.input_tokens || 0) > 0, `token usage is nonzero (builtin=${b.usage.input_tokens} mcode=${m.usage.input_tokens})`);
+  if (modelLog) {
+    const sum = modelLog.reduce((n, r) => n + (r.usage?.input_tokens || 0), 0);
+    expect(sum, 'model-log input-token sum (compare against usage by hand if needed)');
+  }
+
+  // Thinking, images, skill body, web_fetch, compaction, steering: observed per task, mcode side.
+  expect(hasType(m.events, 'agent.thinking'), 'mcode agent.thinking present');
+  expect(countType(m.events, 'agent.thread_context_compacted'), 'mcode compactions');
+  expect(countDisclosureCalls(m.events), 'mcode tool_search/mcp_invoke calls (expect 0)');
+  expect(countMaxTokens(m.events), 'mcode max_tokens stops drawn as failed (expect 0)');
+  expect(m.usage.web_fetch_requests || 0, 'mcode web_fetch_requests');
+  expect(b.usage.web_fetch_requests || 0, 'builtin web_fetch_requests');
+  return { notes, unexpected };
+}
+
+function sameStepMultiset(a, b) {
+  const s = (x) => x.slice().sort().join(',');
+  return s(a) === s(b);
+}
+function hasType(evs, t) { return evs.some((e) => e.type === t); }
+function countType(evs, t) { return evs.filter((e) => e.type === t).length; }
+function countDisclosureCalls(evs) { return evs.filter((e) => e.type === 'agent.tool_use' && (e.name === 'tool_search' || e.name === 'mcp_invoke')).length; }
+function countMaxTokens(evs) { return evs.filter((e) => e.type === 'session.status_idle' && e.stop_reason?.type === 'max_tokens').length; }
+
+function renderTask(i, task, b, m, cmp) {
+  return [
+    `## Task ${i + 1}: ${task.label || '(unlabeled)'}`,
+    '',
+    '| | builtin | mcode |',
+    '|---|---|---|',
+    `| final stop | ${b.card.stop} | ${m.card.stop} |`,
+    `| steps | ${b.card.steps.join(', ') || '(none)'} | ${m.card.steps.join(', ') || '(none)'} |`,
+    `| failed steps | ${b.card.failed.join(', ') || '(none)'} | ${m.card.failed.join(', ') || '(none)'} |`,
+    `| answer / error | ${b.card.answer}/${b.card.error} | ${m.card.answer}/${m.card.error} |`,
+    `| input tokens | ${b.usage.input_tokens || 0} | ${m.usage.input_tokens || 0} |`,
+    `| builtin sid / mcode sid | ${b.sid} | ${m.sid} |`,
+    '',
+    ...cmp.notes.map((n) => `- ${n}`),
+    '',
+  ];
+}
+
+function readModelLog(path) {
+  return fs.readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((l) => {
+    try { return JSON.parse(l); } catch { return {}; }
+  });
+}

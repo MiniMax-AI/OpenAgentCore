@@ -47,6 +47,44 @@ func mcodeDriverEngine(in *installation) {
 	in.manifest(true, e)
 }
 
+// mcodeAndBuiltinEngines installs both the mcode engine and the repository's builtin engine, so a
+// parity run can compare agents that differ only in harness.id.
+func mcodeAndBuiltinEngines(in *installation) {
+	in.t.Helper()
+	if _, err := os.Stat(filepath.Join(mcodeCoreDir, "harness.mjs")); err != nil {
+		in.t.Skip("the mcode core is not built (harnesses/mcode/core); CI builds it from the locked tag")
+	}
+	mcodeDir := filepath.Join(in.dir, "mcode")
+	for _, item := range []string{"driver.mjs", "worker.mjs", "package.json", "adapter", "core"} {
+		copyTree(in.t, filepath.Join("../../harnesses/mcode", item), filepath.Join(mcodeDir, item))
+	}
+	builtinDir := filepath.Join(in.dir, "builtin")
+	for _, item := range []string{"driver.mjs", "worker.mjs", "package.json", "runtime", "web-fetch.mjs", "dist"} {
+		copyTree(in.t, filepath.Join("../../harnesses/builtin", item), filepath.Join(builtinDir, item))
+	}
+	builtin := harness.ManifestEntry{
+		ID: "builtin", Version: "1", Dir: "builtin", Worker: "dist/worker.bundle.mjs", Default: true,
+		Protocol:        contracts.HarnessProtocolVersion,
+		Capabilities:    []string{contracts.CapCustomTools, contracts.CapMCP, contracts.CapResumeByCallID, contracts.CapSkills, contracts.CapSubagents, contracts.CapSubmitCustomToolResult},
+		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
+		Thinking:        true,
+		IdempotentTools: []string{"read", "grep", "glob"},
+	}
+	builtin.Driver.Runtime = "node"
+	builtin.Driver.Command = []string{"driver.mjs"}
+	mcode := harness.ManifestEntry{
+		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
+		Protocol:        contracts.HarnessProtocolVersion,
+		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
+		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
+		Thinking:        true,
+		IdempotentTools: []string{"read", "grep", "glob"},
+	}
+	mcode.Driver.Runtime = "node"
+	mcode.Driver.Command = []string{"driver.mjs"}
+	in.manifest(true, builtin, mcode)
+}
+
 // mcodeAgentSession wires a scripted model, creates an mcode agent and a cloud session, and starts
 // it with the first message.
 func mcodeAgentSession(in *installation, modelURL, firstText string) string {
@@ -704,6 +742,104 @@ func TestMcodeSkills(t *testing.T) {
 	}
 	if !sawSkillReq {
 		t.Fatal("no skill req: (agent.tool_use) was recorded")
+	}
+}
+
+// TestMcodeParityDryRun is the U12 check: the parity tool runs end to end on a local server with
+// the scripted model. It exports a source session's turns with oac, then replays a crafted task set
+// (text, a skill, a web_fetch, an image, a mid-tool message and a /stop) on builtin and mcode and
+// writes the comparison report. The operator runs it against the trial install after the release.
+func TestMcodeParityDryRun(t *testing.T) {
+	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("PARITYFETCH")) }))
+	defer target.Close()
+	logPath := filepath.Join(t.TempDir(), "model.jsonl")
+	modelURL, _ := startScriptedModelLogged(t, logPath)
+	in := newInstallation(t)
+	mcodeAndBuiltinEngines(in)
+	in.start("builtin")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "default", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	sk := uploadMultipartHelper(t, in.url+"/v1/skills", in.adminKey, []struct{ Field, Filename, Content string }{
+		{"files[]", "parity-skill/SKILL.md", "---\nname: parity-skill\ndescription: a parity skill\n---\nPARITYSKILLBODY"},
+	})
+	skillID := sk["id"].(string)
+
+	// Build the oac CLI so the export mode has it on PATH, with its config off ~/.config/oac.
+	oacBin := filepath.Join(t.TempDir(), "oac")
+	if out, err := exec.Command("go", "build", "-o", oacBin, "../../cmd/oac").CombinedOutput(); err != nil {
+		t.Fatalf("build oac: %v\n%s", err, out)
+	}
+	toolEnv := append(os.Environ(),
+		"PATH="+filepath.Dir(oacBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"OAC_API_URL="+in.url, "OAC_API_KEY="+in.adminKey, "OAC_CONFIG_DIR="+t.TempDir())
+
+	// export: a source session's turns become a task.
+	srcEnv := in.call("POST", "/v1/environments", map[string]any{"name": "src", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	srcAgent := in.call("POST", "/v1/agents", map[string]any{"name": "src", "model": "default", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	src := in.call("POST", "/v1/sessions", map[string]any{"agent": srcAgent["id"], "environment_id": srcEnv["id"], "initial_events": []any{message("[remember:PARITYSRC]")}}, 200)["id"].(string)
+	in.waitFor(src, "Noted PARITYSRC")
+	tasksFile := filepath.Join(t.TempDir(), "tasks.json")
+	runParity(t, toolEnv, "export", "--session", src, "--out", tasksFile)
+	var exported []map[string]any
+	readJSONFile(t, tasksFile, &exported)
+	if len(exported) != 1 || len(exported[0]["messages"].([]any)) == 0 {
+		t.Fatalf("export produced no turns: %+v", exported)
+	}
+
+	// replay: a crafted task set covering the parity dimensions.
+	tasks := []map[string]any{
+		{"label": "text", "model": "default", "messages": []any{"[remember:PX]"}},
+		{"label": "skill", "model": "default", "skills": []any{map[string]any{"type": "custom", "skill_id": skillID}}, "messages": []any{"[skill:parity-skill]"}},
+		{"label": "web_fetch", "model": "default", "messages": []any{"[fetch:" + target.URL + "/]"}},
+		{"label": "image", "model": "default", "messages": []any{"[img] see this"}},
+		{"label": "mid-tool", "model": "default", "scripted": "mid_tool", "messages": []any{"[bash:sleep 2; printf HELD]", "[remember:MIDMSG]"}},
+		{"label": "stop", "model": "default", "scripted": "stop_bash", "messages": []any{"[bash:sleep 28573; printf X]"}},
+	}
+	replayTasks := filepath.Join(t.TempDir(), "replay.json")
+	writeJSONFile(t, replayTasks, tasks)
+	report := filepath.Join(t.TempDir(), "report.md")
+	runParity(t, toolEnv, "replay", "--tasks", replayTasks, "--out", report, "--model-log", logPath)
+
+	md, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	for _, want := range []string{"parity report", "## Task 1", "builtin", "mcode", "## Result:", "token usage is nonzero"} {
+		if !strings.Contains(string(md), want) {
+			t.Fatalf("report missing %q:\n%s", want, md)
+		}
+	}
+}
+
+func runParity(t *testing.T, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("node", append([]string{"../../scripts/mcode-parity.mjs"}, args...)...)
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("parity %v: %v\n%s", args, err, out)
+	}
+}
+
+func readJSONFile(t *testing.T, path string, v any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatalf("unmarshal %s: %v", path, err)
+	}
+}
+
+func writeJSONFile(t *testing.T, path string, v any) {
+	t.Helper()
+	raw, _ := json.MarshalIndent(v, "", "  ")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
