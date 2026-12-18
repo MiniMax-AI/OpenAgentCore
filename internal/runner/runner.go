@@ -325,6 +325,18 @@ type driveAttemptOutcome struct {
 	err                error
 }
 
+// The attempts of a thread's turn: the first, and the in-place retry on an isolated driver
+// after a shared driver failed.
+const (
+	FirstAttempt  = "0"
+	IsolatedRetry = "iso"
+)
+
+// ScopeID names the driver scope of one attempt of a thread's turn.
+func ScopeID(sessionID, threadID string, epoch int64, attempt string) string {
+	return fmt.Sprintf("sc_%s_%s_%d_%s", sessionID, threadID, epoch, attempt)
+}
+
 func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	ctx := context.Background()
 	ref := contracts.ThreadRef{SessionID: claim.SessionID, ThreadID: claim.ThreadID}
@@ -526,7 +538,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 			return driveAttemptOutcome{err: fmt.Errorf("acquire driver: %w", aErr)}
 		}
 
-		scopeID := fmt.Sprintf("sc_%s_%s_%d_%s", claim.SessionID, claim.ThreadID, claim.Epoch, suffix)
+		scopeID := ScopeID(claim.SessionID, claim.ThreadID, claim.Epoch, suffix)
 		turnTP := telemetry.TraceparentFromContext(ctx)
 		binding := harness.ScopeBinding{
 			ScopeID:      scopeID,
@@ -588,7 +600,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	}
 
 	initialIsolate := claim.Attempts >= 2
-	outcome := runOnce(initialIsolate, "0", false)
+	outcome := runOnce(initialIsolate, FirstAttempt, false)
 
 	// Per design.md: if a shared DriverProcess crashes or dies mid-drive on the first attempt,
 	// keep holding the active lease and retry once in-place in an isolated single-session driver
@@ -600,7 +612,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		!outcome.canceledByShutdown &&
 		!r.isShuttingDown() &&
 		(errors.Is(outcome.err, harness.ErrDriverProcessExited) || errors.Is(outcome.err, harness.ErrCoTenantProcessKilled)) {
-		outcome = runOnce(true, "iso", true)
+		outcome = runOnce(true, IsolatedRetry, true)
 	}
 
 	close(renewStop)
