@@ -303,9 +303,6 @@ func TestAReleaseKeepsTheBuildsOfItsSessions(t *testing.T) {
 	}
 }
 
-// A harness the manifest retires runs nowhere: the copies of it are deleted whatever session
-// is bound to them, and those sessions stop. A harness the manifest only drops still runs its
-// sessions from its copy. A manifest that both lists and retires an id is refused.
 func TestARetiredHarnessIsNotKept(t *testing.T) {
 	store := t.TempDir()
 	one := t.TempDir()

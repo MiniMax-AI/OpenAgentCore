@@ -155,7 +155,6 @@ func (in *installation) manifest(seal bool, entries ...harness.ManifestEntry) {
 	}
 }
 
-// retire makes the manifest retire ids, and seals it again with the server's own command.
 func (in *installation) retire(ids ...string) {
 	in.t.Helper()
 	path := filepath.Join(in.dir, "harnesses.json")
@@ -567,13 +566,8 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	}
 }
 
-// A release that drops a harness leaves its sessions running from the copy the installation
-// kept, their sandboxes and a session from before bindings too, and refuses agents that name
-// it. A release that retires the harness stops those sessions with the reason and deletes the
-// copy.
 func TestAReleaseThatDropsOrRetiresAHarness(t *testing.T) {
 	in := newInstallation(t)
-	// The release before: its one build is former, the default.
 	in.build("former", "former")
 	former := entry("former", "1", "former")
 	former.ID = "former"
@@ -599,9 +593,6 @@ func TestAReleaseThatDropsOrRetiresAHarness(t *testing.T) {
 	early := session(plain, "early")
 	in.waitFor(early, "former reply: early")
 
-	// The next release lists only fake-harness, its default, and former's files are gone. The
-	// session early is as a server before bindings left it: no digests, and a version that
-	// server had.
 	in.stop()
 	db, err := store.OpenMySQL(context.Background(), in.dsn)
 	if err != nil {
@@ -643,8 +634,6 @@ func TestAReleaseThatDropsOrRetiresAHarness(t *testing.T) {
 		t.Errorf("an agent that names former: %d %s", code, raw)
 	}
 
-	// The release after retires former: its sessions stop with the reason, run nowhere else,
-	// and the copy is deleted.
 	in.stop()
 	in.retire("former")
 	in.start("fake-harness")

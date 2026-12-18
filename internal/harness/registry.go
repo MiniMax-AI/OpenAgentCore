@@ -36,7 +36,7 @@ type Registry struct {
 	problems []string
 	defID    string
 	defVer   string
-	retired  []string // ids the manifest retires
+	retired  []string
 }
 
 func NewRegistry() *Registry {
