@@ -485,6 +485,73 @@ func TestMcodeCompactionCrash(t *testing.T) {
 	}
 }
 
+// imageMessage builds a user.message event with a text marker and one base64 image block.
+func imageMessage(text, mediaType, b64 string) map[string]any {
+	return map[string]any{"type": "user.message", "content": []any{
+		map[string]any{"type": "text", "text": text},
+		map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": mediaType, "data": b64}},
+	}}
+}
+
+// mcodeImageAgentSession wires a model whose info lists image input (or not) and starts a session.
+func mcodeImageAgentSession(in *installation, modelURL string, imageInput bool, first map[string]any) string {
+	in.t.Helper()
+	in.firstAccount()
+	info := map[string]any{}
+	if imageInput {
+		info["modalities"] = map[string]any{"input": []any{"text", "image"}}
+	} else {
+		info["modalities"] = map[string]any{"input": []any{"text"}}
+	}
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test", "info": info,
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{"name": "imager", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	return in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{first}}, 200)["id"].(string)
+}
+
+// TestMcodeImages is the U7 check: an image on a user message reaches an image model as an image
+// block (all four formats), reaches a text-only model as none, and never touches the sandbox.
+func TestMcodeImages(t *testing.T) {
+	raw, err := os.ReadFile("testdata/mcode-images.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var imgs map[string]string
+	if err := json.Unmarshal(raw, &imgs); err != nil {
+		t.Fatal(err)
+	}
+	opLog := filepath.Join(t.TempDir(), "ops.jsonl")
+	t.Setenv("MCODE_OP_LOG", opLog)
+	modelURL := startScriptedModel(t)
+
+	// An image model: each format reaches the model as exactly one image block.
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeImageAgentSession(in, modelURL, true, imageMessage("[img] first", "image/png", imgs["png"]))
+	in.waitFor(sid, "IMAGES=1")
+	for _, f := range []struct{ mt, key string }{{"image/jpeg", "jpeg"}, {"image/gif", "gif"}, {"image/webp", "webp"}} {
+		in.send(sid, imageMessage("[img] more", f.mt, imgs[f.key]))
+		in.waitFor(sid, "IMAGES=1")
+	}
+
+	// A text-only model: the core omits the image, so the model sees none.
+	in2 := newInstallation(t)
+	mcodeDriverEngine(in2)
+	in2.start("mcode")
+	sid2 := mcodeImageAgentSession(in2, modelURL, false, imageMessage("[img] text only", "image/png", imgs["png"]))
+	in2.waitFor(sid2, "IMAGES=0")
+
+	// No image turn issued a sandbox operation (the materializer is pure). The op log is created
+	// only on the first operation, so an absent or empty file means none ran.
+	if raw, err := os.ReadFile(opLog); err == nil && len(strings.TrimSpace(string(raw))) != 0 {
+		t.Fatalf("an image turn issued a sandbox operation:\n%s", raw)
+	}
+}
+
 // TestMcodePreviews is the U6 check: the live preview frames for a streamed message carry the same
 // event ids as the committed agent.thinking and agent.message events, and the first delta arrives
 // before the message ends (the safety port holds nothing back).

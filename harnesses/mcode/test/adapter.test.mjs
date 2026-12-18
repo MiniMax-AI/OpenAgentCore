@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { pendingToolCalls, continuationSpec } from '../adapter/pending.mjs';
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
+import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -300,6 +301,35 @@ test('continuationSpec idles a finished turn (the core answers unavailable or wa
   assert.equal(continuationSpec(contH('unavailable'), [{ message: { role: 'assistant', content: 'done' } }]), null);
   assert.equal(continuationSpec(contH('waiting-for-user'), [{ message: { role: 'toolResult', content: 'ask' } }]), null);
   assert.equal(continuationSpec(contH('available'), []), null);
+});
+
+test('imageAttachments turns input image blocks into named core attachments', () => {
+  const ev = {
+    seq: 5,
+    body: {
+      content: [
+        { type: 'text', text: 'what is this' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'REVG' } },
+      ],
+    },
+  };
+  assert.deepEqual(imageAttachments(ev), [
+    { type: 'image', mimeType: 'image/jpeg', fileName: '5-0.jpeg', dataUrl: 'data:image/jpeg;base64,QUJD' },
+    { type: 'image', mimeType: 'image/png', fileName: '5-1.png', dataUrl: 'data:image/png;base64,REVG' },
+  ]);
+  assert.deepEqual(imageAttachments({ seq: 1, body: { content: [{ type: 'text', text: 'hi' }] } }), []);
+});
+
+test('the asset materializer hands the core the bytes inline and reads no file', async () => {
+  const mat = createAssetMaterializer();
+  const r = await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment: { fileName: '5-0.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJD' } });
+  assert.equal(r.filePath, '5-0.png');
+  assert.equal(r.kind, 'image');
+  assert.equal(r.mimeType, 'image/png');
+  assert.equal(r.inlineMedia.id, '1-0');
+  assert.equal(r.inlineMedia.data, 'QUJD');
+  assert.equal(r.inlineMedia.sizeBytes, 3);
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {

@@ -8,6 +8,7 @@
 import { gate } from './calls.mjs';
 import { createPermissions, evaluateToolPermission } from './permissions.mjs';
 import { createTurnUsageRecorder } from './accounting.mjs';
+import { createAssetMaterializer } from './media.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -35,6 +36,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
   const workspaceDir = drive.layout.workspace;
 
   const thinking = resolveThinking(llm);
+  const takesImages = Array.isArray(llm.input_modalities) && llm.input_modalities.includes('image');
   const modelConfig = {
     id: llm.model || 'model',
     name: llm.model || 'model',
@@ -42,7 +44,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     provider: 'oac-model',
     baseUrl: llm.base_url,
     reasoning: thinking.reasoning,
-    input: ['text'],
+    input: takesImages ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: Number(llm.context_window) > 0 ? Number(llm.context_window) : 200_000,
     maxTokens: Number(llm.max_tokens) > 0 ? Number(llm.max_tokens) : 8192,
@@ -63,7 +65,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     return {
       agentConfig: Object.freeze({
         system_prompt: systemPrompt,
-        model: { provider: 'oac-model', model_id: modelConfig.id, capabilities: {} },
+        model: { provider: 'oac-model', model_id: modelConfig.id, capabilities: takesImages ? { support_image: true } : {} },
         ptc_enabled: false,
       }),
       llm: resolved,
@@ -98,7 +100,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       },
     },
     permissions: createPermissions(drive, agent, approval),
-    input: { reminders: NO_REMINDERS },
+    input: { reminders: NO_REMINDERS, assets: createAssetMaterializer() },
     tools: {
       contribute: async () => ({
         tools: {

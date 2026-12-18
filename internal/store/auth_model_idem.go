@@ -673,6 +673,11 @@ func (s *ModelConfigStore) driverConfig(ctx context.Context, groupID, modelAlias
 	if l := v.Info.Limit; l != nil && l.Output != nil {
 		cfg.MaxTokens = int(*l.Output)
 	}
+	// The model's input modalities, the same the image_input capability reads; a driver decides
+	// from them whether to pass a user's image to the model.
+	if m := v.Info.Modalities; m != nil && len(m.Input) > 0 {
+		cfg.InputModalities = append([]string(nil), m.Input...)
+	}
 	// The harness asks a model to think when it is given a thinking level, whichever it
 	// is. A model said not to reason is given none, and neither is one whose level is off,
 	// or none where the model lists that.

@@ -8,6 +8,7 @@ import { buildRunScope } from './scope.mjs';
 import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
 import { pendingToolCalls, continuationSpec, pendingInterrupt } from './pending.mjs';
+import { imageAttachments } from './media.mjs';
 import { settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
 
@@ -219,8 +220,9 @@ function stopReasonOf() {
 
 function newTurnRequest(drive, inputEvent) {
   const text = textOfInput(inputEvent);
+  const attachments = imageAttachments(inputEvent);
   return {
-    input: { text },
+    input: { text, ...(attachments.length > 0 ? { attachments } : {}) },
     genuineUserQueryText: text,
     provenance: { source: 'api', routingFingerprint: `api:${drive.scopeId}` },
     userMessageId: USER_MSG_ID(inputEvent.seq),

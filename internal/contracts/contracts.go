@@ -2121,6 +2121,10 @@ type DriverLLMConfig struct {
 	ContextWindow int               `json:"context_window,omitempty"`
 	MaxTokens     int               `json:"max_tokens,omitempty"`
 	Reasoning     *bool             `json:"reasoning,omitempty"`
+	// InputModalities are the model's input modalities (from Info.Modalities.Input), e.g.
+	// ["text","image"]; absent when the model info does not state them. A driver reads it to decide
+	// whether to pass a user's image to the model; builtin ignores it.
+	InputModalities []string `json:"input_modalities,omitempty"`
 }
 
 type DriveParams struct {
