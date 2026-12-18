@@ -162,7 +162,7 @@ function recordingDrive(threadId = 'main') {
     ref: { sessionId: 'sess_1', threadId },
     pendingResults: new Map(),
     inputTypes: new Map(),
-    clientTools: new Set(),
+    answeredBy: new Map(),
     ports: {
       log: { context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
       writer: {
@@ -555,7 +555,7 @@ test('a custom tool is offered as the agent defines it, and runs without asking 
   assert.deepEqual(entries, [weather]);
   const tool = createClientTool(entries[0], {}, {});
   assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, executionMode: 'parallel' });
-  const drive = { ref: { sessionId: 's', threadId: 'main' }, clientTools: new Set(['lookup_weather']) };
+  const drive = { ref: { sessionId: 's', threadId: 'main' }, answeredBy: new Map([['lookup_weather', 'caller']]) };
   assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
   // Without the built-in toolset the agent has no built-in tools, and still has its custom tool.
   assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
@@ -613,7 +613,7 @@ test('a newer user message supersedes a custom tool call', async () => {
 
 test('the result the caller posted for a custom tool is a user.custom_tool_result naming its event', async () => {
   const { drive, calls } = recordingDrive();
-  drive.clientTools.add('lookup_weather');
+  drive.answeredBy.set('lookup_weather', 'caller');
   calls.byDedupe['res:tu_1'] = { seq: 12, type: 'user.custom_tool_result' };
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   const record = (id, name) => ({ message_id: `msg-tr-${id}`, turn_id: 't1', message: { role: 'toolResult', toolCallId: id, toolName: name, content: [{ type: 'text', text: 'x' }], isError: false } });

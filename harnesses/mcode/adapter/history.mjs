@@ -164,7 +164,7 @@ async function commitToolResultFact(ports, drive, record) {
 
 async function toolResultEvent(ports, drive, record) {
   const toolUseId = record.message.toolCallId;
-  if (toolUseId && drive.clientTools?.has(record.message.toolName)) {
+  if (toolUseId && drive.answeredBy?.has(record.message.toolName)) {
     const res = await ports.log.events.byDedupe(drive.ref.sessionId, `res:${toolUseId}`).catch(() => null);
     if (res?.type === 'user.custom_tool_result') {
       return { type: 'user.custom_tool_result', body: { input_event_id: `sevt_${res.seq}`, record } };

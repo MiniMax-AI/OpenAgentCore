@@ -142,7 +142,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         // The agent's custom tools, which the caller runs; a call waits for the caller's result.
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
         const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientTools.some((tool) => tool.def.name === 'ask_user');
-        drive.clientTools = new Set([...clientTools.map((tool) => tool.def.name), ...(asks ? ['ask_user'] : [])]);
+        drive.answeredBy = new Map([...clientTools.map((tool) => [tool.def.name, 'caller']), ...(asks ? [['ask_user', 'user']] : [])]);
         const taskTools = drive.subagents ? createTaskTools(H, drive, agent, drive.callables).map((tool) => gate(tool, drive, ledger)) : [];
         const own = withoutChildBlockedTools(drive, [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })

@@ -933,15 +933,18 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 					postMsg(sid, "[g2:ask-sync]")
 					waitTurnAfter(sid, seq)
 					st.driverPool.CloseAll()
-					time.Sleep(2 * time.Second)
+					if row.heldQuestions {
+						waitEvents(t, m.events, sid, "the run after the restart waits on the question", func(evs []map[string]any) bool {
+							return askWaits(evs, "tu_ask_sync_1") == 2
+						})
+					}
 					assertAskShown(t, m.events(sid), "tu_ask_sync_1", "Pick target?")
 					if code, raw := answer(sid, "tu_ask_sync_1", pick("env_step", "prod")); code != 200 {
 						t.Fatalf("expected 200 for the answer after the restart, got %d: %s", code, raw)
 					}
-					evs := m.events(sid)
-					for deadline := time.Now().Add(15 * time.Second); stopReason(evs) != "end_turn" && time.Now().Before(deadline); evs = m.events(sid) {
-						time.Sleep(50 * time.Millisecond)
-					}
+					evs := waitEvents(t, m.events, sid, "the turn ends", func(evs []map[string]any) bool {
+						return stopReason(evs) == "end_turn"
+					})
 					if got := askReplies(evs); len(got) != 1 || !strings.Contains(got[0], "Prod") {
 						t.Fatalf("expected one reply carrying the answer, got %q", got)
 					}
@@ -965,8 +968,37 @@ func assertAskShown(t *testing.T, evs []map[string]any, id, question string) {
 			t.Fatalf("the ask_user use does not carry %q: %v", question, e)
 		}
 	}
-	if got, want := fmt.Sprint(lastIdle(evs)["stop_reason"]), fmt.Sprintf("map[event_ids:[%s] type:requires_action]", id); got != want {
+	if got, want := fmt.Sprint(lastIdle(evs)["stop_reason"]), waitsOn(id); got != want {
 		t.Fatalf("expected the session idle %s, got %s", want, got)
+	}
+}
+
+func waitsOn(id string) string {
+	return fmt.Sprintf("map[event_ids:[%s] type:requires_action]", id)
+}
+
+func askWaits(evs []map[string]any, id string) int {
+	n := 0
+	for _, e := range evs {
+		if e["type"] == "session.status_idle" && fmt.Sprint(e["stop_reason"]) == waitsOn(id) {
+			n++
+		}
+	}
+	return n
+}
+
+func waitEvents(t *testing.T, events func(string) []map[string]any, sid, what string, done func([]map[string]any) bool) []map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		evs := events(sid)
+		if done(evs) {
+			return evs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s: %v", what, evs)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

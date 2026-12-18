@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { createQuestions, withIds } from '../adapter/questions.mjs';
+import { createQuestions, shapeForAnswerCheck } from '../adapter/questions.mjs';
 import { newDrive } from '../adapter/drive.mjs';
 
 const coreEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
@@ -144,11 +144,11 @@ test('every step and option gets the id an answer names, the same on every run, 
       { id: 'q1', question: 'B?', selectionMode: 'multiple', options: [{ id: 'o', label: 'x' }, { id: 'o', label: 'y' }] },
     ],
   };
-  const out = withIds(input);
+  const out = shapeForAnswerCheck(input);
   assert.deepEqual(out.steps.map((s) => s.id), ['q1_', 'q1']);
   assert.deepEqual(out.steps[0].options.map((o) => o.id), ['q1__opt1', 'keep']);
   assert.deepEqual(out.steps[1].options.map((o) => o.id), ['o', 'q1_opt2']);
   assert.equal(out.steps[0].multiSelect, undefined);
   assert.equal(out.steps[1].multiSelect, true);
-  assert.deepEqual(withIds(input), out);
+  assert.deepEqual(shapeForAnswerCheck(input), out);
 });

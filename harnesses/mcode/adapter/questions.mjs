@@ -6,7 +6,7 @@ export function createQuestions(drive, ledger) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
 
-  const closed = async (X) => {
+  const outcomeIfClosed = async (X) => {
     const res = await ports.log.events.byDedupe(sid, `res:${X}`).catch(() => null);
     if (!res) return undefined;
     if (res.type !== 'user.custom_tool_result') return { kind: 'new_message' };
@@ -22,7 +22,7 @@ export function createQuestions(drive, ledger) {
       const X = ctx?.toolCallId;
       if (!X) throw new Error('an ask_user call has no tool call id');
       const responseMode = input?.async === true ? 'async' : 'sync';
-      const question = withIds(input);
+      const question = shapeForAnswerCheck(input);
       if (!(await ledger.facts(X)).requested) {
         // The core's rule: a question raised while the user's new message waits is not asked.
         if (await supersededByUser(ports)) return { suppressed: true, reason: 'user-steering-pending' };
@@ -44,10 +44,10 @@ export function createQuestions(drive, ledger) {
     await: async (handle, signal) => {
       const X = handle?.requestId;
       if (signal?.aborted) throw new Error(STOPPED);
-      const now = await closed(X);
+      const now = await outcomeIfClosed(X);
       if (now) return now;
       if (await supersededByUser(ports)) return { kind: 'new_message' };
-      const answer = await waitForUser(drive, X, () => closed(X));
+      const answer = await waitForUser(drive, X, () => outcomeIfClosed(X));
       if (answer.interrupted) throw new Error(STOPPED);
       return answer.value ?? { kind: 'new_message' };
     },
@@ -55,7 +55,7 @@ export function createQuestions(drive, ledger) {
 }
 
 // The core's schema leaves step and option ids optional, "generated when omitted".
-export function withIds(input) {
+export function shapeForAnswerCheck(input) {
   const steps = Array.isArray(input?.steps) ? input.steps : [];
   const stepIds = ids(steps, (i) => `q${i + 1}`);
   return {
