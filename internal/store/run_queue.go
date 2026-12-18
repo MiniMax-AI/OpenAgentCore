@@ -298,7 +298,7 @@ func (q *MySQLRunQueue) claimOne(ctx context.Context, ref contracts.ThreadRef, o
 					if mainTx != nil && len(feedAppended) > 0 {
 						rings = append(rings, ringFromHead(mainTx.Current(), feedAppended))
 					}
-					pTx, rptAppended, rErr := reportGraderStopTx(ctx, etx, "retries_exhausted", "The subagent stopped (lease_timeout).")
+					pTx, rptAppended, rErr := reportStopIfGraderTx(ctx, etx, "retries_exhausted", "The subagent stopped (lease_timeout).")
 					if rErr != nil {
 						return rErr
 					}
@@ -535,7 +535,7 @@ func (q *MySQLRunQueue) Release(ctx context.Context, ref contracts.ThreadRef, ep
 					if mainTx != nil && len(feedAppended) > 0 {
 						rings = append(rings, ringFromHead(mainTx.Current(), feedAppended))
 					}
-					pTx, rptAppended, rErr := reportGraderStopTx(ctx, etx, "retries_exhausted", opts.LastError)
+					pTx, rptAppended, rErr := reportStopIfGraderTx(ctx, etx, "retries_exhausted", opts.LastError)
 					if rErr != nil {
 						return rErr
 					}

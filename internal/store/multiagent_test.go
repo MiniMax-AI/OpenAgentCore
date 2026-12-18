@@ -557,7 +557,7 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 		t.Fatalf("expected one unrecorded end of the foreground child, got %+v err=%v", ends, err)
 	}
 
-	// Background child & grader retries_exhausted emit <background-task-finished> and oee with outcome_evaluation_start_id+usage.
+	// A background child's retries_exhausted end is left unrecorded for main; a grader's writes oee with outcome_evaluation_start_id+usage.
 	_, _ = sl.PostEvent(ctx, m1, contracts.NewEvent{Type: "span.outcome_evaluation_start", DedupeKey: "oes:outc_1:0", Body: contracts.RawJSON(`{"outcome_id":"outc_1","iteration":0}`)})
 	mcBg, err := rq1.Claim(ctx, "r4_owner", 5000, 5)
 	if err != nil || mcBg == nil {
@@ -598,7 +598,7 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 	}
 
 	if err := sl.events.Write(ctx, graderRef, func(gtx *EventTx) error {
-		pTx, oeeAppended, gErr := reportGraderStopTx(ctx, gtx, "retries_exhausted", "grader boom")
+		pTx, oeeAppended, gErr := reportStopIfGraderTx(ctx, gtx, "retries_exhausted", "grader boom")
 		if gErr != nil {
 			return gErr
 		}

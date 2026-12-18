@@ -1919,7 +1919,7 @@ func marshalJSONNoEscape(v any) ([]byte, error) {
 }
 
 // Caller must invoke this while LockRankSessions is active (before LockRankRunLeases writes on main).
-func reportGraderStopTx(
+func reportStopIfGraderTx(
 	ctx context.Context,
 	childTx *EventTx,
 	stopType string,

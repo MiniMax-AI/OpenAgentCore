@@ -169,7 +169,18 @@ func turnEnds(evs []contracts.StoredEvent) []turnEnd {
 	return out
 }
 
-func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contracts.ThreadRef, floor int64) (*int64, error) {
+// childEndFloor is a time in ms: a parent is woken for the unrecorded ends of its children at or
+// after it.
+type childEndFloor int64
+
+// everyChildEnd is the floor before every end.
+const everyChildEnd childEndFloor = 0
+
+// parentStopReasons are the stop reasons of a parent the store stopped: a closure with one does not
+// wake the parent again for the ends of its children that came before it.
+var parentStopReasons = map[string]bool{"retries_exhausted": true, "budget_reached": true}
+
+func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contracts.ThreadRef, floor childEndFloor) (*int64, error) {
 	if contracts.IsGraderThreadID(ref.ThreadID) {
 		return nil, nil
 	}
@@ -182,7 +193,7 @@ func earliestUnrecordedChildEnd(ctx context.Context, r eventReader, ref contract
 	}
 	var at *int64
 	for _, c := range all {
-		if !c.Recorded && c.EndedAt >= floor && (at == nil || c.EndedAt < *at) {
+		if !c.Recorded && c.EndedAt >= int64(floor) && (at == nil || c.EndedAt < *at) {
 			v := c.EndedAt
 			at = &v
 		}
@@ -200,17 +211,17 @@ func rearmsForChildren(ev contracts.StoredEvent) bool {
 		} `json:"stop_reason"`
 	}
 	_ = json.Unmarshal(ev.Body, &b)
-	return b.StopReason.Type != "retries_exhausted" && b.StopReason.Type != "budget_reached"
+	return !parentStopReasons[b.StopReason.Type]
 }
 
-func childWakeFloor(last contracts.StoredEvent) int64 {
+func childWakeFloor(last contracts.StoredEvent) childEndFloor {
 	if rearmsForChildren(last) {
-		return 0
+		return everyChildEnd
 	}
-	return last.CreatedAt
+	return childEndFloor(last.CreatedAt)
 }
 
-func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.ThreadRef, head *contracts.ThreadHead, floor int64) error {
+func keepWokenForChildren(ctx context.Context, r eventReader, ref contracts.ThreadRef, head *contracts.ThreadHead, floor childEndFloor) error {
 	at, err := earliestUnrecordedChildEnd(ctx, r, ref, floor)
 	if err != nil || at == nil {
 		return err
@@ -273,7 +284,7 @@ func wakeParentOnChildEndTx(ctx context.Context, tx *EventTx, appended []contrac
 	if err != nil {
 		return err
 	}
-	floor := int64(0)
+	floor := everyChildEnd
 	if len(last) == 1 {
 		floor = childWakeFloor(last[0])
 	}
