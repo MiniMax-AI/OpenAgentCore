@@ -329,6 +329,19 @@ const envOSPrefix = "Operating system: "
 // part of the plan, so it changes no digest.
 const EnvAboutScript = `[ -r /etc/os-release ] && . /etc/os-release && [ -n "$PRETTY_NAME" ] && echo "` + envOSPrefix + `$PRETTY_NAME" || true`
 
+// EnvCheckScript prints what the plan's verify step finds, under that step's marker, and
+// then EnvAboutScript: the end of a build's log, for a build whose own output is not kept.
+func EnvCheckScript(plan []EnvStep) string {
+	var b strings.Builder
+	b.WriteString("exec 2>&1\n")
+	for i, st := range plan {
+		if st.Name == "verify" {
+			fmt.Fprintf(&b, "printf '%%s\\n' %s\n/bin/sh -c %s\n", shellQuote(envMarker(i, len(plan), st)), shellQuote(st.Run))
+		}
+	}
+	return b.String() + EnvAboutScript + "\n"
+}
+
 // envDockerfile is the plan as a Dockerfile, one instruction per step. buildID goes into
 // the last check so that it runs, and prints the versions, in every build; the layers
 // before it are cached as usual. A build then also runs EnvAboutScript.

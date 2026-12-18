@@ -75,6 +75,10 @@ type fakeE2B struct {
 	run func(p *fakeE2BProc) int
 	// maxUpload, when set, refuses a larger upload as a proxy in front of a service does.
 	maxUpload int
+	// templates are the service's templates by ID; a build ends with buildFails as its
+	// reason when that is set.
+	templates  map[string]*fakeE2BTemplate
+	buildFails string
 }
 
 func (f *fakeE2B) count(call string) int {
@@ -212,6 +216,7 @@ func (f *fakeE2B) handler() http.Handler {
 	api("POST /sandboxes/{id}/timeout", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	f.templateRoutes(api)
 	api("PUT /sandboxes/{id}/network", func(w http.ResponseWriter, r *http.Request) {
 		var body e2bNetwork
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -391,7 +396,7 @@ func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 func newTestE2B(t *testing.T, cfg E2BConfig) (*E2BProvider, *fakeE2B) {
 	t.Helper()
-	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}, files: map[string][]byte{}}
+	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}, files: map[string][]byte{}, templates: map[string]*fakeE2BTemplate{}}
 	srv := httptest.NewServer(f.handler())
 	t.Cleanup(srv.Close)
 	// Runs before srv.Close, which waits for the streams of processes still running.
@@ -437,7 +442,7 @@ func TestE2BCreateStartsSandboxAndWritesPatches(t *testing.T) {
 	p, f := newTestE2B(t, E2BConfig{Template: "my-template", Scope: "prod", Timeout: 5 * time.Minute, PausedRetention: 48 * time.Hour})
 
 	opts := e2bOpts("Sess_1", 2)
-	opts.ImageRef, opts.MemoryMiB, opts.CPUs = "node:22", 512, 2
+	opts.MemoryMiB, opts.CPUs = 512, 2
 	opts.Patches = []contracts.RootfsPatch{
 		{Kind: contracts.PatchMkdir, Path: "/mnt/skills", Mode: 0o555},
 		{Kind: contracts.PatchText, Path: "/opt/oac/worker.mjs", Content: "worker-js", Replace: true},

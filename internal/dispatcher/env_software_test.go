@@ -614,3 +614,72 @@ func TestBuildReportsWhatItFound(t *testing.T) {
 		t.Fatalf("a failed build found %s", got)
 	}
 }
+
+// templateProvider installs at start but keeps what an environment build installed as a
+// template of its own, which a new sandbox starts from.
+type templateProvider struct {
+	imageProvider
+	found map[string]string // environment ID to template
+}
+
+func (p *templateProvider) FindEnvironmentImage(_ context.Context, req sandbox.EnvImageRequest) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, req)
+	return p.found[req.EnvironmentID], nil
+}
+
+// A sandbox starts from its environment's template when the build kept one, and still runs
+// the installation, which does nothing where the software is: a sandbox made before the
+// template, or moved from another installation, installs it then. Without a template the
+// sandbox installs at start, as before. A start builds nothing.
+func TestSessionSandboxStartsFromTheTemplateTheBuildKept(t *testing.T) {
+	q := &softwareQueue{}
+	p := &templateProvider{found: map[string]string{"env_1": "tpl-env-1"}}
+	p.caps = sandbox.Capabilities{InstallAtStart: true}
+	p.build = func(context.Context, sandbox.EnvImageRequest, io.Writer) (*sandbox.EnvImage, error) {
+		t.Error("a sandbox start built the environment")
+		return nil, errors.New("no build at a start")
+	}
+	work := semverWork()
+	softwareDispatcher(t, q, p).handleWorkItem(context.Background(), work)
+
+	if len(p.requests) != 1 || p.requests[0].EnvironmentID != "env_1" || p.requests[0].BaseImage != "installation:1" {
+		t.Fatalf("template lookups = %+v", p.requests)
+	}
+	if len(p.creates) != 1 || p.creates[0].ImageRef != "tpl-env-1" {
+		t.Fatalf("session sandbox = %+v", p.creates)
+	}
+	plan := sandbox.EnvPlan(*work.Spec.EnvironmentBuildSpec)
+	script := sandbox.EnvScript(plan, sandbox.EnvDigest("installation:1", plan))
+	if len(p.execs) != 2 || p.execs[0].Args[1] != script || p.execs[1].Cmd != "node" || p.execs[1].Env["TOOL_HOME"] != "/opt/tool" {
+		t.Fatalf("ran in the sandbox: %+v\nwant the guarded installation, then the worker with what ENV set", p.execs)
+	}
+
+	q, p.creates, p.execs, p.requests = &softwareQueue{}, nil, nil, nil
+	p.found = nil
+	softwareDispatcher(t, q, p).handleWorkItem(context.Background(), work)
+	if len(p.creates) != 1 || p.creates[0].ImageRef != "installation:1" || len(p.execs) != 2 || p.execs[0].Args[1] != script {
+		t.Fatalf("without a template: creates %+v execs %+v", p.creates, p.execs)
+	}
+}
+
+// On a provider that installs at start and keeps templates, a build is the provider's
+// build, and its digest is the one a sandbox start looks for.
+func TestBuildOnATemplateProviderIsTheProvidersBuild(t *testing.T) {
+	q := &softwareQueue{}
+	p := &templateProvider{}
+	p.caps = sandbox.Capabilities{InstallAtStart: true}
+	p.build = func(_ context.Context, req sandbox.EnvImageRequest, log io.Writer) (*sandbox.EnvImage, error) {
+		fmt.Fprint(log, "built\n")
+		return &sandbox.EnvImage{Ref: "tpl-env-1", Base: req.BaseImage}, nil
+	}
+	job := semverJob
+	softwareDispatcher(t, q, p).runBuild(context.Background(), q, &job)
+	if len(p.requests) != 1 || p.requests[0].BuildID != "envb_1" || p.requests[0].BaseImage != "installation:1" || len(p.creates) != 0 {
+		t.Fatalf("build requests %+v, sandboxes %+v", p.requests, p.creates)
+	}
+	if last, log := q.outcome(t); last.Error != "" || !strings.Contains(string(last.ProviderRef), `"image":"tpl-env-1"`) || log != "built\n" {
+		t.Fatalf("report %+v log %q", last, log)
+	}
+}

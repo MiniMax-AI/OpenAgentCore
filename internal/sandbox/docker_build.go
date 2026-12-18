@@ -45,6 +45,13 @@ type EnvironmentImageBuilder interface {
 	BuildEnvironmentImage(ctx context.Context, req EnvImageRequest, log io.Writer) (*EnvImage, error)
 }
 
+// EnvironmentImageFinder is implemented by a provider whose sandboxes install an
+// environment's software at start unless they start from what a build of the environment
+// kept. FindEnvironmentImage returns that, or "" when there is none; it builds nothing.
+type EnvironmentImageFinder interface {
+	FindEnvironmentImage(ctx context.Context, req EnvImageRequest) (string, error)
+}
+
 var _ EnvironmentImageBuilder = (*DockerProvider)(nil)
 
 const (

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -56,9 +57,9 @@ type E2BConfig struct {
 	// AccessToken is sent as a bearer token beside the key, as E2B's own tools do, for a
 	// service that asks for one.
 	AccessToken string
-	// Template is the E2B template ID or name every sandbox starts from. It needs sh,
-	// tar and the Node.js the worker runs on. Empty means E2B's base template.
-	// SandboxCreateOptions.ImageRef is not used: on E2B the template is the image.
+	// Template is the E2B template ID or name a sandbox starts from when
+	// SandboxCreateOptions.ImageRef names none: on E2B the template is the image. It needs
+	// sh, tar and the Node.js the worker runs on. Empty means E2B's base template.
 	// MemoryMiB and CPUs are asked of E2B for a new sandbox, which gives them only within
 	// what the template allows: a template of a fixed size takes only its own.
 	Template string
@@ -421,7 +422,7 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		meta["oac.generation"] = strconv.FormatInt(opts.Generation, 10)
 		meta[dockerVolumeLabel] = volName
 		body := e2bCreateBody{
-			TemplateID: p.cfg.Template,
+			TemplateID: cmp.Or(opts.ImageRef, p.cfg.Template),
 			Timeout:    p.timeoutBody().Timeout,
 			// Without this a sandbox that times out is killed, or thrown back to its
 			// last pause, and the session's files with it.
@@ -1050,7 +1051,7 @@ func (p *E2BProvider) kill(ctx context.Context, id string) error {
 }
 
 // Purge kills every sandbox of this scope, paused ones and their files included, and
-// reports how many there were.
+// reports how many there were. It deletes the templates of the scope's environments too.
 func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
 	found, err := p.find(ctx, e2bAnyState, nil)
 	if err != nil {
@@ -1059,6 +1060,24 @@ func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
 	for _, sb := range found {
 		if err := p.kill(ctx, sb.ID); err != nil {
 			return 0, fmt.Errorf("kill sandbox %s: %w", sb.ID, err)
+		}
+	}
+	var templates []struct {
+		TemplateID string   `json:"templateID"`
+		Names      []string `json:"names"`
+	}
+	if _, err := p.api(ctx, http.MethodGet, "/templates", nil, &templates); err != nil {
+		return 0, fmt.Errorf("list templates: %w", err)
+	}
+	// A name may come with the team's namespace in front.
+	ours := func(name string) bool {
+		return strings.HasPrefix(name[strings.LastIndexByte(name, '/')+1:], p.envTemplatePrefix())
+	}
+	for _, t := range templates {
+		if slices.ContainsFunc(t.Names, ours) {
+			if err := p.deleteTemplate(ctx, t.TemplateID); err != nil {
+				return 0, fmt.Errorf("delete template %s: %w", t.TemplateID, err)
+			}
 		}
 	}
 	return len(found), nil

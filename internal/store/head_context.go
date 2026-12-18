@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -596,7 +598,10 @@ func DispatchStartedAt(toolUse contracts.StoredEvent, confirmation *contracts.St
 	return toolUse.CreatedAt, true
 }
 
-func ToToolWait(toolUse contracts.StoredEvent, confirmation *contracts.StoredEvent, res *contracts.StoredToolResult, nowMs int64) contracts.ToolWait {
+// ToToolWait is where a call stands. A sandbox call's time runs from when a sandbox took it
+// (delivered). Until then it does not run while a dispatcher holds the session's work
+// (held), which is starting the sandbox, and it runs from the call's release otherwise.
+func ToToolWait(toolUse contracts.StoredEvent, confirmation, delivered *contracts.StoredEvent, held bool, res *contracts.StoredToolResult, nowMs int64) contracts.ToolWait {
 	b := parseToolUseBody(toolUse.Body)
 	name := b.ToolName
 	if name == "" {
@@ -609,11 +614,13 @@ func ToToolWait(toolUse contracts.StoredEvent, confirmation *contracts.StoredEve
 	startedAt, released := DispatchStartedAt(toolUse, confirmation)
 	remaining := timeoutMs
 	if released {
-		elapsed := nowMs - startedAt
-		if elapsed < 0 {
-			elapsed = 0
+		switch {
+		case delivered != nil:
+			startedAt = max(startedAt, delivered.CreatedAt)
+		case held && b.Dispatch != nil:
+			startedAt = nowMs
 		}
-		remaining = timeoutMs - elapsed
+		remaining = timeoutMs - max(0, nowMs-startedAt)
 	}
 	denied := false
 	if b.EvaluatedPermission == "ask" && confirmation != nil {
@@ -635,6 +642,26 @@ func ToToolWait(toolUse contracts.StoredEvent, confirmation *contracts.StoredEve
 		Denied:          denied,
 		Result:          res,
 	}
+}
+
+// sandboxHeld reports whether a dispatcher holds the session's work: it is starting the
+// session's sandbox, or the sandbox runs.
+func sandboxHeld(ctx context.Context, q sqlQuerier, sessionID string, nowMs int64) (bool, error) {
+	var state string
+	var lease sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT state, lease_until FROM work WHERE session_id = ?`, sessionID).Scan(&state, &lease)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return (state == string(contracts.WorkStateStarting) || state == string(contracts.WorkStateActive)) && lease.Valid && lease.Int64 > nowMs, nil
+}
+
+// SandboxHeld is sandboxHeld in tx.
+func (tx *EventTx) SandboxHeld(ctx context.Context, sessionID string, nowMs int64) (bool, error) {
+	return sandboxHeld(ctx, tx.tx, sessionID, nowMs)
 }
 
 func AwaitsSandbox(pending []contracts.ToolWait) bool {

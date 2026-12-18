@@ -660,7 +660,19 @@ func (l *MySQLSessionLog) toolWaitOf(ctx context.Context, ref contracts.ThreadRe
 	if err != nil {
 		return nil, err
 	}
-	w := ToToolWait(use, conf, storedResultOf(resEv), nowMs)
+	var dlv *contracts.StoredEvent
+	held := false
+	if b.Dispatch != nil && resEv == nil {
+		if dlv, err = l.events.ByDedupe(ctx, ref.SessionID, contracts.DedupeSandboxDelivered(b.ToolUseID)); err != nil {
+			return nil, err
+		}
+		if dlv == nil {
+			if held, err = sandboxHeld(ctx, l.events.db, ref.SessionID, nowMs); err != nil {
+				return nil, err
+			}
+		}
+	}
+	w := ToToolWait(use, conf, dlv, held, storedResultOf(resEv), nowMs)
 	return &w, nil
 }
 
@@ -681,6 +693,10 @@ func (l *MySQLSessionLog) PendingSandboxRequests(ctx context.Context, ref contra
 	if err != nil {
 		return nil, err
 	}
+	held, err := sandboxHeld(ctx, l.events.db, ref.SessionID, nowMs)
+	if err != nil {
+		return nil, err
+	}
 	out := []contracts.ToolWait{}
 	for _, st := range states {
 		if st.Result != nil {
@@ -690,7 +706,7 @@ func (l *MySQLSessionLog) PendingSandboxRequests(ctx context.Context, ref contra
 		if b.Dispatch == nil || b.EvaluatedPermission == "deny" {
 			continue
 		}
-		out = append(out, ToToolWait(st.Use, st.Confirmation, nil, nowMs))
+		out = append(out, ToToolWait(st.Use, st.Confirmation, st.Delivered, held, nil, nowMs))
 	}
 	return out, nil
 }
@@ -745,7 +761,7 @@ func (l *MySQLSessionLog) CloseLostSandboxCallsInTx(
 		if l.isToolIdempotentForSession(ctx, ref.SessionID, name, dispatchIdem) {
 			continue
 		}
-		if !ToToolWait(st.Use, st.Confirmation, nil, nowMs).Released {
+		if !ToToolWait(st.Use, st.Confirmation, st.Delivered, false, nil, nowMs).Released {
 			continue
 		}
 		dlv, err := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeSandboxDelivered(b.ToolUseID))
@@ -1082,14 +1098,15 @@ func onlyPassiveAfter(ctx context.Context, tx *EventTx, ref contracts.ThreadRef,
 type ToolCallState struct {
 	Use          contracts.StoredEvent
 	Confirmation *contracts.StoredEvent
+	Delivered    *contracts.StoredEvent // when a sandbox took the call
 	Result       *contracts.StoredToolResult
 	ResultEvent  *contracts.StoredEvent
 }
 
 func ToolCallStates(ctx context.Context, r eventReader, ref contracts.ThreadRef, afterSeq int64) ([]ToolCallState, error) {
-	types := make([]string, 0, len(ToolUseTypes)+4)
+	types := make([]string, 0, len(ToolUseTypes)+5)
 	types = append(types, ToolUseTypes...)
-	types = append(types, "user.tool_result", "user.custom_tool_result", "user.tool_confirmation", "agent.thread_message_received")
+	types = append(types, "user.tool_result", "user.custom_tool_result", "user.tool_confirmation", "agent.thread_message_received", "session.sandbox_delivered")
 
 	rows, err := r.Read(ctx, ref, contracts.EventQuery{
 		AfterSeq: afterSeq,
@@ -1101,6 +1118,7 @@ func ToolCallStates(ctx context.Context, r eventReader, ref contracts.ThreadRef,
 	results := make(map[string]*contracts.StoredToolResult)
 	resultEvents := make(map[string]*contracts.StoredEvent)
 	confirmations := make(map[string]*contracts.StoredEvent)
+	delivered := make(map[string]*contracts.StoredEvent)
 
 	for i := range rows {
 		row := rows[i]
@@ -1147,6 +1165,9 @@ func ToolCallStates(ctx context.Context, r eventReader, ref contracts.ThreadRef,
 					}
 				}
 			}
+		case "session.sandbox_delivered":
+			ev := row
+			delivered[strings.TrimPrefix(row.DedupeKey, contracts.DedupeSandboxDelivered(""))] = &ev
 		case "user.tool_confirmation":
 			var b struct {
 				ToolUseID string `json:"tool_use_id"`
@@ -1181,6 +1202,7 @@ func ToolCallStates(ctx context.Context, r eventReader, ref contracts.ThreadRef,
 		out = append(out, ToolCallState{
 			Use:          row,
 			Confirmation: confirmations[id],
+			Delivered:    delivered[id],
 			Result:       res,
 			ResultEvent:  resEv,
 		})

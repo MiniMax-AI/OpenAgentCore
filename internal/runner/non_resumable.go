@@ -153,6 +153,10 @@ func PrepareNonResumableDrive(
 		if err != nil {
 			return err
 		}
+		held, err := etx.SandboxHeld(ctx, ref.SessionID, nowMs)
+		if err != nil {
+			return err
+		}
 
 		// Clause (1): If an unresolved user.interrupt arrived after max(SettledSeq, Context.Revision),
 		// atomically settle the turn with end_turn and skip driving.
@@ -278,7 +282,7 @@ func PrepareNonResumableDrive(
 						continue
 					}
 
-					tw := store.ToToolWait(st.Use, st.Confirmation, nil, nowMs)
+					tw := store.ToToolWait(st.Use, st.Confirmation, st.Delivered, held, nil, nowMs)
 					if !tw.Released {
 						hasWaitingAction = true
 						actionEventIDs = append(actionEventIDs, id)
