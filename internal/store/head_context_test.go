@@ -90,6 +90,28 @@ func TestAMessageTheTurnClosedOnRunsTheThreadAgain(t *testing.T) {
 		sameHead(ref)
 	}
 
+	// A message the turn took in before it closed leaves nothing behind.
+	taken := contracts.ThreadRef{SessionID: "sess_late_taken", ThreadID: contracts.MainThreadID}
+	if err := sl.CreateThread(ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	turn(taken, 1, func() {
+		ev, err := sl.PostMessage(ctx, taken, contracts.RawJSON(`[{"type":"text","text":"one more thing"}]`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := EventIDOf(ev.Seq)
+		w := sl.Bind(taken, &contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1})
+		if _, err := w.Append(ctx, []contracts.NewEvent{{Type: "user.message", Affects: "context", DedupeKey: contracts.DedupeInputUse(taken.ThreadID, id),
+			Body: contracts.RawJSON(`{"input_event_id":"` + id + `","record":{"message_id":"msg-user-v1-` + id + `","turn_id":"turn_1","message":{"role":"user","content":[{"type":"text","text":"one more thing"}]}}}`)}}, contracts.AppendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}, "end_turn")
+	if runnable(taken) {
+		t.Error("a turn that took the message in runs the thread again")
+	}
+	sameHead(taken)
+
 	// A turn that closes waiting for a tool confirmation takes the message in once the
 	// confirmation comes.
 	ref := contracts.ThreadRef{SessionID: "sess_late_action", ThreadID: contracts.MainThreadID}

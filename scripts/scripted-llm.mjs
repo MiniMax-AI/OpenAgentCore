@@ -63,9 +63,11 @@ export function startScriptedLLM(options = {}) {
       }
     }
     // A message the engine took in while a tool ran follows the tool's result in the same user
-    // turn. The model answers that message.
+    // turn. The model answers it when it asks for a command. A notice taken in the same way,
+    // such as the one that the sandbox was restarted, asks for nothing, and the model answers
+    // the tool's result.
     const resultAt = lastNonReminder.findLastIndex((b) => b?.type === "tool_result");
-    const takenIn = lastNonReminder.slice(resultAt + 1).filter((b) => b?.type === "text" && !isReminderOnly([b]));
+    const takenIn = lastNonReminder.slice(resultAt + 1).filter((b) => b?.type === "text" && /`[^`]+`/u.test(String(b.text ?? "")));
     if (resultAt >= 0 && takenIn.length === 0) {
       return {
         type: "text",
