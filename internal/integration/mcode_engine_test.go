@@ -778,6 +778,41 @@ func TestMcodeWebFetch(t *testing.T) {
 	}
 }
 
+// TestMcodeNoStepCap is the U11 check (porting #1033): a turn runs until the model answers, however
+// many tool calls it makes on the way. The engine runs under UNBOUNDED_HARNESS_LIMITS.
+func TestMcodeNoStepCap(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[longturn:80]")
+	raw := ""
+	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		raw = mustEvents(in, sid)
+		if strings.Contains(raw, "LONG_TURN_DONE:80") {
+			break
+		}
+	}
+	if !strings.Contains(raw, "LONG_TURN_DONE:80") {
+		t.Fatalf("the 80-step turn did not run to the answer:\n%s", in.log)
+	}
+	// The turn made 80 tool calls and then answered, in one turn that ended end_turn.
+	_, evs := in.events(sid)
+	bashCalls := 0
+	for _, e := range evs {
+		if e["type"] == "agent.tool_use" && e["name"] == "bash" {
+			bashCalls++
+		}
+	}
+	if bashCalls != 80 {
+		t.Fatalf("want 80 bash calls in the one turn, got %d", bashCalls)
+	}
+	idx := strings.LastIndex(raw, "LONG_TURN_DONE:80")
+	if !strings.Contains(raw[idx:], `"end_turn"`) {
+		t.Fatalf("the long turn did not end end_turn:\n%s", raw[idx:])
+	}
+}
+
 // TestMcodePreviews is the U6 check: the live preview frames for a streamed message carry the same
 // event ids as the committed agent.thinking and agent.message events, and the first delta arrives
 // before the message ends (the safety port holds nothing back).

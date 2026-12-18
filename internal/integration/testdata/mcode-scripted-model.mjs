@@ -84,6 +84,16 @@ function lastUserText(req) {
 
 function choose(req) {
   const { messages: msgs, tools } = req;
+  // [longturn:N]: call bash N times, counting the tool results so far, then answer. Exercises a
+  // turn with many steps (no step cap).
+  const ltMatch = /\[longturn:(\d+)\]/.exec(msgs.map((x) => textOf(x.content)).join('\n'));
+  if (ltMatch) {
+    const want = Number(ltMatch[1]);
+    const done = msgs.flatMap((m) => blocks(m.content)).filter((b) => b?.type === 'tool_result').length;
+    if (done >= want) return [{ type: 'text', text: `LONG_TURN_DONE:${done}` }];
+    const t = findTool(tools, [/^bash$/i, /^shell$/i]);
+    if (t) return [{ type: 'tool_use', id: `toolu_lt_${msgs.length}_${Math.random().toString(36).slice(2, 7)}`, name: t.name, input: { command: `printf step-${done + 1}`, description: 'longturn step' } }];
+  }
   let last = null;
   for (let i = msgs.length - 1; i >= 0; i -= 1) {
     if (msgs[i].role === 'user' && !isReminder(msgs[i].content)) {
