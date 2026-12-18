@@ -30,6 +30,10 @@ export function createRunnerPorts(peer, drive) {
     toolUse: (sessionId, toolUseId) => rpc('runner.log.toolUse', { sessionId, toolUseId }),
     getToolResult: (sessionId, toolUseId) => rpc('runner.log.getToolResult', { sessionId, toolUseId }),
     pendingSandboxRequests: (r = ref) => rpc('runner.log.pendingSandboxRequests', { ref: r }),
+    // Compaction lineage: the stored archives (each DerivedArchive with its seq) and one archive's
+    // records (the active context just before that archive, or its explicit entries).
+    archives: (r = ref) => rpc('runner.log.archives', { ref: r }),
+    archiveRecords: (archive, r = ref) => rpc('runner.log.archiveRecords', { ref: r, archive }),
     events: {
       now: () => rpc('runner.log.events.now', {}),
       head: (r = ref) => rpc('runner.log.events.head', { ref: r }),

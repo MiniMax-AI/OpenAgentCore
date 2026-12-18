@@ -21,8 +21,129 @@ function stubH() {
       }
     },
     createSinkCanonicalHistory: ({ sink }) => ({ provider: sink }),
+    // A deterministic stand-in for the core's semantic revision: order-independent over records,
+    // ignoring the history_artifact marker, which is enough for the commit mapping's decisions.
+    semanticHistoryRevision: (records) =>
+      'rev:' + JSON.stringify((records || []).map((r) => ({ ...r, history_artifact: undefined }))),
   };
 }
+
+// A drive whose context head holds the given located records (each {seq, record}).
+function commitDrive(records = []) {
+  const calls = { appendContext: [], archives: [] };
+  const drive = {
+    ref: { sessionId: 'sess_1', threadId: 'main' },
+    ports: {
+      log: {
+        context: async () => ({ revision: records.length, records }),
+        archives: async () => calls.archives,
+        archiveRecords: async () => [],
+      },
+      writer: {
+        appendContext: async (expectedRevision, events) => calls.appendContext.push({ expectedRevision, events }),
+      },
+    },
+  };
+  return { drive, calls };
+}
+
+const userRec = (seq, text) => ({ seq, record: { message_id: `msg-user-v1-${seq}`, message: { role: 'user', content: [{ type: 'text', text }] } } });
+
+test('commit archives the pre-image then switches to the summary, keeping records by reference', async () => {
+  const H = stubH();
+  const kept = userRec(1, 'hello');
+  const { drive, calls } = commitDrive([kept]);
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  const summary = { message_id: 'msg-sum-1', history_artifact: { generation: 1 }, message: { role: 'compactionSummary', content: 'summary' } };
+  const archiveRecords = [kept.record];
+  await sink.commit('sess_1', {
+    expectedRevision: '1',
+    active: [summary, kept.record],
+    archives: [{ generation: 0, compactionId: 'ctx_0', revision: H.semanticHistoryRevision(archiveRecords), records: archiveRecords }],
+  });
+  assert.equal(calls.appendContext.length, 1);
+  const { expectedRevision, events } = calls.appendContext[0];
+  assert.equal(expectedRevision, 1);
+  // Archived first (the whole context, so no explicit entries), then the compacted base.
+  assert.equal(events[0].type, 'agent.thread_context_archived');
+  assert.equal(events[0].body.compaction_id, 'ctx_0');
+  assert.equal(events[0].body.context, undefined, 'the archive equals the context, so OAC resolves it before the event');
+  assert.equal(events[1].type, 'agent.thread_context_compacted');
+  // The summary is new (inline); the kept user record is carried by reference (message_id + seq).
+  assert.deepEqual(events[1].body.context[0], { record: summary });
+  assert.deepEqual(events[1].body.context[1], { message_id: 'msg-user-v1-1', seq: 1 });
+});
+
+test('commit writes explicit archive entries when the archive differs from the active context', async () => {
+  const H = stubH();
+  const inCtx = userRec(1, 'hello');
+  const { drive, calls } = commitDrive([inCtx]);
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  // The archive holds the context record plus one the context no longer has.
+  const extra = { message_id: 'msg-a-9', message: { role: 'assistant', content: 'older' } };
+  await sink.commit('sess_1', {
+    expectedRevision: '1',
+    active: [{ message_id: 'msg-sum-1', history_artifact: { generation: 1 }, message: { role: 'compactionSummary', content: 's' } }],
+    archives: [{ generation: 0, compactionId: 'ctx_0', revision: 'rev:different', records: [inCtx.record, extra] }],
+  });
+  const archived = calls.appendContext[0].events[0];
+  assert.ok(Array.isArray(archived.body.context), 'a differing archive carries explicit entries');
+  assert.deepEqual(archived.body.context[0], { message_id: 'msg-user-v1-1', seq: 1 });
+  assert.deepEqual(archived.body.context[1], { record: extra });
+});
+
+test('commit refuses a detached archive and a commit with no archives', async () => {
+  const { drive } = commitDrive([]);
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [], detached: { generation: 0 } }), /detached/);
+  await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [] }), /no archives/);
+});
+
+test('commit refuses a new user record in the active history (its input consumption would be lost)', async () => {
+  const H = stubH();
+  const { drive } = commitDrive([]);
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  await assert.rejects(
+    sink.commit('sess_1', {
+      expectedRevision: '0',
+      active: [{ message_id: 'msg-user-v1-5', message: { role: 'user', content: [{ type: 'text', text: 'new' }] } }],
+      archives: [{ generation: 0, compactionId: 'ctx_0', revision: 'rev:x', records: [] }],
+    }),
+    /user record/,
+  );
+});
+
+test('commit maps a revision conflict to the core HistoryMutationError', async () => {
+  const H = stubH();
+  const { drive } = commitDrive([]);
+  drive.ports.writer.appendContext = async () => {
+    const e = new Error('revision changed');
+    e.name = 'RevisionConflictError';
+    throw e;
+  };
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  await assert.rejects(
+    sink.commit('sess_1', {
+      expectedRevision: '0',
+      active: [{ message_id: 'msg-sum-1', history_artifact: { generation: 1 }, message: { role: 'compactionSummary', content: 's' } }],
+      archives: [{ generation: 0, compactionId: 'ctx_0', revision: 'rev:x', records: [] }],
+    }),
+    (err) => err instanceof H.HistoryMutationError && err.code === 'revision-conflict',
+  );
+});
+
+test('listArchives maps stored archives to the codec key, and readArchive returns their records', async () => {
+  const H = stubH();
+  const { drive } = commitDrive([]);
+  drive.ports.log.archives = async () => [{ seq: 4, generation: 0, compaction_id: 'ctx_0', revision: 'rev:x' }];
+  drive.ports.log.archiveRecords = async (a) => {
+    assert.equal(a.compaction_id, 'ctx_0');
+    return [{ seq: 1, record: { message_id: 'msg-user-v1-1' } }];
+  };
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  assert.deepEqual(await sink.listArchives('sess_1'), [{ compactionId: 'ctx_0', generation: 0 }]);
+  assert.deepEqual(await sink.readArchive('sess_1', { compactionId: 'ctx_0', generation: 0 }), [{ message_id: 'msg-user-v1-1' }]);
+});
 
 function recordingDrive(threadId = 'main') {
   const calls = { appendContext: [], putToolResult: [], context: { revision: 0, records: [] } };
@@ -123,10 +244,9 @@ test('a revision conflict maps to the core HistoryMutationError', async () => {
   );
 });
 
-test('commit and rewind staging fail loudly rather than dropping history', async () => {
+test('rewind staging fails loudly rather than dropping history', async () => {
   const { drive } = recordingDrive();
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
-  await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [] }), /does not support/);
   await assert.rejects(sink.saveRewindStage('sess_1', {}), /rewind/);
 });
 

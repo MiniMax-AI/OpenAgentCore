@@ -242,7 +242,76 @@ type usageSpan struct {
 	ModelRequestID string           `json:"model_request_id"`
 	Outcome        string           `json:"outcome"`
 	Model          string           `json:"model"`
+	Scope          string           `json:"scope"`
 	ModelUsage     store.TokenUsage `json:"model_usage"`
+}
+
+// countCompactions returns how many agent.thread_context_compacted events a session has.
+func countCompactions(in *installation, sid string) int {
+	_, evs := in.events(sid)
+	n := 0
+	for _, e := range evs {
+		if e["type"] == "agent.thread_context_compacted" {
+			n++
+		}
+	}
+	return n
+}
+
+// waitForCompactions waits until the session has at least n compaction events.
+func waitForCompactions(t *testing.T, in *installation, sid string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
+		if countCompactions(in, sid) >= n {
+			return
+		}
+	}
+	t.Fatalf("session %s never reached %d compactions (have %d):\n%s", sid, n, countCompactions(in, sid), in.log)
+}
+
+// TestMcodeCompaction is the U3 check: the core's own compaction archives the active history to OAC
+// and switches it to the summary in one write; the turn completes; the checkpoint request is
+// metered under scope compaction; and a driver that restarts reads the archive lineage back from
+// OAC and compacts again on top of it (the core's lineage check passes, so each archive's records
+// hash to their declared revision).
+func TestMcodeCompaction(t *testing.T) {
+	// An explicit small trigger so a scripted model compacts without a near-window context. Set
+	// before the server starts so the driver it spawns inherits it.
+	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
+	defer os.Unsetenv("MCODE_COMPACTION_TRIGGER_TOKENS")
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[big:50000]")
+	in.waitFor(sid, `"end_turn"`)
+
+	// A small turn now pushes the context over the trigger: compaction fires, the summary replaces
+	// the big reply, and the turn still completes.
+	runTurn(in, sid, "[remember:COMPACTONE]")
+	waitForCompactions(t, in, sid, 1)
+	if raw := mustEvents(in, sid); !strings.Contains(raw, "Noted COMPACTONE") {
+		t.Fatalf("the turn did not complete after compaction:\n%s", raw)
+	}
+	// The checkpoint request is metered under scope compaction.
+	compactionSpans := 0
+	for _, s := range mcodeSpans(t, in, sid) {
+		if s.Scope == "compaction" {
+			compactionSpans++
+		}
+	}
+	if compactionSpans == 0 {
+		t.Fatalf("no span.model_request_end with scope compaction; the checkpoint was not metered")
+	}
+
+	// A fresh driver process must read the archive lineage from OAC alone and compact again on top.
+	killDriver(in)
+	runTurn(in, sid, "[big:50000]")
+	runTurn(in, sid, "[remember:COMPACTTWO]")
+	waitForCompactions(t, in, sid, 2)
+	if raw := mustEvents(in, sid); !strings.Contains(raw, "Noted COMPACTTWO") {
+		t.Fatalf("the second turn did not complete after the restarted driver compacted:\n%s", raw)
+	}
 }
 
 // mcodeSpans reads every span.model_request_end a session wrote, in order. The spans are filtered

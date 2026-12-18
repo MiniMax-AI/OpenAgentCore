@@ -14,6 +14,9 @@ import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 
 const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1'];
+// Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
+// built-in window trigger is used.
+const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
 
 export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
@@ -41,7 +44,10 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       toolPolicyGuard: disclosureToolGuard(),
     },
     compaction: {
-      compactionTriggerAt: () => undefined,
+      // The core's own trigger (about 95% of the window less an output reserve). A test may set an
+      // explicit token count with MCODE_COMPACTION_TRIGGER_TOKENS to exercise compaction against a
+      // scripted model without a large window; unset (production) uses the built-in trigger.
+      compactionTriggerAt: COMPACTION_TRIGGER_TOKENS > 0 ? () => COMPACTION_TRIGGER_TOKENS : () => undefined,
       toolResults: () => undefined,
       checkpointRequestMessages: (messages) => messages,
     },
