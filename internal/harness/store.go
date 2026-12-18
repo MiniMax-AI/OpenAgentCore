@@ -19,7 +19,8 @@ import (
 // of every available build the manifest lists, at <id>/<version>/<driver_digest>, with its
 // manifest entry beside it in <driver_digest>.json. Of the builds there that the manifest
 // does not list, Keep adds the ones a session in bound is bound to, which only those
-// sessions run, and deletes the others.
+// sessions run, and deletes the others. It deletes the copies of a harness the manifest
+// retires, whatever is bound to them.
 func (r *Registry) Keep(dir string, bound []contracts.HarnessBinding, nodeBin string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -40,6 +41,7 @@ func (r *Registry) Keep(dir string, bound []contracts.HarnessBinding, nodeBin st
 	ids, _ := os.ReadDir(dir)
 	for _, id := range ids {
 		unlisted := len(r.versionsLocked(id.Name(), false)) == 0
+		retired := slices.Contains(r.retired, id.Name())
 		versions, _ := os.ReadDir(filepath.Join(dir, id.Name()))
 		for _, v := range versions {
 			at := filepath.Join(dir, id.Name(), v.Name())
@@ -49,7 +51,7 @@ func (r *Registry) Keep(dir string, bound []contracts.HarnessBinding, nodeBin st
 				digest, ok := strings.CutSuffix(n.Name(), ".json")
 				b := contracts.HarnessBinding{ID: id.Name(), Version: v.Name(), DriverDigest: digest}
 				switch {
-				case !ok:
+				case !ok, retired:
 				case listed[filepath.Join(b.ID, b.Version, digest)]:
 					keep[digest] = true
 				case slices.ContainsFunc(bound, func(s contracts.HarnessBinding) bool {
@@ -69,6 +71,8 @@ func (r *Registry) Keep(dir string, bound []contracts.HarnessBinding, nodeBin st
 				}
 				if err := os.RemoveAll(filepath.Join(at, n.Name())); err != nil {
 					log.Printf("the harness store: %v", err)
+				} else if isEntry && retired {
+					log.Printf("harness %s@%s (%.12s) is deleted from %s: the manifest retires %s", id.Name(), v.Name(), name, dir, id.Name())
 				} else if isEntry {
 					log.Printf("harness %s@%s (%.12s) is deleted from %s: the manifest does not list it, and no session that is not archived is bound to it", id.Name(), v.Name(), name, dir)
 				}

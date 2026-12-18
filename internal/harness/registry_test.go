@@ -302,3 +302,50 @@ func TestAReleaseKeepsTheBuildsOfItsSessions(t *testing.T) {
 		}
 	}
 }
+
+// A harness the manifest retires runs nowhere: the copies of it are deleted whatever session
+// is bound to them, and those sessions stop. A harness the manifest only drops still runs its
+// sessions from its copy. A manifest that both lists and retires an id is refused.
+func TestARetiredHarnessIsNotKept(t *testing.T) {
+	store := t.TempDir()
+	one := t.TempDir()
+	r1 := Load(writeManifest(t, one, testBuild(t, one, "old", "1", "1", ""), testBuild(t, one, "eng", "1", "1", "")), "")
+	r1.Keep(store, nil, "")
+	old, errOld := r1.Resolve(&contracts.HarnessRef{ID: "old"})
+	eng, errEng := r1.Resolve(&contracts.HarnessRef{ID: "eng"})
+	if errOld != nil || errEng != nil {
+		t.Fatal(errOld, errEng)
+	}
+
+	two := t.TempDir()
+	path := filepath.Join(two, "harnesses.json")
+	raw, _ := json.Marshal(Manifest{Harnesses: []ManifestEntry{testBuild(t, two, "eng", "2", "1", "")}, Retired: []string{"old"}})
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Seal(path); err != nil {
+		t.Fatal(err)
+	}
+	r2 := Load(path, "")
+	r2.Keep(store, []contracts.HarnessBinding{old.Binding(), {ID: "old", Version: "1"}, eng.Binding()}, "")
+	if _, err := r2.Bound(old.Binding()); err == nil || !strings.Contains(err.Error(), "the harness old@1 this session runs with is no longer installed") {
+		t.Errorf("a session of the retired harness: %v", err)
+	}
+	if _, err := r2.Bound(contracts.HarnessBinding{ID: "old", Version: "1"}); err == nil {
+		t.Errorf("a session of the retired harness from before bindings runs")
+	}
+	if _, err := os.Stat(filepath.Join(store, "old")); !os.IsNotExist(err) {
+		t.Errorf("the copy of the retired harness is still there: %v", err)
+	}
+	if kept, err := r2.Bound(eng.Binding()); err != nil || kept.DriverDigest != eng.DriverDigest {
+		t.Errorf("a session of the dropped eng@1: %v", err)
+	}
+
+	raw, _ = json.Marshal(Manifest{Harnesses: []ManifestEntry{testBuild(t, two, "eng", "2", "1", "")}, Retired: []string{"eng"}})
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Seal(path); err == nil || !strings.Contains(err.Error(), "eng is both listed and retired") {
+		t.Errorf("a manifest that lists and retires eng: %v", err)
+	}
+}
