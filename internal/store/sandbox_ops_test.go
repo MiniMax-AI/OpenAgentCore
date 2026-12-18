@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -18,10 +19,10 @@ type sandboxOpsFixture struct {
 	ref  contracts.ThreadRef
 }
 
-func seedSandboxOps(t *testing.T, permission string, confirm string, withWork bool) sandboxOpsFixture {
+func seedSandboxOps(t *testing.T, permission string, confirm string, withWork bool, clock ...func() int64) sandboxOpsFixture {
 	t.Helper()
 	ctx := context.Background()
-	db, es := openScratchMySQL(t)
+	db, es := openScratchMySQL(t, clock...)
 	bell := NewLocalDoorbell()
 	sl := NewSessionLog(es, SessionLogOptions{Doorbell: bell})
 
@@ -370,5 +371,55 @@ func TestSandboxOpsCancelAndSweep(t *testing.T) {
 	}
 	if n < 1 {
 		t.Fatalf("sweep should delete the stale row, deleted %d", n)
+	}
+}
+
+// A sandbox call's time runs from when a sandbox took it. Before that it does not run while
+// a dispatcher holds the session's work, which is starting the sandbox and can install an
+// environment's software, and it runs from the call's release when none does.
+func TestSandboxCallTimeRunsFromItsDelivery(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	clock := func() int64 { return now }
+	remaining := func(f sandboxOpsFixture) (wait, pending int64) {
+		t.Helper()
+		tw, err := f.log.ToolWait(ctx, f.ref, "call_1")
+		if err != nil {
+			t.Fatalf("ToolWait: %v", err)
+		}
+		ws, err := f.log.PendingSandboxRequests(ctx, f.ref)
+		if err != nil || len(ws) != 1 {
+			t.Fatalf("PendingSandboxRequests = %+v, %v", ws, err)
+		}
+		return tw.RemainingMs, ws[0].RemainingMs
+	}
+
+	f := seedSandboxOps(t, "allow", "", true, clock)
+	now += 50_000 // a dispatcher is starting the sandbox; the work's lease is a minute
+	if w, p := remaining(f); w != 120_000 || p != 120_000 {
+		t.Fatalf("while the sandbox starts: remaining %d and %d, want all of 120000", w, p)
+	}
+	if _, err := f.log.EnqueueSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "call_1", Seq: 0, Kind: "stat", Args: contracts.RawJSON(`{"path":"/workspace/a"}`)}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if _, err := f.log.ClaimSandboxOps(ctx, f.sid, workOwn(1)); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	now += 30_000
+	if w, p := remaining(f); w != 90_000 || p != 90_000 {
+		t.Fatalf("30s after the sandbox took the call: remaining %d and %d, want 90000", w, p)
+	}
+
+	// No dispatcher holds the work: the call's time runs, as it does on an installation
+	// with no sandbox.
+	g := seedSandboxOps(t, "allow", "", false, clock)
+	now += 50_000
+	if w, p := remaining(g); w != 70_000 || p != 70_000 {
+		t.Fatalf("with no dispatcher: remaining %d and %d, want 70000", w, p)
+	}
+	h := seedSandboxOps(t, "allow", "", true, clock)
+	now += 90_000 // the work's lease ran out
+	if w, p := remaining(h); w != 30_000 || p != 30_000 {
+		t.Fatalf("after the lease: remaining %d and %d, want 30000", w, p)
 	}
 }
