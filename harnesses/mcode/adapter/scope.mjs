@@ -14,6 +14,19 @@ const DEFAULT_SYSTEM_PROMPT =
   'You are an autonomous agent working inside a Linux sandbox. Use the tools to inspect, edit and run things until the task is done, and verify the result before you stop.';
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
 
+// The thinking levels the core understands. OAC may configure any word the model lists; one the
+// core does not know is sent as `medium` carrying the configured word through thinkingLevelMap, so
+// an OpenAI-protocol model gets the exact word and an Anthropic-protocol model gets medium's
+// budget. OAC has already cleared the level for off, none and non-reasoning models.
+const CORE_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function resolveThinking(llm) {
+  const level = llm.thinking_level || '';
+  if (!level) return { reasoning: false };
+  if (CORE_THINKING_LEVELS.has(level)) return { reasoning: true, thinkingLevel: level };
+  return { reasoning: true, thinkingLevel: 'medium', thinkingLevelMap: { medium: level } };
+}
+
 export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
   if (!agent) throw new Error(`the session agent for ${drive.ref.sessionId} could not be read`);
   const llm = drive.llm;
@@ -21,24 +34,32 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
   const systemPrompt = agent.system || DEFAULT_SYSTEM_PROMPT;
   const workspaceDir = drive.layout.workspace;
 
+  const thinking = resolveThinking(llm);
   const modelConfig = {
     id: llm.model || 'model',
     name: llm.model || 'model',
     api: llm.api || 'anthropic-messages',
     provider: 'oac-model',
     baseUrl: llm.base_url,
-    reasoning: Boolean(llm.reasoning),
+    reasoning: thinking.reasoning,
     input: ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: Number(llm.context_window) > 0 ? Number(llm.context_window) : 200_000,
     maxTokens: Number(llm.max_tokens) > 0 ? Number(llm.max_tokens) : 8192,
+    ...(thinking.thinkingLevelMap ? { thinkingLevelMap: thinking.thinkingLevelMap } : {}),
   };
 
   const credentials = new WeakMap();
   const prepare = async () => {
-    const resolved = { model: modelConfig, maxTokens: modelConfig.maxTokens };
-    // The credential reaches the core only through scope.model.credential, for this llm object.
-    credentials.set(resolved, { apiKey: llm.api_key });
+    const resolved = {
+      model: modelConfig,
+      maxTokens: modelConfig.maxTokens,
+      ...(thinking.thinkingLevel ? { thinkingLevel: thinking.thinkingLevel } : {}),
+    };
+    // The credential reaches the core only through scope.model.credential. Its headers carry the
+    // model config's extra headers (an auth or routing header the endpoint needs); they never enter
+    // a prompt, event body or log.
+    credentials.set(resolved, { apiKey: llm.api_key, ...(llm.headers ? { headers: llm.headers } : {}) });
     return {
       agentConfig: Object.freeze({
         system_prompt: systemPrompt,

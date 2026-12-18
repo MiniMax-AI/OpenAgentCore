@@ -54,7 +54,7 @@
         "anthropic-messages",
         "openai-completions"
       ],
-      "thinking": false,
+      "thinking": true,
       "idempotent_tools": [
         "read",
         "grep",

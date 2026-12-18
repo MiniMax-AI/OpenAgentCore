@@ -196,7 +196,7 @@ async function mapOutcome(drive, outcome) {
   if (status === 'completed') {
     // C11: the final assistant record is committed; the driver dies before the idle status.
     maybeCrash('C11');
-    await ensureIdle(ports, outcome?.waitingForUser ? { type: 'requires_action' } : stopReasonOf(outcome));
+    await ensureIdle(ports, outcome?.waitingForUser ? { type: 'requires_action' } : stopReasonOf());
     return done(null);
   }
   if (status === 'yielded') {
@@ -210,9 +210,10 @@ async function mapOutcome(drive, outcome) {
   return { error: err ? String(err?.message ?? err) : 'the engine run failed' };
 }
 
-function stopReasonOf(outcome) {
-  const reason = outcome?.committedFacts?.stopReason;
-  if (reason === 'max_turns' || reason === 'max_tokens') return { type: reason };
+// A completed turn idles end_turn, as builtin does. The core's max_tokens stop reason is not
+// surfaced as its own idle (the Feishu card draws that as a failed turn); the turn produced a
+// reply, so it ends like any other. max_turns cannot occur under UNBOUNDED_HARNESS_LIMITS.
+function stopReasonOf() {
   return { type: 'end_turn' };
 }
 

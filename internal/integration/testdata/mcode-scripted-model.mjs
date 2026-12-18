@@ -129,6 +129,8 @@ function choose(req) {
     const w = /\[remember:([^\]]+)\]/.exec(all);
     return [{ type: 'text', text: w ? `The codeword was ${w[1]}.` : 'NO_CONTEXT' }];
   }
+  if (/\[maxtokens\]/.test(userText)) return [{ type: 'text', text: 'Reached the output limit.' }];
+  if (/\[think\]/.test(userText)) return [{ type: 'text', text: 'Thought it through.' }];
   if ((m = /\[remember:([^\]]+)\]/.exec(userText))) return [{ type: 'text', text: `Noted ${m[1]}.` }];
   // [big:N] grows the context by replying with about N characters of varied filler (archived on
   // compaction, so it does not re-trigger the way a re-sent verbatim user message would). The
@@ -142,18 +144,29 @@ function choose(req) {
   return [{ type: 'text', text: 'OK' }];
 }
 
-function writeAnthropic(res, out, stream) {
-  const stop = out.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+function writeAnthropic(res, out, stream, opts = {}) {
+  const toolUse = out.some((b) => b.type === 'tool_use');
+  const stop = opts.maxtokens ? 'max_tokens' : toolUse ? 'tool_use' : 'end_turn';
   const base = { id: `msg_scripted_${n}`, type: 'message', role: 'assistant', model: 'scripted', stop_sequence: null };
+  // A thinking block leads the content when the request asked the model to reason.
+  const thinkingBlock = opts.think ? { type: 'thinking', thinking: `reasoning step ${n}`, signature: `sig-${n}` } : null;
   if (!stream) {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ...base, content: out, stop_reason: stop, usage }));
+    res.end(JSON.stringify({ ...base, content: thinkingBlock ? [thinkingBlock, ...out] : out, stop_reason: stop, usage }));
     return;
   }
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const emit = (ev) => res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
   emit({ type: 'message_start', message: { ...base, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } });
-  out.forEach((b, i) => {
+  let i = 0;
+  if (thinkingBlock) {
+    emit({ type: 'content_block_start', index: i, content_block: { type: 'thinking', thinking: '' } });
+    emit({ type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: thinkingBlock.thinking } });
+    emit({ type: 'content_block_delta', index: i, delta: { type: 'signature_delta', signature: thinkingBlock.signature } });
+    emit({ type: 'content_block_stop', index: i });
+    i += 1;
+  }
+  out.forEach((b) => {
     if (b.type === 'tool_use') {
       emit({ type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
       emit({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
@@ -162,19 +175,22 @@ function writeAnthropic(res, out, stream) {
       emit({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: b.text } });
     }
     emit({ type: 'content_block_stop', index: i });
+    i += 1;
   });
   emit({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
   emit({ type: 'message_stop' });
   res.end();
 }
 
-function writeCompletions(res, out, stream) {
+function writeCompletions(res, out, stream, opts = {}) {
   const toolCalls = out.filter((b) => b.type === 'tool_use');
   const text = out.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const finish = toolCalls.length > 0 ? 'tool_calls' : 'stop';
+  const reasoning = opts.think ? `reasoning step ${n}` : null;
+  const finish = opts.maxtokens ? 'length' : toolCalls.length > 0 ? 'tool_calls' : 'stop';
   const message = {
     role: 'assistant',
     content: text || null,
+    ...(reasoning ? { reasoning_content: reasoning } : {}),
     ...(toolCalls.length > 0
       ? { tool_calls: toolCalls.map((b, i) => ({ index: i, id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input) } })) }
       : {}),
@@ -189,6 +205,7 @@ function writeCompletions(res, out, stream) {
   const chunk = (delta, finishReason) =>
     res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finishReason ?? null }] })}\n\n`);
   chunk({ role: 'assistant', content: '' }, null);
+  if (reasoning) chunk({ reasoning_content: reasoning }, null);
   if (text) chunk({ content: text }, null);
   if (toolCalls.length > 0) {
     chunk({ tool_calls: toolCalls.map((b, i) => ({ index: i, id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input) } })) }, null);
@@ -229,9 +246,23 @@ const server = http.createServer((req, res) => {
       return;
     }
     const out = isCheckpoint(body, norm) ? [{ type: 'text', text: checkpointReply() }] : choose(norm);
-    log({ n, path, stream: !!body.stream, apiKeyPresent: Boolean(req.headers['x-api-key'] || req.headers.authorization), tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name), reply: out });
-    if (completions) writeCompletions(res, out, !!body.stream);
-    else writeAnthropic(res, out, !!body.stream);
+    const ut = lastUserText(norm);
+    const opts = { think: /\[think\]/.test(ut), maxtokens: /\[maxtokens\]/.test(ut) };
+    // The thinking parameter each protocol carries, and the model config's extra header, so a test
+    // can assert what the adapter sent.
+    const thinkingParam = completions
+      ? (body.output_config?.effort ?? body.reasoning_effort ?? null)
+      : (body.thinking ?? null);
+    log({
+      n, path, stream: !!body.stream,
+      apiKeyPresent: Boolean(req.headers['x-api-key'] || req.headers.authorization),
+      tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name),
+      thinking: thinkingParam ?? null,
+      thinkingHeader: req.headers['x-thinking-probe'] ?? null,
+      reply: out,
+    });
+    if (completions) writeCompletions(res, out, !!body.stream, opts);
+    else writeAnthropic(res, out, !!body.stream, opts);
   });
 });
 

@@ -37,7 +37,7 @@ func mcodeDriverEngine(in *installation) {
 		Protocol:        contracts.HarnessProtocolVersion,
 		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
 		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
-		Thinking:        false,
+		Thinking:        true,
 		IdempotentTools: []string{"read", "grep", "glob"},
 	}
 	e.Driver.Runtime = "node"
@@ -484,6 +484,66 @@ func TestMcodeCompactionCrash(t *testing.T) {
 	}
 }
 
+// TestMcodeThinking is the U5 check: a configured thinking level and the model config's extra
+// header reach the model request; the committed thinking shows as agent.thinking; a max_tokens stop
+// idles end_turn (not a failed turn); and a thinking level the core does not know does not fail the
+// drive (it is sent as medium carrying the configured word).
+func TestMcodeThinking(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "model.jsonl")
+	modelURL, _ := startScriptedModelLogged(t, logPath)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test", "thinking_level": "high",
+		"headers": map[string]any{"X-Thinking-Probe": "present"},
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{"name": "thinker", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	sid := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[think]")}}, 200)["id"].(string)
+	in.waitFor(sid, "Thought it through")
+
+	// The request carried a thinking parameter and the model config's extra header.
+	reqs := readModelLog(t, logPath)
+	sawThinking := false
+	for _, r := range reqs {
+		if len(r.Thinking) > 0 && string(r.Thinking) != "null" && r.ThinkingHeader != nil && *r.ThinkingHeader == "present" {
+			sawThinking = true
+		}
+	}
+	if !sawThinking {
+		t.Fatalf("no request carried both a thinking parameter and the extra header: %+v", reqs)
+	}
+	// The committed thinking is projected as agent.thinking.
+	if raw := mustEvents(in, sid); !strings.Contains(raw, `"type":"agent.thinking"`) {
+		t.Fatalf("no agent.thinking event:\n%s", raw)
+	}
+
+	// A max_tokens stop idles end_turn, as builtin does: the turn completes and no idle carries a
+	// max_tokens stop reason (which the Feishu card would draw as failed).
+	raw := runTurn(in, sid, "[maxtokens]")
+	if !strings.Contains(raw, "Reached the output limit") {
+		t.Fatalf("the max_tokens turn did not complete:\n%s", raw)
+	}
+	if strings.Contains(raw, `"stop_reason":{"type":"max_tokens"}`) {
+		t.Fatalf("a max_tokens stop surfaced as its own idle (drawn as failed):\n%s", raw)
+	}
+
+	// A thinking level the core does not know does not fail the drive.
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "oddlevel", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test", "thinking_level": "turbo",
+	}, 200)
+	odd := in.call("POST", "/v1/agents", map[string]any{"name": "odd", "model": "oddlevel", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	oddSid := in.call("POST", "/v1/sessions", map[string]any{"agent": odd["id"], "environment_id": env["id"], "initial_events": []any{message("[think]")}}, 200)["id"].(string)
+	oddRaw := in.waitFor(oddSid, "Thought it through")
+	if strings.Contains(oddRaw, `"type":"session.error"`) {
+		t.Fatalf("an unknown thinking level failed the drive:\n%s", oddRaw)
+	}
+}
+
 // runTurn sends one message and waits for the turn to settle (a new status_idle), then returns the
 // session's events. Waiting on idle (not a substring) avoids matching the marker in the input text.
 func runTurn(in *installation, sid, text string) string {
@@ -803,13 +863,52 @@ func toolLatencyMs(in *installation, sid, toolName string) (int64, bool) {
 
 // startScriptedModel runs the scripted model server and returns its base URL.
 func startScriptedModel(t *testing.T) string {
+	url, _ := startScriptedModelLogged(t, "")
+	return url
+}
+
+// modelRequest is one logged request to the scripted model: its thinking parameter (null when
+// none), the extra header the model config carried, and the tools it was offered.
+type modelRequest struct {
+	Thinking       json.RawMessage `json:"thinking"`
+	ThinkingHeader *string         `json:"thinkingHeader"`
+	Tools          []string        `json:"tools"`
+}
+
+// readModelLog parses the scripted model's request log (one JSON object per line).
+func readModelLog(t *testing.T, path string) []modelRequest {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("model log: %v", err)
+	}
+	var out []modelRequest
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var r modelRequest
+		if json.Unmarshal([]byte(line), &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// startScriptedModelLogged runs the scripted model, optionally writing its request log to logPath,
+// and returns its base URL and the log path.
+func startScriptedModelLogged(t *testing.T, logPath string) (string, string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skipf("node is not on PATH: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, node, "testdata/mcode-scripted-model.mjs", "0")
+	args := []string{"testdata/mcode-scripted-model.mjs", "0"}
+	if logPath != "" {
+		args = append(args, logPath)
+	}
+	cmd := exec.CommandContext(ctx, node, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -830,14 +929,14 @@ func startScriptedModel(t *testing.T) string {
 		line, err := reader.ReadString('\n')
 		if strings.HasPrefix(line, "SCRIPTED_MODEL_READY ") {
 			go io.Copy(io.Discard, reader)
-			return strings.TrimSpace(strings.TrimPrefix(line, "SCRIPTED_MODEL_READY "))
+			return strings.TrimSpace(strings.TrimPrefix(line, "SCRIPTED_MODEL_READY ")), logPath
 		}
 		if err != nil {
 			break
 		}
 	}
 	t.Fatal("the scripted model did not become ready")
-	return ""
+	return "", ""
 }
 
 // copyTree copies a file or directory tree.
