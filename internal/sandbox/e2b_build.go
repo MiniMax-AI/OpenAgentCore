@@ -53,11 +53,17 @@ type e2bBuildStep struct {
 	Args []string `json:"args"`
 }
 
+// envTemplatePrefix starts the names of the scope's environment templates. A sanitized
+// scope has no underscore, so no other scope's names start the same.
+func (p *E2BProvider) envTemplatePrefix() string {
+	return "oac-env-" + sanitizeSandboxName(p.cfg.Scope) + "_"
+}
+
 // envTemplateName names an environment's template by the installation, the environment
 // and what is installed, as envImageRef names a Docker image.
 func (p *E2BProvider) envTemplateName(envID, digest string) string {
-	name := sanitizeSandboxName(p.cfg.Scope + "-" + envID)
-	return "oac-env-" + name[:min(len(name), 100)] + "-" + digest[:16]
+	name := p.envTemplatePrefix() + sanitizeSandboxName(envID)
+	return name[:min(len(name), 108)] + "-" + digest[:16]
 }
 
 // template looks a template up by name, or by ID on a service that has no aliases. It is

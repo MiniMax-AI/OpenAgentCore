@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -108,6 +109,13 @@ func (f *fakeE2B) templateRoutes(api func(string, func(http.ResponseWriter, *htt
 		}
 		reply(w, http.StatusOK, st)
 	})
+	api("GET /templates", func(w http.ResponseWriter, _ *http.Request) {
+		out := []map[string]any{}
+		for _, t := range f.templates {
+			out = append(out, map[string]any{"templateID": t.id, "names": []string{t.name}})
+		}
+		reply(w, http.StatusOK, out)
+	})
 	api("DELETE /templates/{tid}", func(w http.ResponseWriter, r *http.Request) {
 		delete(f.templates, r.PathValue("tid"))
 		w.WriteHeader(http.StatusNoContent)
@@ -155,7 +163,7 @@ func TestE2BBuildsAnEnvironmentIntoATemplate(t *testing.T) {
 	f.mu.Lock()
 	built := f.templates[img.Ref]
 	f.mu.Unlock()
-	if built == nil || built.name != "oac-env-s1-env-1-"+digest[:16] || built.from != "tpl" || built.status != "ready" {
+	if built == nil || built.name != "oac-env-s1_env-1-"+digest[:16] || built.from != "tpl" || built.status != "ready" {
 		t.Fatalf("template = %+v (image %+v)", built, img)
 	}
 	if want := "/bin/sh -c " + shellQuote(EnvScript(plan, digest)) + " 1>&2"; len(built.steps) != 1 || built.steps[0].Type != "RUN" || len(built.steps[0].Args) != 1 || built.steps[0].Args[0] != want {
@@ -272,5 +280,27 @@ func TestE2BRealEnvironmentTemplate(t *testing.T) {
 	digest := EnvDigest(p.cfg.Template, EnvPlan(semverEnv))
 	if out, _, code := runRealE2B(t, p, inst.InstanceRef, "", "-c", "semver 1.2.3 && cat "+envInstalledMark); code != 0 || out != "1.2.3\n"+digest {
 		t.Fatalf("in a sandbox of the template: %q, exit %d", out, code)
+	}
+}
+
+// Purge removes the templates of the installation's environments with its sandboxes, and
+// leaves every other template alone.
+func TestE2BPurgeRemovesTheEnvironmentTemplates(t *testing.T) {
+	p, f := testTemplateE2B(t)
+	img, err := p.BuildEnvironmentImage(context.Background(), EnvImageRequest{EnvironmentID: "env_1", BuildID: "envb_1", BaseImage: "tpl", Spec: semverEnv}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.templates["other"] = &fakeE2BTemplate{id: "other", name: "oac-env-s2_env-1-0123456789abcdef", status: "ready"}
+	f.templates["longer"] = &fakeE2BTemplate{id: "longer", name: "oac-env-s1-eu_env-1-0123456789abcdef", status: "ready"}
+	f.mu.Unlock()
+	if _, err := p.Purge(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.templates[img.Ref] != nil || f.templates["tpl-id"] == nil || f.templates["other"] == nil || f.templates["longer"] == nil {
+		t.Fatalf("templates after Purge: %v", f.templates)
 	}
 }

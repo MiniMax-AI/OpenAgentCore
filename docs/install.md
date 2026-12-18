@@ -173,10 +173,10 @@ A build installs the software and then checks that every listed package is there
 shows each step and the versions found, and the build keeps those versions and the
 operating system, which the environment's page shows for the build new sessions use.
 
-| | `docker` | `microsandbox`, `e2b` |
-|---|---|---|
-| A build | makes an image on the sandbox host | installs in a sandbox of its own, which it then removes |
-| A new sandbox | starts from that image | installs the software again before its first command |
+| | `docker` | `microsandbox` | `e2b` |
+|---|---|---|---|
+| A build | makes an image on the sandbox host | installs in a sandbox of its own, which it then removes | makes a template of the environment's own in your E2B account |
+| A new sandbox | starts from that image | installs the software again before its first command | starts from that template |
 
 - New sessions use the last build that succeeded, and a session keeps the build it started
   with. `oac environments builds activate` goes back to an earlier build.
@@ -187,9 +187,14 @@ operating system, which the environment's page shows for the build new sessions 
 - Packages and steps are installed as root, whatever user the sandbox runs as. What a step
   writes under its home directory does not reach the sandbox.
 - A Docker sandbox host that does not have the image builds it when a session needs it.
-- An E2B sandbox starts from a template, so there a build with a base image fails.
+- An E2B sandbox starts from a template, so there a build with a base image fails. The E2B
+  service runs the build, which fetches the packages over the service's network. An E2B
+  sandbox that does not have the build's software, because it was made before the build or
+  moved from a Docker install, installs it before its next command.
+- A command's time limit runs from when its sandbox takes it: starting the sandbox, and
+  installing the software there, does not count.
 - `oac uninstall --purge` deletes the images, and so does `oac prune` once the install no
-  longer runs Docker sandboxes.
+  longer runs Docker sandboxes. The same goes for the templates of an E2B install.
 
 ### An environment's setup script
 

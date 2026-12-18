@@ -125,10 +125,13 @@ func fakeE2BAPI(t *testing.T) (string, func() []string) {
 	var mu sync.Mutex
 	var scopes []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		meta, _ := url.ParseQuery(r.URL.Query().Get("metadata"))
-		mu.Lock()
-		scopes = append(scopes, meta.Get("oac.scope"))
-		mu.Unlock()
+		// The sandboxes asked about; a purge also lists the templates.
+		if r.URL.Path == "/v2/sandboxes" {
+			meta, _ := url.ParseQuery(r.URL.Query().Get("metadata"))
+			mu.Lock()
+			scopes = append(scopes, meta.Get("oac.scope"))
+			mu.Unlock()
+		}
 		_, _ = w.Write([]byte("[]"))
 	}))
 	t.Cleanup(srv.Close)

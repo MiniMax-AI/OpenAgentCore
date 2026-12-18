@@ -1051,7 +1051,7 @@ func (p *E2BProvider) kill(ctx context.Context, id string) error {
 }
 
 // Purge kills every sandbox of this scope, paused ones and their files included, and
-// reports how many there were.
+// reports how many there were. It deletes the templates of the scope's environments too.
 func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
 	found, err := p.find(ctx, e2bAnyState, nil)
 	if err != nil {
@@ -1060,6 +1060,24 @@ func (p *E2BProvider) Purge(ctx context.Context) (int, error) {
 	for _, sb := range found {
 		if err := p.kill(ctx, sb.ID); err != nil {
 			return 0, fmt.Errorf("kill sandbox %s: %w", sb.ID, err)
+		}
+	}
+	var templates []struct {
+		TemplateID string   `json:"templateID"`
+		Names      []string `json:"names"`
+	}
+	if _, err := p.api(ctx, http.MethodGet, "/templates", nil, &templates); err != nil {
+		return 0, fmt.Errorf("list templates: %w", err)
+	}
+	// A name may come with the team's namespace in front.
+	ours := func(name string) bool {
+		return strings.HasPrefix(name[strings.LastIndexByte(name, '/')+1:], p.envTemplatePrefix())
+	}
+	for _, t := range templates {
+		if slices.ContainsFunc(t.Names, ours) {
+			if err := p.deleteTemplate(ctx, t.TemplateID); err != nil {
+				return 0, fmt.Errorf("delete template %s: %w", t.TemplateID, err)
+			}
 		}
 	}
 	return len(found), nil
