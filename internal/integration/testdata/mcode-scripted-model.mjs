@@ -124,6 +124,10 @@ function choose(req) {
     const t = findTool(tools, [/^glob$/i]);
     if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { pattern: m[1] } }];
   }
+  if ((m = /\[skill:([^\]]+)\]/.exec(userText))) {
+    const t = findTool(tools, [/^skill$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { name: m[1] } }];
+  }
   if (/\[recall\]/.test(userText)) {
     const all = msgs.map((x) => textOf(x.content)).join('\n');
     const w = /\[remember:([^\]]+)\]/.exec(all);
@@ -259,12 +263,15 @@ const server = http.createServer((req, res) => {
     const thinkingParam = completions
       ? (body.output_config?.effort ?? body.reasoning_effort ?? null)
       : (body.thinking ?? null);
+    const sys = typeof body.system === 'string' ? body.system : (body.system ?? []).map((b) => b?.text ?? '').join('\n');
     log({
       n, path, stream: !!body.stream,
       apiKeyPresent: Boolean(req.headers['x-api-key'] || req.headers.authorization),
       tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name),
       thinking: thinkingParam ?? null,
       thinkingHeader: req.headers['x-thinking-probe'] ?? null,
+      availableSkills: /<available_skills>/.test(sys),
+      systemHead: sys.slice(0, 600),
       reply: out,
     });
     if (completions) writeCompletions(res, out, !!body.stream, opts);

@@ -57,6 +57,10 @@ export function createRunnerPorts(peer, drive) {
     getSessionAgent: (sessionId) => rpc('runner.agents.getSessionAgent', { sessionId: sessionId ?? ref.sessionId }),
   };
 
+  const skills = {
+    getSkills: (refs) => rpc('runner.skills.getSkills', { refs }),
+  };
+
   const session = {
     getNetworking: () => rpc('runner.session.getNetworking', {}),
   };
@@ -67,5 +71,5 @@ export function createRunnerPorts(peer, drive) {
     cancelOp: (toolUseId, seq) => rpc('runner.sandbox.cancelOp', { ref, tool_use_id: toolUseId, seq }),
   };
 
-  return { log, writer, previews, agents, session, sandbox };
+  return { log, writer, previews, agents, skills, session, sandbox };
 }

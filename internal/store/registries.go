@@ -1755,6 +1755,10 @@ func (r *MySQLSkillRegistry) GetSkills(ctx context.Context, groupID string, refs
 		}
 		out = append(out, rec)
 	}
+	// Tell a driver where each skill's files mount, the same path the dispatcher mounts them at.
+	for i := range out {
+		out[i].MountPath = skillMountPath(skillSlugFromName(out[i].Name))
+	}
 	return out, nil
 }
 

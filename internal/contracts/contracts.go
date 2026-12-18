@@ -1862,6 +1862,9 @@ type SkillRecord struct {
 	Version     string `json:"version"`
 	Description string `json:"description"`
 	SkillMd     string `json:"skillMd"`
+	// MountPath is where the dispatcher mounts this skill's files, "/mnt/session/skills/<slug>".
+	// A driver tells the model where a skill's files are; builtin inlines the body and ignores it.
+	MountPath string `json:"mount_path,omitempty"`
 }
 
 type AgentConfigs interface {

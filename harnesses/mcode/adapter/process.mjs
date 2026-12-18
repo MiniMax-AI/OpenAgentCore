@@ -13,7 +13,7 @@ import { createApproval } from './approvals.mjs';
 import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 
-const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1'];
+const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1'];
 // Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
 // built-in window trigger is used.
 const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;

@@ -48,7 +48,8 @@
       "protocol": 1,
       "capabilities": [
         "resume_by_call_id.v1",
-        "sandbox_ops.v1"
+        "sandbox_ops.v1",
+        "skills.v1"
       ],
       "model_protocols": [
         "anthropic-messages",

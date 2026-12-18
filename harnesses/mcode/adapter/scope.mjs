@@ -10,6 +10,7 @@ import { createPermissions, evaluateToolPermission } from './permissions.mjs';
 import { createTurnUsageRecorder } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
+import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -53,7 +54,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
   };
 
   const credentials = new WeakMap();
-  const prepare = async () => {
+  const prepare = async (input) => {
     const resolved = {
       model: modelConfig,
       maxTokens: modelConfig.maxTokens,
@@ -63,13 +64,25 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     // model config's extra headers (an auth or routing header the endpoint needs); they never enter
     // a prompt, event body or log.
     credentials.set(resolved, { apiKey: llm.api_key, ...(llm.headers ? { headers: llm.headers } : {}) });
+    // The <available_skills> catalog goes in the system prompt, as the core renders it from the
+    // agent's skill entries; a changed set produces the core's own availability notice.
+    const records = await getSkillRecords(drive, agent);
+    const { catalog, notice } = await planSkillCatalog(H, {
+      records,
+      sessionId: drive.ref.sessionId,
+      turnId: input?.turnId ?? drive.turnId,
+      systemPrompt,
+      contextWindowTokens: modelConfig.contextWindow,
+      firstTurn: (input?.history?.records?.length ?? 0) === 0,
+    });
     return {
       agentConfig: Object.freeze({
-        system_prompt: systemPrompt,
+        system_prompt: catalog ? `${systemPrompt}\n\n${catalog}` : systemPrompt,
         model: { provider: 'oac-model', model_id: modelConfig.id, capabilities: takesImages ? { support_image: true } : {} },
         ptc_enabled: false,
       }),
       llm: resolved,
+      ...(notice ? { skillAvailabilityNotice: notice } : {}),
     };
   };
 
@@ -103,19 +116,32 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     permissions: createPermissions(drive, agent, approval),
     input: { reminders: NO_REMINDERS, assets: createAssetMaterializer() },
     tools: {
-      contribute: async () => ({
-        tools: {
-          // The six core tools, built by the core's own factory, each wrapped by the gate so its
-          // file and process operations run in the sandbox under this call's id. A tool the agent
-          // disabled is not offered to the model.
-          nativeTools: H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
-            .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
-            .map((tool) => gate(tool, drive, ledger)),
-          mcpEntries: [],
-          threadGoalTools: [],
-          cuRuntimeAvailable: false,
-        },
-      }),
+      contribute: async () => {
+        const records = await getSkillRecords(drive, agent);
+        const reader = createSkillReader(records);
+        // The core's `skill` tool (LocalSkillTool), added only when the agent has skills, wrapped by
+        // the gate so its use shows as a card step and records a req: like every offered tool.
+        const skillTool = records.length > 0 && H.LocalSkillTool
+          ? [gate(H.toRuntimeTool(new H.LocalSkillTool(reader)), drive, ledger)]
+          : [];
+        return {
+          tools: {
+            // The six core tools, built by the core's own factory, each wrapped by the gate so its
+            // file and process operations run in the sandbox under this call's id. A tool the agent
+            // disabled is not offered to the model.
+            nativeTools: [
+              ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
+                .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
+                .map((tool) => gate(tool, drive, ledger)),
+              ...skillTool,
+            ],
+            mcpEntries: [],
+            threadGoalTools: [],
+            cuRuntimeAvailable: false,
+            ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
+          },
+        };
+      },
     },
     // The gateway safety form: a check only, no reviewContent. A local reviewContent makes the core
     // hold every streamed chunk until the message ends; without it the chunks stream live.

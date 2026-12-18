@@ -85,6 +85,17 @@ if [[ -z "$sandbox_image" ]]; then
   reply "$mcode_session" 1 300
   jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("MCODEEDITED")) and any(contains("mcode-tools-ok"))' <<<"$events" >/dev/null
   api "/v1/sessions/$mcode_session" | jq -e '.harness.id == "mcode"' >/dev/null
+
+  echo "The mcode engine's skills reach the model, and the dispatcher mounts their files"
+  skills_dir=$(mktemp -d)
+  mkdir -p "$skills_dir/smoke-skill"
+  printf -- '---\nname: smoke-skill\ndescription: a smoke skill\n---\nFollow the template.\n' >"$skills_dir/smoke-skill/SKILL.md"
+  printf 'SKILLMOUNTOK\n' >"$skills_dir/smoke-skill/notes2.md"
+  skill_id=$(api /v1/skills -F "files[]=@$skills_dir/smoke-skill/SKILL.md;filename=smoke-skill/SKILL.md" -F "files[]=@$skills_dir/smoke-skill/notes2.md;filename=smoke-skill/notes2.md" | jq -er .id)
+  skill_agent=$(api /v1/agents "${json[@]}" -d '{"name":"mcode-skill","model":{"id":"default"},"harness":{"id":"mcode"},"system":"You are a coding agent. Use the tools.","tools":[{"type":"agent_toolset_20260401"}],"skills":[{"type":"custom","skill_id":"'"$skill_id"'"}]}' | jq -er .id)
+  skill_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$skill_agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `cat /mnt/session/skills/smoke-skill/notes2.md`"}]}]}' | jq -er .id)
+  reply "$skill_session" 1 300
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("SKILLMOUNTOK"))' <<<"$events" >/dev/null
 fi
 
 say() { api "/v1/sessions/$1/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"'"$2"'"}]}]}' >/dev/null; }

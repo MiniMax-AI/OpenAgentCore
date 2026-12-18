@@ -8,6 +8,8 @@ import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pendi
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
+import { createPermissions } from '../adapter/permissions.mjs';
+import { createSkillReader } from '../adapter/skills.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -383,6 +385,19 @@ test('tryBeginClose holds for a pending message and closes when final', async ()
   assert.deepEqual(await control.tryBeginClose({ final: true }), { closed: true });
   const empty = createSteering(steerDrive([]));
   assert.deepEqual(await empty.tryBeginClose({}), { closed: true });
+});
+
+test('the skill tool is allowed even when the toolset default asks, and bash still asks', async () => {
+  const agent = { tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }] };
+  const perms = createPermissions({ ref: { sessionId: 's', threadId: 'main' } }, agent, { request: async () => 'allowOnce' });
+  assert.equal((await perms.decisions.check({ toolName: 'skill' })).behavior, 'allow');
+  assert.equal((await perms.decisions.check({ toolName: 'bash' })).behavior, 'ask');
+});
+
+test('the skill reader returns a skill body and its mount location by name', async () => {
+  const reader = createSkillReader([{ name: 'report-writer', skillMd: '# how to', mount_path: '/mnt/session/skills/report-writer' }]);
+  assert.deepEqual(await reader.readSkill('report-writer'), { content: '# how to', location: '/mnt/session/skills/report-writer', sourceKind: 'oac' });
+  assert.equal(await reader.readSkill('missing'), undefined);
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {

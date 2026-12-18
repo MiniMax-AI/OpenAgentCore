@@ -36,7 +36,7 @@ func mcodeDriverEngine(in *installation) {
 	e := harness.ManifestEntry{
 		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
 		Protocol:        contracts.HarnessProtocolVersion,
-		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
+		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
 		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
 		Thinking:        true,
 		IdempotentTools: []string{"read", "grep", "glob"},
@@ -613,6 +613,99 @@ func TestMcodeApprovalSuperseded(t *testing.T) {
 	}
 }
 
+// TestMcodeSkills is the U9 check: an agent's skills reach the model as an <available_skills>
+// catalog in the system prompt, the skill tool returns the SKILL.md body with its mount Location,
+// and the skill call records a req: with no dispatch (it never reaches the sandbox).
+func TestMcodeSkills(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "model.jsonl")
+	modelURL, _ := startScriptedModelLogged(t, logPath)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	// A skill with a SKILL.md body and a second file.
+	sk := uploadMultipartHelper(t, in.url+"/v1/skills", in.adminKey, []struct{ Field, Filename, Content string }{
+		{"files[]", "report-writer/SKILL.md", "---\nname: report-writer\ndescription: writes a tidy report\n---\nSKILLBODYMARK: outline, then fill each section."},
+		{"files[]", "report-writer/template.md", "TEMPLATEMARK"},
+	})
+	skillID := sk["id"].(string)
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "writer", "model": "scripted", "harness": map[string]any{"id": "mcode"},
+		"tools":  []any{map[string]any{"type": "agent_toolset_20260401"}},
+		"skills": []any{map[string]any{"type": "custom", "skill_id": skillID}},
+	}, 200)
+	sid := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[skill:report-writer]")}}, 200)["id"].(string)
+
+	// The skill tool returned the SKILL.md body and the skill's mount Location.
+	raw := in.waitFor(sid, "SKILLBODYMARK")
+	if !strings.Contains(raw, "Location: /mnt/session/skills/report-writer") {
+		t.Fatalf("the skill result did not name the mount location:\n%s", raw)
+	}
+
+	// The first request carried the <available_skills> catalog naming the skill.
+	sawCatalog := false
+	for _, r := range readModelLog(t, logPath) {
+		if r.AvailableSkills && strings.Contains(r.SystemHead, "report-writer") {
+			sawCatalog = true
+		}
+	}
+	if !sawCatalog {
+		t.Fatalf("no request carried the <available_skills> catalog for report-writer")
+	}
+
+	// The skill tool was offered to the model.
+	offered := false
+	for _, r := range readModelLog(t, logPath) {
+		for _, name := range r.Tools {
+			if name == "skill" {
+				offered = true
+			}
+		}
+	}
+	if !offered {
+		t.Fatal("the skill tool was not offered to the model")
+	}
+
+	// The skill's req: (agent.tool_use) carries no dispatch (it never reaches the sandbox).
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(context.Background(),
+		`SELECT body FROM events WHERE session_id = ? AND type = 'agent.tool_use' ORDER BY seq`, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	sawSkillReq := false
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		var b struct {
+			Name     string          `json:"name"`
+			Dispatch json.RawMessage `json:"dispatch"`
+		}
+		_ = json.Unmarshal([]byte(body), &b)
+		if b.Name == "skill" {
+			sawSkillReq = true
+			if len(b.Dispatch) > 0 && string(b.Dispatch) != "null" {
+				t.Fatalf("the skill req: carried a dispatch: %s", body)
+			}
+		}
+	}
+	if !sawSkillReq {
+		t.Fatal("no skill req: (agent.tool_use) was recorded")
+	}
+}
+
 // TestMcodePreviews is the U6 check: the live preview frames for a streamed message carry the same
 // event ids as the committed agent.thinking and agent.message events, and the first delta arrives
 // before the message ends (the safety port holds nothing back).
@@ -1071,9 +1164,11 @@ func startScriptedModel(t *testing.T) string {
 // modelRequest is one logged request to the scripted model: its thinking parameter (null when
 // none), the extra header the model config carried, and the tools it was offered.
 type modelRequest struct {
-	Thinking       json.RawMessage `json:"thinking"`
-	ThinkingHeader *string         `json:"thinkingHeader"`
-	Tools          []string        `json:"tools"`
+	Thinking        json.RawMessage `json:"thinking"`
+	ThinkingHeader  *string         `json:"thinkingHeader"`
+	Tools           []string        `json:"tools"`
+	AvailableSkills bool            `json:"availableSkills"`
+	SystemHead      string          `json:"systemHead"`
 }
 
 // readModelLog parses the scripted model's request log (one JSON object per line).
