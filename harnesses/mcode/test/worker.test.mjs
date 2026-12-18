@@ -12,6 +12,7 @@ import {
   canonicalJSON,
   scrubValue,
   OP_BYTE_CAP,
+  sessionFileFetcher,
 } from '../worker.mjs';
 
 function tmpWorkspace() {
@@ -230,5 +231,54 @@ test('under the fake provider a session file is read from the sandbox root it na
     else process.env.OAC_FAKE_ROOTFS = was;
     fs.rmSync(ws, { recursive: true, force: true });
     fs.rmSync(rootfs, { recursive: true, force: true });
+  }
+});
+
+test('a session file is fetched once, and a file the agent changed is left as it is', async () => {
+  const ws = tmpWorkspace();
+  const files = [{ file_id: 'file_a', mount_path: 'a.txt', size_bytes: 6 }];
+  const bytes = { file_a: Buffer.from('abcdef'), file_b: Buffer.from('second') };
+  let reads = 0;
+  const client = {
+    call: async (method, args) => {
+      if (method === 'resources.resolve') return files;
+      reads += 1;
+      // Two pieces, so the file is put together from both.
+      const [id, offset] = args;
+      return { data: bytes[id].subarray(offset, offset + 4).toString('base64') };
+    },
+  };
+  const errors = [];
+  try {
+    const fetchFiles = sessionFileFetcher(client, ws, (e) => errors.push(e));
+    await fetchFiles();
+    assert.equal(fs.readFileSync(path.join(ws, 'a.txt'), 'utf8'), 'abcdef');
+    assert.equal(reads, 2);
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'edited by the agent');
+    files.push({ file_id: 'file_b', mount_path: 'b.txt', size_bytes: 6 });
+    await fetchFiles();
+    assert.equal(fs.readFileSync(path.join(ws, 'a.txt'), 'utf8'), 'edited by the agent');
+    assert.equal(fs.readFileSync(path.join(ws, 'b.txt'), 'utf8'), 'second');
+    assert.equal(reads, 4);
+    assert.deepEqual(errors, []);
+    assert.equal(fs.existsSync(path.join(ws, 'b.txt.part')), false);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('a session file that ends short is reported and not put at its path', async () => {
+  const ws = tmpWorkspace();
+  const client = {
+    call: async (method) => (method === 'resources.resolve' ? [{ file_id: 'file_c', mount_path: 'c.txt', size_bytes: 10 }] : { data: '' }),
+  };
+  const errors = [];
+  try {
+    await sessionFileFetcher(client, ws, (e) => errors.push(e))();
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].message, /ends at byte 0 of 10/);
+    assert.equal(fs.existsSync(path.join(ws, 'c.txt')), false);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
   }
 });
