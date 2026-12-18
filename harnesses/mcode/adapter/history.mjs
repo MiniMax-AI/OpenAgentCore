@@ -118,11 +118,18 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
         body: { context: input.active.map((rec) => entryFor(rec, located)) },
       });
 
+      // K2: the checkpoint's span is written, but the driver dies before the batch. Nothing is
+      // committed (the batch is one transaction), so the next drive compacts again.
+      maybeCrash('K2');
       try {
         await ports.writer.appendContext(Number(input.expectedRevision), events);
       } catch (err) {
         throw mapRevisionConflict(H, err);
       }
+      // K4/K5: the batch is committed, but the driver dies before the next request. The next drive
+      // reads the compacted context and continues the turn: from a user or toolResult tail (K4), or
+      // from a compaction summary tail with the sampling flags (K5).
+      maybeCrash(input.active[input.active.length - 1]?.message?.role === 'compactionSummary' ? 'K5' : 'K4');
       logEvent({ op: 'history.commit', sessionId, revision: input.expectedRevision, archives: archives.length });
     },
     saveRewindStage: async () => {

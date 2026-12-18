@@ -425,6 +425,65 @@ func TestMcodeUsage(t *testing.T) {
 	}
 }
 
+// TestMcodeCompactionCrash is part of the U4 check: a driver that dies at a compaction boundary
+// recovers from OAC events alone. K1 (the checkpoint span) and K2 (before the commit batch) leave
+// the context unchanged, so the restart re-compacts; K4 (after the committed batch) continues from
+// the compacted tail. Each point fires once (a sentinel), then the respawned driver finishes the
+// turn. The summary-tail and custom-tail continuation decisions (K5, graft 3) are proven by the
+// continuationSpec node tests, which are deterministic where a scripted mid-crash is not.
+func TestMcodeCompactionCrash(t *testing.T) {
+	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
+	defer os.Unsetenv("MCODE_COMPACTION_TRIGGER_TOKENS")
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{"name": "kc", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+
+	// K1/K2: before the commit, so the restart re-compacts. K4: after the commit, so the restart
+	// continues from the compacted tail.
+	for _, point := range []string{"K1", "K2", "K4"} {
+		t.Run(point, func(t *testing.T) {
+			sentinel := filepath.Join(t.TempDir(), "crash-"+point)
+			os.Setenv("OAC_MCODE_CRASH_AT", point)
+			os.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+			defer os.Unsetenv("OAC_MCODE_CRASH_AT")
+			defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
+			in.start("mcode")
+			mark := point + "MARK"
+			// Inflate the context, then a small turn trips compaction, where the crash lands. A
+			// SIGKILLed driver recovers through the server's lease takeover, which is slower than a
+			// clean turn, so wait generously for the recovered answer.
+			s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"],
+				"initial_events": []any{message("[big:50000]")}}, 200)["id"].(string)
+			in.waitFor(s, `"end_turn"`)
+			in.send(s, message("[remember:"+mark+"]"))
+			recovered := false
+			for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+				if strings.Contains(mustEvents(in, s), "Noted "+mark) {
+					recovered = true
+					break
+				}
+			}
+			if !recovered {
+				t.Fatalf("%s: the turn never recovered its answer:\n%s", point, in.log)
+			}
+			if _, err := os.Stat(sentinel); err != nil {
+				t.Fatalf("%s never fired; the boundary was not reached", point)
+			}
+			if n := countCompactions(in, s); n < 1 {
+				t.Fatalf("%s: no compaction committed after recovery", point)
+			}
+		})
+	}
+}
+
 // runTurn sends one message and waits for the turn to settle (a new status_idle), then returns the
 // session's events. Waiting on idle (not a substring) avoids matching the marker in the input text.
 func runTurn(in *installation, sid, text string) string {

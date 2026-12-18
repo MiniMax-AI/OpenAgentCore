@@ -12,9 +12,14 @@
 // by order would be wrong across retries and crashes. The trace view therefore draws no model span
 // for mcode, which the usage fold does not need (it reads the end spans directly).
 
+import { maybeCrash } from './crash.mjs';
+
 export function createTurnUsageRecorder(drive) {
   const write = async (scope, attempt) => {
     if (!attempt || drive.fence.state !== 'live') return;
+    // K1: the checkpoint request settled, but the driver dies before its span and the commit. The
+    // next drive finds the context unchanged and compacts again.
+    if (scope === 'compaction') maybeCrash('K1');
     const id = `${attempt.callId}:${attempt.requestAttempt}`;
     const usage = attempt.usage || {};
     const body = {

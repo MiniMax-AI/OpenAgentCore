@@ -18,12 +18,30 @@ export function pendingToolCalls(records) {
   return [];
 }
 
-// Whether a tail continuation is owed: the context ends in a record the model must still answer (a
-// user record or a toolResult). A trailing assistant record is a finished turn, not an open tail.
-export function tailOwed(records) {
-  const last = records[records.length - 1]?.message;
-  if (!last) return false;
-  return last.role === 'user' || last.role === 'toolResult';
+// The continuation a context tail owes, or null when the tail is a finished turn. The core's own
+// inspectContinuationHistory reads every tail: a user, toolResult or custom tail is continuable (a
+// driver that died before the answer resumes it); a compaction summary tail is continuable only
+// when the summary was written mid-turn, which on mcode it always is (the only time a drive runs on
+// a summary tail is an interrupted turn, so compactedInTurn is true); a terminated tool or a
+// stopped assistant tail is a finished turn. A summary tail resumes with the flags the core needs
+// to sample from the summary. This replaces part 1's tailOwed, which treated a custom tail (the
+// core writes a session_identity_reminder right before a request) as finished and lost the turn.
+export function continuationSpec(H, records) {
+  if (!Array.isArray(records) || records.length === 0) return null;
+  // inspectContinuationHistory reads canonical messages (role at the top), not OAC's record
+  // envelopes, so pass each record's inner message.
+  const messages = records.map((r) => r?.message).filter(Boolean);
+  if (messages.length === 0) return null;
+  const compactedInTurn = messages[messages.length - 1]?.role === 'compactionSummary';
+  let state;
+  try {
+    state = H.inspectContinuationHistory(messages, { compactedInTurn });
+  } catch {
+    return null; // a tail the core cannot read is not continued; idle instead.
+  }
+  if (state !== 'available') return null;
+  if (compactedInTurn) return { resumeFrom: 'tail', interruptedToolCalls: true, fromCompactionSummary: true };
+  return { resumeFrom: 'tail' };
 }
 
 // The oldest unconsumed user.interrupt event, or null. A raw interrupt carries no input_event_id;

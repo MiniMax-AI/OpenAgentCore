@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { buildRunScope } from './scope.mjs';
 import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
-import { pendingToolCalls, tailOwed, pendingInterrupt } from './pending.mjs';
+import { pendingToolCalls, continuationSpec, pendingInterrupt } from './pending.mjs';
 import { settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
 
@@ -64,15 +64,18 @@ export async function runDrive(engine, drive, facade) {
     return settleInterrupted(drive);
   }
   if (pending.length > 0) {
-    request = continuationRequest(drive, 'pending-tool-calls');
+    request = continuationRequest(drive, { resumeFrom: 'pending-tool-calls' });
   } else if (firstMessage) {
     request = newTurnRequest(drive, firstMessage);
-  } else if (tailOwed(records)) {
-    request = continuationRequest(drive, 'tail');
   } else {
-    // The context ends in a finished assistant record (or is empty): idle only, do not re-sample.
-    await ensureIdle(ports, { type: 'end_turn' });
-    return done(null);
+    const spec = continuationSpec(H, records);
+    if (spec) {
+      request = continuationRequest(drive, spec);
+    } else {
+      // The context ends in a finished turn (or is empty): idle only, do not re-sample.
+      await ensureIdle(ports, { type: 'end_turn' });
+      return done(null);
+    }
   }
 
   // RUN.
@@ -223,13 +226,13 @@ function newTurnRequest(drive, inputEvent) {
   };
 }
 
-function continuationRequest(drive, resumeFrom) {
+function continuationRequest(drive, continuation) {
   return {
     input: { text: '' },
     genuineUserQueryText: '',
     provenance: { source: 'turn-continuation', routingFingerprint: `turn-continuation:${drive.scopeId}` },
     executionMode: 'continuation',
-    continuation: { resumeFrom },
+    continuation,
   };
 }
 

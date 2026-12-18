@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
-import { pendingToolCalls } from '../adapter/pending.mjs';
+import { pendingToolCalls, continuationSpec } from '../adapter/pending.mjs';
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
@@ -264,6 +264,42 @@ test('the disclosure guard blocks the core-injected tools and lets gated tools r
     const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
     assert.equal(decision, undefined, `${name} is allowed through to its gate`);
   }
+});
+
+// continuationSpec delegates the tail verdict to the core's inspectContinuationHistory. These
+// tests stub it so the adapter's own decisions (which flags, when null) are what is asserted.
+function contH(verdict) {
+  return {
+    inspectContinuationHistory: (records, ctx) => {
+      contH.lastCtx = ctx;
+      return typeof verdict === 'function' ? verdict(records, ctx) : verdict;
+    },
+  };
+}
+
+test('continuationSpec continues a custom tail (the core calls it available)', () => {
+  const H = contH((records, ctx) => (ctx.compactedInTurn ? 'available' : 'available'));
+  const records = [{ message: { role: 'user', content: 'go' } }, { message: { role: 'custom', content: 'session_identity_reminder' } }];
+  assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail' });
+});
+
+test('continuationSpec continues a compaction summary tail with the sampling flags', () => {
+  const H = contH('available');
+  const records = [{ message: { role: 'compactionSummary', content: 'summary' } }];
+  assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail', interruptedToolCalls: true, fromCompactionSummary: true });
+  assert.equal(contH.lastCtx.compactedInTurn, true, 'a summary tail is inspected as compacted-in-turn');
+});
+
+test('continuationSpec continues a toolResult tail with a plain tail resume', () => {
+  const H = contH('available');
+  const records = [{ message: { role: 'toolResult', toolCallId: 'a', content: 'done' } }];
+  assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail' });
+});
+
+test('continuationSpec idles a finished turn (the core answers unavailable or waiting-for-user)', () => {
+  assert.equal(continuationSpec(contH('unavailable'), [{ message: { role: 'assistant', content: 'done' } }]), null);
+  assert.equal(continuationSpec(contH('waiting-for-user'), [{ message: { role: 'toolResult', content: 'ask' } }]), null);
+  assert.equal(continuationSpec(contH('available'), []), null);
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {
