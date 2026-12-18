@@ -9,6 +9,10 @@
 //   [grep:PAT]       -> one grep-tool call
 //   [glob:PAT]       -> one glob-tool call
 //   [edit:PATH|A|B]  -> one edit-tool call (replace A with B in PATH)
+//   [task:AGENT|MODE|PROMPT] -> one task call (MODE bg or fg; {} in PROMPT stand for [])
+//   [append:TEXT]    -> one task_append call to the last task ({} in TEXT stand for [])
+//   [stop]           -> one task_stop call for the last task
+//   <background-task-finished> -> one task_output call for each task it names
 //   a tool result in the last message -> text "TOOL_RESULT <id> error=<bool>: <first 200 chars>"
 //   anything else    -> text "OK"
 // Usage: node mcode-scripted-model.mjs <port> [<logfile>]
@@ -110,6 +114,30 @@ function choose(req) {
   const userText = lastBlocks.map((b) => (b?.type === 'text' ? b.text : '')).join('\n');
   const id = () => `toolu_scripted_${n}_${Math.random().toString(36).slice(2, 8)}`;
   let m;
+  const brackets = (x) => x.replace(/\{/g, '[').replace(/\}/g, ']');
+  const lastTaskId = () => {
+    const all = msgs.flatMap((x) => blocks(x.content)).filter((b) => b?.type === 'tool_result').map((b) => textOf(b.content)).join('\n');
+    const ids = [...all.matchAll(/task_id="([^"]+)"/g)].map((x) => x[1]);
+    return ids[ids.length - 1] ?? '';
+  };
+  if (userText.includes('<background-task-finished>')) {
+    const t = findTool(tools, [/^task_output$/]);
+    const ids = [...userText.matchAll(/<task task_id="([^"]+)"/g)].map((x) => x[1]);
+    if (t && ids.length > 0) return ids.map((taskId) => ({ type: 'tool_use', id: id(), name: t.name, input: { task_id: taskId } }));
+  }
+  if ((m = /\[task:([^|\]]+)\|(bg|fg)\|([^\]]*)\]/.exec(userText))) {
+    const t = findTool(tools, [/^task$/]);
+    if (!t) return [{ type: 'text', text: 'NO_TASK_TOOL' }];
+    return [{ type: 'tool_use', id: id(), name: t.name, input: { description: 'scripted task', prompt: brackets(m[3]), agent_name: m[1], run_in_background: m[2] === 'bg' } }];
+  }
+  if ((m = /\[append:([^\]]*)\]/.exec(userText))) {
+    const t = findTool(tools, [/^task_append$/]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { task_id: lastTaskId(), content: brackets(m[1]) } }];
+  }
+  if (/\[stop\]/.test(userText)) {
+    const t = findTool(tools, [/^task_stop$/]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { task_id: lastTaskId() } }];
+  }
   if ((m = /\[read:([^\]]+)\]/.exec(userText))) {
     const t = findTool(tools, [/^read$/i, /^read_file$/i, /read/i]);
     if (t) return [{ type: 'text', text: 'Reading.' }, { type: 'tool_use', id: id(), name: t.name, input: { [pathKey(t)]: m[1] } }];

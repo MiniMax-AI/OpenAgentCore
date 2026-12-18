@@ -27,8 +27,9 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
 
 ## Capabilities
 
-The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1` and
-`skills.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and `thinking: true`.
+The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
+`skills.v1` and `subagents.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and
+`thinking: true`.
 An agent on `mcode` gets what it had on `builtin`:
 
 - The agent's skills, as an `<available_skills>` catalog in the system prompt and
@@ -51,6 +52,18 @@ An agent on `mcode` gets what it had on `builtin`:
 - Images in user messages: shown to models that list image input, and saved as files
   of the session under `/mnt/session/uploads/` for the agent's own tools.
 - A user message that arrives while a turn runs joins that turn.
+- Sub-agents, through the core's own `task`, `task_append`, `task_query`, `task_output`
+  and `task_stop` (`adapter/subagents.mjs`). An agent whose `multiagent` block lists
+  agents gets the five tools, with those agents in place of the core's role directory;
+  `agent_name` names one of them. A task's child is a [child thread](../../docs/contracts.md#child-threads)
+  of the session, `sthr_<task call id>`, running that agent's config. A background task
+  answers with its task id at once, and its end reaches the parent as the core's
+  `<background-task-finished>` delivery: it starts a turn on an idle parent and joins a
+  running one, and the core's background reminder lists finished tasks not yet read. A
+  foreground task waits for its child; past the hold the parent yields and the child's end
+  wakes the call. A child gets none of the five tools, nor `todowrite` or `ask_user` if the
+  engine ever offers them. Each thread is a core session of its own (`<session>/<thread>`
+  for a child), since the core keys its state by session.
 - Its custom tools. A call is an `agent.custom_tool_use`, the session idles
   `requires_action` listing it, and the `user.custom_tool_result` the caller posts is
   the call's result. A newer user message supersedes the call; a result posted after

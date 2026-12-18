@@ -36,7 +36,7 @@
     },
     {
       "id": "mcode",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "dir": "mcode",
       "driver": {
         "runtime": "node",
@@ -52,6 +52,7 @@
         "resume_by_call_id.v1",
         "sandbox_ops.v1",
         "skills.v1",
+        "subagents.v1",
         "submit_custom_tool_result.v1"
       ],
       "model_protocols": [

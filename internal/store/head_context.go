@@ -775,6 +775,9 @@ func AdvanceHead(ctx context.Context, tx *EventTx, appended []contracts.StoredEv
 			return err
 		}
 	}
+	if err := wakeParentOnChildEndTx(ctx, tx, appended); err != nil {
+		return err
+	}
 	var patch HeadPatch
 	changed := false
 	if head.SettledSeq != cur.SettledSeq {
@@ -923,6 +926,11 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 		}
 		_ = json.Unmarshal(ev.Body, &b)
 		next.WakeAt = b.WakeAt
+		if rearmsForChildren(ev) {
+			if err := keepWokenForChildren(ctx, r, ref, &next, everyChildEnd); err != nil {
+				return head, err
+			}
+		}
 	case IsClosureEvent(ev) || ev.Type == "session.thread_status_terminated":
 		next.Status = contracts.ThreadStatusIdle
 		next.WakeAt = nil
@@ -933,6 +941,11 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 			}
 			if left {
 				next.WakeAt = &ev.CreatedAt
+			}
+			if rearmsForChildren(ev) {
+				if err := keepWokenForChildren(ctx, r, ref, &next, everyChildEnd); err != nil {
+					return head, err
+				}
 			}
 		}
 	}
@@ -1005,18 +1018,19 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 	return next, nil
 }
 
-// leftInput reports whether the turn that closure closes left a user message without an answer,
-// so that the thread runs again for it. One such message arrived while the turn ran, after the
-// previous closure, and nothing took it: it came after the engine last looked, and is woken for
-// as a message posted just after the close is. The other is older, when the turn took an input:
-// an engine that takes one message a turn answers the ones that came during a turn one after
-// another. A turn that took nothing does not run again for an older message, so an engine that
-// never takes one is not run forever. A turn that waits for a tool confirmation has not ended:
-// it takes new input once the confirmation comes, and the turn it resumes closes for it.
+// leftInput reports whether the turn that closure closes left a message, a user's or another
+// thread's, without an answer, so that the thread runs again for it. One such message arrived
+// while the turn ran, after the previous closure, and nothing took it: it came after the engine
+// last looked, and is woken for as a message posted just after the close is. The other is older,
+// when the turn took an input: an engine that takes one message a turn answers the ones that came
+// during a turn one after another. A turn that took nothing does not run again for an older
+// message, so an engine that never takes one is not run forever. A turn that waits for a tool
+// confirmation has not ended: it takes new input once the confirmation comes, and the turn it
+// resumes closes for it.
 //
-// Only a user message counts. A notice, such as that the sandbox was restarted, rides along
-// with the next turn and does not start one of its own. settled is the thread's settled seq
-// before the closure: no input before it is left untaken.
+// A notice, such as that the sandbox was restarted, rides along with the next turn and does not
+// start one of its own. settled is the thread's settled seq before the closure: no input before it
+// is left untaken.
 func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent, settled int64) (bool, error) {
 	waits := func(ev contracts.StoredEvent) bool {
 		var b struct {
@@ -1063,7 +1077,7 @@ func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, clos
 	}
 	older := false
 	for _, row := range rows {
-		if row.Type != "user.message" || !IsRawInput(row) || taken[EventIDOf(row.Seq)] {
+		if (row.Type != "user.message" && row.Type != "agent.thread_message_received") || !IsRawInput(row) || taken[EventIDOf(row.Seq)] {
 			continue
 		}
 		if row.Seq > previous {
@@ -1345,6 +1359,13 @@ func RebuildHead(ctx context.Context, r eventReader, ref contracts.ThreadRef) (c
 				wakeAt = &v
 			}
 		}
+	}
+	if statusIdx >= 0 && (status == contracts.ThreadStatusYielded || IsClosureEvent(events[statusIdx])) {
+		h := contracts.ThreadHead{WakeAt: wakeAt}
+		if err := keepWokenForChildren(ctx, r, ref, &h, childWakeFloor(events[statusIdx])); err != nil {
+			return contracts.ThreadHead{}, err
+		}
+		wakeAt = h.WakeAt
 	}
 	lastEv := events[len(events)-1]
 	lastSeq := lastEv.Seq

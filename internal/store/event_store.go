@@ -132,7 +132,7 @@ func (s *EventStore) WithLockedTx(ctx context.Context, fn func(dbTx *sql.Tx, loc
 	locked := make(map[string]*EventTx)
 	var open func(target contracts.ThreadRef) (*EventTx, error)
 	open = func(target contracts.ThreadRef) (*EventTx, error) {
-		key := target.SessionID + "\x00" + target.ThreadID
+		key := lockKey(target)
 		if existing, ok := locked[key]; ok {
 			return existing, nil
 		}
@@ -151,6 +151,7 @@ func (s *EventStore) WithLockedTx(ctx context.Context, fn func(dbTx *sql.Tx, loc
 			lastCreatedAt: meta.lastCreatedAt,
 			lockedNowMs:   meta.nowMs,
 			openFn:        open,
+			locked:        locked,
 			recordOutbox:  func(ids ...int64) { postCommitIDs = append(postCommitIDs, ids...) },
 		}
 		locked[key] = etx
@@ -190,7 +191,16 @@ type EventTx struct {
 	lastCreatedAt int64
 	lockedNowMs   int64
 	openFn        func(contracts.ThreadRef) (*EventTx, error)
+	locked        map[string]*EventTx
 	recordOutbox  func(ids ...int64)
+}
+
+func lockKey(ref contracts.ThreadRef) string { return ref.SessionID + "\x00" + ref.ThreadID }
+
+// holds reports whether the transaction has locked other's head row.
+func (t *EventTx) holds(other contracts.ThreadRef) bool {
+	_, ok := t.locked[lockKey(other)]
+	return ok
 }
 
 func (t *EventTx) Ref() contracts.ThreadRef         { return t.ref }

@@ -11,13 +11,16 @@ import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from
 import { imageAttachments } from './media.mjs';
 import { settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
+import { isChild, resolveCallables, recordChildCompletions } from './subagents.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
 export function newDrive(params, peer) {
+  const ref = { sessionId: params.session_id, threadId: params.thread_id || 'main' };
   return {
     scopeId: params.scope_id,
-    ref: { sessionId: params.session_id, threadId: params.thread_id || 'main' },
+    ref,
+    coreSessionId: ref.threadId === 'main' ? ref.sessionId : `${ref.sessionId}/${ref.threadId}`,
     llm: params.llm || {},
     holdMs: Number(params.hold_ms) > 0 ? Number(params.hold_ms) : 30_000,
     resultTimeoutMs: Number(params.result_timeout_ms) > 0 ? Number(params.result_timeout_ms) : 120_000,
@@ -32,7 +35,7 @@ export function newDrive(params, peer) {
     // can still settle the interrupted calls with live ports.
     lease: new AbortController(),
     detach: new AbortController(),
-    waits: { models: 0, ops: 0, approvals: new Set() },
+    waits: { models: 0, ops: 0, approvals: new Set(), children: new Set() },
     // Steering claims live in memory for this drive only. `carried` is the input seq the turn's own
     // request carries (not re-drained); `claimed` are the seqs this drive has drained but whose user
     // record is not yet appended. Durable consumption is the user record's `use:` key (history.mjs).
@@ -59,10 +62,17 @@ export function newDrive(params, peer) {
 export async function runDrive(engine, drive, facade) {
   const H = engine.H;
   const ports = drive.ports;
+  drive.H = H;
+
+  const agent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
+  drive.callables = !isChild(drive) && agent ? await resolveCallables(drive, agent) : [];
+  drive.subagents = drive.callables.length > 0;
 
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
+  const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
+  await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
   // The context revision is the seq of the latest context-advancing event. A kept record after a
   // compaction keeps its original (older) seq, so the revision, not the last record's seq, is the
   // boundary for "did a closing idle follow the context".
@@ -107,7 +117,7 @@ export async function runDrive(engine, drive, facade) {
 
   // RUN.
   const lease = {
-    sessionId: drive.ref.sessionId,
+    sessionId: drive.coreSessionId,
     turnId: drive.turnId,
     leaseId: drive.scopeId,
     busyReason: 'turn',
@@ -123,7 +133,7 @@ export async function runDrive(engine, drive, facade) {
   const scope = buildRunScope({
     H,
     drive,
-    agent: await ports.agents.getSessionAgent().catch(() => undefined),
+    agent,
     historyProvider: engine.history.provider,
     facade,
     compute,
@@ -152,8 +162,8 @@ export async function runDrive(engine, drive, facade) {
 }
 
 // The supervisor runs while the core runs. It turns a user interrupt into a ports-live abort of the
-// core run, and abandons the drive when only approvals or sandbox operations are in flight past the
-// hold. Both wake on the ring and poll as a backstop.
+// core run, and abandons the drive when only approvals, sandbox operations or foreground sub-agents
+// are in flight past the hold. Both wake on the ring and poll as a backstop.
 function startSupervisor(drive) {
   let holdSince = 0;
   let abandoning = false;
@@ -166,7 +176,7 @@ function startSupervisor(drive) {
       wakeBell(drive);
       return;
     }
-    const onlyWaiting = drive.waits.models === 0 && (drive.waits.approvals.size > 0 || drive.waits.ops > 0);
+    const onlyWaiting = drive.waits.models === 0 && (drive.waits.approvals.size > 0 || drive.waits.ops > 0 || drive.waits.children.size > 0);
     if (!onlyWaiting) {
       holdSince = 0;
       return;
@@ -191,11 +201,13 @@ function startSupervisor(drive) {
   };
 }
 
-// Abandons the core run with fenced ports. For an approval the requires_action is already written,
-// so the session waits for the user; for a sandbox operation the thread yields with a wake time.
+// Abandons the core run with fenced ports.
 async function abandon(drive) {
   if (drive.waits.approvals.size > 0) {
     drive.heldResult = { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
+  } else if (drive.waits.children.size > 0) {
+    await drive.ports.writer.append([{ type: 'session.status_yielded', affects: '', body: { wake_at: null } }], {}).catch(() => {});
+    drive.heldResult = { closed: false, yielded: true, waitingSandbox: false, wakeAt: null };
   } else {
     const wakeAt = Date.now() + Math.min(drive.holdMs, drive.resultTimeoutMs);
     await drive.ports.writer.append([{ type: 'session.status_yielded', affects: '', body: { wake_at: wakeAt } }], {}).catch(() => {});
@@ -247,13 +259,16 @@ function stopReasonOf() {
 function newTurnRequest(drive, inputEvent) {
   const text = textOfInput(inputEvent);
   const attachments = imageAttachments(inputEvent);
+  const origin = inputEvent.body?.origin?.kind === 'background-task-terminal' ? inputEvent.body.origin : undefined;
   // The request carries this input, so steering must not re-drain it.
   drive.steering.carried.add(inputEvent.seq);
   drive.inputTypes.set(inputEvent.seq, inputEvent.type);
   return {
-    input: { text, ...(attachments.length > 0 ? { attachments } : {}) },
+    input: { text, ...(attachments.length > 0 ? { attachments } : {}), ...(origin ? { origin } : {}) },
     genuineUserQueryText: text,
-    provenance: { source: 'api', routingFingerprint: `api:${drive.scopeId}` },
+    provenance: origin
+      ? { source: 'background-task', routingFingerprint: `background-task:${drive.scopeId}` }
+      : { source: 'api', routingFingerprint: `api:${drive.scopeId}` },
     userMessageId: USER_MSG_ID(inputEvent.seq),
   };
 }

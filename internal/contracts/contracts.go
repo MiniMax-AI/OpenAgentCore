@@ -1335,6 +1335,15 @@ func DedupeThreadArchived(threadID string) string    { return "tarc:" + threadID
 func DedupeThreadMessage(toolUseID string) string    { return "tmsg:" + toolUseID }
 func DedupeThreadMessageSent(toolUseID string) string { return "tsnt:" + toolUseID }
 
+// DedupeThreadDone keys a parent thread's record of one completion of a child thread: the
+// child's turn that closeEventID (sevt_<seq> on the child) closed.
+func DedupeThreadDone(childThreadID, closeEventID string) string {
+	return "tdone:" + childThreadID + ":" + closeEventID
+}
+
+// MaxChildThreads is how many child threads one session may have.
+const MaxChildThreads = 25
+
 // -----------------------------------------------------------------------------
 // Global database transaction lock order & ownership
 // -----------------------------------------------------------------------------

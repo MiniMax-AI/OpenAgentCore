@@ -47,7 +47,7 @@ export function createEventPorts(getDrive, logEvent = () => {}) {
   const stream = {
     projectRuntimeEvent: async ({ event }) => {
       const drive = getDrive();
-      if (!drive || event?.type !== 1) return undefined;
+      if (!drive || event?.type !== 1 || drive.ref.threadId !== 'main') return undefined;
       const chunk = parseChunk(event);
       if (!chunk) return undefined;
       const entries = previewEntries(drive, chunk);

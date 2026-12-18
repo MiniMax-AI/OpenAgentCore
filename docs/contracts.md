@@ -311,6 +311,8 @@ builders are in `contracts.go`:
 | `cst:<thread_id>:<tool_use_id>` | Custom tool result |
 | `use:<thread_id>:<event_id>` | Input event consumed by a turn |
 | `thr:<thread_id>`, `tarc:<thread_id>` | Thread created, thread archived |
+| `tmsg:<tool_use_id>`, `tstp:<tool_use_id>` | Input, interrupt a call put on a child thread |
+| `tdone:<thread_id>:<event_id>` | A parent's record of the end of its child's turn |
 | `mr:<call_id>:<attempt>` | A model request's usage span (an engine that meters each physical attempt) |
 
 ## Lock order
@@ -324,7 +326,9 @@ A transaction that locks rows in more than one of these tables takes them in thi
 4. `work`, the session's row
 
 `CompareThreadLockOrder` in `contracts.go` gives the thread order. Any other order can
-deadlock against existing code.
+deadlock against existing code. A transaction that writes the end of a child thread's turn
+locks the parent's thread row up front, in this order; the store refuses the write when it
+does not.
 
 ## Leases
 
@@ -436,7 +440,7 @@ files changed becomes unavailable.
 
 | Capability | An agent needs it when it has | What it decides |
 |---|---|---|
-| `subagents.v1` | a `multiagent` block or a `multiagent_20261001` tool | |
+| `subagents.v1` | a `multiagent` block or a `multiagent_20261001` tool | The driver runs the agent's [child threads](#child-threads). |
 | `mcp.v1` | an `mcp_toolset` tool | |
 | `custom_tools.v1` | a `custom` tool | |
 | `skills.v1` | `skills` | |
@@ -447,6 +451,41 @@ An agent also needs what the agents it calls need. A template may require more w
 `requires`. A missing capability is refused, with the harness, its version and the missing
 names, when an agent that names a harness is saved, when a template is used and when a
 session is created. An agent that needs none runs on any harness.
+
+### Child threads
+
+An agent with sub-agents hands work to the agents its `multiagent` block lists (a bare
+`multiagent_20261001` tool lists the agent itself). Each piece of work runs in a child thread
+of the same session: it shares the session's event log and sandbox and has its own context,
+run lease and runner slot. Only `main` starts children, and a child starts none. A session
+has at most 25 children; one more is refused with `ThreadLimitError`.
+
+- **Start.** `runner.log.startThread {threadId, created, input, request?}` does in one
+  transaction, fenced on the caller's lease: the child's rows; its `session.thread_created`
+  (`thr:<thread_id>`), which is `created` with `session_thread_id` and `parent_thread_id`
+  set; its first input (an `agent.thread_message_received` keyed `tmsg:<tool_use_id>`); and
+  `request` on the caller's thread when its `req:` key is not there yet. The id derives from
+  the call that starts the child, so a call run again after a crash reaches the same thread
+  and writes nothing. `created.agent` is the agent snapshot the child runs: the runner
+  resolves the child's model from it, and `runner.agents.getThreadAgent {ref}` gives it
+  (any other thread gets the session's agent).
+- **More input.** The parent posts another `agent.thread_message_received` onto the child
+  with `runner.log.postEvent`, or a `user.interrupt` to stop its turn. A message that comes
+  while the child's turn runs and is not taken runs the child again when the turn closes, as
+  a user message does.
+- **Ends.** A child's turn ends at a closing `session.status_idle` that is not
+  `requires_action`, or when the child is archived while a turn is open (the archive closes
+  it first). Nothing is written to the parent for it. While its parent has not recorded an
+  end, the parent is claimable: the end wakes an idle or yielded parent, and a parent that
+  closes or yields with one unrecorded stays woken, unless the store closed it
+  (`retries_exhausted`, `budget_reached`); then only a later end wakes it. `runner.log.childCompletions` lists each
+  end of the caller's children (`thread_id`, `event_id`, `stop_reason`, the turn's
+  `task_id`, `ended_at`, `dedupe_key`, `recorded`); the parent's own run records one with an
+  event keyed `dedupe_key` (`tdone:<thread_id>:<event_id>`).
+- **Approvals.** A call a child asks for shows on the session's stream with its
+  `session_thread_id`, and a `user.tool_confirmation` posted to the session answers it.
+
+`GET /v1/sessions/{id}/threads` lists the children with their parent and agent.
 
 ### Binding
 
