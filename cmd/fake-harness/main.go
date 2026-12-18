@@ -530,12 +530,10 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		}
 	}
 
-	// brief_hold creates a file named after its scope in FAKE_HARNESS_HOLD_DIR and holds until
-	// the test creates the file "release" there, so that a test can order the hold against other events.
-	if strings.Contains(promptText, "[directive:brief_hold]") {
+	if strings.Contains(promptText, "[directive:hold_until_released]") {
 		dir := os.Getenv("FAKE_HARNESS_HOLD_DIR")
 		if dir == "" {
-			return contracts.DriveResult{Error: "brief_hold needs FAKE_HARNESS_HOLD_DIR"}, nil
+			return contracts.DriveResult{Error: "hold_until_released needs FAKE_HARNESS_HOLD_DIR"}, nil
 		}
 		if err := os.WriteFile(filepath.Join(dir, p.ScopeID), nil, 0o644); err != nil {
 			return contracts.DriveResult{}, err
@@ -553,7 +551,7 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 				}
 			case <-tick.C:
 				if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
-					return finishWithText(ctx, p, ref, rev, "brief hold completed")
+					return finishWithText(ctx, p, ref, rev, "hold released")
 				}
 			}
 		}

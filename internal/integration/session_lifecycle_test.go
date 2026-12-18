@@ -1385,7 +1385,7 @@ func TestNonResumableAllBranchesAndSandboxRPC(t *testing.T) {
 }
 
 func TestPoisonPillLivenessAndGracefulShutdown(t *testing.T) {
-	// Subcase A: Non-shutdown shared-driver crash ([directive:exit_process]) + co-tenant ([directive:brief_hold]).
+	// Subcase A: Non-shutdown shared-driver crash ([directive:exit_process]) + co-tenant ([directive:hold_until_released]).
 	// Healthy co-tenant completes in-place inside an isolated single-session driver while holding its lease;
 	// poison-pill exhausts and isolates cleanly without wedging healthy co-tenants.
 	holdDir := t.TempDir()
@@ -1394,6 +1394,11 @@ func TestPoisonPillLivenessAndGracefulShutdown(t *testing.T) {
 	_, _, sCrash, _ := httpJSON(t, "POST", stA.srv.URL+"/v1/sessions", keyA, nil, map[string]any{"agent": agA, "environment_id": envA})
 	_, _, sHealthy, _ := httpJSON(t, "POST", stA.srv.URL+"/v1/sessions", keyA, nil, map[string]any{"agent": agA, "environment_id": envA})
 	crashSID, healthySID := sCrash["id"].(string), sHealthy["id"].(string)
+	releaseHold := func() {
+		if err := os.WriteFile(filepath.Join(holdDir, "release"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	waitHold := func(scopeID string) {
 		t.Helper()
 		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -1401,34 +1406,30 @@ func TestPoisonPillLivenessAndGracefulShutdown(t *testing.T) {
 				return
 			}
 		}
-		t.Fatalf("timed out waiting for the brief hold of scope %s", scopeID)
+		t.Fatalf("timed out waiting for the hold of scope %s", scopeID)
 	}
 
 	_, _, _, _ = httpJSON(t, "POST", stA.srv.URL+"/v1/sessions/"+healthySID+"/events", keyA, nil, map[string]any{
-		"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "[directive:brief_hold]"}}}},
+		"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "[directive:hold_until_released]"}}}},
 	})
-	// The healthy hold lasts until the release file exists, which is made only after the hold has
-	// moved from the shared driver to an isolated one, so it cannot finish before the shared driver exits.
-	waitHold("sc_" + healthySID + "_main_1_0")
+	waitHold(runner.ScopeID(healthySID, "main", 1, runner.FirstAttempt))
 	_, _, _, _ = httpJSON(t, "POST", stA.srv.URL+"/v1/sessions/"+crashSID+"/events", keyA, nil, map[string]any{
 		"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "[directive:exit_process]"}}}},
 	})
-	waitHold("sc_" + healthySID + "_main_1_iso")
-	if err := os.WriteFile(filepath.Join(holdDir, "release"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	waitHold(runner.ScopeID(healthySID, "main", 1, runner.IsolatedRetry))
+	releaseHold()
 
 	hDeadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(hDeadline) {
 		_, _, _, evRaw := httpJSON(t, "GET", stA.srv.URL+"/v1/sessions/"+healthySID+"/events?order=asc", keyA, nil, nil)
-		if strings.Contains(evRaw, "brief hold completed") {
+		if strings.Contains(evRaw, "hold released") {
 			break
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
 	waitDBThreadStatus(t, stA, healthySID, contracts.ThreadStatusIdle)
 	_, _, _, healthyEvs := httpJSON(t, "GET", stA.srv.URL+"/v1/sessions/"+healthySID+"/events?order=asc", keyA, nil, nil)
-	if !strings.Contains(healthyEvs, "brief hold completed") || !strings.Contains(healthyEvs, "_1_iso:") {
+	if !strings.Contains(healthyEvs, "hold released") || !strings.Contains(healthyEvs, "_1_iso:") {
 		t.Fatalf("expected co-tenant healthy session to complete in-place via _1_iso after shared driver exit, got: %s", healthyEvs)
 	}
 	// The lease is released just after the thread turns idle, so the counter is read until it settles.
