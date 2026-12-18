@@ -291,10 +291,8 @@ func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclarati
 	return e.Decl, nil
 }
 
-// NotInstalledError is why a session cannot run: the build it is bound to is not installed
-// any more, and no other build runs it. A new session runs with what is installed.
 type NotInstalledError struct {
-	Build string // id@version
+	Build string
 }
 
 func (e *NotInstalledError) Error() string {

@@ -1619,8 +1619,7 @@ type RunReleaseOptions struct {
 	RestoreAttempts bool
 	LastError       string
 	// Stop ends the turn with LastError at once instead of retrying it.
-	Stop bool
-	// ErrorType is the type of the error the turn ends with; server_error when empty.
+	Stop      bool
 	ErrorType string
 }
 

@@ -789,8 +789,6 @@ func TestATakenMessageIsListedAsPosted(t *testing.T) {
 	}
 }
 
-// A turn that ends retries_exhausted is listed with a session.error. Its type is unknown_error,
-// unless the server gave the error a type of its own that tells the client what to do.
 func TestAnExhaustedTurnListsTheTypeTheServerGaveItsError(t *testing.T) {
 	for stored, want := range map[string]string{
 		`{"type":"server_error","message":"model call failed"}`:                      "unknown_error",

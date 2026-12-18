@@ -15,7 +15,7 @@ const (
 	cardRunning   = "running"
 	cardCompleted = "completed"
 	cardFailed    = "failed"
-	cardEnded     = "ended" // failed for good: the conversation has to start over
+	cardEnded     = "ended"
 	cardStopped   = "stopped"
 	cardWaiting   = "waiting" // stopped for a tool confirmation or a custom tool result
 	cardMerged    = "merged"  // a later message joined the turn, and its card goes on with it
@@ -434,7 +434,6 @@ func waitingReason(english bool, v view, eventIDs []string) string {
 	return strings.Join(append(reasons, pick(english, "请在 OAC 中查看这个会话。", "Check the session in OAC.")), " ")
 }
 
-// engineRemoved is why a conversation cannot go on: the engine its session ran on is gone.
 func engineRemoved(english bool) string {
 	return pick(english, "这个对话用的引擎已经下线。发送 /clear 开始新对话。", "The engine this conversation ran on was removed. Send /clear to start a new conversation.")
 }

@@ -356,7 +356,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 	// The session's log shows a message where the Agent takes it in, which may be in the
 	// middle of a turn or after it. What comes before is not this message's turn.
 	taken, dirty, shown := false, false, ""
-	removed := false // the turn ended because the session's engine is gone
+	removed := false
 	finish := func(status, reason string) bool {
 		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
 		// The final card matters most. Feishu not answering is waited out: the turn stays

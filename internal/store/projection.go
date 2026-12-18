@@ -887,7 +887,6 @@ func (p *Projector) idleRow(body map[string]any, id string) {
 			if em, ok := ev["message"].(string); ok && em != "" {
 				errMsg = em
 			}
-			// A type the server chose for the client says what the client can do about it.
 			if et, ok := ev["type"].(string); ok && et != "" && et != "server_error" {
 				errType = et
 			}
