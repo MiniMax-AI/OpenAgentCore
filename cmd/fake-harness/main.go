@@ -729,6 +729,84 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		return contracts.DriveResult{Closed: true}, nil
 	}
 
+	// [directive:sandbox_calls] followed by a JSON list of {"id", "name", "input"} runs those tool
+	// calls in the session's sandbox, allowed and one per drive: the drive requests the next call
+	// that has no result and yields until it has one. Once every call has a result, the reply lists
+	// them in order.
+	directive := ""
+	if strings.Contains(promptText, sandboxCallsMarker) {
+		directive = promptText
+	} else if lastAssistantCallsTools(ctxHead.Records) {
+		directive = newestUserText(ctxHead.Records, sandboxCallsMarker)
+	}
+	if calls := parseSandboxCalls(directive); len(calls) > 0 {
+		var results []string
+		for _, c := range calls {
+			if text, ok := toolResultText(ctxHead.Records, c.ID); ok {
+				results = append(results, text)
+				continue
+			}
+			timeoutMs := p.ResultTimeoutMs
+			if timeoutMs <= 0 {
+				timeoutMs = 60_000
+			}
+			tuBody, _ := json.Marshal(map[string]any{
+				"tool_use_id":          c.ID,
+				"name":                 c.Name,
+				"tool_name":            c.Name,
+				"input":                c.Input,
+				"evaluated_permission": "allow",
+				"dispatch":             map[string]any{"kind": "sandbox", "result_timeout_ms": timeoutMs},
+			})
+			if err := callHost(ctx, "runner.writer.requestTool", map[string]any{
+				"scope_id": p.ScopeID,
+				"ref":      ref,
+				"event": contracts.NewEvent{
+					Type:      "agent.tool_use",
+					DedupeKey: contracts.DedupeToolUse(c.ID),
+					ToolUseID: c.ID,
+					Body:      contracts.RawJSON(tuBody),
+				},
+			}, nil); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			rec, _ := json.Marshal(map[string]any{
+				"message_id": "msg-asst-" + c.ID,
+				"turn_id":    "turn_" + p.ScopeID,
+				"message": map[string]any{
+					"role":      "assistant",
+					"content":   []map[string]any{{"type": "toolCall", "id": c.ID, "name": c.Name, "arguments": c.Input}},
+					"timestamp": time.Now().UnixMilli(),
+				},
+			})
+			msgBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(rec)})
+			if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+				"scope_id":         p.ScopeID,
+				"ref":              ref,
+				"expectedRevision": rev,
+				"events":           []contracts.NewEvent{{Type: "agent.message", Affects: "context", Body: contracts.RawJSON(msgBody)}},
+			}, nil); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			// Yield until the call's result or its deadline wakes the thread.
+			var nowMs int64
+			if err := callHost(ctx, "runner.log.events.now", map[string]any{"scope_id": p.ScopeID}, &nowMs); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			yielded, _ := json.Marshal(map[string]any{"wake_at": nowMs + timeoutMs})
+			if err := callHost(ctx, "runner.writer.append", map[string]any{
+				"scope_id": p.ScopeID,
+				"ref":      ref,
+				"events":   []contracts.NewEvent{{Type: "session.status_yielded", Body: contracts.RawJSON(yielded)}},
+				"opts":     contracts.AppendOptions{},
+			}, nil); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			return contracts.DriveResult{Yielded: true, WaitingSandbox: true}, nil
+		}
+		return finishWithText(ctx, p, ref, rev, "sandbox calls completed: "+strings.Join(results, " | "))
+	}
+
 	if strings.Contains(promptText, "[directive:ask_user]") && len(ctxHead.Records) == 0 {
 		callID := "call_ask_" + p.ScopeID
 		tuBody, _ := json.Marshal(map[string]any{
@@ -1085,4 +1163,96 @@ func hasAssistantToolCall(recs []contracts.LocatedRecord) bool {
 		}
 	}
 	return false
+}
+
+const sandboxCallsMarker = "[directive:sandbox_calls]"
+
+type sandboxCall struct {
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+// parseSandboxCalls reads the JSON list that follows the sandbox_calls marker in text.
+func parseSandboxCalls(text string) []sandboxCall {
+	_, rest, ok := strings.Cut(text, sandboxCallsMarker)
+	if !ok {
+		return nil
+	}
+	var calls []sandboxCall
+	if err := json.NewDecoder(strings.NewReader(rest)).Decode(&calls); err != nil {
+		return nil
+	}
+	return calls
+}
+
+// lastAssistantCallsTools is whether the newest assistant record of the context calls a tool:
+// the turn it belongs to is still running its calls.
+func lastAssistantCallsTools(recs []contracts.LocatedRecord) bool {
+	for i := len(recs) - 1; i >= 0; i-- {
+		var m struct {
+			Message struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(recs[i].Record, &m) != nil || m.Message.Role != "assistant" {
+			continue
+		}
+		return slices.ContainsFunc(m.Message.Content, func(c struct {
+			Type string `json:"type"`
+		}) bool {
+			return c.Type == "toolCall"
+		})
+	}
+	return false
+}
+
+// newestUserText is the text of the newest user record of the context that holds marker.
+func newestUserText(recs []contracts.LocatedRecord, marker string) string {
+	for i := len(recs) - 1; i >= 0; i-- {
+		var m struct {
+			Message struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(recs[i].Record, &m) != nil || m.Message.Role != "user" {
+			continue
+		}
+		for _, c := range m.Message.Content {
+			if strings.Contains(c.Text, marker) {
+				return c.Text
+			}
+		}
+	}
+	return ""
+}
+
+// toolResultText is the text of the context's result of the call id, if it has one.
+func toolResultText(recs []contracts.LocatedRecord, id string) (string, bool) {
+	for _, lr := range recs {
+		var m struct {
+			Message struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"toolCallId"`
+				Content    []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(lr.Record, &m) != nil || m.Message.Role != "toolResult" || m.Message.ToolCallID != id {
+			continue
+		}
+		var parts []string
+		for _, c := range m.Message.Content {
+			parts = append(parts, c.Text)
+		}
+		return strings.Join(parts, "\n"), true
+	}
+	return "", false
 }
