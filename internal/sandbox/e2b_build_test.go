@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -302,5 +303,54 @@ func TestE2BPurgeRemovesTheEnvironmentTemplates(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.templates[img.Ref] != nil || f.templates["tpl-id"] == nil || f.templates["other"] == nil || f.templates["longer"] == nil {
 		t.Fatalf("templates after Purge: %v", f.templates)
+	}
+}
+
+// TestE2BRealImportedSandboxGetsTheBuildOnResume is a sandbox that `oac migrate import`
+// made from the installation's template, holding a session's files and paused. Its session
+// resumes it, not the environment's template, and the installation then puts the software
+// in, once, with the files kept. It only runs against the real E2B API.
+func TestE2BRealImportedSandboxGetsTheBuildOnResume(t *testing.T) {
+	sid := fmt.Sprintf("e2btest%d", time.Now().UnixNano())
+	p := newRealE2B(t, E2BConfig{Scope: sid})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	req := EnvImageRequest{EnvironmentID: "env_1", BuildID: "envb_1", BaseImage: p.cfg.Template, Spec: semverEnv}
+	img, err := p.BuildEnvironmentImage(ctx, req, io.Discard)
+	if img != nil {
+		t.Cleanup(func() { _ = p.deleteTemplate(context.Background(), img.Ref) })
+	}
+	if err != nil {
+		t.Fatalf("BuildEnvironmentImage: %v", err)
+	}
+
+	var files bytes.Buffer
+	tw := tar.NewWriter(&files)
+	_ = tw.WriteHeader(&tar.Header{Name: "notes.md", Typeflag: tar.TypeReg, Mode: 0o644, Size: 6})
+	_, _ = tw.Write([]byte("notes\n"))
+	_ = tw.Close()
+	opts := e2bOpts(sid, 1)
+	t.Cleanup(func() { _ = p.RemoveVolume(context.Background(), opts.VolumeName) })
+	if _, _, err := p.WriteWorkspace(ctx, contracts.SandboxCreateOptions{SessionID: sid}, &files); err != nil {
+		t.Fatalf("WriteWorkspace: %v", err)
+	}
+
+	opts.ImageRef = img.Ref
+	plan := EnvPlan(semverEnv)
+	script := EnvScript(plan, EnvDigest(p.cfg.Template, plan))
+	for i, want := range []string{"==> [1/4]", "already installed"} {
+		inst, err := p.Create(ctx, opts)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if out, _, code := runRealE2B(t, p, inst.InstanceRef, "", "-c", script); code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("start %d: the installation printed %q, exit %d; want %q", i+1, out, code, want)
+		}
+		if out, _, code := runRealE2B(t, p, inst.InstanceRef, "", "-c", "semver 1.2.3 && sha256sum /workspace/notes.md"); code != 0 || out != "1.2.3\n444e0fffbd825e9610ff5b199485707a0c895339ae80c15cc8a8aee41b106fda  /workspace/notes.md\n" {
+			t.Fatalf("start %d: %q, exit %d", i+1, out, code)
+		}
+		if err := p.Stop(ctx, inst.InstanceRef); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
