@@ -740,7 +740,8 @@ export async function driveSession(options) {
 
     await writer.append([{ type: 'session.status_running', affects: '', body: {} }], {});
     const results = [];
-    for (let step = 0; step < 64; step += 1) {
+    // A turn runs until the model answers. /stop and the session's budget end it sooner.
+    for (let step = 0; ; step += 1) {
       checkAbort();
 
       // Poll user.interrupts explicitly when woken by doorbell or before calling model.
@@ -1260,13 +1261,6 @@ export async function driveSession(options) {
         }
       }
     }
-    await writer.append([{
-      type: 'session.status_idle',
-      affects: '',
-      body: { stop_reason: { type: 'max_turns' } },
-    }], {});
-    results.push({ status: 'returned', closed: true });
-    return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null, results };
   } finally {
     unsubBell?.();
   }
