@@ -5,8 +5,6 @@
 
 export const DISCLOSURE_TOOLS = Object.freeze(['tool_search', 'mcp_invoke']);
 
-// A harness `toolPolicyGuard`: block a disclosure tool before it runs, let every other tool
-// through to its gate. Returns the block decision, or undefined to allow.
 export function disclosureToolGuard() {
   return {
     beforeToolCall: async (input) => {

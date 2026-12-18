@@ -1,12 +1,6 @@
-// web_fetch from the agent toolset, run by the core's LocalWebFetchTool over OAC's own fetcher.
-// safeWebFetch and its policy helper (runtime/policy.mjs) are copied byte for byte from
-// harnesses/builtin (a test asserts the copies are equal), so mcode fetches exactly as builtin
-// does: GET only, the private-address guard, the networking allowed_hosts and the allowed_domains.
 import { safeWebFetch } from './web-fetch.mjs';
 import { evaluateToolPermission } from './permissions.mjs';
 
-// The domain policy when web_fetch is offered, else null. It is offered when the toolset enables it
-// and the session networking allows it: unrestricted, or limited with at least one allowed host.
 export function webFetchOffer(agent, networking) {
   if (!evaluateToolPermission(agent, 'web_fetch').enabled) return null;
   const type = networking?.type;
@@ -16,10 +10,9 @@ export function webFetchOffer(agent, networking) {
     return { domainPolicy: hosts };
   }
   if (!type || type === 'none' || type === 'offline') return null;
-  return { domainPolicy: undefined }; // unrestricted: no host allowlist
+  return { domainPolicy: undefined };
 }
 
-// The agent's web_fetch allowed_domains (toolset config), the second policy safeWebFetch applies.
 export function webFetchAllowedDomains(agent) {
   const toolset = (Array.isArray(agent?.tools) ? agent.tools : []).find((t) => t?.type === 'agent_toolset_20260401');
   const cfg = Array.isArray(toolset?.configs) ? toolset.configs.find((c) => c?.name === 'web_fetch') : undefined;

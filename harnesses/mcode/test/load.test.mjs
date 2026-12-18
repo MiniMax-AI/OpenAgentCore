@@ -18,7 +18,6 @@ test('the core bundle and its side files are present', () => {
 
 test('the core bundle exports the harness factory and the two tools folded into it', async () => {
   const H = await import(coreEntry);
-  // The harness and its history/skills/usage/continuation mechanisms the adapter builds on.
   for (const name of [
     'createHarness',
     'createSinkCanonicalHistory',

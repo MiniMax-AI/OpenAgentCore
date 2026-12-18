@@ -243,7 +243,6 @@ test('a session file is fetched once, and a file the agent changed is left as it
     call: async (method, args) => {
       if (method === 'resources.resolve') return files;
       reads += 1;
-      // Two pieces, so the file is put together from both.
       const [id, offset] = args;
       return { data: bytes[id].subarray(offset, offset + 4).toString('base64') };
     },

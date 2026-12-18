@@ -16,8 +16,6 @@ import { OwnershipLostError } from './rpc.mjs';
 import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
 const CAPABILITIES = ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'subagents.v1', 'submit_custom_tool_result.v1'];
-// Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
-// built-in window trigger is used.
 const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
 
 export async function createEngine({ peer, corePath, logOp = () => {} }) {
@@ -67,10 +65,6 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
         warn: (_fields, message) => console.error('[mcode core.warn]', message),
         error: (_fields, message) => console.error('[mcode core.error]', message),
       },
-      // Count a physical model request in flight, so the hold watchdog can tell a request from a
-      // sandbox-operation or approval wait. The usage span is written by the accounting recorder
-      // (adapter/accounting.mjs), which knows the request's <callId>:<attempt> and its tokens;
-      // observeLLMRequest's info does not, so it writes no span.
       observeLLMRequest: (info) => {
         const drive = getDriveForCoreSession(info?.sessionId);
         if (drive) drive.waits.models += 1;
@@ -107,9 +101,6 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
 
     ping: () => ({ protocol: 1, capabilities: CAPABILITIES, active_drives: drives.size }),
 
-    // A user.custom_tool_result the caller posts (submit_custom_tool_result.v1). The server calls
-    // it on a driver of its own, with no drive, so it reads and records through the answer.log.*
-    // callbacks; the store commits res:<id>, which wakes the thread and ends the call's wait.
     submitCustomToolResult: (params) => {
       const scopeId = params.scope_id || 'answer';
       const call = (method, args) => peer.call(method, { scope_id: scopeId, ...args });

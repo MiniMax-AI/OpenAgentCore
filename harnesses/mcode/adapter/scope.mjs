@@ -22,10 +22,6 @@ const DEFAULT_SYSTEM_PROMPT =
   'You are an autonomous agent working inside a Linux sandbox. Use the tools to inspect, edit and run things until the task is done, and verify the result before you stop.';
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
 
-// The thinking levels the core understands. OAC may configure any word the model lists; one the
-// core does not know is sent as `medium` carrying the configured word through thinkingLevelMap, so
-// an OpenAI-protocol model gets the exact word and an Anthropic-protocol model gets medium's
-// budget. OAC has already cleared the level for off, none and non-reasoning models.
 const CORE_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 function resolveThinking(llm) {
@@ -68,12 +64,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       maxTokens: modelConfig.maxTokens,
       ...(thinking.thinkingLevel ? { thinkingLevel: thinking.thinkingLevel } : {}),
     };
-    // The credential reaches the core only through scope.model.credential. Its headers carry the
-    // model config's extra headers (an auth or routing header the endpoint needs); they never enter
-    // a prompt, event body or log.
     credentials.set(resolved, { apiKey: llm.api_key, ...(llm.headers ? { headers: llm.headers } : {}) });
-    // The <available_skills> catalog goes in the system prompt, as the core renders it from the
-    // agent's skill entries; a changed set produces the core's own availability notice.
     const records = await getSkillRecords(drive, agent);
     const { catalog, notice } = await planSkillCatalog(H, {
       records,
@@ -127,19 +118,14 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       contribute: async () => {
         const records = await getSkillRecords(drive, agent);
         const reader = createSkillReader(records);
-        // The core's `skill` tool (LocalSkillTool), added only when the agent has skills, wrapped by
-        // the gate so its use shows as a card step and records a req: like every offered tool.
         const skillTool = records.length > 0 && H.LocalSkillTool
           ? [gate(H.toRuntimeTool(new H.LocalSkillTool(reader)), drive, ledger)]
           : [];
-        // The core's web_fetch tool (LocalWebFetchTool), offered when the toolset enables it and the
-        // networking allows it, over OAC's copied fetcher. Gated like the other tools (no dispatch).
         const networking = await drive.ports.session.getNetworking().catch(() => null);
         const offer = webFetchOffer(agent, networking);
         const webFetchTool = offer && H.LocalWebFetchTool
           ? [gate(H.toRuntimeTool(new H.LocalWebFetchTool(createWebFetchAdapter({ domainPolicy: offer.domainPolicy, allowedDomains: webFetchAllowedDomains(agent) }))), drive, ledger)]
           : [];
-        // The agent's custom tools, which the caller runs; a call waits for the caller's result.
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
         const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientTools.some((tool) => tool.def.name === 'ask_user');
         drive.answeredBy = new Map([...clientTools.map((tool) => [tool.def.name, 'caller']), ...(asks ? [['ask_user', 'user']] : [])]);
@@ -178,13 +164,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         };
       },
     },
-    // The gateway safety form: a check only, no reviewContent. A local reviewContent makes the core
-    // hold every streamed chunk until the message ends; without it the chunks stream live.
     safety: {
       check: async () => ({ kind: 'pass' }),
     },
-    // One span.model_request_end per physical request, token counts included, for the agent turn
-    // and compaction; keyed by the request's identity so it is written exactly once.
     accounting: { resolveTurnUsageRecorder: () => createTurnUsageRecorder(drive) },
     projection: { attemptRecall: { recallAssistantAttempt: async () => undefined } },
   };

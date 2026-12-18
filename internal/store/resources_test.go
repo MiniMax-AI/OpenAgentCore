@@ -375,8 +375,6 @@ func TestVaultsCredentialsEncryptionAndSessionFileMounts(t *testing.T) {
 	}
 }
 
-// An engine attaches a file of the session at a path under /mnt/session/uploads/, once: a second
-// attach at the same path (a re-run) returns the first one and stores nothing new.
 func TestAttachSessionFileIsKeyedByItsPath(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)

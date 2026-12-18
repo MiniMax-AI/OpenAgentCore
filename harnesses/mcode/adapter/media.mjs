@@ -6,7 +6,6 @@
 // hands the core the bytes inline (inlineMedia.data), so a model that takes images sees them.
 
 const DATA_URL = /^data:([^;]+);base64,(.*)$/s;
-// Where a session's files live in its sandbox, as for a file a channel plugin attaches.
 const UPLOADS = '/mnt/session/uploads/';
 
 export function createAssetMaterializer(drive) {
@@ -18,8 +17,6 @@ export function createAssetMaterializer(drive) {
       const mimeType = attachment.mimeType || m[1];
       const data = m[2];
       const bytes = Buffer.from(data, 'base64');
-      // Keyed by the path, which names the input event: a re-run attaches nothing new. The bytes go
-      // re-encoded as padded base64, which the server decodes strictly, however they were posted.
       await drive.ports.files.attach(attachment.filePath, mimeType, bytes.toString('base64'));
       return {
         filePath: attachment.filePath,
@@ -32,10 +29,6 @@ export function createAssetMaterializer(drive) {
   };
 }
 
-// The image attachments a user.message input event carries, in builtin's input block shape
-// ({type:'image', source:{type:'base64', media_type, data}}). Each becomes a core attachment whose
-// path is derived from the input event (/mnt/session/uploads/sevt_<seq>/image-<n>.<ext>), so a
-// re-run, or the same input steered into a turn, names the same file.
 export function imageAttachments(inputEvent) {
   const body = inputEvent?.body || {};
   const blocks = Array.isArray(body.content) ? body.content : [];

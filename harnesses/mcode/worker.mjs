@@ -51,17 +51,11 @@ function codedError(code, message) {
 
 const SESSION_DIR = '/mnt/session/';
 
-// rootfsPath is where a path of the sandbox's own root (a session file) lives. The fake provider,
-// which has no container, keeps a sandbox's root in a directory of the host and names it in
-// OAC_FAKE_ROOTFS, as the builtin worker reads it; a real sandbox leaves it unset.
 function rootfsPath(p) {
   const root = process.env.OAC_FAKE_ROOTFS || '';
   return root ? path.join(root, p) : p;
 }
 
-// resolveTarget maps the sandbox paths the core uses (/workspace, /root, the session's files) to
-// where they actually live. In a real sandbox these are identity (workspaceRoot === '/workspace');
-// under the fake provider they point into this session's directories on the host.
 function resolveTarget(workspaceRoot, home, rawPath) {
   const root = path.resolve(workspaceRoot || '/workspace');
   if (!rawPath || rawPath === '.') return root;
@@ -217,8 +211,6 @@ function runExec(op, { workspaceRoot, home, baseEnv, signal }) {
     try {
       child = spawn('/bin/bash', ['-c', a.command], {
         cwd,
-        // A command runs with the sandbox's home and workspace, as builtin's do, whatever the
-        // worker process itself was started with: an environment's setup script wrote there.
         env: { ...baseEnv, HOME: home || '/root', WORKSPACE: path.resolve(workspaceRoot || '/workspace'), ...(a.env ?? {}) },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -627,10 +619,6 @@ async function main() {
   process.exit(0);
 }
 
-// A sandbox is given the session's files when it is created. One attached after that (an image a
-// user posted, a file from a chat) is fetched here before the next tool call runs: once, and only
-// while nothing is at its path, so a file the agent has changed stays as it is. client is the
-// worker's RPC client (resources.resolve lists the files, resources.read returns each in pieces).
 export function sessionFileFetcher(client, workspaceRoot, onError) {
   const done = new Set();
   return async () => {

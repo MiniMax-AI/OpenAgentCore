@@ -38,8 +38,6 @@ const usage = { input_tokens: 100, cache_read_input_tokens: 7, cache_creation_in
 // The eight checkpoint sections the core's compaction asks for, text only.
 const CHECKPOINT_SECTIONS = ['Goal', 'Constraints & Preferences', 'Completed Work', 'Current State', 'Blockers', 'Key Decisions', 'Pending User Asks', 'Critical Context & Relevant Files'];
 const checkpointReply = () => CHECKPOINT_SECTIONS.map((s) => `## ${s}\n(none) CHECKPOINTMARK`).join('\n');
-// The core's compaction request carries the checkpoint protocol in the system prompt and a final
-// user message asking for the sections. Either marker identifies it.
 function isCheckpoint(body, norm) {
   const sys = typeof body.system === 'string' ? body.system : (body.system ?? []).map((b) => b?.text ?? '').join('\n');
   if (sys.includes('<checkpoint-protocol>')) return true;
@@ -75,7 +73,6 @@ function normalize(body, isCompletions) {
   return { messages, tools };
 }
 
-// The last user-authored (non-reminder) message's text, joined over its text blocks.
 function lastUserText(req) {
   const msgs = req.messages ?? [];
   for (let i = msgs.length - 1; i >= 0; i -= 1) {
@@ -88,8 +85,6 @@ function lastUserText(req) {
 
 function choose(req) {
   const { messages: msgs, tools } = req;
-  // [longturn:N]: call bash N times, counting the tool results so far, then answer. Exercises a
-  // turn with many steps (no step cap).
   const ltMatch = /\[longturn:(\d+)\]/.exec(msgs.map((x) => textOf(x.content)).join('\n'));
   if (ltMatch) {
     const want = Number(ltMatch[1]);
@@ -181,9 +176,6 @@ function choose(req) {
     const w = /\[remember:([^\]]+)\]/.exec(all);
     return [{ type: 'text', text: w ? `The codeword was ${w[1]}.` : 'NO_CONTEXT' }];
   }
-  // [img]: report how many image blocks the request carried, so a test can tell an image model
-  // (the image is inlined) from a text model (the core omits it), and the attachment paths the
-  // message names, so a test can look for each file in the sandbox.
   if (/\[img\]/.test(userText)) {
     const images = msgs.flatMap((x) => blocks(x.content)).filter((b) => b?.type === 'image').length;
     const paths = [...userText.matchAll(/<attachment [^>]*path="([^"]+)"/g)].map((p) => p[1]);
@@ -208,7 +200,6 @@ function writeAnthropic(res, out, stream, opts = {}) {
   const toolUse = out.some((b) => b.type === 'tool_use');
   const stop = opts.maxtokens ? 'max_tokens' : toolUse ? 'tool_use' : 'end_turn';
   const base = { id: `msg_scripted_${n}`, type: 'message', role: 'assistant', model: 'scripted', stop_sequence: null };
-  // A thinking block leads the content when the request asked the model to reason.
   const thinkingBlock = opts.think ? { type: 'thinking', thinking: `reasoning step ${n}`, signature: `sig-${n}` } : null;
   if (!stream) {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -308,8 +299,6 @@ const server = http.createServer((req, res) => {
     const out = isCheckpoint(body, norm) ? [{ type: 'text', text: checkpointReply() }] : choose(norm);
     const ut = lastUserText(norm);
     const opts = { think: /\[think\]/.test(ut), maxtokens: /\[maxtokens\]/.test(ut) };
-    // The thinking parameter each protocol carries, and the model config's extra header, so a test
-    // can assert what the adapter sent.
     const thinkingParam = completions
       ? (body.output_config?.effort ?? body.reasoning_effort ?? null)
       : (body.thinking ?? null);
@@ -323,7 +312,6 @@ const server = http.createServer((req, res) => {
       systemRole: completions ? (body.messages?.find((mm) => mm.role === 'system' || mm.role === 'developer')?.role ?? null) : null,
       availableSkills: /<available_skills>/.test(sys),
       systemHead: sys.slice(0, 600),
-      // The tokens this request reports, so a parity run can sum the log against session usage.
       usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens },
       reply: out,
     });

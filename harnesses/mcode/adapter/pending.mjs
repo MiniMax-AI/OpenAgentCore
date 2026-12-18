@@ -18,14 +18,6 @@ export function pendingToolCalls(records) {
   return [];
 }
 
-// The continuation a context tail owes, or null when the tail is a finished turn. The core's own
-// inspectContinuationHistory reads every tail: a user, toolResult or custom tail is continuable (a
-// driver that died before the answer resumes it); a compaction summary tail is continuable only
-// when the summary was written mid-turn, which on mcode it always is (the only time a drive runs on
-// a summary tail is an interrupted turn, so compactedInTurn is true); a terminated tool or a
-// stopped assistant tail is a finished turn. A summary tail resumes with the flags the core needs
-// to sample from the summary. This replaces part 1's tailOwed, which treated a custom tail (the
-// core writes a session_identity_reminder right before a request) as finished and lost the turn.
 export function continuationSpec(H, records) {
   if (!Array.isArray(records) || records.length === 0) return null;
   // inspectContinuationHistory reads canonical messages (role at the top), not OAC's record
@@ -37,7 +29,7 @@ export function continuationSpec(H, records) {
   try {
     state = H.inspectContinuationHistory(messages, { compactedInTurn });
   } catch {
-    return null; // a tail the core cannot read is not continued; idle instead.
+    return null;
   }
   if (state !== 'available') return null;
   if (compactedInTurn) return { resumeFrom: 'tail', interruptedToolCalls: true, fromCompactionSummary: true };

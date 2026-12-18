@@ -52,7 +52,6 @@ export function createEventPorts(getDrive, logEvent = () => {}) {
       if (!chunk) return undefined;
       const entries = previewEntries(drive, chunk);
       if (entries.length === 0) return undefined;
-      // Previews are best effort: a failed preview never fails the turn.
       try {
         await drive.ports.previews.append(drive.ref.sessionId, entries);
       } catch {
@@ -94,10 +93,6 @@ function parseChunk(event) {
   return sr.agent_message_chunk;
 }
 
-// The builtin-shaped preview entries for one chunk, tracking per-message stream state on the drive:
-// a `start` opens a message's previews (resetting the channel), `thinking_start`/`thinking_delta`
-// and `text_start`/`text_delta` carry the content, and `done` closes it. The thinking index counts
-// thinking runs in the message from 0, the same index projection.go gives the committed events.
 function previewEntries(drive, chunk) {
   const msgId = chunk.msg_id;
   if (!msgId) return [];
@@ -126,7 +121,6 @@ function previewEntries(drive, chunk) {
   } else if (chunk.finish === true) {
     out.push({ type: 'done', msg_id: msgId, index: 0 });
   } else {
-    // A tool_calls chunk or an empty chunk: nothing to preview.
     return [];
   }
   return out;

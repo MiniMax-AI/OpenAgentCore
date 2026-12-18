@@ -355,8 +355,6 @@ func TestSegmentsBudgetsAndHelperSessions(t *testing.T) {
 	if used, err := sessions.AggregateSessionUsage(ctx, parent.SessionID); err != nil || used.WebFetchRequests != 1 || used.InputTokens != 70 {
 		t.Fatalf("usage %+v, %v", used, err)
 	}
-	// An asked-then-allowed web_fetch: the ask req: is not counted (evaluated "ask"), the allowed
-	// confirmation is, and the confirmation carries the tool name read from its req:.
 	_, _ = sl.PostEvent(ctx, mainRef, contracts.NewEvent{
 		Type:      "agent.tool_use",
 		DedupeKey: contracts.DedupeToolUse("tu_ask"),

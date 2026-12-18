@@ -39,8 +39,6 @@ export function createPermissions(drive, agent, approval) {
   return {
     decisions: {
       check: async (input) => {
-        // `skill` is the core's own tool, not an agent toolset entry, so it always runs; the
-        // toolset's default (which may be always_ask) does not gate it.
         if (input.toolName === 'skill') {
           return { behavior: 'allow', reason: 'the skill tool is always available' };
         }

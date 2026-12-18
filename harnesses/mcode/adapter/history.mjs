@@ -13,9 +13,6 @@
 // `core`, stashed by the gate (calls.mjs), so a re-run returns the exact object the model saw. The
 // record of a custom tool's result that the caller posted is a user.custom_tool_result naming the
 // caller's event, as on builtin; any other result is an agent.tool_result.
-//
-// An input other than a user message (a custom tool result the caller posted after its call was
-// closed) is consumed under its own type, which the drive noted when it took the input.
 
 import { maybeCrash } from './crash.mjs';
 
@@ -67,10 +64,6 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
       logEvent({ op: 'history.append', sessionId, revision: input.expectedRevision, count: events.length });
     },
 
-    // Compaction. The core asks for a checkpoint over budget, then commits: the archived pre-image
-    // first, then the active switch to the summary. OAC's revision CAS makes the batch one write,
-    // so an archive never exists apart from its switch. A later drive, in any process, reads the
-    // lineage back through listArchives/readArchive and resumes from OAC events alone.
     listArchives: async (sessionId) => {
       const { ports } = resolve(sessionId);
       const archives = await ports.log.archives();
@@ -97,8 +90,6 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
       if (input.archiveStream) for await (const a of input.archiveStream()) archives.push(a);
       if (archives.length === 0) throw new Error('mcode engine does not support a canonical commit with no archives');
 
-      // The active context at expectedRevision, with each record's OAC seq, so a kept record can be
-      // carried by reference. The archive pre-image equals this context in every observed commit.
       const head = await ports.log.context();
       const located = Array.isArray(head?.records) ? head.records : [];
       const currentRev = H.semanticHistoryRevision(located.map((r) => r.record));
@@ -106,9 +97,6 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
       const events = [];
       for (const a of archives) {
         const body = { generation: a.generation, compaction_id: a.compactionId, revision: a.revision };
-        // The common case: the archive is the whole active context, so OAC resolves it as the
-        // context before the archived event (empty context). Any other archive carries explicit
-        // entries (by reference when the record is in the context, else inline).
         if (a.revision !== currentRev) body.context = a.records.map((rec) => entryFor(rec, located));
         events.push({ type: 'agent.thread_context_archived', affects: '', body });
       }
@@ -118,17 +106,12 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
         body: { context: input.active.map((rec) => entryFor(rec, located)) },
       });
 
-      // K2: the checkpoint's span is written, but the driver dies before the batch. Nothing is
-      // committed (the batch is one transaction), so the next drive compacts again.
       maybeCrash('K2');
       try {
         await ports.writer.appendContext(Number(input.expectedRevision), events);
       } catch (err) {
         throw mapRevisionConflict(H, err);
       }
-      // K4/K5: the batch is committed, but the driver dies before the next request. The next drive
-      // reads the compacted context and continues the turn: from a user or toolResult tail (K4), or
-      // from a compaction summary tail with the sampling flags (K5).
       maybeCrash(input.active[input.active.length - 1]?.message?.role === 'compactionSummary' ? 'K5' : 'K4');
       logEvent({ op: 'history.commit', sessionId, revision: input.expectedRevision, archives: archives.length });
     },
@@ -174,10 +157,6 @@ async function toolResultEvent(ports, drive, record) {
   return { type: 'agent.tool_result', body: { record } };
 }
 
-// A context entry for one record in a compaction batch: a reference to the record already in the
-// active context (by message_id and seq, carrying the compaction's marker), or the record inline
-// when it is new. A new `user` record is refused: inlining it would not write the input's `use:`
-// consumption, so its input would be lost; this shape was never observed and fails loudly.
 function entryFor(rec, located) {
   const id = rec?.message_id;
   const bare = stripArtifact(rec);
@@ -200,7 +179,6 @@ function stripArtifact(rec) {
   return rest;
 }
 
-// Order-independent deep equality (object keys sorted), matching the store's reflect.DeepEqual.
 function deepEqual(a, b) {
   return canonical(a) === canonical(b);
 }

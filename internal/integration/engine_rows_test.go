@@ -8,12 +8,8 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-// engineRow is a bundled engine that the behaviour every engine shares is checked on. Deleting an
-// engine deletes its row.
 type engineRow struct {
-	id string
-	// needs is a file the engine runs from that a checkout builds apart; without it the row is
-	// skipped.
+	id        string
 	needs     string
 	ownTools  []string
 	subagents bool

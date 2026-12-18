@@ -390,8 +390,6 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 					case p.rewrites != nil && p.rewrites.redacted[mid]:
 						content = []map[string]any{{"type": "redacted"}}
 					case body["content"] != nil && (p.rewrites == nil || p.rewrites.replaced[mid] == nil):
-						// What the client posted, kept beside a record that holds more than that,
-						// such as an engine's attachment reminder (keepPostedContent).
 						content = cmaContentFromMessage(body["content"])
 					default:
 						msg, _ := p.currentRecord(rec)["message"].(map[string]any)

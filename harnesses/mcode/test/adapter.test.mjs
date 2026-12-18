@@ -32,14 +32,11 @@ function stubH() {
       }
     },
     createSinkCanonicalHistory: ({ sink }) => ({ provider: sink }),
-    // A deterministic stand-in for the core's semantic revision: order-independent over records,
-    // ignoring the history_artifact marker, which is enough for the commit mapping's decisions.
     semanticHistoryRevision: (records) =>
       'rev:' + JSON.stringify((records || []).map((r) => ({ ...r, history_artifact: undefined }))),
   };
 }
 
-// A drive whose context head holds the given located records (each {seq, record}).
 function commitDrive(records = []) {
   const calls = { appendContext: [], archives: [] };
   const drive = {
@@ -75,12 +72,10 @@ test('commit archives the pre-image then switches to the summary, keeping record
   assert.equal(calls.appendContext.length, 1);
   const { expectedRevision, events } = calls.appendContext[0];
   assert.equal(expectedRevision, 1);
-  // Archived first (the whole context, so no explicit entries), then the compacted base.
   assert.equal(events[0].type, 'agent.thread_context_archived');
   assert.equal(events[0].body.compaction_id, 'ctx_0');
   assert.equal(events[0].body.context, undefined, 'the archive equals the context, so OAC resolves it before the event');
   assert.equal(events[1].type, 'agent.thread_context_compacted');
-  // The summary is new (inline); the kept user record is carried by reference (message_id + seq).
   assert.deepEqual(events[1].body.context[0], { record: summary });
   assert.deepEqual(events[1].body.context[1], { message_id: 'msg-user-v1-1', seq: 1 });
 });
@@ -90,7 +85,6 @@ test('commit writes explicit archive entries when the archive differs from the a
   const inCtx = userRec(1, 'hello');
   const { drive, calls } = commitDrive([inCtx]);
   const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
-  // The archive holds the context record plus one the context no longer has.
   const extra = { message_id: 'msg-a-9', message: { role: 'assistant', content: 'older' } };
   await sink.commit('sess_1', {
     expectedRevision: '1',
@@ -265,22 +259,17 @@ test('rewind staging fails loudly rather than dropping history', async () => {
 
 test('the disclosure guard blocks the core-injected tools and lets gated tools run', async () => {
   const guard = disclosureToolGuard();
-  // Every offered tool the adapter does not contribute (the two the core always exposes) is
-  // refused before it can run ungated.
   for (const name of DISCLOSURE_TOOLS) {
     const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
     assert.equal(decision?.block, true, `${name} is blocked`);
     assert.match(decision.reason, new RegExp(name));
   }
-  // Every tool the adapter contributes and gates (the six core tools, skill, web_fetch) runs.
   for (const name of ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'skill', 'web_fetch']) {
     const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
     assert.equal(decision, undefined, `${name} is allowed through to its gate`);
   }
 });
 
-// continuationSpec delegates the tail verdict to the core's inspectContinuationHistory. These
-// tests stub it so the adapter's own decisions (which flags, when null) are what is asserted.
 function contH(verdict) {
   return {
     inspectContinuationHistory: (records, ctx) => {
@@ -333,9 +322,6 @@ test('imageAttachments names each image after its input event, under the session
   assert.deepEqual(imageAttachments({ seq: 1, body: { content: [{ type: 'text', text: 'hi' }] } }), []);
 });
 
-// The core tells the model "the file at path is the original", so the materializer must put
-// the posted bytes at that path. It attaches them as a session file there (mounted into the sandbox
-// when it starts, fetched by a running one), and a re-run attaches the same path with the same bytes.
 test('the asset materializer attaches the original bytes at the path the reminder names', async () => {
   const attached = [];
   const drive = { ports: { files: { attach: async (mountPath, mimeType, data) => attached.push({ mountPath, mimeType, data }) } } };
@@ -346,17 +332,14 @@ test('the asset materializer attaches the original bytes at the path the reminde
   assert.equal(r.fileName, 'image-1.png');
   assert.equal(r.kind, 'image');
   assert.equal(r.mimeType, 'image/png');
-  // The inline copy stays for a model that takes images.
   assert.equal(r.inlineMedia.id, '1-0');
   assert.equal(r.inlineMedia.data, 'QUJD');
   assert.equal(r.inlineMedia.sizeBytes, 3);
-  // A re-run after a crash materializes the same input again: the same path and bytes.
   await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment });
   assert.deepEqual(attached, [
     { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
     { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
   ]);
-  // Base64 posted without padding reaches the server padded; the inline copy stays as posted.
   const unpadded = await mat.materialize({ messageIndex: 2, attachmentIndex: 0, attachment: { ...attachment, dataUrl: 'data:image/png;base64,QUJDRA' } });
   assert.equal(attached[2].data, 'QUJDRA==');
   assert.equal(unpadded.inlineMedia.data, 'QUJDRA');
@@ -382,13 +365,10 @@ test('drainSteering drains every pending user message and notice, in seq order, 
   const drive = steerDrive(inputs);
   const control = createSteering(drive);
   const drained = await control.drainSteering();
-  // All three, oldest first; the notice rides along as a steering message.
   assert.deepEqual(drained.map((m) => m.userMessageId), ['msg-user-v1-2', 'msg-user-v1-3', 'msg-user-v1-4']);
   assert.equal(drained[0].genuineUserQueryText, 'first');
   assert.equal(drained[2].genuineUserQueryText, 'the sandbox was restarted');
-  // Claimed, so a second drain returns nothing.
   assert.deepEqual(await control.drainSteering(), []);
-  // restoreSteering unclaims, so they drain again.
   await control.restoreSteering(drained);
   assert.equal((await control.drainSteering()).length, 3);
 });
@@ -415,8 +395,6 @@ test('a failed record of sub-agent ends is logged while a turn runs, and fails a
   await assert.rejects(runDrive({ H: {} }, fresh, null), /the log is down/);
 });
 
-// A steered image gets the same attachment as a turn's own input, so the core's materialize call
-// for the steering message attaches it at the same stable path.
 test('a steered image carries the same named attachment as a turn input', async () => {
   const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } };
   const drive = steerDrive([{ seq: 8, type: 'user.message', body: { content: [{ type: 'text', text: 'look' }, image] } }]);
@@ -428,7 +406,6 @@ test('a steered image carries the same named attachment as a turn input', async 
 test('startsTurn starts a turn only for a user.message with content, never a notice', () => {
   assert.equal(startsTurn({ type: 'user.message', body: { content: [{ type: 'text', text: 'hi' }] } }), true);
   assert.equal(startsTurn({ type: 'user.message', body: { content: [{ type: 'image', source: {} }] } }), true);
-  // A sandbox notice carries text but must not start a turn.
   assert.equal(startsTurn({ type: 'system.message', body: { text: 'the sandbox was restarted' } }), false);
   assert.equal(startsTurn({ type: 'user.message', body: { content: [] } }), false);
 });
@@ -470,20 +447,14 @@ test('the vendored web_fetch fetcher, MCP client and custom tool answer are byte
 
 test('closingStopReason returns the closing idle after the tail, not a requires_action pause', async () => {
   const ports = (idles) => ({ log: { read: async () => idles } });
-  // A plain idle after the tail: the turn closed end_turn.
   assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'end_turn' } } }]), 5), { type: 'end_turn' });
-  // An interrupt close is reported as interrupted, so it can be re-asserted unchanged.
   assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'interrupted' } } }]), 5), { type: 'interrupted' });
-  // A requires_action pause is in place, not a close.
   assert.equal(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'requires_action' } } }]), 5), null);
-  // An idle before the tail (an earlier turn) does not count.
   assert.equal(await closingStopReason(ports([{ seq: 3, body: { stop_reason: { type: 'end_turn' } } }]), 5), null);
   assert.equal(await closingStopReason(ports([]), 5), null);
 });
 
 test('a bare wake on a turn that closed interrupted re-idles interrupted and does not re-sample', async () => {
-  // The /stop case: the tail is the interrupt tool result (seq 4), the closing idle interrupted
-  // follows it (seq 5). A notice then wakes the idle thread; DECIDE must re-idle, not continue.
   const appended = [];
   let sampled = false;
   const ports = {
@@ -498,7 +469,6 @@ test('a bare wake on a turn that closed interrupted re-idles interrupted and doe
   };
   const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
   drive.ports = ports;
-  // H.inspectContinuationHistory would be the only re-sample path; mark it so a call is caught.
   const engine = { H: { inspectContinuationHistory: () => { sampled = true; return { resumeFrom: 'tail' }; } } };
   const reply = await runDrive(engine, drive, null);
   assert.equal(reply.closed, true);
@@ -530,7 +500,6 @@ test('a call OAC closed is answered with the result OAC recorded, however the to
     const tool = {
       def: { name: 'bash' },
       impl: {
-        // What compute does on a closed operation, then what the core's tool does with the error.
         execute: async () => {
           (drive.closedCalls ??= new Set()).add('tu_1');
           const err = Object.assign(new Error('tool call tu_1 is closed'), { name: 'ToolCallClosedError' });
@@ -545,8 +514,6 @@ test('a call OAC closed is answered with the result OAC recorded, however the to
   }
 });
 
-// Custom tools: the caller runs them, and a call waits on the user for the caller's result.
-
 const weather = { type: 'custom', name: 'lookup_weather', description: 'Lookup weather', input_schema: { type: 'object', properties: { city: { type: 'string' } } } };
 
 test('a custom tool is offered as the agent defines it, and runs without asking whatever the toolset says', async () => {
@@ -557,13 +524,10 @@ test('a custom tool is offered as the agent defines it, and runs without asking 
   assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, executionMode: 'parallel' });
   const drive = { ref: { sessionId: 's', threadId: 'main' }, answeredBy: new Map([['lookup_weather', 'caller']]) };
   assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
-  // Without the built-in toolset the agent has no built-in tools, and still has its custom tool.
   assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
   assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'bash' })).behavior, 'deny');
 });
 
-// A drive double for a custom tool call: the ledger reads facts.result, which the test sets when
-// the caller answers.
 function clientCallDrive() {
   const appended = [];
   const facts = { requested: false, result: undefined };
@@ -622,7 +586,6 @@ test('the result the caller posted for a custom tool is a user.custom_tool_resul
   assert.equal(posted.type, 'user.custom_tool_result');
   assert.equal(posted.body.input_event_id, 'sevt_12');
   assert.equal(posted.toolUseId, 'tu_1');
-  // A custom call closed another way (superseded), and any other tool, is an agent.tool_result.
   assert.equal(closed.type, 'agent.tool_result');
   assert.equal(builtin.type, 'agent.tool_result');
   assert.equal(calls.putToolResult.length, 3);

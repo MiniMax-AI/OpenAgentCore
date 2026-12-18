@@ -64,9 +64,6 @@ export function startScriptedLLM(options = {}) {
         break;
       }
     }
-    // An engine may take a notice in as a user message of its own, right after the tool's result.
-    // It asks for nothing, so the model answers that result, as it does for a notice that follows
-    // the result in the same user turn.
     const before = lastAt > 0 ? msgs[lastAt - 1] : undefined;
     const noticeText = textOf(lastNonReminder);
     if (
