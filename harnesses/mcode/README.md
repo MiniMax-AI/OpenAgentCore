@@ -17,23 +17,28 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
   core tools behind a per-call gate, compute over the channel, approvals and
   interrupt, usage spans). The core itself is never edited or re-hosted.
 - `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are byte copies of the
-  builtin fetcher, and `adapter/runtime/custom_tools.mjs` and `errors.mjs` of the
-  builtin custom tool answer (a test asserts equality), so `web_fetch` fetches and a
-  `user.custom_tool_result` is taken as builtin does.
+  builtin fetcher, `adapter/runtime/mcp.mjs` of the builtin MCP client, and
+  `adapter/runtime/custom_tools.mjs` and `errors.mjs` of the builtin custom tool
+  answer (a test asserts equality), so `web_fetch` fetches, MCP servers are reached
+  and a `user.custom_tool_result` is taken as builtin does.
 - `worker.mjs` is the sandbox worker: it runs the channel's operations in the
   session's sandbox, journals each open non-idempotent call, and re-attaches a
   re-run so a command never runs twice.
 
 ## Capabilities
 
-The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1` and `skills.v1`
-besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and `thinking: true`. An agent on
-`mcode` gets what it had on `builtin`:
+The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1` and
+`skills.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and `thinking: true`.
+An agent on `mcode` gets what it had on `builtin`:
 
 - The agent's skills, as an `<available_skills>` catalog in the system prompt and
   the core's `skill` tool, which names where the dispatcher mounts the files.
 - `web_fetch` from the toolset, over OAC's own fetcher, honouring the networking,
   the toolset's `allowed_domains` and the ask policy.
+- The tools of each MCP server an `mcp_toolset` names, less the ones it turns off,
+  under its permission policy (a call asks when it states none). The driver calls
+  the server with the headers OAC resolves from the session's vaults; the core's
+  own MCP client is not used, and no credential reaches the sandbox or the model.
 - Context compaction by the core, committed to OAC so a later drive in any process
   resumes from the events alone.
 - One `span.model_request_end` per model request, compaction included, counted once.

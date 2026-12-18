@@ -28,11 +28,13 @@ export function createCallLedger(drive) {
       };
     },
     async request(toolUseId, name, input, permission) {
-      // skill and web_fetch run in the driver, not the sandbox, so their req: carries no dispatch:
-      // a dispatch would make OAC count the call as a sandbox request with a result timeout.
-      const inProcess = name === 'skill' || name === 'web_fetch';
+      // skill, web_fetch and an MCP tool run in the driver, not the sandbox, so their req: carries
+      // no dispatch: a dispatch would make OAC count the call as a sandbox request with a result
+      // timeout. An MCP tool's call is an agent.mcp_tool_use that names its server, as on builtin.
+      const server = drive.mcpTools?.get(name);
+      const inProcess = name === 'skill' || name === 'web_fetch' || server !== undefined;
       await ports.writer.requestTool({
-        type: 'agent.tool_use',
+        type: server !== undefined ? 'agent.mcp_tool_use' : 'agent.tool_use',
         affects: '',
         dedupeKey: `req:${toolUseId}`,
         toolUseId,
@@ -40,6 +42,7 @@ export function createCallLedger(drive) {
           tool_use_id: toolUseId,
           name,
           tool_name: name,
+          ...(server !== undefined ? { mcp_server_name: server } : {}),
           input,
           evaluated_permission: permission,
           // Idempotency is left to the store, which reads the engine's manifest idempotent_tools.

@@ -25,8 +25,15 @@ import (
 )
 
 func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
+	for _, row := range engineRows {
+		t.Run(row.id, func(t *testing.T) { runtimeMountsVaultSecretsAndMCPConfig(t, row) })
+	}
+}
+
+// The agents with MCP servers run on row's engine.
+func runtimeMountsVaultSecretsAndMCPConfig(t *testing.T, row engineRow) {
 	ctx := context.Background()
-	st := newTestStack(t, nil)
+	st := newTestStack(t, nil, row.harness(t))
 
 	u, _, err := st.builtin.CreateUser(ctx, "rt-int@example.com", "pass1234", "grp_rt_int")
 	if err != nil {
@@ -118,6 +125,7 @@ func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
 			},
 			{"type": "mcp_toolset", "mcp_server_name": "srv1"},
 		},
+		"harness": map[string]any{"id": row.id},
 	})
 	if code != 200 {
 		t.Fatalf("create agent with mcp+web_fetch: %d %s", code, agRaw)
@@ -177,6 +185,26 @@ func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
 		t.Fatalf("create session: %d %s", code, sessRaw)
 	}
 	sessID := sessObj["id"].(string)
+
+	// The sandbox worker below is this test's own script, which only the test harness runs, so its
+	// session is of an agent with the skill that names no harness.
+	code, _, wAgObj, wAgRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", apiKey, nil, map[string]any{
+		"name":   "rt-worker-agent",
+		"model":  "claude-sonnet-4-6",
+		"skills": []map[string]any{{"type": "custom", "skill_id": "check-suite"}},
+	})
+	if code != 200 {
+		t.Fatalf("create worker agent: %d %s", code, wAgRaw)
+	}
+	code, _, wSessObj, wSessRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", apiKey, nil, map[string]any{
+		"agent":          wAgObj["id"],
+		"environment_id": envID,
+		"vault_ids":      []string{vaultID},
+	})
+	if code != 200 {
+		t.Fatalf("create worker session: %d %s", code, wSessRaw)
+	}
+	workerSessID := wSessObj["id"].(string)
 
 	// 4. Verify Worker running on FakeSandboxProvider sees /mnt/session/skills/check-suite/scripts/check.sh (0o555)
 	// AND placeholder env var (NEVER plaintext envSecret!).
@@ -251,7 +279,7 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 	defer dispCancel()
 	go func() { _ = disp.Start(dispCtx) }()
 
-	head := st.sl.Bind(contracts.ThreadRef{SessionID: sessID, ThreadID: contracts.MainThreadID}, nil)
+	head := st.sl.Bind(contracts.ThreadRef{SessionID: workerSessID, ThreadID: contracts.MainThreadID}, nil)
 	if wrote, err := head.RequestTool(ctx, contracts.NewEvent{
 		Type: "agent.tool_use",
 		Body: contracts.RawJSON(`{"tool_use_id":"tu_rt_1","name":"bash","tool_name":"bash","input":{"command":"check"},"evaluated_permission":"allow","dispatch":{"kind":"sandbox"}}`),
@@ -262,7 +290,7 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 	deadline := time.Now().Add(8 * time.Second)
 	var toolOut string
 	for time.Now().Before(deadline) {
-		tw, err := st.sl.ToolWait(ctx, contracts.ThreadRef{SessionID: sessID, ThreadID: contracts.MainThreadID}, "tu_rt_1")
+		tw, err := st.sl.ToolWait(ctx, contracts.ThreadRef{SessionID: workerSessID, ThreadID: contracts.MainThreadID}, "tu_rt_1")
 		if err == nil && tw != nil && tw.Result != nil {
 			toolOut = string(tw.Result.Result)
 			break
@@ -293,6 +321,7 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 		"tools": []map[string]any{
 			{"type": "mcp_toolset", "mcp_server_name": "s-sse"},
 		},
+		"harness": map[string]any{"id": row.id},
 	})
 	sseAgentID := sseAgent["id"].(string)
 	_, _, limEnv, _ := httpJSON(t, "POST", st.srv.URL+"/v1/environments", apiKey, nil, map[string]any{

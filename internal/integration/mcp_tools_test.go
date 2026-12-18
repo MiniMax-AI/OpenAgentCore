@@ -21,10 +21,13 @@ import (
 // server, and that entry's enabled and permission_policy are applied to them as the
 // built-in toolset's are to the built-in tools.
 func TestMCPToolsFollowTheirToolset(t *testing.T) {
-	decl, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range engineRows {
+		t.Run(row.id, func(t *testing.T) { mcpToolsFollowTheirToolset(t, row) })
 	}
+}
+
+func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
+	decl := row.harness(t)
 	// The MCP server and the model are on this machine.
 	st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1"}, decl)
 	ctx := context.Background()
@@ -67,7 +70,9 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 	defer mcp.Close()
 
 	// A model that calls the tool the user names as "call <tool>", whether or not it was
-	// offered, and repeats a tool's result. It keeps the tools each model name was offered.
+	// offered, and repeats a tool's result. It reads the messages after its last one, since an
+	// engine may add one of its own after a tool's result. It keeps the tools each model name
+	// was offered.
 	offered := map[string][]string{}
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -94,7 +99,15 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 			Text    string          `json:"text"`
 			Content json.RawMessage `json:"content"`
 		}
-		_ = json.Unmarshal(req.Messages[len(req.Messages)-1].Content, &last)
+		for i := len(req.Messages) - 1; i >= 0 && req.Messages[i].Role == "user"; i-- {
+			var blocks []struct {
+				Type    string          `json:"type"`
+				Text    string          `json:"text"`
+				Content json.RawMessage `json:"content"`
+			}
+			_ = json.Unmarshal(req.Messages[i].Content, &blocks)
+			last = append(blocks, last...)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, block := range last {
 			if block.Type == "tool_result" {
@@ -186,10 +199,11 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 		b, _ := json.Marshal(ev["content"])
 		return string(b)
 	}
+	// The tools the model was offered for an agent, less the ones the engine offers every agent.
 	wasOffered := func(name string) []string {
 		mu.Lock()
 		defer mu.Unlock()
-		return offered[name]
+		return slices.DeleteFunc(slices.Clone(offered[name]), func(tool string) bool { return slices.Contains(row.ownTools, tool) })
 	}
 
 	t.Run("a server no mcp_toolset names gives the agent no tools", func(t *testing.T) {
@@ -199,8 +213,8 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 		if got := wasOffered("unlisted"); len(got) != 0 {
 			t.Errorf("offered %v", got)
 		}
-		// The model called it all the same: nothing ran.
-		if results := ofType(events, "agent.tool_result"); len(results) != 1 || results[0]["is_error"] != true || !strings.Contains(text(results[0]), "no tool named") {
+		// The model called it all the same: the call gets an error and nothing ran.
+		if results := ofType(events, "agent.tool_result"); len(results) != 1 || results[0]["is_error"] != true || !strings.Contains(text(results[0]), "lookup") {
 			t.Errorf("results %v", results)
 		}
 		if got := calls(); len(got) != 0 {
@@ -225,7 +239,7 @@ func TestMCPToolsFollowTheirToolset(t *testing.T) {
 		}
 		say(sid, "call wipe")
 		events = stopped(sid, 2)
-		if results := ofType(events, "agent.tool_result"); len(results) != 1 || !strings.Contains(text(results[0]), "no tool named") {
+		if results := ofType(events, "agent.tool_result"); len(results) != 1 || results[0]["is_error"] != true || !strings.Contains(text(results[0]), "wipe") {
 			t.Errorf("a call to the tool that is turned off: %v", results)
 		}
 		if got := calls(); !slices.Equal(got, []string{"lookup"}) {

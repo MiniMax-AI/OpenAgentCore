@@ -65,6 +65,11 @@ export function createRunnerPorts(peer, drive) {
     getNetworking: () => rpc('runner.session.getNetworking', {}),
   };
 
+  // The headers OAC resolves for an MCP server's URL from the session's vaults.
+  const credentials = {
+    resolveMCP: (url) => rpc('runner.credentials.resolveMCP', { url }),
+  };
+
   // A file of the session at a path under /mnt/session/uploads/ (data in base64), once per path.
   const files = {
     attach: (mountPath, mimeType, data) => rpc('runner.files.attach', { mountPath, mimeType, data }),
@@ -76,5 +81,5 @@ export function createRunnerPorts(peer, drive) {
     cancelOp: (toolUseId, seq) => rpc('runner.sandbox.cancelOp', { ref, tool_use_id: toolUseId, seq }),
   };
 
-  return { log, writer, previews, agents, skills, session, files, sandbox };
+  return { log, writer, previews, agents, skills, session, credentials, files, sandbox };
 }

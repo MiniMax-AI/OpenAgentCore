@@ -11,8 +11,9 @@ import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs'
 import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
-import { gate } from '../adapter/calls.mjs';
+import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
+import { mcpTools, mcpAllowed } from '../adapter/mcp-tools.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -438,13 +439,14 @@ test('the skill reader returns a skill body and its mount location by name', asy
   assert.equal(await reader.readSkill('missing'), undefined);
 });
 
-test('the vendored web_fetch fetcher and custom tool answer are byte copies of builtin, so mcode does as builtin does', () => {
+test('the vendored web_fetch fetcher, MCP client and custom tool answer are byte copies of builtin, so mcode does as builtin does', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   for (const [vendored, builtin] of [
     ['../adapter/web-fetch.mjs', '../../builtin/web-fetch.mjs'],
     ['../adapter/runtime/policy.mjs', '../../builtin/runtime/policy.mjs'],
     ['../adapter/runtime/custom_tools.mjs', '../../builtin/runtime/custom_tools.mjs'],
     ['../adapter/runtime/errors.mjs', '../../builtin/runtime/errors.mjs'],
+    ['../adapter/runtime/mcp.mjs', '../../builtin/runtime/mcp.mjs'],
   ]) {
     assert.deepEqual(readFileSync(join(here, vendored)), readFileSync(join(here, builtin)), `${vendored} must equal ${builtin}`);
   }
@@ -623,4 +625,107 @@ test('a custom tool result posted after its call closed starts a turn and is con
   assert.equal(ev.type, 'user.custom_tool_result');
   assert.equal(ev.dedupeKey, 'use:main:sevt_14');
   assert.equal(ev.body.input_event_id, 'sevt_14');
+});
+
+// A local MCP server that keeps the requests it was sent.
+async function withMcpServer(fn) {
+  const seen = [];
+  process.env.OAC_ALLOW_LOOPBACK_MCP = '1';
+  const { createServer } = await import('node:http');
+  const srv = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      seen.push({ method: body.method, auth: req.headers.authorization, params: body.params });
+      const result = body.method === 'tools/list'
+        ? { tools: [{ name: 'lookup', description: 'Look up', inputSchema: { type: 'object' } }, { name: 'wipe', inputSchema: { type: 'object' } }] }
+        : body.method === 'tools/call' ? { content: [{ type: 'text', text: `${body.params.name} ran` }] } : {};
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    return await fn(`http://127.0.0.1:${srv.address().port}/mcp`, seen);
+  } finally {
+    srv.close();
+    delete process.env.OAC_ALLOW_LOOPBACK_MCP;
+  }
+}
+
+function mcpDrive(url, headers) {
+  return {
+    lease: new AbortController(),
+    traceparent: '',
+    ports: { credentials: { resolveMCP: async (u) => (u === url ? { headers } : { headers: null }) } },
+  };
+}
+
+test('an MCP server gives the agent its tools only through an mcp_toolset, less the ones it turns off', async () => {
+  await withMcpServer(async (url, seen) => {
+    const servers = [{ type: 'url', name: 'docs', url }];
+    const none = await mcpTools({ drive: mcpDrive(url), agent: { mcp_servers: servers, tools: [] }, networking: { type: 'unrestricted' } });
+    assert.equal(none.tools.length, 0);
+    assert.equal(seen.length, 0, 'a server no mcp_toolset names is not reached');
+    const agent = { mcp_servers: servers, tools: [{ type: 'mcp_toolset', mcp_server_name: 'docs', configs: [{ name: 'wipe', enabled: false }] }] };
+    const got = await mcpTools({ drive: mcpDrive(url, { Authorization: 'Bearer s3' }), agent, networking: { type: 'unrestricted' } });
+    assert.deepEqual(got.tools.map((t) => t.def.name), ['lookup']);
+    assert.deepEqual([...got.byName], [['lookup', 'docs']]);
+    const res = await got.tools[0].impl.execute({ toolCallId: 'tu_1' }, { q: 'x' }, undefined, undefined);
+    assert.equal(res.text, 'lookup ran');
+    assert.equal(res.isError, false);
+    // Each request carries the headers OAC resolved for the server's URL.
+    assert.ok(seen.length > 0 && seen.every((r) => r.auth === 'Bearer s3'), JSON.stringify(seen));
+    assert.deepEqual(seen.at(-1).params, { name: 'lookup', arguments: { q: 'x' } });
+  });
+});
+
+test('the networking decides whether MCP servers are reached, as on builtin', () => {
+  assert.equal(mcpAllowed({ type: 'unrestricted' }), true);
+  assert.equal(mcpAllowed({ type: 'unrestricted', allow_mcp_servers: false }), false);
+  assert.equal(mcpAllowed({ type: 'limited' }), false);
+  assert.equal(mcpAllowed({ type: 'limited', allow_mcp_servers: true }), true);
+  assert.equal(mcpAllowed(null), false);
+});
+
+test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agent.mcp_tool_use with no dispatch', async () => {
+  const agent = { tools: [
+    { type: 'agent_toolset_20260401' },
+    { type: 'mcp_toolset', mcp_server_name: 'docs', configs: [{ name: 'wipe', permission_policy: { type: 'always_allow' } }] },
+  ] };
+  const written = [];
+  const drive = {
+    ref: { sessionId: 's', threadId: 'main' },
+    mcpTools: new Map([['lookup', 'docs'], ['wipe', 'docs']]),
+    resultTimeoutMs: 1000,
+    ports: { writer: { requestTool: async (ev) => written.push(ev) } },
+  };
+  const perms = createPermissions(drive, agent, { request: async () => 'allowOnce' });
+  assert.equal((await perms.decisions.check({ toolName: 'lookup' })).behavior, 'ask');
+  assert.equal((await perms.decisions.check({ toolName: 'wipe' })).behavior, 'allow');
+  assert.equal((await perms.decisions.check({ toolName: 'bash' })).behavior, 'allow');
+  await createCallLedger(drive).request('tu_1', 'lookup', { q: 'x' }, 'ask');
+  await createCallLedger(drive).request('tu_2', 'bash', { command: 'ls' }, 'allow');
+  assert.equal(written[0].type, 'agent.mcp_tool_use');
+  assert.equal(written[0].body.mcp_server_name, 'docs');
+  assert.equal(written[0].body.dispatch, undefined);
+  assert.equal(written[1].type, 'agent.tool_use');
+  assert.equal(written[1].body.dispatch.kind, 'sandbox_ops');
+});
+
+test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
+  const { drive, calls } = recordingDrive();
+  drive.mcpTools = new Map([['lookup', 'docs']]);
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  await sink.append('sess_1', {
+    expectedRevision: '1',
+    records: [{
+      message_id: 'msg-tr-1',
+      turn_id: 't1',
+      message: { role: 'toolResult', toolCallId: 'tu_1', toolName: 'lookup', content: [{ type: 'text', text: 'lookup ran' }], isError: false },
+    }],
+  });
+  assert.equal(calls.putToolResult[0].toolUseId, 'tu_1');
+  assert.equal(calls.appendContext[0].events[0].type, 'agent.mcp_tool_result');
 });

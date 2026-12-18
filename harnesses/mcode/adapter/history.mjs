@@ -163,9 +163,9 @@ async function commitToolResultFact(ports, drive, record) {
 }
 
 // The context event of a toolResult record: a user.custom_tool_result that names the caller's
-// event when the result of a custom tool's call is the one the caller posted, else an
-// agent.tool_result. A custom call closed some other way (superseded, interrupted) is an
-// agent.tool_result, as on builtin.
+// event when the result of a custom tool's call is the one the caller posted, an
+// agent.mcp_tool_result for an MCP tool's call, else an agent.tool_result. A custom call closed
+// some other way (superseded, interrupted) is an agent.tool_result, as on builtin.
 async function toolResultEvent(ports, drive, record) {
   const toolUseId = record.message.toolCallId;
   if (toolUseId && drive.clientTools?.has(record.message.toolName)) {
@@ -174,6 +174,7 @@ async function toolResultEvent(ports, drive, record) {
       return { type: 'user.custom_tool_result', body: { input_event_id: `sevt_${res.seq}`, record } };
     }
   }
+  if (drive.mcpTools?.has(record.message.toolName)) return { type: 'agent.mcp_tool_result', body: { record } };
   return { type: 'agent.tool_result', body: { record } };
 }
 
