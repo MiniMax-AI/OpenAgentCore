@@ -74,13 +74,22 @@ func (o larkOps) BotInfo(ctx context.Context) (string, string, error) {
 }
 
 func (o larkOps) ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, string, error) {
+	return o.reply(ctx, messageID, inThread, "interactive", card, uuid)
+}
+
+func (o larkOps) ReplyText(ctx context.Context, root, text, uuid string) (string, error) {
+	id, _, err := o.reply(ctx, root, true, "text", toJSON(map[string]string{"text": text}), uuid)
+	return id, err
+}
+
+func (o larkOps) reply(ctx context.Context, messageID string, inThread bool, kind, content, uuid string) (string, string, error) {
 	resp, err := o.client.Im.V1.Message.Reply(ctx, larkim.NewReplyMessageReqBuilder().MessageId(messageID).
-		Body(larkim.NewReplyMessageReqBodyBuilder().MsgType("interactive").Content(card).ReplyInThread(inThread).Uuid(uuid).Build()).Build())
+		Body(larkim.NewReplyMessageReqBodyBuilder().MsgType(kind).Content(content).ReplyInThread(inThread).Uuid(uuid).Build()).Build())
 	if err != nil {
 		return "", "", err
 	}
 	if !resp.Success() || resp.Data == nil || resp.Data.MessageId == nil {
-		return "", "", larkError("send the card", resp.ApiResp, resp.CodeError)
+		return "", "", larkError("send the reply", resp.ApiResp, resp.CodeError)
 	}
 	return *resp.Data.MessageId, deref(resp.Data.ThreadId), nil
 }

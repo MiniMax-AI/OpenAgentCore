@@ -41,9 +41,9 @@ var (
 const streamSilence = 45 * time.Second
 
 var synopsis = map[string]string{
-	"feishu add": "[--agent <name|id>] [--env <name|id>] [--app-id <id> [--lark]] [--cli] [--no-wait] [--json]",
+	"feishu add": "[--agent <name|id>] [--env <name|id>] [--app-id <id> [--lark]] [--cli] [--notify] [--no-wait] [--json]",
 	"feishu ls":  "[--json]",
-	"feishu set": "<bot> [--agent <name|id>] [--env <name|id>] [--direct on|off] [--groups on|off] [--enabled on|off] [--cli on|off]",
+	"feishu set": "<bot> [--agent <name|id>] [--env <name|id>] [--direct on|off] [--groups on|off] [--enabled on|off] [--cli on|off] [--notify on|off]",
 	"feishu rm":  "<bot>",
 }
 

@@ -103,6 +103,26 @@ and a reply of its own. Each conversation is a session in the Console under Sess
   attempts, including retries and failures. TPS divides reported output tokens by time
   spent on model requests, excluding tools. A dash means the measurement is unavailable.
 
+## Mention people in a topic
+
+Use `oac feishu set <bot> --notify on` or add `--notify` to `oac feishu add`. Turn it off
+with `oac feishu set <bot> --notify off`. The setting is per bot. To enable it by default
+for future registrations, set `OAC_FEISHU_NOTIFY_NEW_BOTS=1` in the plugin's environment.
+Existing bots keep their settings. Pass `--notify=false` on creation to override that default.
+
+After a group card shows a question, a result or a failure, the plugin replies in the
+same topic with just a mention of the requester. When someone else answers a question,
+the next question or result mentions both people in one message. The most recent other
+responder stays on the task until it ends. A new task starts with its own requester.
+The plugin uses the senders of the messages it accepted. You can reply to the card
+or the mention. A card waiting for a tool approval also gets a reminder, but approval
+still happens in OAC. A chat reply cannot grant any permissions.
+
+There is no extra message for private chats, progress updates, commands, stopped turns
+or cards merged into a later reply. The agent does not need to write mentions. For a
+question or a preview awaiting confirmation it should use the usual `Input needed`
+heading so the plugin can tell that the task continues.
+
 ## What a message carries
 
 The agent gets a message's material as it was sent. The plugin does not summarise, convert

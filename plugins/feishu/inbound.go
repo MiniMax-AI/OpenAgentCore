@@ -53,7 +53,7 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 	if err != nil {
 		return err
 	}
-	// Some replies name just a card, a parent or a thread. Resolve them
+	// Some replies name just a card, a mention, a parent or a thread. Resolve them
 	// within the bot and group before applying the same participant check.
 	if !private && conv == nil && reply {
 		// Prefer an explicit root, and never guess between conflicting topics.
@@ -65,7 +65,7 @@ func (s *Service) receive(ctx context.Context, rt *runtime, m Message) error {
 			SELECT MIN(c.id) FROM plugin_feishu_conversations c
 			JOIN plugin_feishu_messages m ON m.conversation_id = c.id AND m.bot_id = c.bot_id
 			WHERE c.bot_id = ? AND c.chat_id = ? AND c.chat_type = 'group'
-			AND ((? <> '' AND m.thread_id = ?) OR (? <> '' AND ? IN (c.topic, m.message_id, m.card_id)))
+			AND ((? <> '' AND m.thread_id = ?) OR (? <> '' AND ? IN (c.topic, m.message_id, m.card_id, m.notice_id)))
 			HAVING COUNT(DISTINCT c.id) = 1)`, b.ID, m.ChatID, thread, thread, parent, parent)
 		if err != nil {
 			return err
@@ -147,6 +147,16 @@ type stored struct {
 	Content  string    `json:"content"`
 	Mentions []Mention `json:"mentions,omitempty"`
 	ParentID string    `json:"parent_id,omitempty"`
+}
+
+func (m *message) input() stored {
+	if m.Kind == kindMessage {
+		var in stored
+		if json.Unmarshal([]byte(m.Body), &in) == nil {
+			return in
+		}
+	}
+	return stored{Kind: "text", Content: toJSON(map[string]string{"text": m.Body})}
 }
 
 // content is a message read: its text, and what it carries besides text.

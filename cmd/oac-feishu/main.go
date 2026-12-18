@@ -45,7 +45,10 @@ func main() {
 		log.Fatalf("open mysql: %v", err)
 	}
 	defer db.Close()
-	svc, err := feishu.New(feishu.Config{DB: db, ServerURL: *serverURL, PluginToken: os.Getenv("OAC_PLUGIN_TOKEN"), MasterKey: masterKey[:]})
+	svc, err := feishu.New(feishu.Config{
+		DB: db, ServerURL: *serverURL, PluginToken: os.Getenv("OAC_PLUGIN_TOKEN"), MasterKey: masterKey[:],
+		NotifyNewBots: os.Getenv("OAC_FEISHU_NOTIFY_NEW_BOTS") == "1",
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

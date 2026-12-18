@@ -1,0 +1,127 @@
+package feishu
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// A reply to this card continues the same task. An ordinary completion ends it.
+const outcomeQuestion = "input_needed"
+
+var (
+	// Legacy agent prompts can still put a mention in the card. In notification
+	// mode only send mentions built from the actual senders, never from its text.
+	cardMention = regexp.MustCompile(`(?i)<at\s+(?:id|user_id|email)\s*=[^<>]*>([^<]*)</at>`)
+	atStart     = regexp.MustCompile(`(?i)<at(\s+(?:id|user_id|email)\s*=)`)
+	openID      = regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`)
+)
+
+// The visible result may be a refusal before the turn even started. Only
+// questions the chat can answer carry the requester into the next turn.
+func (s *Service) finishCard(ctx context.Context, m *message, status string, v view, shown bool) error {
+	next := stateDone
+	if shown && m.Notify && (status == cardCompleted || status == cardWaiting || status == cardFailed) {
+		next, m.NoticeAt = stateNotice, now()
+		if _, question := questionBody(v.answer()); status == cardCompleted && question {
+			status = outcomeQuestion
+		}
+	}
+	_, err := s.setMessage(ctx, m, next, status, m.State)
+	return err
+}
+
+// A turn is ordered newest first. A direct reply names its question, even
+// when the update acknowledgement was delayed. Otherwise only the opening
+// message of a turn can answer a question that was already visible.
+func (q *message) responders(topic string, turn []*message) []string {
+	var ids []string
+	for i, msg := range turn {
+		parent := msg.input().ParentID
+		if parent != "" && parent != topic {
+			if parent != q.CardID && parent != q.NoticeID {
+				continue
+			}
+		} else if i != len(turn)-1 || msg.CreatedAt < q.NoticeAt {
+			continue
+		}
+		ids = append(ids, msg.SenderID)
+	}
+	return ids
+}
+
+// Walk back over messages taken into the same turn and replies to questions.
+func (s *Service) topicMentions(ctx context.Context, conv *conversation, m *message) (string, error) {
+	turn := []*message{m}
+	var rejectedAt int64
+	var replies []string
+	for before := m.ID; ; {
+		var prev message
+		err := s.db.QueryRowContext(ctx, `SELECT id, sender_id, outcome, created_at, notice_at, start_seq, card_id, notice_id, kind, body
+			FROM plugin_feishu_messages WHERE conversation_id = ? AND session_id = ? AND id < ?
+			AND (start_seq > 0 OR (? AND outcome = ?)) ORDER BY id DESC LIMIT 1`,
+			conv.ID, m.SessionID, before, rejectedAt == 0, cardFailed).
+			Scan(&before, &prev.SenderID, &prev.Outcome, &prev.CreatedAt, &prev.NoticeAt, &prev.StartSeq, &prev.CardID, &prev.NoticeID, &prev.Kind, &prev.Body)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		// A rejected submission can close a visible question, but never joins a turn.
+		if prev.StartSeq == 0 {
+			rejectedAt = prev.CreatedAt
+			continue
+		}
+		if prev.Outcome == outcomeQuestion && rejectedAt < prev.NoticeAt {
+			ids := prev.responders(conv.Topic, turn)
+			if len(ids) == 0 {
+				break
+			}
+			replies = append(replies, ids...)
+			turn = turn[:0]
+		} else if prev.Outcome != cardMerged || turn[0].StartSeq == 0 {
+			break
+		}
+		turn = append(turn, &prev)
+		rejectedAt = 0
+	}
+	// The latest other person who answered a question stays on the task until
+	// completion, even when the requester answers a later question themselves.
+	tag := func(id string) string { return fmt.Sprintf(`<at user_id="%s"></at>`, id) }
+	owner := turn[len(turn)-1].SenderID
+	var tags []string
+	if openID.MatchString(owner) {
+		tags = append(tags, tag(owner))
+	}
+	for _, id := range replies {
+		if id != owner && openID.MatchString(id) {
+			tags = append(tags, tag(id))
+			break
+		}
+	}
+	return strings.Join(tags, " "), nil
+}
+
+// The final card is already visible. A retry must not rewrite it or run the
+// agent again. Reuse the same reply UUID even across a plugin restart.
+func (s *Service) notifyTopic(ctx context.Context, rt *runtime, conv *conversation, m *message) error {
+	if m.Notify && conv.SessionID == m.SessionID && time.Since(time.UnixMilli(m.NoticeAt)) < cardSendWindow {
+		text, err := s.topicMentions(ctx, conv, m)
+		if err != nil {
+			return err
+		}
+		if text != "" {
+			m.NoticeID, err = rt.ops.ReplyText(ctx, conv.Topic, text, cardUUID(m.MessageID+" notify"))
+			if err != nil && !errors.Is(err, ErrRefused) {
+				return err
+			}
+		}
+	}
+	_, err := s.setMessage(ctx, m, stateDone, m.Outcome, stateNotice)
+	return err
+}
