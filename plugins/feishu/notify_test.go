@@ -113,12 +113,17 @@ func TestTopicMentionsSeparateQueuedRequestsFromAnswers(t *testing.T) {
 	w.addBot()
 	w.posted(1, 1, groupText("root", "", "ou_a", "@_user_1 first", atBot))
 	w.server.emit(1, evRunning)
-	w.posted(1, 2, groupText("other", "root", "ou_b", "@_user_1 separate request", atBot))
+	other := groupText("other", "root", "ou_b", "@_user_1 separate request", atBot)
+	other.ParentID = "om_card_1"
+	w.posted(1, 2, other)
 	// The second request was already in the queue when the question appeared.
 	w.server.emit(1, evSay("Input needed\nWhich one?"), evIdle("end_turn"))
 	w.wantNotice(1, "root", tagA)
-	w.finish(1, 2, "Second result")
+	w.server.emit(1, evRunning, evSay("Example: `<at id=ou_example></at>`"), evIdle("end_turn"))
 	w.wantNotice(2, "root", tagB)
+	if card := w.feishu.card(2); !strings.Contains(card, "ou_example") || strings.Contains(card, "<at ") {
+		t.Fatal(card)
+	}
 }
 
 func TestTopicMentionsUseTheQuestionActuallyRepliedTo(t *testing.T) {
@@ -128,11 +133,14 @@ func TestTopicMentionsUseTheQuestionActuallyRepliedTo(t *testing.T) {
 	}
 	// The card was visible before the update was acknowledged. Both answers
 	// belong to one turn, with the most recent answer first.
-	turn := []*message{reply("ou_c", "mention", 11), reply("ou_b", "card", 9)}
+	turn := []*message{reply("ou_c", "mention", 11), reply("ou_b", "card", 10)}
 	if got := strings.Join(q.responders("root", turn), ","); got != "ou_c,ou_b" {
 		t.Fatal(got)
 	}
 	if got := q.responders("root", []*message{reply("ou_b", "older_card", 11)}); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if got := q.responders("root", []*message{reply("ou_b", "root", 9)}); len(got) != 0 {
 		t.Fatal(got)
 	}
 }

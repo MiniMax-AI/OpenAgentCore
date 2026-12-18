@@ -16,17 +16,18 @@ const outcomeQuestion = "input_needed"
 var (
 	// Legacy agent prompts can still put a mention in the card. In notification
 	// mode only send mentions built from the actual senders, never from its text.
-	cardMention = regexp.MustCompile(`(?i)<at\s+(?:id|user_id|email)\s*=[^<>]*>([^<]*)</at>`)
+	// Preserve code examples as text, including examples of mention markup.
+	cardMention = regexp.MustCompile("(?is)(```.*?```|`[^`\\n]*`)|" + `<at\s+(?:id|user_id|email)\s*=[^<>]*>([^<]*)</at>`)
 	atStart     = regexp.MustCompile(`(?i)<at(\s+(?:id|user_id|email)\s*=)`)
 	openID      = regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`)
 )
 
 // The visible result may be a refusal before the turn even started. Only
 // questions the chat can answer carry the requester into the next turn.
-func (s *Service) finishCard(ctx context.Context, m *message, status string, v view, shown bool) error {
+func (s *Service) finishCard(ctx context.Context, m *message, status string, v view, firstAttempt int64, shown bool) error {
 	next := stateDone
 	if shown && m.Notify && (status == cardCompleted || status == cardWaiting || status == cardFailed) {
-		next, m.NoticeAt = stateNotice, now()
+		next, m.NoticeAt = stateNotice, firstAttempt
 		if _, question := questionBody(v.answer()); status == cardCompleted && question {
 			status = outcomeQuestion
 		}
@@ -35,18 +36,21 @@ func (s *Service) finishCard(ctx context.Context, m *message, status string, v v
 	return err
 }
 
-// A turn is ordered newest first. A direct reply names its question, even
-// when the update acknowledgement was delayed. Otherwise only the opening
-// message of a turn can answer a question that was already visible.
+// The same card exists while work is in progress. Even direct replies must
+// follow the first attempt to show the question, which may precede its ack.
+// For a merged turn (newest first) only direct replies and the opener count.
 func (q *message) responders(topic string, turn []*message) []string {
 	var ids []string
 	for i, msg := range turn {
+		if msg.CreatedAt < q.NoticeAt {
+			continue
+		}
 		parent := msg.input().ParentID
 		if parent != "" && parent != topic {
 			if parent != q.CardID && parent != q.NoticeID {
 				continue
 			}
-		} else if i != len(turn)-1 || msg.CreatedAt < q.NoticeAt {
+		} else if i != len(turn)-1 {
 			continue
 		}
 		ids = append(ids, msg.SenderID)

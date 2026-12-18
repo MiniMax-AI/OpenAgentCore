@@ -243,8 +243,9 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 			"OAC could not accept the message (HTTP %d). Check the agent and environment.")
 		m.SessionID = conv.SessionID
 		card := turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status))
+		firstAttempt := now()
 		err := s.thrice(ctx, func() error { return rt.ops.UpdateCard(ctx, m.CardID, card) })
-		return s.finishCard(ctx, m, cardFailed, view{}, err == nil)
+		return s.finishCard(ctx, m, cardFailed, view{}, firstAttempt, err == nil)
 	}
 	// A message found in "posting" was being posted when the plugin stopped: it may be in
 	// the session already.
@@ -364,6 +365,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 	taken, dirty, shown := false, false, ""
 	finish := func(status, reason string) bool {
 		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
+		firstAttempt := now()
 		// The final card matters most. Feishu not answering is waited out: the turn stays
 		// open and the sweep comes back to it. A card Feishu refuses is sent once more as
 		// plain text, so that what it cannot draw does not leave the person with "working";
@@ -376,7 +378,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			if err == nil || errors.Is(err, ErrRefused) {
-				return s.finishCard(ctx, m, status, v, err == nil) == nil
+				return s.finishCard(ctx, m, status, v, firstAttempt, err == nil) == nil
 			}
 			if attempt == 4 {
 				log.Printf("feishu: bot %s: the final card of message %s is not updated yet, will try again: %v", rt.id, m.MessageID, err)
@@ -430,7 +432,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			}
 			v.apply(ev)
 			if m.Notify && ev.Type == "agent.message" {
-				v.Text = strings.TrimSpace(cardMention.ReplaceAllString(v.Text, "$1"))
+				v.Text = strings.TrimSpace(cardMention.ReplaceAllString(v.Text, "$1$2"))
 				v.Text = atStart.ReplaceAllString(v.Text, "&lt;at$1")
 			}
 			dirty = true
