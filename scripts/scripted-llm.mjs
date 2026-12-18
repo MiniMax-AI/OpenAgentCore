@@ -67,7 +67,7 @@ export function startScriptedLLM(options = {}) {
     // such as the one that the sandbox was restarted, asks for nothing, and the model answers
     // the tool's result.
     const resultAt = lastNonReminder.findLastIndex((b) => b?.type === "tool_result");
-    const takenIn = lastNonReminder.slice(resultAt + 1).filter((b) => b?.type === "text" && /`[^`]+`/u.test(String(b.text ?? "")));
+    const takenIn = lastNonReminder.slice(resultAt + 1).filter((b) => b?.type === "text" && !isReminderOnly([b]) && /`[^`]+`/u.test(String(b.text ?? "")));
     if (resultAt >= 0 && takenIn.length === 0) {
       return {
         type: "text",
