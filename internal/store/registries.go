@@ -1755,6 +1755,10 @@ func (r *MySQLSkillRegistry) GetSkills(ctx context.Context, groupID string, refs
 		}
 		out = append(out, rec)
 	}
+	// Tell a driver where each skill's files mount, the same path the dispatcher mounts them at.
+	for i := range out {
+		out[i].MountPath = skillMountPath(skillSlugFromName(out[i].Name))
+	}
 	return out, nil
 }
 
@@ -3460,6 +3464,8 @@ func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
 		ModelUsage          TokenUsage `json:"model_usage"`
 		Usage               TokenUsage `json:"usage"`
 		Name                string     `json:"name"`
+		ToolName            string     `json:"tool_name"`
+		Result              string     `json:"result"`
 		EvaluatedPermission string     `json:"evaluated_permission"`
 	}
 	switch ev.Type {
@@ -3473,6 +3479,13 @@ func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
 		}
 	case "agent.tool_use":
 		if json.Unmarshal(ev.Body, &b) == nil && b.Name == "web_fetch" && b.EvaluatedPermission == "allow" {
+			u.WebFetchRequests++
+		}
+	case "user.tool_confirmation":
+		// An asked-then-allowed web_fetch: its req: was evaluated "ask" (not counted above), so the
+		// allowed confirmation counts it. An always-allowed fetch has no confirmation, so neither
+		// path double-counts.
+		if json.Unmarshal(ev.Body, &b) == nil && b.ToolName == "web_fetch" && b.Result == "allow" {
 			u.WebFetchRequests++
 		}
 	}

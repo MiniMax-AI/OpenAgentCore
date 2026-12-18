@@ -99,16 +99,35 @@ const wasm = quickJsRequire.resolve('@jitl/quickjs-wasmfile-release-sync/wasm');
 // pi-coding-agent's image helper reads photon_rs_bg.wasm from beside the bundle when it first resizes an image.
 const photon = createRequire(path.join(root, 'third_party/pi-mono/packages/coding-agent/package.json')).resolve('@silvia-odwyer/photon-node/photon_rs_bg.wasm');
 
+// The harness entry is a file this script writes to a temp dir that re-exports the core's own
+// index plus its skill and web_fetch tools, so all three ship in one module graph with one copy of
+// the module state the catalog window keeps. Nothing in the checkout is edited; the entry only
+// re-exports the checkout's unmodified sources. The re-exports are absent from the harness index,
+// so bundling them here adds the tools without a second bundle.
+const entryDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'mcode-core-entry-'));
+const harnessEntry = path.join(entryDir, 'harness-entry.ts');
+fs.writeFileSync(
+  harnessEntry,
+  [
+    `export * from ${JSON.stringify(path.join(root, 'packages/harness/src/index.ts'))};`,
+    `export { LocalSkillTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-skill.ts'))};`,
+    `export { LocalWebFetchTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-webfetch.ts'))};`,
+    `export { toRuntimeTool } from ${JSON.stringify(path.join(root, 'packages/agent-core/src/tools/bind.ts'))};`,
+    '',
+  ].join('\n'),
+);
+
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 const t0 = Date.now();
 const result = await build({
   ...common,
-  entryPoints: { harness: path.join(root, 'packages/harness/src/index.ts'), 'quickjs-worker': worker },
+  entryPoints: { harness: harnessEntry, 'quickjs-worker': worker },
   outdir: out,
   entryNames: '[name]',
   outExtension: { '.js': '.mjs' },
 });
+fs.rmSync(entryDir, { recursive: true, force: true });
 // run_code resolves `./quickjs-worker.js` beside the caller; keep that exact file name.
 fs.renameSync(path.join(out, 'quickjs-worker.mjs'), path.join(out, 'quickjs-worker.js'));
 fs.copyFileSync(wasm, path.join(out, 'emscripten-module.wasm'));

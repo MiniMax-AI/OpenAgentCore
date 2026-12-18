@@ -215,6 +215,9 @@ func TestRegistriesAndSessionLifecycle(t *testing.T) {
 	if err != nil || len(gotSkills) != 1 || gotSkills[0].Version != "a2" {
 		t.Fatalf("expected latest published version a2, got %+v err=%v", gotSkills, err)
 	}
+	if gotSkills[0].MountPath != "/mnt/session/skills/pdf" {
+		t.Fatalf("GetSkills mount_path = %q, want /mnt/session/skills/pdf", gotSkills[0].MountPath)
+	}
 
 	env, err := envs.Create(ctx, grp, "dev-env", "desc", "cloud", contracts.RawJSON(`{"type":"cloud"}`), contracts.RawJSON(`{"type":"limited"}`), nil)
 	if err != nil {

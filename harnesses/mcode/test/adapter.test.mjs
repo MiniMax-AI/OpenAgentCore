@@ -4,7 +4,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
-import { pendingToolCalls } from '../adapter/pending.mjs';
+import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
+import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
+import { closingStopReason, newDrive, runDrive } from '../adapter/drive.mjs';
+import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
+import { createSteering } from '../adapter/steering.mjs';
+import { createPermissions } from '../adapter/permissions.mjs';
+import { createSkillReader } from '../adapter/skills.mjs';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -20,8 +29,129 @@ function stubH() {
       }
     },
     createSinkCanonicalHistory: ({ sink }) => ({ provider: sink }),
+    // A deterministic stand-in for the core's semantic revision: order-independent over records,
+    // ignoring the history_artifact marker, which is enough for the commit mapping's decisions.
+    semanticHistoryRevision: (records) =>
+      'rev:' + JSON.stringify((records || []).map((r) => ({ ...r, history_artifact: undefined }))),
   };
 }
+
+// A drive whose context head holds the given located records (each {seq, record}).
+function commitDrive(records = []) {
+  const calls = { appendContext: [], archives: [] };
+  const drive = {
+    ref: { sessionId: 'sess_1', threadId: 'main' },
+    ports: {
+      log: {
+        context: async () => ({ revision: records.length, records }),
+        archives: async () => calls.archives,
+        archiveRecords: async () => [],
+      },
+      writer: {
+        appendContext: async (expectedRevision, events) => calls.appendContext.push({ expectedRevision, events }),
+      },
+    },
+  };
+  return { drive, calls };
+}
+
+const userRec = (seq, text) => ({ seq, record: { message_id: `msg-user-v1-${seq}`, message: { role: 'user', content: [{ type: 'text', text }] } } });
+
+test('commit archives the pre-image then switches to the summary, keeping records by reference', async () => {
+  const H = stubH();
+  const kept = userRec(1, 'hello');
+  const { drive, calls } = commitDrive([kept]);
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  const summary = { message_id: 'msg-sum-1', history_artifact: { generation: 1 }, message: { role: 'compactionSummary', content: 'summary' } };
+  const archiveRecords = [kept.record];
+  await sink.commit('sess_1', {
+    expectedRevision: '1',
+    active: [summary, kept.record],
+    archives: [{ generation: 0, compactionId: 'ctx_0', revision: H.semanticHistoryRevision(archiveRecords), records: archiveRecords }],
+  });
+  assert.equal(calls.appendContext.length, 1);
+  const { expectedRevision, events } = calls.appendContext[0];
+  assert.equal(expectedRevision, 1);
+  // Archived first (the whole context, so no explicit entries), then the compacted base.
+  assert.equal(events[0].type, 'agent.thread_context_archived');
+  assert.equal(events[0].body.compaction_id, 'ctx_0');
+  assert.equal(events[0].body.context, undefined, 'the archive equals the context, so OAC resolves it before the event');
+  assert.equal(events[1].type, 'agent.thread_context_compacted');
+  // The summary is new (inline); the kept user record is carried by reference (message_id + seq).
+  assert.deepEqual(events[1].body.context[0], { record: summary });
+  assert.deepEqual(events[1].body.context[1], { message_id: 'msg-user-v1-1', seq: 1 });
+});
+
+test('commit writes explicit archive entries when the archive differs from the active context', async () => {
+  const H = stubH();
+  const inCtx = userRec(1, 'hello');
+  const { drive, calls } = commitDrive([inCtx]);
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  // The archive holds the context record plus one the context no longer has.
+  const extra = { message_id: 'msg-a-9', message: { role: 'assistant', content: 'older' } };
+  await sink.commit('sess_1', {
+    expectedRevision: '1',
+    active: [{ message_id: 'msg-sum-1', history_artifact: { generation: 1 }, message: { role: 'compactionSummary', content: 's' } }],
+    archives: [{ generation: 0, compactionId: 'ctx_0', revision: 'rev:different', records: [inCtx.record, extra] }],
+  });
+  const archived = calls.appendContext[0].events[0];
+  assert.ok(Array.isArray(archived.body.context), 'a differing archive carries explicit entries');
+  assert.deepEqual(archived.body.context[0], { message_id: 'msg-user-v1-1', seq: 1 });
+  assert.deepEqual(archived.body.context[1], { record: extra });
+});
+
+test('commit refuses a detached archive and a commit with no archives', async () => {
+  const { drive } = commitDrive([]);
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [], detached: { generation: 0 } }), /detached/);
+  await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [] }), /no archives/);
+});
+
+test('commit refuses a new user record in the active history (its input consumption would be lost)', async () => {
+  const H = stubH();
+  const { drive } = commitDrive([]);
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  await assert.rejects(
+    sink.commit('sess_1', {
+      expectedRevision: '0',
+      active: [{ message_id: 'msg-user-v1-5', message: { role: 'user', content: [{ type: 'text', text: 'new' }] } }],
+      archives: [{ generation: 0, compactionId: 'ctx_0', revision: 'rev:x', records: [] }],
+    }),
+    /user record/,
+  );
+});
+
+test('commit maps a revision conflict to the core HistoryMutationError', async () => {
+  const H = stubH();
+  const { drive } = commitDrive([]);
+  drive.ports.writer.appendContext = async () => {
+    const e = new Error('revision changed');
+    e.name = 'RevisionConflictError';
+    throw e;
+  };
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  await assert.rejects(
+    sink.commit('sess_1', {
+      expectedRevision: '0',
+      active: [{ message_id: 'msg-sum-1', history_artifact: { generation: 1 }, message: { role: 'compactionSummary', content: 's' } }],
+      archives: [{ generation: 0, compactionId: 'ctx_0', revision: 'rev:x', records: [] }],
+    }),
+    (err) => err instanceof H.HistoryMutationError && err.code === 'revision-conflict',
+  );
+});
+
+test('listArchives maps stored archives to the codec key, and readArchive returns their records', async () => {
+  const H = stubH();
+  const { drive } = commitDrive([]);
+  drive.ports.log.archives = async () => [{ seq: 4, generation: 0, compaction_id: 'ctx_0', revision: 'rev:x' }];
+  drive.ports.log.archiveRecords = async (a) => {
+    assert.equal(a.compaction_id, 'ctx_0');
+    return [{ seq: 1, record: { message_id: 'msg-user-v1-1' } }];
+  };
+  const { sink } = createHistorySink(H, () => ({ ports: drive.ports, drive }));
+  assert.deepEqual(await sink.listArchives('sess_1'), [{ compactionId: 'ctx_0', generation: 0 }]);
+  assert.deepEqual(await sink.readArchive('sess_1', { compactionId: 'ctx_0', generation: 0 }), [{ message_id: 'msg-user-v1-1' }]);
+});
 
 function recordingDrive(threadId = 'main') {
   const calls = { appendContext: [], putToolResult: [], context: { revision: 0, records: [] } };
@@ -122,11 +252,205 @@ test('a revision conflict maps to the core HistoryMutationError', async () => {
   );
 });
 
-test('commit and rewind staging fail loudly rather than dropping history', async () => {
+test('rewind staging fails loudly rather than dropping history', async () => {
   const { drive } = recordingDrive();
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
-  await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [] }), /does not support/);
   await assert.rejects(sink.saveRewindStage('sess_1', {}), /rewind/);
+});
+
+test('the disclosure guard blocks the core-injected tools and lets gated tools run', async () => {
+  const guard = disclosureToolGuard();
+  // Every offered tool the adapter does not contribute (the two the core always exposes) is
+  // refused before it can run ungated.
+  for (const name of DISCLOSURE_TOOLS) {
+    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
+    assert.equal(decision?.block, true, `${name} is blocked`);
+    assert.match(decision.reason, new RegExp(name));
+  }
+  // Every tool the adapter contributes and gates (the six core tools, skill, web_fetch) runs.
+  for (const name of ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'skill', 'web_fetch']) {
+    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
+    assert.equal(decision, undefined, `${name} is allowed through to its gate`);
+  }
+});
+
+// continuationSpec delegates the tail verdict to the core's inspectContinuationHistory. These
+// tests stub it so the adapter's own decisions (which flags, when null) are what is asserted.
+function contH(verdict) {
+  return {
+    inspectContinuationHistory: (records, ctx) => {
+      contH.lastCtx = ctx;
+      return typeof verdict === 'function' ? verdict(records, ctx) : verdict;
+    },
+  };
+}
+
+test('continuationSpec continues a custom tail (the core calls it available)', () => {
+  const H = contH((records, ctx) => (ctx.compactedInTurn ? 'available' : 'available'));
+  const records = [{ message: { role: 'user', content: 'go' } }, { message: { role: 'custom', content: 'session_identity_reminder' } }];
+  assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail' });
+});
+
+test('continuationSpec continues a compaction summary tail with the sampling flags', () => {
+  const H = contH('available');
+  const records = [{ message: { role: 'compactionSummary', content: 'summary' } }];
+  assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail', interruptedToolCalls: true, fromCompactionSummary: true });
+  assert.equal(contH.lastCtx.compactedInTurn, true, 'a summary tail is inspected as compacted-in-turn');
+});
+
+test('continuationSpec continues a toolResult tail with a plain tail resume', () => {
+  const H = contH('available');
+  const records = [{ message: { role: 'toolResult', toolCallId: 'a', content: 'done' } }];
+  assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail' });
+});
+
+test('continuationSpec idles a finished turn (the core answers unavailable or waiting-for-user)', () => {
+  assert.equal(continuationSpec(contH('unavailable'), [{ message: { role: 'assistant', content: 'done' } }]), null);
+  assert.equal(continuationSpec(contH('waiting-for-user'), [{ message: { role: 'toolResult', content: 'ask' } }]), null);
+  assert.equal(continuationSpec(contH('available'), []), null);
+});
+
+test('imageAttachments turns input image blocks into named core attachments', () => {
+  const ev = {
+    seq: 5,
+    body: {
+      content: [
+        { type: 'text', text: 'what is this' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'REVG' } },
+      ],
+    },
+  };
+  assert.deepEqual(imageAttachments(ev), [
+    { type: 'image', mimeType: 'image/jpeg', fileName: '5-0.jpeg', dataUrl: 'data:image/jpeg;base64,QUJD' },
+    { type: 'image', mimeType: 'image/png', fileName: '5-1.png', dataUrl: 'data:image/png;base64,REVG' },
+  ]);
+  assert.deepEqual(imageAttachments({ seq: 1, body: { content: [{ type: 'text', text: 'hi' }] } }), []);
+});
+
+test('the asset materializer hands the core the bytes inline and reads no file', async () => {
+  const mat = createAssetMaterializer();
+  const r = await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment: { fileName: '5-0.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJD' } });
+  assert.equal(r.filePath, '5-0.png');
+  assert.equal(r.kind, 'image');
+  assert.equal(r.mimeType, 'image/png');
+  assert.equal(r.inlineMedia.id, '1-0');
+  assert.equal(r.inlineMedia.data, 'QUJD');
+  assert.equal(r.inlineMedia.sizeBytes, 3);
+});
+
+function steerDrive(unconsumed) {
+  const drive = {
+    ref: { sessionId: 's', threadId: 'main' },
+    steering: { carried: new Set(), claimed: new Set() },
+    ports: { log: { unconsumedInputs: async () => unconsumed } },
+  };
+  return drive;
+}
+
+test('drainSteering drains every pending user message and notice, in seq order, once each', async () => {
+  const inputs = [
+    { seq: 2, type: 'user.message', body: { content: [{ type: 'text', text: 'first' }] } },
+    { seq: 4, type: 'system.message', body: { text: 'the sandbox was restarted' } },
+    { seq: 3, type: 'user.message', body: { content: [{ type: 'text', text: 'second' }] } },
+  ];
+  const drive = steerDrive(inputs);
+  const control = createSteering(drive);
+  const drained = await control.drainSteering();
+  // All three, oldest first; the notice rides along as a steering message.
+  assert.deepEqual(drained.map((m) => m.userMessageId), ['msg-user-v1-2', 'msg-user-v1-3', 'msg-user-v1-4']);
+  assert.equal(drained[0].genuineUserQueryText, 'first');
+  assert.equal(drained[2].genuineUserQueryText, 'the sandbox was restarted');
+  // Claimed, so a second drain returns nothing.
+  assert.deepEqual(await control.drainSteering(), []);
+  // restoreSteering unclaims, so they drain again.
+  await control.restoreSteering(drained);
+  assert.equal((await control.drainSteering()).length, 3);
+});
+
+test('drainSteering does not re-drain the input the request already carries', async () => {
+  const drive = steerDrive([{ seq: 7, type: 'user.message', body: { content: [{ type: 'text', text: 'carried' }] } }]);
+  drive.steering.carried.add(7);
+  assert.deepEqual(await createSteering(drive).drainSteering(), []);
+});
+
+test('startsTurn starts a turn only for a user.message with content, never a notice', () => {
+  assert.equal(startsTurn({ type: 'user.message', body: { content: [{ type: 'text', text: 'hi' }] } }), true);
+  assert.equal(startsTurn({ type: 'user.message', body: { content: [{ type: 'image', source: {} }] } }), true);
+  // A sandbox notice carries text but must not start a turn.
+  assert.equal(startsTurn({ type: 'system.message', body: { text: 'the sandbox was restarted' } }), false);
+  assert.equal(startsTurn({ type: 'user.message', body: { content: [] } }), false);
+});
+
+test('tryBeginClose holds for a pending message and closes when final', async () => {
+  const drive = steerDrive([{ seq: 9, type: 'user.message', body: { content: [{ type: 'text', text: 'late' }] } }]);
+  const control = createSteering(drive);
+  assert.deepEqual(await control.tryBeginClose({}), { closed: false, reason: 'steer-pending' });
+  assert.deepEqual(await control.tryBeginClose({ final: true }), { closed: true });
+  const empty = createSteering(steerDrive([]));
+  assert.deepEqual(await empty.tryBeginClose({}), { closed: true });
+});
+
+test('the skill tool is allowed even when the toolset default asks, and bash still asks', async () => {
+  const agent = { tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }] };
+  const perms = createPermissions({ ref: { sessionId: 's', threadId: 'main' } }, agent, { request: async () => 'allowOnce' });
+  assert.equal((await perms.decisions.check({ toolName: 'skill' })).behavior, 'allow');
+  assert.equal((await perms.decisions.check({ toolName: 'bash' })).behavior, 'ask');
+});
+
+test('the skill reader returns a skill body and its mount location by name', async () => {
+  const reader = createSkillReader([{ name: 'report-writer', skillMd: '# how to', mount_path: '/mnt/session/skills/report-writer' }]);
+  assert.deepEqual(await reader.readSkill('report-writer'), { content: '# how to', location: '/mnt/session/skills/report-writer', sourceKind: 'oac' });
+  assert.equal(await reader.readSkill('missing'), undefined);
+});
+
+test('the vendored web_fetch fetcher is a byte copy of builtin, so mcode fetches as builtin does', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const [vendored, builtin] of [
+    ['../adapter/web-fetch.mjs', '../../builtin/web-fetch.mjs'],
+    ['../adapter/runtime/policy.mjs', '../../builtin/runtime/policy.mjs'],
+  ]) {
+    assert.deepEqual(readFileSync(join(here, vendored)), readFileSync(join(here, builtin)), `${vendored} must equal ${builtin}`);
+  }
+});
+
+test('closingStopReason returns the closing idle after the tail, not a requires_action pause', async () => {
+  const ports = (idles) => ({ log: { read: async () => idles } });
+  // A plain idle after the tail: the turn closed end_turn.
+  assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'end_turn' } } }]), 5), { type: 'end_turn' });
+  // An interrupt close is reported as interrupted, so it can be re-asserted unchanged.
+  assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'interrupted' } } }]), 5), { type: 'interrupted' });
+  // A requires_action pause is in place, not a close.
+  assert.equal(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'requires_action' } } }]), 5), null);
+  // An idle before the tail (an earlier turn) does not count.
+  assert.equal(await closingStopReason(ports([{ seq: 3, body: { stop_reason: { type: 'end_turn' } } }]), 5), null);
+  assert.equal(await closingStopReason(ports([]), 5), null);
+});
+
+test('a bare wake on a turn that closed interrupted re-idles interrupted and does not re-sample', async () => {
+  // The /stop case: the tail is the interrupt tool result (seq 4), the closing idle interrupted
+  // follows it (seq 5). A notice then wakes the idle thread; DECIDE must re-idle, not continue.
+  const appended = [];
+  let sampled = false;
+  const ports = {
+    log: {
+      context: async () => ({ revision: 4, records: [{ record: { role: 'assistant', content: [{ type: 'text', text: 'stopped' }] } }] }),
+      unconsumedInputs: async () => [{ type: 'system.message', seq: 6, body: { text: 'the sandbox was restarted' } }],
+      interrupts: async () => [],
+      read: async () => [{ seq: 5, body: { stop_reason: { type: 'interrupted' } } }],
+    },
+    writer: { append: async (evs) => { appended.push(...evs); } },
+  };
+  const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
+  drive.ports = ports;
+  // H.inspectContinuationHistory would be the only re-sample path; mark it so a call is caught.
+  const engine = { H: { inspectContinuationHistory: () => { sampled = true; return { resumeFrom: 'tail' }; } } };
+  const reply = await runDrive(engine, drive, null);
+  assert.equal(reply.closed, true);
+  assert.equal(sampled, false, 'a closed turn must not be re-sampled by a bare wake');
+  const idles = appended.filter((e) => e.type === 'session.status_idle');
+  assert.equal(idles.length, 1, 'exactly one idle re-asserted');
+  assert.deepEqual(idles[0].body.stop_reason, { type: 'interrupted' }, 'interrupted is preserved, not rewritten to end_turn');
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {

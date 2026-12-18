@@ -38,17 +38,23 @@ export function createEventPorts(getDrive, logEvent = () => {}) {
     },
   };
 
+  // The core streams assistant deltas as RuntimeEventType 1 (STREAM_RESP), whose payload carries a
+  // JSON string `stream_resp` of `{type, agent_message_chunk}`. type 6 is a streaming chunk; the
+  // adapter maps its thinking_content and msg_content to builtin's preview entries so PreviewToCMA
+  // turns them into event_start and event_delta frames. The chunk's msg_id equals the record's
+  // message_id (alignAssistantMessageIds), so the preview ids match the committed events'. tool
+  // call chunks and the final agent_message (type 2) emit nothing, as on builtin.
   const stream = {
     projectRuntimeEvent: async ({ event }) => {
       const drive = getDrive();
-      if (!drive) return undefined;
-      const text = streamText(event);
-      if (!text) return undefined;
-      // Previews are best-effort: a failed preview never fails the turn.
+      if (!drive || event?.type !== 1) return undefined;
+      const chunk = parseChunk(event);
+      if (!chunk) return undefined;
+      const entries = previewEntries(drive, chunk);
+      if (entries.length === 0) return undefined;
+      // Previews are best effort: a failed preview never fails the turn.
       try {
-        await drive.ports.previews.append(drive.ref.sessionId, [
-          { thread_id: drive.ref.threadId, kind: 'assistant_text', text },
-        ]);
+        await drive.ports.previews.append(drive.ref.sessionId, entries);
       } catch {
         /* ignore preview failures */
       }
@@ -73,13 +79,57 @@ export function createEventPorts(getDrive, logEvent = () => {}) {
   return { events };
 }
 
-function streamText(event) {
-  const p = event?.payload;
-  if (!p) return '';
-  if (typeof p.text === 'string') return p.text;
-  if (typeof p.delta === 'string') return p.delta;
-  if (p.delta && typeof p.delta.text === 'string') return p.delta.text;
-  return '';
+// The agent_message_chunk of a STREAM_RESP event, or null. The payload's stream_resp is a JSON
+// string; only a type-6 chunk carries streaming content.
+function parseChunk(event) {
+  const raw = event?.payload?.stream_resp;
+  if (typeof raw !== 'string') return null;
+  let sr;
+  try {
+    sr = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (sr?.type !== 6 || !sr.agent_message_chunk) return null;
+  return sr.agent_message_chunk;
+}
+
+// The builtin-shaped preview entries for one chunk, tracking per-message stream state on the drive:
+// a `start` opens a message's previews (resetting the channel), `thinking_start`/`thinking_delta`
+// and `text_start`/`text_delta` carry the content, and `done` closes it. The thinking index counts
+// thinking runs in the message from 0, the same index projection.go gives the committed events.
+function previewEntries(drive, chunk) {
+  const msgId = chunk.msg_id;
+  if (!msgId) return [];
+  if (!drive.previewState) drive.previewState = new Map();
+  let st = drive.previewState.get(msgId);
+  const out = [];
+  if (!st) {
+    st = { thinkingIndex: -1, inThinking: false, textStarted: false };
+    drive.previewState.set(msgId, st);
+    out.push({ type: 'start', msg_id: msgId, index: 0 });
+  }
+  if (typeof chunk.thinking_content === 'string' && chunk.thinking_content.length > 0) {
+    if (!st.inThinking) {
+      st.inThinking = true;
+      st.thinkingIndex += 1;
+      out.push({ type: 'thinking_start', msg_id: msgId, index: st.thinkingIndex });
+    }
+    out.push({ type: 'thinking_delta', msg_id: msgId, index: st.thinkingIndex, delta: chunk.thinking_content });
+  } else if (typeof chunk.msg_content === 'string' && chunk.msg_content.length > 0) {
+    st.inThinking = false;
+    if (!st.textStarted) {
+      st.textStarted = true;
+      out.push({ type: 'text_start', msg_id: msgId, index: 0 });
+    }
+    out.push({ type: 'text_delta', msg_id: msgId, index: 0, delta: chunk.msg_content });
+  } else if (chunk.finish === true) {
+    out.push({ type: 'done', msg_id: msgId, index: 0 });
+  } else {
+    // A tool_calls chunk or an empty chunk: nothing to preview.
+    return [];
+  }
+  return out;
 }
 
 function safeShallow(value) {

@@ -16,6 +16,31 @@ test('the core bundle and its side files are present', () => {
   }
 });
 
+test('the core bundle exports the harness factory and the two tools folded into it', async () => {
+  const H = await import(coreEntry);
+  // The harness and its history/skills/usage/continuation mechanisms the adapter builds on.
+  for (const name of [
+    'createHarness',
+    'createSinkCanonicalHistory',
+    'createSkillReceiptStore',
+    'createComputeCoreTools',
+    'planPromptSkillCatalog',
+    'inspectContinuationHistory',
+    'semanticHistoryRevision',
+    'sanitizePtcSafetyHistoryMessage',
+    'HistoryMutationError',
+  ]) {
+    assert.equal(typeof H[name], 'function', `core exports ${name}`);
+  }
+  assert.equal(typeof H.UNBOUNDED_HARNESS_LIMITS, 'object', 'core exports UNBOUNDED_HARNESS_LIMITS');
+  assert.equal(typeof H.historyArtifactCodec, 'object', 'core exports historyArtifactCodec');
+  // The skill and web_fetch tools and the binder, added by build-core.mjs's combined entry. These
+  // are not in the harness index, so their presence proves the extra entry built into the bundle.
+  assert.equal(typeof H.LocalSkillTool, 'function', 'core bundle exports LocalSkillTool');
+  assert.equal(typeof H.LocalWebFetchTool, 'function', 'core bundle exports LocalWebFetchTool');
+  assert.equal(typeof H.toRuntimeTool, 'function', 'core bundle exports toRuntimeTool');
+});
+
 test('createHarness builds a harness from the core bundle', async () => {
   const H = await import(coreEntry);
   assert.equal(typeof H.createHarness, 'function', 'core exports createHarness');

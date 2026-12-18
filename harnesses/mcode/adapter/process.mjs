@@ -4,16 +4,19 @@
 // cancel, ring). Nothing it holds survives the process; a new process rebuilds it and continues
 // each session from OAC events alone.
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createRunnerPorts } from './runner-ports.mjs';
 import { createHistorySink } from './history.mjs';
 import { createEventPorts } from './events.mjs';
 import { newDrive, runDrive } from './drive.mjs';
 import { createApproval } from './approvals.mjs';
+import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 
-const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1'];
+const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1'];
+// Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
+// built-in window trigger is used.
+const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
 
 export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
@@ -36,9 +39,19 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // Selects the command-line product policy, so the permission port sees the core's builtin
       // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
       cliProductPolicy: true,
+      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke); the
+      // adapter contributes no MCP or deferred tools, so builtin parity offers neither.
+      toolPolicyGuard: disclosureToolGuard(),
+      // Give each assistant message a display id equal to its record's message_id, so a streamed
+      // chunk's msg_id matches the committed event's id and the live previews share ids with the
+      // final agent.message and agent.thinking events (as on builtin).
+      alignAssistantMessageIds: true,
     },
     compaction: {
-      compactionTriggerAt: () => undefined,
+      // The core's own trigger (about 95% of the window less an output reserve). A test may set an
+      // explicit token count with MCODE_COMPACTION_TRIGGER_TOKENS to exercise compaction against a
+      // scripted model without a large window; unset (production) uses the built-in trigger.
+      compactionTriggerAt: COMPACTION_TRIGGER_TOKENS > 0 ? () => COMPACTION_TRIGGER_TOKENS : () => undefined,
       toolResults: () => undefined,
       checkpointRequestMessages: (messages) => messages,
     },
@@ -53,31 +66,15 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
         warn: (_fields, message) => console.error('[mcode core.warn]', message),
         error: (_fields, message) => console.error('[mcode core.error]', message),
       },
+      // Count a physical model request in flight, so the hold watchdog can tell a request from a
+      // sandbox-operation or approval wait. The usage span is written by the accounting recorder
+      // (adapter/accounting.mjs), which knows the request's <callId>:<attempt> and its tokens;
+      // observeLLMRequest's info does not, so it writes no span.
       observeLLMRequest: (info) => {
         const drive = getDriveForSession(info?.sessionId);
         if (drive) drive.waits.models += 1;
-        const startedAtMs = info?.startedAtMs ?? Date.now();
-        return (settled) => {
-          if (drive) {
-            drive.waits.models -= 1;
-            // One span per model request. Token buckets are not exposed by the core's
-            // observability port in v0.8.5 (settled carries only endedAtMs and cacheOutcome), so
-            // model_usage is empty here; the span still records the request for counting.
-            void drive.ports.writer
-              .append([{
-                type: 'span.model_request_end',
-                affects: '',
-                body: {
-                  model_request_id: `mr-${randomUUID().slice(0, 8)}`,
-                  model: info?.model || drive.llm.model || '',
-                  model_usage: {},
-                  caller: info?.caller || 'turn',
-                  cache: settled?.cacheOutcome,
-                  ms: (settled?.endedAtMs ?? Date.now()) - startedAtMs,
-                },
-              }], {})
-              .catch(() => {});
-          }
+        return () => {
+          if (drive) drive.waits.models -= 1;
         };
       },
     },

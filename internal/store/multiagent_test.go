@@ -355,6 +355,23 @@ func TestSegmentsBudgetsAndHelperSessions(t *testing.T) {
 	if used, err := sessions.AggregateSessionUsage(ctx, parent.SessionID); err != nil || used.WebFetchRequests != 1 || used.InputTokens != 70 {
 		t.Fatalf("usage %+v, %v", used, err)
 	}
+	// An asked-then-allowed web_fetch: the ask req: is not counted (evaluated "ask"), the allowed
+	// confirmation is, and the confirmation carries the tool name read from its req:.
+	_, _ = sl.PostEvent(ctx, mainRef, contracts.NewEvent{
+		Type:      "agent.tool_use",
+		DedupeKey: contracts.DedupeToolUse("tu_ask"),
+		Body:      contracts.RawJSON(`{"tool_use_id":"tu_ask","name":"web_fetch","tool_name":"web_fetch","input":{"url":"https://example.com"},"evaluated_permission":"ask"}`),
+	})
+	if err := sl.RecordToolConfirmation(ctx, mainRef, "tu_ask", contracts.RawJSON(`{"result":"allow"}`)); err != nil {
+		t.Fatalf("RecordToolConfirmation: %v", err)
+	}
+	cfm, _ := es.ByDedupe(ctx, parent.SessionID, contracts.DedupeConfirmation(mainRef.ThreadID, "tu_ask"))
+	if cfm == nil || !strings.Contains(string(cfm.Body), `"tool_name":"web_fetch"`) {
+		t.Fatalf("confirmation did not carry the tool name from its req: %v", cfm)
+	}
+	if used, err := sessions.AggregateSessionUsage(ctx, parent.SessionID); err != nil || used.WebFetchRequests != 2 {
+		t.Fatalf("asked-then-allowed web_fetch not metered once: %+v, %v", used, err)
+	}
 	// Disarm once returns true, second returns false.
 	if armed, _ := segs.DisarmBudgetWebhook(ctx, parent.SessionID); !armed {
 		t.Fatalf("expected first DisarmBudgetWebhook=true")

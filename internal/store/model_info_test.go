@@ -135,7 +135,8 @@ func TestModelConfigInfoIsPulledAndManualValuesWin(t *testing.T) {
 	}
 	// What the config states reaches the harness: the limits, and no thinking level for a
 	// model said not to reason.
-	if cfg, err := models.ResolveDriverLLMConfig(ctx, grp, "qwen"); err != nil || cfg.ContextWindow != 32000 || cfg.MaxTokens != 8192 || cfg.ThinkingLevel != "" {
+	if cfg, err := models.ResolveDriverLLMConfig(ctx, grp, "qwen"); err != nil || cfg.ContextWindow != 32000 || cfg.MaxTokens != 8192 || cfg.ThinkingLevel != "" ||
+		len(cfg.InputModalities) != 2 || cfg.InputModalities[0] != "text" || cfg.InputModalities[1] != "image" {
 		t.Fatalf("driver config: %+v, %v", cfg, err)
 	}
 	// A null clears; the next pull fills the place again from whoever states it.

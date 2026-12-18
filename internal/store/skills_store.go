@@ -21,6 +21,14 @@ const maxSkillUploadTotalBytes = 16 << 20 // 16 MiB
 
 var skillSlugRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
+// skillMountPath is where a skill's files mount in the session sandbox, the one rule both the mount
+// bundle and GetSkills use so a driver's mount_path matches what the dispatcher mounts.
+func skillMountPath(slug string) string { return "/mnt/session/skills/" + slug }
+
+// skillSlugFromName derives a skill's mount slug from its (frontmatter) name, the ingestion rule's
+// primary path. The CI install smoke checks the path resolves against the real mount.
+func skillSlugFromName(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
 // SkillUploadFile represents a single file entry uploaded in a multipart skill request.
 type SkillUploadFile struct {
 	RelPath string
@@ -825,7 +833,7 @@ func (r *MySQLSkillRegistry) LoadSkillMountBundleTx(ctx context.Context, q sqlQu
 	return &contracts.SandboxSkillMount{
 		SkillID:   skillID,
 		Slug:      slug,
-		MountPath: "/mnt/session/skills/" + slug,
+		MountPath: skillMountPath(slug),
 		Files:     files,
 	}, nil
 }

@@ -28,6 +28,9 @@ export function createCallLedger(drive) {
       };
     },
     async request(toolUseId, name, input, permission) {
+      // skill and web_fetch run in the driver, not the sandbox, so their req: carries no dispatch:
+      // a dispatch would make OAC count the call as a sandbox request with a result timeout.
+      const inProcess = name === 'skill' || name === 'web_fetch';
       await ports.writer.requestTool({
         type: 'agent.tool_use',
         affects: '',
@@ -40,7 +43,7 @@ export function createCallLedger(drive) {
           input,
           evaluated_permission: permission,
           // Idempotency is left to the store, which reads the engine's manifest idempotent_tools.
-          dispatch: { kind: 'sandbox_ops', result_timeout_ms: drive.resultTimeoutMs },
+          ...(inProcess ? {} : { dispatch: { kind: 'sandbox_ops', result_timeout_ms: drive.resultTimeoutMs } }),
         },
       });
     },

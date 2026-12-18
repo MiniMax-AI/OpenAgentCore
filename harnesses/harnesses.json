@@ -36,7 +36,7 @@
     },
     {
       "id": "mcode",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dir": "mcode",
       "driver": {
         "runtime": "node",
@@ -48,13 +48,14 @@
       "protocol": 1,
       "capabilities": [
         "resume_by_call_id.v1",
-        "sandbox_ops.v1"
+        "sandbox_ops.v1",
+        "skills.v1"
       ],
       "model_protocols": [
         "anthropic-messages",
         "openai-completions"
       ],
-      "thinking": false,
+      "thinking": true,
       "idempotent_tools": [
         "read",
         "grep",

@@ -197,7 +197,8 @@ four counts: `input_tokens` that were neither read from a cache nor written to o
 tokens are output tokens and are counted there, once. An `openai-completions` endpoint
 does not report cache writes, so that count stays 0 for its models. A thread's `usage` and
 the tokens of a usage segment are the same counts. `web_fetch_requests` counts the
-`web_fetch` calls that ran.
+`web_fetch` calls that ran: an allowed call from its `agent.tool_use`, and an asked-then-allowed
+call from its `user.tool_confirmation` (which carries the confirmed call's `tool_name`), each once.
 
 ### Budgets
 
@@ -310,6 +311,7 @@ builders are in `contracts.go`:
 | `cst:<thread_id>:<tool_use_id>` | Custom tool result |
 | `use:<thread_id>:<event_id>` | Input event consumed by a turn |
 | `thr:<thread_id>`, `tarc:<thread_id>` | Thread created, thread archived |
+| `mr:<call_id>:<attempt>` | A model request's usage span (an engine that meters each physical attempt) |
 
 ## Lock order
 
@@ -475,7 +477,12 @@ fails when the files of a bundled harness differ from the latest release tag whi
 
 A driver reports each model request with a `span.model_request_end` event whose
 `model_usage` holds the four counts of [usage](#usage) under those names. That event is
-the only place the server reads tokens from.
+the only place the server reads tokens from. A driver that meters each physical attempt keys the
+event `mr:<call_id>:<attempt>`, so a retried or re-run request counts once.
+
+A driver reads two optional fields the server fills for it, both ignored by the bundled engine: a
+model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),
+and a skill record's `mount_path` (where the dispatcher mounts that skill's files).
 
 ## Sandbox providers
 

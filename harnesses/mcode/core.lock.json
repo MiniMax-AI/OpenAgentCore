@@ -5,7 +5,7 @@
   "archive": "git archive --format=tar --prefix=minimax-code/ v0.8.5",
   "archive_sha256": "5f63e6bb06704e800ff184319fafd100c8170bb5fd5b0f12d78396d7e55f479d",
   "files": {
-    "harness.mjs": "36a6917d528ad14ee5747b08c8f55ebe553acaad64a131e5eb9c1e238ebabf47",
+    "harness.mjs": "e09053cd880c41aad9fa7257aba01c2917cc277e84b0c0b6404b3ade2584b083",
     "quickjs-worker.js": "95808e088675487f6a4bca3526b0c770a0de7990ee6666db357b6af74e3d03bf",
     "emscripten-module.wasm": "0c031dd404df00f2d1ed9491a6590d014e88a50424996e5fd70feff1c931c045",
     "photon_rs_bg.wasm": "10468181565c56004c867f3a4af96f89a0ef5a63a72f2b5fb12c1f1992a3615c"

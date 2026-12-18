@@ -20,6 +20,9 @@ export function createRunnerPorts(peer, drive) {
 
   const log = {
     context: (r = ref) => rpc('runner.log.context', { ref: r }),
+    // A keyed event (dedupe by body-carried key): postEvent returns the stored row on a repeat, so
+    // the same key written twice is one event. Usage spans use it (mr:<callId>:<attempt>).
+    postEvent: (event) => rpc('runner.log.postEvent', { ref, event }),
     unconsumedInputs: (r = ref) => rpc('runner.log.unconsumedInputs', { ref: r }),
     read: (r, opts) => rpc('runner.log.read', { ref: r ?? ref, opts }),
     // user.interrupt is not an input type, so it is read directly rather than via unconsumedInputs.
@@ -27,6 +30,10 @@ export function createRunnerPorts(peer, drive) {
     toolUse: (sessionId, toolUseId) => rpc('runner.log.toolUse', { sessionId, toolUseId }),
     getToolResult: (sessionId, toolUseId) => rpc('runner.log.getToolResult', { sessionId, toolUseId }),
     pendingSandboxRequests: (r = ref) => rpc('runner.log.pendingSandboxRequests', { ref: r }),
+    // Compaction lineage: the stored archives (each DerivedArchive with its seq) and one archive's
+    // records (the active context just before that archive, or its explicit entries).
+    archives: (r = ref) => rpc('runner.log.archives', { ref: r }),
+    archiveRecords: (archive, r = ref) => rpc('runner.log.archiveRecords', { ref: r, archive }),
     events: {
       now: () => rpc('runner.log.events.now', {}),
       head: (r = ref) => rpc('runner.log.events.head', { ref: r }),
@@ -50,6 +57,10 @@ export function createRunnerPorts(peer, drive) {
     getSessionAgent: (sessionId) => rpc('runner.agents.getSessionAgent', { sessionId: sessionId ?? ref.sessionId }),
   };
 
+  const skills = {
+    getSkills: (refs) => rpc('runner.skills.getSkills', { refs }),
+  };
+
   const session = {
     getNetworking: () => rpc('runner.session.getNetworking', {}),
   };
@@ -60,5 +71,5 @@ export function createRunnerPorts(peer, drive) {
     cancelOp: (toolUseId, seq) => rpc('runner.sandbox.cancelOp', { ref, tool_use_id: toolUseId, seq }),
   };
 
-  return { log, writer, previews, agents, session, sandbox };
+  return { log, writer, previews, agents, skills, session, sandbox };
 }
