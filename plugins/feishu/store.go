@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_messages (
   card_id         VARCHAR(64) NOT NULL DEFAULT '',
   thread_id       VARCHAR(64) NOT NULL DEFAULT '',
   notice_id       VARCHAR(64) NOT NULL DEFAULT '',
+  question_at     BIGINT NOT NULL DEFAULT 0,
   notice_at       BIGINT NOT NULL DEFAULT 0,
   start_seq       BIGINT NOT NULL DEFAULT 0,
   created_at      BIGINT NOT NULL,
@@ -89,6 +90,7 @@ var addedColumns = []struct{ table, name, definition string }{
 	{"plugin_feishu_bots", "cli_vault_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
 	{"plugin_feishu_bots", "notify", "TINYINT(1) NOT NULL DEFAULT 0"},
 	{"plugin_feishu_messages", "notice_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+	{"plugin_feishu_messages", "question_at", "BIGINT NOT NULL DEFAULT 0"},
 	{"plugin_feishu_messages", "notice_at", "BIGINT NOT NULL DEFAULT 0, ADD KEY idx_pfm_topic (conversation_id, session_id, id)"},
 	{"plugin_feishu_messages", "thread_id", "VARCHAR(64) NOT NULL DEFAULT '', ADD KEY idx_pfm_thread (bot_id, thread_id)"},
 }
@@ -254,6 +256,7 @@ type message struct {
 	State      string
 	Outcome    string
 	NoticeID   string // a reply to the mention also belongs to this topic
+	QuestionAt int64  // first attempt to show the question on the card
 	NoticeAt   int64  // start of the reply UUID window, independent of task duration
 	SessionID  string
 	CardID     string // the message ID of the card that answers it
@@ -264,7 +267,7 @@ type message struct {
 
 // openMessages returns a conversation's unfinished messages in the order they arrived.
 func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, message_id, sender_id, kind, body, state, outcome, notice_at, session_id, card_id, thread_id, start_seq, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, message_id, sender_id, kind, body, state, outcome, question_at, notice_at, session_id, card_id, thread_id, start_seq, created_at
 		FROM plugin_feishu_messages WHERE conversation_id = ? AND state IN ('new', 'queued', 'posting', 'running', 'notifying') ORDER BY id`, conversationID)
 	if err != nil {
 		return nil, err
@@ -273,7 +276,7 @@ func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]mes
 	var out []message
 	for rows.Next() {
 		var m message
-		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.Outcome, &m.NoticeAt, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.Outcome, &m.QuestionAt, &m.NoticeAt, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -292,8 +295,8 @@ func (s *Service) lastStop(ctx context.Context, conversationID int64) (int64, er
 // setMessage writes the fields a turn changes, but only while the message is still in the
 // state the caller saw, and reports whether it wrote anything.
 func (s *Service) setMessage(ctx context.Context, m *message, state, outcome, fromState string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, notice_id = ?, notice_at = ?, session_id = ?, card_id = ?, thread_id = ?, start_seq = ?
-		WHERE id = ? AND state = ?`, state, outcome, m.NoticeID, m.NoticeAt, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
+	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, notice_id = ?, question_at = ?, notice_at = ?, session_id = ?, card_id = ?, thread_id = ?, start_seq = ?
+		WHERE id = ? AND state = ?`, state, outcome, m.NoticeID, m.QuestionAt, m.NoticeAt, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
 	if err != nil {
 		return false, err
 	}
