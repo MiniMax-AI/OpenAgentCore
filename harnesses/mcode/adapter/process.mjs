@@ -11,6 +11,7 @@ import { createHistorySink } from './history.mjs';
 import { createEventPorts } from './events.mjs';
 import { newDrive, runDrive } from './drive.mjs';
 import { createApproval } from './approvals.mjs';
+import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 
 const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1'];
@@ -36,6 +37,9 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // Selects the command-line product policy, so the permission port sees the core's builtin
       // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
       cliProductPolicy: true,
+      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke); the
+      // adapter contributes no MCP or deferred tools, so builtin parity offers neither.
+      toolPolicyGuard: disclosureToolGuard(),
     },
     compaction: {
       compactionTriggerAt: () => undefined,

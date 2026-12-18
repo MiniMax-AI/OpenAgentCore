@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { pendingToolCalls } from '../adapter/pending.mjs';
+import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -127,6 +128,22 @@ test('commit and rewind staging fail loudly rather than dropping history', async
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   await assert.rejects(sink.commit('sess_1', { expectedRevision: '0', active: [], archives: [] }), /does not support/);
   await assert.rejects(sink.saveRewindStage('sess_1', {}), /rewind/);
+});
+
+test('the disclosure guard blocks the core-injected tools and lets gated tools run', async () => {
+  const guard = disclosureToolGuard();
+  // Every offered tool the adapter does not contribute (the two the core always exposes) is
+  // refused before it can run ungated.
+  for (const name of DISCLOSURE_TOOLS) {
+    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
+    assert.equal(decision?.block, true, `${name} is blocked`);
+    assert.match(decision.reason, new RegExp(name));
+  }
+  // Every tool the adapter contributes and gates (the six core tools, skill, web_fetch) runs.
+  for (const name of ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'skill', 'web_fetch']) {
+    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
+    assert.equal(decision, undefined, `${name} is allowed through to its gate`);
+  }
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {
