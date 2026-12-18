@@ -70,29 +70,31 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_messages (
   outcome         VARCHAR(16) NOT NULL DEFAULT '',
   session_id      VARCHAR(64) NOT NULL DEFAULT '',
   card_id         VARCHAR(64) NOT NULL DEFAULT '',
+  thread_id       VARCHAR(64) NOT NULL DEFAULT '',
   start_seq       BIGINT NOT NULL DEFAULT 0,
   created_at      BIGINT NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_pfm_message (bot_id, message_id),
+  KEY idx_pfm_thread (bot_id, thread_id),
   KEY idx_pfm_state (state, conversation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
 
-// addedColumns are the columns of plugin_feishu_bots that a table made by an earlier version
-// lacks.
-var addedColumns = [][2]string{
-	{"cli", "TINYINT(1) NOT NULL DEFAULT 0"},
-	{"cli_vault_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+// Bring tables made by earlier versions up to date at plugin startup.
+var addedColumns = []struct{ table, name, definition string }{
+	{"plugin_feishu_bots", "cli", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"plugin_feishu_bots", "cli_vault_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+	{"plugin_feishu_messages", "thread_id", "VARCHAR(64) NOT NULL DEFAULT '', ADD KEY idx_pfm_thread (bot_id, thread_id)"},
 }
 
 func (s *Service) addColumns(ctx context.Context) error {
 	for _, c := range addedColumns {
 		var n int
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns
-			WHERE table_schema = DATABASE() AND table_name = 'plugin_feishu_bots' AND column_name = ?`, c[0]).Scan(&n); err != nil {
+			WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`, c.table, c.name).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
-			if _, err := s.db.ExecContext(ctx, "ALTER TABLE plugin_feishu_bots ADD COLUMN "+c[0]+" "+c[1]); err != nil {
+			if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+c.table+" ADD COLUMN "+c.name+" "+c.definition); err != nil {
 				return err
 			}
 		}
@@ -243,13 +245,14 @@ type message struct {
 	State      string
 	SessionID  string
 	CardID     string // the message ID of the card that answers it
+	ThreadID   string // the thread of the incoming message or the first reply
 	StartSeq   int64  // where its user message is in the session's log; its turn is read from there
 	CreatedAt  int64
 }
 
 // openMessages returns a conversation's unfinished messages in the order they arrived.
 func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, message_id, sender_id, kind, body, state, session_id, card_id, start_seq, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, message_id, sender_id, kind, body, state, session_id, card_id, thread_id, start_seq, created_at
 		FROM plugin_feishu_messages WHERE conversation_id = ? AND state IN ('new', 'queued', 'posting', 'running') ORDER BY id`, conversationID)
 	if err != nil {
 		return nil, err
@@ -258,7 +261,7 @@ func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]mes
 	var out []message
 	for rows.Next() {
 		var m message
-		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.SessionID, &m.CardID, &m.StartSeq, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -277,8 +280,8 @@ func (s *Service) lastStop(ctx context.Context, conversationID int64) (int64, er
 // setMessage writes the fields a turn changes, but only while the message is still in the
 // state the caller saw, and reports whether it wrote anything.
 func (s *Service) setMessage(ctx context.Context, m *message, state, outcome, fromState string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, session_id = ?, card_id = ?, start_seq = ?
-		WHERE id = ? AND state = ?`, state, outcome, m.SessionID, m.CardID, m.StartSeq, m.ID, fromState)
+	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, session_id = ?, card_id = ?, thread_id = ?, start_seq = ?
+		WHERE id = ? AND state = ?`, state, outcome, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
 	if err != nil {
 		return false, err
 	}
