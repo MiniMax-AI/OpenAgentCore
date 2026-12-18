@@ -31,6 +31,24 @@ function resolveThinking(llm) {
   return { reasoning: true, thinkingLevel: 'medium', thinkingLevelMap: { medium: level } };
 }
 
+// The core builds its model client from a key. A model saved without one is called without a
+// credential: the core gets a stand-in key, and the header made of it is taken off the request.
+const NO_KEY = 'oac-model-config-has-no-key';
+
+export function credentialOf(llm) {
+  const headers = llm.headers ? { headers: llm.headers } : {};
+  if (llm.api_key) return { apiKey: llm.api_key, ...headers };
+  return { apiKey: NO_KEY, ...headers, fetch: (url, init = {}) => fetch(url, { ...init, headers: withoutStandIn(init.headers) }) };
+}
+
+function withoutStandIn(given) {
+  const headers = new Headers(given);
+  for (const [name, value] of [...headers]) {
+    if (value.includes(NO_KEY)) headers.delete(name);
+  }
+  return headers;
+}
+
 export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
   if (!agent) throw new Error(`the agent of ${drive.ref.sessionId}/${drive.ref.threadId} could not be read`);
   const llm = drive.llm;
@@ -64,7 +82,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       maxTokens: modelConfig.maxTokens,
       ...(thinking.thinkingLevel ? { thinkingLevel: thinking.thinkingLevel } : {}),
     };
-    credentials.set(resolved, { apiKey: llm.api_key, ...(llm.headers ? { headers: llm.headers } : {}) });
+    credentials.set(resolved, credentialOf(llm));
     const records = await getSkillRecords(drive, agent);
     const { catalog, notice } = await planSkillCatalog(H, {
       records,

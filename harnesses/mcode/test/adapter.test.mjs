@@ -14,6 +14,7 @@ import { createSkillReader } from '../adapter/skills.mjs';
 import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
 import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
+import { credentialOf } from '../adapter/scope.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -722,4 +723,25 @@ test('an allowed MCP call a stopped run sent is sent again only when its tool is
   assert.equal((await guardReplay(gated, ledgerOf({}), false).impl.execute(ctx, {})).text, 'wiped');
   assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'ask', confirmation: 'allow' }), false).impl.execute(ctx, {})).text, 'wiped');
   assert.equal(sent, 3);
+});
+
+test('a model saved without a key is called with no credential, and one with a key sends it', async () => {
+  assert.deepEqual(credentialOf({ api_key: 'sk-1', headers: { 'x-route': 'a' } }), { apiKey: 'sk-1', headers: { 'x-route': 'a' } });
+  const keyless = credentialOf({ headers: { 'x-route': 'a' } });
+  assert.ok(keyless.apiKey, 'the core builds its client from a key');
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    sent.push([...new Headers(init.headers)]);
+    return new Response('{}');
+  };
+  try {
+    await keyless.fetch('http://model.test/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': keyless.apiKey, authorization: `Bearer ${keyless.apiKey}`, 'x-route': 'a' },
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(sent, [[['x-route', 'a']]]);
 });
