@@ -546,17 +546,17 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 	if err := rq1.Release(ctx, fgChild, fgClaim.Epoch, contracts.RunReleaseOptions{LastError: "fg child boom"}); err != nil {
 		t.Fatalf("Release fgChild retries_exhausted: %v", err)
 	}
-	resEv, err := es.ByDedupe(ctx, s1.SessionID, contracts.DedupeToolResult("toolu_r4_fg"))
-	if err != nil || resEv == nil {
-		t.Fatalf("expected canonical res:toolu_r4_fg relay on main after foreground retries_exhausted, ev=%v err=%v", resEv, err)
-	}
-	resBody := string(resEv.Body)
-	if !strings.Contains(resBody, `"isError":true`) || !strings.Contains(resBody, `"tool_name":"task"`) || !strings.Contains(resBody, `"is_error":true`) {
-		t.Fatalf("expected harness AgentToolResult fields (isError, tool_name, details.is_error) in %s", resBody)
+	// Nothing is written to main for it: the end of the child's turn wakes main, whose own run
+	// reads it (ChildCompletions).
+	if resEv, err := es.ByDedupe(ctx, s1.SessionID, contracts.DedupeToolResult("toolu_r4_fg")); err != nil || resEv != nil {
+		t.Fatalf("a foreground child's end must not be pushed to main as res:toolu_r4_fg, ev=%v err=%v", resEv, err)
 	}
 	m1After, _ := es.Head(ctx, m1)
 	if m1After.WakeAt == nil {
-		t.Fatalf("expected yielded main WakeAt to be set via res:toolu_r4_fg")
+		t.Fatalf("expected yielded main WakeAt to be set by the foreground child's end")
+	}
+	if ends, err := ChildCompletions(ctx, es, m1); err != nil || len(ends) != 1 || ends[0].ThreadID != fgChild.ThreadID || ends[0].Recorded || ends[0].TaskID != "task_r4_fg" || !strings.Contains(string(ends[0].StopReason), "retries_exhausted") {
+		t.Fatalf("expected one unrecorded end of the foreground child, got %+v err=%v", ends, err)
 	}
 
 	// Background child & grader retries_exhausted emit <background-task-finished> and oee with outcome_evaluation_start_id+usage.
@@ -592,13 +592,15 @@ func TestYieldedMainSettleOnBudgetForegroundExhaustAndArchiveNoSpin(t *testing.T
 	if err := rq1.Release(ctx, bgChild, bgClaim.Epoch, contracts.RunReleaseOptions{LastError: "bg boom"}); err != nil {
 		t.Fatalf("Release bgChild: %v", err)
 	}
-	trptEv, err := es.ByDedupe(ctx, s1.SessionID, "trpt:task_r5_bg")
-	if err != nil || trptEv == nil || !strings.Contains(string(trptEv.Body), "<background-task-finished>") {
-		t.Fatalf("expected <background-task-finished> in trpt:task_r5_bg, got %v err=%v", trptEv, err)
+	if trptEv, err := es.ByDedupe(ctx, s1.SessionID, "trpt:task_r5_bg"); err != nil || trptEv != nil {
+		t.Fatalf("a background child's end must not be pushed to main, got %v err=%v", trptEv, err)
+	}
+	if ends, err := ChildCompletions(ctx, es, m1); err != nil || len(ends) != 2 || ends[1].ThreadID != bgChild.ThreadID || ends[1].TaskID != "task_r5_bg" || ends[1].Recorded {
+		t.Fatalf("expected the background child's end unrecorded, got %+v err=%v", ends, err)
 	}
 
 	if err := sl.events.Write(ctx, graderRef, func(gtx *EventTx) error {
-		pTx, oeeAppended, gErr := deliverTerminalReportOnChildStopTx(ctx, gtx, "retries_exhausted", "failed", "grader boom", false)
+		pTx, oeeAppended, gErr := reportGraderStopTx(ctx, gtx, "retries_exhausted", "grader boom")
 		if gErr != nil {
 			return gErr
 		}

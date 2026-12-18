@@ -1918,25 +1918,18 @@ func marshalJSONNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSpace(buf.Bytes()), nil
 }
 
-// deliverTerminalReportOnChildStopTx relays canonical foreground tool results / background thread reports / grader failures
-// to the parent thread inside the locked transaction so yielded parents wake with runnable state and zero busy-spin.
+// reportGraderStopTx records on main that an outcome grader thread stopped without a verdict
+// (span.outcome_evaluation_end, failed), inside the grader's locked transaction. A sub-agent
+// thread gets no report: its parent reads the end of its turn (ChildCompletions).
 // Caller must invoke this while LockRankSessions is active (before LockRankRunLeases writes on main).
-func deliverTerminalReportOnChildStopTx(
+func reportGraderStopTx(
 	ctx context.Context,
 	childTx *EventTx,
 	stopType string,
-	statusText string,
 	errMessage string,
-	foregroundOnly bool,
 ) (*EventTx, []contracts.StoredEvent, error) {
 	ref := childTx.Ref()
-	if ref.ThreadID == contracts.MainThreadID {
-		return nil, nil, nil
-	}
 	if contracts.IsGraderThreadID(ref.ThreadID) {
-		if foregroundOnly {
-			return nil, nil, nil
-		}
 		withoutPrefix := strings.TrimPrefix(ref.ThreadID, "ograd_")
 		lastIdx := strings.LastIndex(withoutPrefix, "_")
 		if lastIdx <= 0 {
@@ -1985,148 +1978,5 @@ func deliverTerminalReportOnChildStopTx(
 		}})
 		return mainTx, appended, err
 	}
-
-	created, err := childTx.ByDedupe(ctx, ref.SessionID, contracts.DedupeThreadCreated(ref.ThreadID))
-	if err != nil || created == nil {
-		return nil, nil, err
-	}
-	var cMeta struct {
-		ParentThreadID string `json:"parent_thread_id"`
-		AgentName      string `json:"agent_name"`
-		Foreground     bool   `json:"foreground"`
-		ToolUseID      string `json:"tool_use_id"`
-	}
-	if json.Unmarshal(created.Body, &cMeta) != nil {
-		return nil, nil, nil
-	}
-	if foregroundOnly && !cMeta.Foreground {
-		return nil, nil, nil
-	}
-	parentID := cMeta.ParentThreadID
-	if parentID == "" {
-		parentID = contracts.MainThreadID
-	}
-	if contracts.CompareThreadLockOrder(ref.ThreadID, parentID) >= 0 {
-		return nil, nil, nil
-	}
-
-	lim := 32
-	acts, err := childTx.Read(ctx, ref, contracts.EventQuery{
-		Types: []string{"agent.thread_message_received"},
-		Order: "desc",
-		Limit: &lim,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	var taskID, toolUseID, desc string
-	for _, ev := range acts {
-		var ab struct {
-			TaskID      string `json:"task_id"`
-			ToolUseID   string `json:"tool_use_id"`
-			Description string `json:"description"`
-		}
-		if json.Unmarshal(ev.Body, &ab) == nil && ab.TaskID != "" {
-			taskID = ab.TaskID
-			toolUseID = ab.ToolUseID
-			desc = ab.Description
-			break
-		}
-	}
-	if toolUseID == "" {
-		toolUseID = cMeta.ToolUseID
-	}
-
-	parentRef := contracts.ThreadRef{SessionID: ref.SessionID, ThreadID: parentID}
-	parentTx, err := childTx.Lock(parentRef)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if errMessage == "" {
-		errMessage = fmt.Sprintf("The subagent stopped (%s).", stopType)
-	}
-	if cMeta.Foreground && toolUseID != "" {
-		resKey := contracts.DedupeToolResult(toolUseID)
-		if existing, err := parentTx.ByDedupe(ctx, ref.SessionID, resKey); err != nil || existing != nil {
-			return parentTx, nil, err
-		}
-		taskAttr := ""
-		if taskID != "" {
-			taskAttr = fmt.Sprintf(` task_id="%s"`, taskID)
-		}
-		resultText := fmt.Sprintf("<task_error%s>\n%s\n</task_error>", taskAttr, errMessage)
-		details := map[string]any{
-			"agent_name":    cMeta.AgentName,
-			"status":        statusText,
-			"error_message": errMessage,
-			"is_error":      true,
-		}
-		if taskID != "" {
-			details["task_id"] = taskID
-		}
-		if cMeta.AgentName != "" {
-			details["requested_agent_name"] = cMeta.AgentName
-			details["resolved_agent_name"] = cMeta.AgentName
-		}
-		bodyMap := map[string]any{
-			"from_session_thread_id": ref.ThreadID,
-			"from_agent_name":        cMeta.AgentName,
-			"content":                []map[string]any{{"type": "text", "text": errMessage}},
-			"status":                 statusText,
-			"text":                   resultText,
-			"delivery":               "tool_result",
-			"claim": map[string]any{
-				"result": map[string]any{
-					"tool_name": "task",
-					"text":      resultText,
-					"content":   []map[string]any{{"type": "text", "text": resultText}},
-					"details":   details,
-					"isError":   true,
-				},
-			},
-		}
-		if taskID != "" {
-			bodyMap["task_id"] = taskID
-		}
-		bodyBytes, _ := marshalJSONNoEscape(bodyMap)
-		appended, err := AppendAndAdvanceTx(ctx, parentTx, []contracts.NewEvent{{
-			Type:      "agent.thread_message_received",
-			DedupeKey: resKey,
-			Body:      contracts.RawJSON(bodyBytes),
-		}})
-		return parentTx, appended, err
-	}
-
-	if !cMeta.Foreground && taskID != "" {
-		reportKey := "trpt:" + taskID
-		if existing, err := parentTx.ByDedupe(ctx, ref.SessionID, reportKey); err != nil || existing != nil {
-			return parentTx, nil, err
-		}
-		descSuffix := ""
-		if strings.TrimSpace(desc) != "" {
-			descSuffix = " \u2014 " + strings.TrimSpace(desc)
-		}
-		textVal := fmt.Sprintf("<background-task-finished>\nThese background tasks you started have finished since you last looked. Read each\none's result with the `task_output` tool (by task_id) and report what's relevant to\nthe user. This notice will not repeat for these tasks.\n  - %s [%s]%s\n</background-task-finished>", taskID, statusText, descSuffix)
-		bodyMap := map[string]any{
-			"from_session_thread_id": ref.ThreadID,
-			"from_agent_name":        cMeta.AgentName,
-			"content":                []map[string]any{{"type": "text", "text": textVal}},
-			"task_id":                taskID,
-			"status":                 statusText,
-			"text":                   textVal,
-			"delivery":               "message",
-		}
-		if desc != "" {
-			bodyMap["description"] = desc
-		}
-		bodyBytes, _ := marshalJSONNoEscape(bodyMap)
-		appended, err := AppendAndAdvanceTx(ctx, parentTx, []contracts.NewEvent{{
-			Type:      "agent.thread_message_received",
-			DedupeKey: reportKey,
-			Body:      contracts.RawJSON(bodyBytes),
-		}})
-		return parentTx, appended, err
-	}
-	return parentTx, nil, nil
+	return nil, nil, nil
 }

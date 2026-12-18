@@ -775,6 +775,9 @@ func AdvanceHead(ctx context.Context, tx *EventTx, appended []contracts.StoredEv
 			return err
 		}
 	}
+	if err := wakeParentOnChildEndTx(ctx, tx, appended); err != nil {
+		return err
+	}
 	var patch HeadPatch
 	changed := false
 	if head.SettledSeq != cur.SettledSeq {
@@ -923,6 +926,9 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 		}
 		_ = json.Unmarshal(ev.Body, &b)
 		next.WakeAt = b.WakeAt
+		if err := keepWokenForChildren(ctx, r, ref, &next); err != nil {
+			return head, err
+		}
 	case IsClosureEvent(ev) || ev.Type == "session.thread_status_terminated":
 		next.Status = contracts.ThreadStatusIdle
 		next.WakeAt = nil
@@ -933,6 +939,9 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 			}
 			if left {
 				next.WakeAt = &ev.CreatedAt
+			}
+			if err := keepWokenForChildren(ctx, r, ref, &next); err != nil {
+				return head, err
 			}
 		}
 	}
@@ -1014,8 +1023,9 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 // never takes one is not run forever. A turn that waits for a tool confirmation has not ended:
 // it takes new input once the confirmation comes, and the turn it resumes closes for it.
 //
-// Only a user message counts. A notice, such as that the sandbox was restarted, rides along
-// with the next turn and does not start one of its own. settled is the thread's settled seq
+// Only a user message, or a message from another thread of the session, counts. A notice, such
+// as that the sandbox was restarted, rides along with the next turn and does not start one of its
+// own. settled is the thread's settled seq
 // before the closure: no input before it is left untaken.
 func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent, settled int64) (bool, error) {
 	waits := func(ev contracts.StoredEvent) bool {
@@ -1063,7 +1073,7 @@ func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, clos
 	}
 	older := false
 	for _, row := range rows {
-		if row.Type != "user.message" || !IsRawInput(row) || taken[EventIDOf(row.Seq)] {
+		if (row.Type != "user.message" && row.Type != "agent.thread_message_received") || !IsRawInput(row) || taken[EventIDOf(row.Seq)] {
 			continue
 		}
 		if row.Seq > previous {
@@ -1345,6 +1355,13 @@ func RebuildHead(ctx context.Context, r eventReader, ref contracts.ThreadRef) (c
 				wakeAt = &v
 			}
 		}
+	}
+	if statusIdx >= 0 && (status == contracts.ThreadStatusYielded || IsClosureEvent(events[statusIdx])) {
+		h := contracts.ThreadHead{WakeAt: wakeAt}
+		if err := keepWokenForChildren(ctx, r, ref, &h); err != nil {
+			return contracts.ThreadHead{}, err
+		}
+		wakeAt = h.WakeAt
 	}
 	lastEv := events[len(events)-1]
 	lastSeq := lastEv.Seq

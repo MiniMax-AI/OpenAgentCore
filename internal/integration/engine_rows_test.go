@@ -16,11 +16,14 @@ type engineRow struct {
 	// skipped.
 	needs    string
 	ownTools []string
+	// subagents: the engine runs an agent's sub-agents (subagents.v1), so the sub-agent checks run
+	// on it. builtin's task tool is not wired to the store, and goes with builtin.
+	subagents bool
 }
 
 var engineRows = []engineRow{
 	{id: "builtin"},
-	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs"), ownTools: []string{"tool_search", "mcp_invoke"}},
+	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs"), ownTools: []string{"tool_search", "mcp_invoke"}, subagents: true},
 }
 
 // harness gives the row's build of the repository's manifest.

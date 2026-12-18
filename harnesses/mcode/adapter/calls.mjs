@@ -6,6 +6,7 @@
 // a re-run issues the same operation keys and the worker's journal re-attaches it.
 import { callContext } from './compute.mjs';
 import { maybeCrash } from './crash.mjs';
+import { TASK_TOOL_NAMES } from './subagents.mjs';
 
 export function createCallLedger(drive) {
   const ports = drive.ports;
@@ -29,7 +30,7 @@ export function createCallLedger(drive) {
     },
     async request(toolUseId, name, input, permission) {
       const server = drive.mcpServerOf?.get(name);
-      const inProcess = name === 'skill' || name === 'web_fetch' || server !== undefined;
+      const inProcess = name === 'skill' || name === 'web_fetch' || server !== undefined || TASK_TOOL_NAMES.has(name);
       await ports.writer.requestTool({
         type: server !== undefined ? 'agent.mcp_tool_use' : 'agent.tool_use',
         affects: '',

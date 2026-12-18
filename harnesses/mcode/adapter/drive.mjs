@@ -11,13 +11,17 @@ import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from
 import { imageAttachments } from './media.mjs';
 import { settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
+import { isChild, resolveCallables, recordChildCompletions } from './subagents.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
 export function newDrive(params, peer) {
+  const ref = { sessionId: params.session_id, threadId: params.thread_id || 'main' };
   return {
     scopeId: params.scope_id,
-    ref: { sessionId: params.session_id, threadId: params.thread_id || 'main' },
+    ref,
+    // The session id the core knows this thread by (see process.mjs).
+    coreSessionId: ref.threadId === 'main' ? ref.sessionId : `${ref.sessionId}/${ref.threadId}`,
     llm: params.llm || {},
     holdMs: Number(params.hold_ms) > 0 ? Number(params.hold_ms) : 30_000,
     resultTimeoutMs: Number(params.result_timeout_ms) > 0 ? Number(params.result_timeout_ms) : 120_000,
@@ -32,7 +36,7 @@ export function newDrive(params, peer) {
     // can still settle the interrupted calls with live ports.
     lease: new AbortController(),
     detach: new AbortController(),
-    waits: { models: 0, ops: 0, approvals: new Set() },
+    waits: { models: 0, ops: 0, approvals: new Set(), children: new Set() },
     // Steering claims live in memory for this drive only. `carried` is the input seq the turn's own
     // request carries (not re-drained); `claimed` are the seqs this drive has drained but whose user
     // record is not yet appended. Durable consumption is the user record's `use:` key (history.mjs).
@@ -59,6 +63,15 @@ export function newDrive(params, peer) {
 export async function runDrive(engine, drive, facade) {
   const H = engine.H;
   const ports = drive.ports;
+  drive.H = H;
+
+  // The agent this thread runs (a child's own), and whether it may hand work to other agents.
+  const agent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
+  drive.callables = !isChild(drive) && agent ? await resolveCallables(drive, agent) : [];
+  drive.subagents = drive.callables.length > 0;
+  // A child's turn that ended and this thread has not recorded becomes an input of this thread (or
+  // the record of a foreground task whose call already has its result).
+  await recordChildCompletions(H, drive);
 
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
@@ -107,7 +120,7 @@ export async function runDrive(engine, drive, facade) {
 
   // RUN.
   const lease = {
-    sessionId: drive.ref.sessionId,
+    sessionId: drive.coreSessionId,
     turnId: drive.turnId,
     leaseId: drive.scopeId,
     busyReason: 'turn',
@@ -123,7 +136,7 @@ export async function runDrive(engine, drive, facade) {
   const scope = buildRunScope({
     H,
     drive,
-    agent: await ports.agents.getSessionAgent().catch(() => undefined),
+    agent,
     historyProvider: engine.history.provider,
     facade,
     compute,
@@ -166,7 +179,7 @@ function startSupervisor(drive) {
       wakeBell(drive);
       return;
     }
-    const onlyWaiting = drive.waits.models === 0 && (drive.waits.approvals.size > 0 || drive.waits.ops > 0);
+    const onlyWaiting = drive.waits.models === 0 && (drive.waits.approvals.size > 0 || drive.waits.ops > 0 || drive.waits.children.size > 0);
     if (!onlyWaiting) {
       holdSince = 0;
       return;
@@ -192,10 +205,14 @@ function startSupervisor(drive) {
 }
 
 // Abandons the core run with fenced ports. For an approval the requires_action is already written,
-// so the session waits for the user; for a sandbox operation the thread yields with a wake time.
+// so the session waits for the user; for a foreground task the thread yields with no wake time, and
+// the store wakes it when the child's turn ends; for a sandbox operation it yields with a wake time.
 async function abandon(drive) {
   if (drive.waits.approvals.size > 0) {
     drive.heldResult = { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
+  } else if (drive.waits.children.size > 0) {
+    await drive.ports.writer.append([{ type: 'session.status_yielded', affects: '', body: { wake_at: null } }], {}).catch(() => {});
+    drive.heldResult = { closed: false, yielded: true, waitingSandbox: false, wakeAt: null };
   } else {
     const wakeAt = Date.now() + Math.min(drive.holdMs, drive.resultTimeoutMs);
     await drive.ports.writer.append([{ type: 'session.status_yielded', affects: '', body: { wake_at: wakeAt } }], {}).catch(() => {});
@@ -247,13 +264,17 @@ function stopReasonOf() {
 function newTurnRequest(drive, inputEvent) {
   const text = textOfInput(inputEvent);
   const attachments = imageAttachments(inputEvent);
+  // A child's finished task reaches its parent with the core's background-task origin.
+  const origin = inputEvent.body?.origin?.kind === 'background-task-terminal' ? inputEvent.body.origin : undefined;
   // The request carries this input, so steering must not re-drain it.
   drive.steering.carried.add(inputEvent.seq);
   drive.inputTypes.set(inputEvent.seq, inputEvent.type);
   return {
-    input: { text, ...(attachments.length > 0 ? { attachments } : {}) },
+    input: { text, ...(attachments.length > 0 ? { attachments } : {}), ...(origin ? { origin } : {}) },
     genuineUserQueryText: text,
-    provenance: { source: 'api', routingFingerprint: `api:${drive.scopeId}` },
+    provenance: origin
+      ? { source: 'background-task', routingFingerprint: `background-task:${drive.scopeId}` }
+      : { source: 'api', routingFingerprint: `api:${drive.scopeId}` },
     userMessageId: USER_MSG_ID(inputEvent.seq),
   };
 }

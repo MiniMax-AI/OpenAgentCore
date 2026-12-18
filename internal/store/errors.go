@@ -246,6 +246,7 @@ func EncodeJSONRPCError(err error) *contracts.JSONRPCError {
 		eTB   *ThreadBusyError
 		ePerm *PermissionError
 		eRNF  *ResourceNotFoundError
+		eTL   *ThreadLimitError
 	)
 	switch {
 	case errors.As(err, &eOwn):
@@ -299,6 +300,9 @@ func EncodeJSONRPCError(err error) *contracts.JSONRPCError {
 		name = "PermissionError"
 	case errors.As(err, &eRNF):
 		name = "ResourceNotFoundError"
+	case errors.As(err, &eTL):
+		name = "ThreadLimitError"
+		fields["limit"] = eTL.Limit
 	}
 
 	payload := rpcErrorPayload{Name: name}

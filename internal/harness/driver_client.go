@@ -1038,6 +1038,48 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		}
 		return map[string]any{"ok": true}, nil
 
+	case "runner.log.startThread":
+		// Starts a child thread of the scope's thread (subagents.v1): its rows, its
+		// session.thread_created record and its first input in one transaction fenced on the
+		// scope's lease, and the request of the call that starts it when that is not recorded yet.
+		var p struct {
+			ThreadID string              `json:"threadId"`
+			Created  contracts.RawJSON   `json:"created"`
+			Input    contracts.NewEvent  `json:"input"`
+			Request  *contracts.NewEvent `json:"request"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := requireRunnerScope(); err != nil {
+			return nil, err
+		}
+		if scope.Ref.ThreadID != contracts.MainThreadID {
+			return nil, &store.OwnershipLostError{Ref: scope.Ref, Detail: "only main thread may start child threads"}
+		}
+		starter, ok := cb.Log.(interface {
+			StartChildThreadFenced(ctx context.Context, scopeRef contracts.ThreadRef, ownership contracts.Ownership, childID string, created contracts.RawJSON, input contracts.NewEvent, request *contracts.NewEvent) (bool, error)
+		})
+		if !ok {
+			return nil, &store.InvalidInputError{Message: "child threads are unavailable"}
+		}
+		if p.Request != nil && p.Request.DedupeKey != contracts.DedupeToolUse(p.Request.ToolUseID) {
+			return nil, &store.InvalidInputError{Message: "a request must carry its req: key"}
+		}
+		started, err := starter.StartChildThreadFenced(ctx, scope.Ref, scope.Ownership, p.ThreadID, p.Created, p.Input, p.Request)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"started": started, "threadId": p.ThreadID}, nil
+
+	case "runner.log.childCompletions":
+		// Every end of a turn of the scope thread's children, each saying whether the scope's
+		// thread recorded it (an event keyed tdone:<child>:<event id>).
+		if err := requireRunnerScope(); err != nil {
+			return nil, err
+		}
+		return store.ChildCompletions(ctx, cb.Log.Events(), scope.Ref)
+
 	case "runner.log.postEvent":
 		var p struct {
 			Ref   contracts.ThreadRef `json:"ref"`
@@ -1440,6 +1482,29 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 			return nil, err
 		}
 		return appendSessionSystemSuffix(ctx, cb, p.SessionID, raw), nil
+
+	case "runner.agents.getThreadAgent":
+		// The agent a thread runs: a child thread's from its session.thread_created record, any
+		// other thread's the session's.
+		var p struct {
+			Ref contracts.ThreadRef `json:"ref"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := requireScopeSession(p.Ref.SessionID); err != nil {
+			return nil, err
+		}
+		raw, err := store.ThreadAgent(ctx, cb.Log.Events(), p.Ref)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) == 0 {
+			if raw, err = cb.Agents.GetSessionAgent(ctx, p.Ref.SessionID); err != nil || len(raw) == 0 {
+				return nil, err
+			}
+		}
+		return appendSessionSystemSuffix(ctx, cb, p.Ref.SessionID, raw), nil
 
 	case "runner.agents.getAgent":
 		if err := requireRunnerScope(); err != nil {

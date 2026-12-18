@@ -1,6 +1,6 @@
 {
   "name": "oac-harness-mcode",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "OAC engine adapter for the unmodified MiniMax Code core (@mavis/harness, MIT, public tag v0.8.5)",

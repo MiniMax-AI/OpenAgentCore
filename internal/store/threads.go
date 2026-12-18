@@ -387,7 +387,27 @@ func (s *SessionMetadataStore) ArchiveSessionThread(ctx context.Context, groupID
 			return &ThreadBusyError{Ref: ref, Message: fmt.Sprintf("Thread %s cannot be archived while %s.", threadID, head.Status)}
 		}
 
-		appended, err := AppendAndAdvanceTx(ctx, etx, []contracts.NewEvent{{
+		// A turn still open (waiting on a confirmation, or an input not yet taken) is closed first,
+		// so the thread's parent reads its end like any other.
+		var appended []contracts.StoredEvent
+		settled, err := isThreadIdleAndSettled(ctx, etx, ref)
+		if err != nil {
+			return err
+		}
+		if !settled {
+			appendHead := func(evs []contracts.NewEvent) ([]contracts.StoredEvent, error) {
+				out, err := AppendAndAdvanceTx(ctx, etx, evs)
+				appended = append(appended, out...)
+				return out, err
+			}
+			if _, err := SettleThreadTerminalTx(ctx, etx, appendHead, ref, contracts.SettleThreadTerminalOptions{
+				WriteInterrupt: true,
+				StopReason:     contracts.RawJSON(`{"type":"interrupted"}`),
+			}); err != nil {
+				return err
+			}
+		}
+		terminated, err := AppendAndAdvanceTx(ctx, etx, []contracts.NewEvent{{
 			Type:      "session.thread_status_terminated",
 			DedupeKey: dedupeKey,
 			Body:      contracts.RawJSON(`{"reason":"archived"}`),
@@ -395,6 +415,7 @@ func (s *SessionMetadataStore) ArchiveSessionThread(ctx context.Context, groupID
 		if err != nil {
 			return err
 		}
+		appended = append(appended, terminated...)
 		now, err := etx.Now(ctx)
 		if err != nil {
 			return err
@@ -431,22 +452,6 @@ func (s *SessionMetadataStore) ArchiveSessionThread(ctx context.Context, groupID
 					ThreadID:  contracts.MainThreadID,
 					Seq:       mainTx.Current().LastSeq,
 					Types:     ftypes,
-				})
-			}
-			pTx, rptAppended, rErr := deliverTerminalReportOnChildStopTx(ctx, etx, "archived", "aborted", "The subagent was interrupted before it reported.", true)
-			if rErr != nil {
-				return rErr
-			}
-			if pTx != nil && len(rptAppended) > 0 {
-				rtypes := make([]string, 0, len(rptAppended))
-				for _, ev := range rptAppended {
-					rtypes = append(rtypes, ev.Type)
-				}
-				touched = append(touched, contracts.Ring{
-					SessionID: sessionID,
-					ThreadID:  pTx.Current().ThreadID,
-					Seq:       pTx.Current().LastSeq,
-					Types:     rtypes,
 				})
 			}
 		}

@@ -100,10 +100,12 @@ const wasm = quickJsRequire.resolve('@jitl/quickjs-wasmfile-release-sync/wasm');
 const photon = createRequire(path.join(root, 'third_party/pi-mono/packages/coding-agent/package.json')).resolve('@silvia-odwyer/photon-node/photon_rs_bg.wasm');
 
 // The harness entry is a file this script writes to a temp dir that re-exports the core's own
-// index plus its skill and web_fetch tools, so all three ship in one module graph with one copy of
-// the module state the catalog window keeps. Nothing in the checkout is edited; the entry only
-// re-exports the checkout's unmodified sources. The re-exports are absent from the harness index,
-// so bundling them here adds the tools without a second bundle.
+// index plus its skill, web_fetch and task tools and the background-task delivery prompt, so all
+// ship in one module graph with one copy of the module state the catalog window keeps. Nothing in
+// the checkout is edited; the entry only re-exports the checkout's unmodified sources. The
+// re-exports are absent from the harness index, so bundling them here adds them without a second
+// bundle. The task tools (agent-tools/desktop) and the delivery prompt (the product host's
+// background-task module) are what sub-agents need; they add about 18 KB.
 const entryDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'mcode-core-entry-'));
 const harnessEntry = path.join(entryDir, 'harness-entry.ts');
 fs.writeFileSync(
@@ -113,6 +115,10 @@ fs.writeFileSync(
     `export { LocalSkillTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-skill.ts'))};`,
     `export { LocalWebFetchTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-webfetch.ts'))};`,
     `export { toRuntimeTool } from ${JSON.stringify(path.join(root, 'packages/agent-core/src/tools/bind.ts'))};`,
+    `export { LocalTaskTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-task.ts'))};`,
+    `export { LocalTaskAppendTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-task-append.ts'))};`,
+    `export { LocalTaskQueryTool, LocalTaskOutputTool, LocalTaskStopTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-task-control.ts'))};`,
+    `export { buildBackgroundTaskDeliveryPrompt } from ${JSON.stringify(path.join(root, 'packages/local-runtime/src/background-task/conversation-delivery.ts'))};`,
     '',
   ].join('\n'),
 );

@@ -2,6 +2,7 @@
 // set evaluated_permission), and approval.request is the ask path (U8). For an allow tool the core
 // calls execute directly; for an ask tool the core calls approval.request first, which records the
 // ask and waits for the user's confirmation on the session before the tool runs.
+import { TASK_TOOL_NAMES } from './subagents.mjs';
 
 // What the agent's toolset entry says of one tool: whether the agent has it and whether a call
 // runs at once (allow), waits for the user (ask), or is refused (deny). Ported from builtin's
@@ -42,6 +43,11 @@ export function createPermissions(drive, agent, approval) {
         // toolset's default (which may be always_ask) does not gate it.
         if (input.toolName === 'skill') {
           return { behavior: 'allow', reason: 'the skill tool is always available' };
+        }
+        // The task tools hand work to the agent's callable agents, which ask for their own tools;
+        // delegating grants nothing, so it is not asked about.
+        if (TASK_TOOL_NAMES.has(input.toolName)) {
+          return { behavior: 'allow', reason: 'delegation runs under the callable agent\'s own policy' };
         }
         // A custom tool is the agent's own entry, not the toolset's; its call waits for the
         // caller's result, so it is not asked about.

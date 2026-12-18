@@ -14,6 +14,7 @@ import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.m
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
 import { mcpTools, guardReplay } from './mcp-tools.mjs';
+import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild } from './subagents.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -34,7 +35,7 @@ function resolveThinking(llm) {
 }
 
 export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
-  if (!agent) throw new Error(`the session agent for ${drive.ref.sessionId} could not be read`);
+  if (!agent) throw new Error(`the agent of ${drive.ref.sessionId}/${drive.ref.threadId} could not be read`);
   const llm = drive.llm;
   const agentName = agent.name || agent.agentName || agent.id;
   const systemPrompt = agent.system || DEFAULT_SYSTEM_PROMPT;
@@ -75,7 +76,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     const records = await getSkillRecords(drive, agent);
     const { catalog, notice } = await planSkillCatalog(H, {
       records,
-      sessionId: drive.ref.sessionId,
+      sessionId: drive.coreSessionId,
       turnId: input?.turnId ?? drive.turnId,
       systemPrompt,
       contextWindowTokens: modelConfig.contextWindow,
@@ -98,7 +99,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     control: createSteering(drive),
     session: {
       get: async (sessionId) =>
-        sessionId === drive.ref.sessionId
+        sessionId === drive.coreSessionId
           ? {
               sessionId,
               agentName,
@@ -120,7 +121,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       },
     },
     permissions: createPermissions(drive, agent, approval),
-    input: { reminders: NO_REMINDERS, assets: createAssetMaterializer(drive) },
+    input: { reminders: { ...NO_REMINDERS, ...createBackgroundReminders(drive) }, assets: createAssetMaterializer(drive) },
     tools: {
       contribute: async () => {
         const records = await getSkillRecords(drive, agent);
@@ -140,14 +141,17 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         // The agent's custom tools, which the caller runs; a call waits for the caller's result.
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
         drive.clientTools = new Set(clientTools.map((tool) => tool.def.name));
-        const own = [
+        // MiniMax Code's task tools, for a thread that has agents to hand work to (subagents.mjs).
+        const taskTools = drive.subagents ? createTaskTools(H, drive, agent, drive.callables).map((tool) => gate(tool, drive, ledger)) : [];
+        const own = withoutChildBlockedTools(drive, [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
             .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
             .map((tool) => gate(tool, drive, ledger)),
           ...skillTool,
           ...webFetchTool,
           ...clientTools,
-        ];
+          ...taskTools,
+        ]);
         const mcp = await mcpTools({ drive, agent, networking });
         const taken = new Set(own.map((tool) => tool.def?.name));
         drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name)));
@@ -155,13 +159,19 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
           tools: {
             nativeTools: [
               ...own,
-              ...mcp.tools
-                .filter((tool) => drive.mcpServerOf.has(tool.def.name))
-                .map(({ replaySafe, ...tool }) => guardReplay(gate(tool, drive, ledger), ledger, replaySafe)),
+              ...withoutChildBlockedTools(
+                drive,
+                mcp.tools
+                  .filter((tool) => drive.mcpServerOf.has(tool.def.name))
+                  .map(({ replaySafe, ...tool }) => guardReplay(gate(tool, drive, ledger), ledger, replaySafe)),
+              ),
             ],
             mcpEntries: [],
             threadGoalTools: [],
             cuRuntimeAvailable: false,
+            // The core's own task authority for a host without its desktop profile: a thread with
+            // agents to hand work to may delegate, a child thread never does.
+            catalog: { delegationAuthority: Boolean(drive.subagents) && !isChild(drive) },
             ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
           },
         };

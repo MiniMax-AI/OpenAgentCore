@@ -1,6 +1,8 @@
 // The driver's engine: it loads the unmodified core bundle, builds one Harness for the process,
-// and keeps a facade per session (the events and artifacts ports a session's runs share by object
-// identity) and a Drive per active `drive` call. It owns the runner RPC callbacks (ping, drive,
+// and keeps a facade per core session (the events and artifacts ports a session's runs share by
+// object identity) and a Drive per active `drive` call. The core keys its state by session, so each
+// thread of an OAC session is a core session of its own: main is the OAC session id, and a child
+// thread is `<session>/<thread>` (newDrive). The id never leaves this process. It owns the runner RPC callbacks (ping, drive,
 // cancel, ring). Nothing it holds survives the process; a new process rebuilds it and continues
 // each session from OAC events alone.
 import { fileURLToPath } from 'node:url';
@@ -14,7 +16,7 @@ import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
-const CAPABILITIES = ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'submit_custom_tool_result.v1'];
+const CAPABILITIES = ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'subagents.v1', 'submit_custom_tool_result.v1'];
 // Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
 // built-in window trigger is used.
 const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
@@ -23,7 +25,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
   const H = await import(entry);
 
-  const facades = new Map(); // sessionId -> facade
+  const facades = new Map(); // core session id -> facade
   const drives = new Map(); // scopeId -> drive
 
   const getDriveForSession = (sessionId) => facades.get(sessionId)?.current ?? null;
@@ -124,7 +126,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     drive: async (params) => {
       const drive = newDrive(params, peer);
       drive.ports = createRunnerPorts(peer, drive);
-      const facade = getFacade(drive.ref.sessionId);
+      const facade = getFacade(drive.coreSessionId);
       drive.facade = facade;
       drives.set(drive.scopeId, drive);
       const prevCurrent = facade.current;
@@ -206,7 +208,7 @@ function artifactStore(getDrive) {
   return {
     write: async (input) => {
       const drive = getDrive();
-      const dir = `${drive.layout.workspace}/.mavis/tool-results/${drive.ref.sessionId}`;
+      const dir = `${drive.layout.workspace}/.mavis/tool-results/${drive.coreSessionId}`;
       const p = `${dir}/${input.toolCallId}.txt`;
       const text = typeof input.text === 'string' ? input.text : JSON.stringify(input.content ?? input);
       await drive.compute.fs.writeFile(p, new TextEncoder().encode(text), { mkdirp: true });
@@ -214,12 +216,12 @@ function artifactStore(getDrive) {
     },
     writeImage: async (input) => {
       const drive = getDrive();
-      return { reference: `${drive.layout.workspace}/.mavis/tool-results/${drive.ref.sessionId}/${input.toolCallId}.png` };
+      return { reference: `${drive.layout.workspace}/.mavis/tool-results/${drive.coreSessionId}/${input.toolCallId}.png` };
     },
     resolveEarlierFiles: async () => {
       const drive = getDrive();
       const base = `${drive.layout.workspace}/.mavis`;
-      return { snapshots: `${base}/snapshots`, toolOutputs: `${base}/tool-results/${drive.ref.sessionId}` };
+      return { snapshots: `${base}/snapshots`, toolOutputs: `${base}/tool-results/${drive.coreSessionId}` };
     },
   };
 }
