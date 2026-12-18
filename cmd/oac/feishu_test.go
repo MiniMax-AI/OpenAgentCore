@@ -93,6 +93,15 @@ func TestFeishuAddWaitsForTheScan(t *testing.T) {
 	if _, _, err = feishuRun(t, "add", "--cli", "--no-wait"); err != nil || (*sent)["cli"] != true {
 		t.Errorf("add --cli sent %v, %v", *sent, err)
 	}
+	if _, _, err = feishuRun(t, "add", "--notify", "--no-wait"); err != nil || (*sent)["notify"] != true {
+		t.Errorf("add --notify sent %v, %v", *sent, err)
+	}
+	if _, _, err = feishuRun(t, "add", "--notify=false", "--no-wait"); err != nil || (*sent)["notify"] != false {
+		t.Errorf("add --notify=false sent %v, %v", *sent, err)
+	}
+	if _, _, err = feishuRun(t, "set", "fbot_1", "--notify", "off"); err != nil || (*sent)["notify"] != false {
+		t.Errorf("set --notify off sent %v, %v", *sent, err)
+	}
 	if _, _, err = feishuRun(t, "set", "fbot_1"); err == nil || !strings.Contains(err.Error(), "nothing to change") {
 		t.Errorf("set with no change: %v", err)
 	}

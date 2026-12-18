@@ -3,7 +3,6 @@ package feishu
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -20,7 +19,7 @@ const cardSendWindow = time.Hour
 // sweep looks again at every conversation with unfinished messages. It is what resumes work
 // after a restart and retries what failed for a while: Feishu or the server not answering.
 func (s *Service) sweep() {
-	rows, err := s.db.QueryContext(s.ctx, "SELECT DISTINCT conversation_id FROM plugin_feishu_messages WHERE state IN ('new', 'queued', 'posting', 'running')")
+	rows, err := s.db.QueryContext(s.ctx, "SELECT DISTINCT conversation_id FROM plugin_feishu_messages WHERE state IN ('new', 'queued', 'posting', 'running', 'notifying')")
 	if err != nil {
 		return
 	}
@@ -76,6 +75,7 @@ func (s *Service) advance(convID int64, wait bool) {
 	var running int64 // the latest message that is running
 	for i := range open {
 		m := &open[i]
+		m.Notify = b.Notify && b.Groups && conv.ChatType == "group"
 		if m.State == stateNew {
 			if err := s.accept(ctx, rt, conv, m); err != nil {
 				s.retryLater(rt, m, "answered", err)
@@ -99,6 +99,12 @@ func (s *Service) advance(convID int64, wait bool) {
 		case stateRunning:
 			s.follow(rt, conv, *m)
 			running = m.ID
+		}
+		// A previous card may still be settling its outcome, e.g. a merged turn.
+		if m.State == stateNotice && (running == 0 || m.StartSeq == 0) {
+			if err := s.notifyTopic(rt.ctx, rt, conv, m); err != nil {
+				s.retryLater(rt, m, "notified", err)
+			}
 		}
 	}
 }
@@ -181,7 +187,7 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 	}
 	stopped := map[string]bool{}
 	for _, prev := range open {
-		if prev.ID < m.ID && prev.SessionID != "" && !stopped[prev.SessionID] {
+		if prev.ID < m.ID && prev.State != stateNotice && prev.SessionID != "" && !stopped[prev.SessionID] {
 			if err := s.oac.interrupt(ctx, rt.group, prev.SessionID); err != nil && refused(err) == nil {
 				return "", err
 			}
@@ -215,7 +221,11 @@ func sourceLine(conv *conversation, m *message) string {
 	if conv.ChatType != "p2p" {
 		where = "a topic of a Feishu group"
 	}
-	return fmt.Sprintf(sourceHead+"%s %s from %s). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	line := fmt.Sprintf(sourceHead+"%s %s from %s). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	if m.Notify {
+		line += " The plugin mentions people for you. Do not tag anyone or send a separate reminder. Use 'Input needed' for confirmation requests too."
+	}
+	return line
 }
 
 const sourceHead = "This message was sent to you in "
@@ -231,9 +241,10 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		reason := pick(rt.english,
 			"OAC 无法处理这条消息（HTTP %d），请检查 Agent 和环境配置。",
 			"OAC could not accept the message (HTTP %d). Check the agent and environment.")
-		_ = rt.ops.UpdateCard(ctx, m.CardID, turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status)))
-		_, err := s.setMessage(ctx, m, stateDone, cardFailed, m.State)
-		return err
+		m.SessionID = conv.SessionID
+		card := turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status))
+		err := s.thrice(ctx, func() error { return rt.ops.UpdateCard(ctx, m.CardID, card) })
+		return s.finishCard(ctx, m, cardFailed, view{}, err == nil)
 	}
 	// A message found in "posting" was being posted when the plugin stopped: it may be in
 	// the session already.
@@ -244,10 +255,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		}
 		m.StartSeq = seq
 	}
-	in := stored{Kind: "text", Content: toJSON(map[string]string{"text": m.Body})}
-	if m.Kind == kindMessage {
-		_ = json.Unmarshal([]byte(m.Body), &in)
-	}
+	in := m.input()
 	for attempt := 0; m.StartSeq == 0; attempt++ {
 		fresh := conv.SessionID == ""
 		if fresh {
@@ -368,7 +376,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			if err == nil || errors.Is(err, ErrRefused) {
-				break
+				return s.finishCard(ctx, m, status, v, err == nil) == nil
 			}
 			if attempt == 4 {
 				log.Printf("feishu: bot %s: the final card of message %s is not updated yet, will try again: %v", rt.id, m.MessageID, err)
@@ -380,8 +388,6 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			case <-time.After(s.cardEvery):
 			}
 		}
-		_, err := s.setMessage(ctx, m, stateDone, status, stateRunning)
-		return err == nil
 	}
 	for {
 		select {
@@ -423,6 +429,10 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			v.apply(ev)
+			if m.Notify && ev.Type == "agent.message" {
+				v.Text = strings.TrimSpace(cardMention.ReplaceAllString(v.Text, "$1"))
+				v.Text = atStart.ReplaceAllString(v.Text, "&lt;at$1")
+			}
 			dirty = true
 			if ev.Type != "session.status_idle" || ev.StopReason == nil {
 				continue
