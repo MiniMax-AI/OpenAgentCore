@@ -10,6 +10,9 @@ import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs'
 import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -398,6 +401,16 @@ test('the skill reader returns a skill body and its mount location by name', asy
   const reader = createSkillReader([{ name: 'report-writer', skillMd: '# how to', mount_path: '/mnt/session/skills/report-writer' }]);
   assert.deepEqual(await reader.readSkill('report-writer'), { content: '# how to', location: '/mnt/session/skills/report-writer', sourceKind: 'oac' });
   assert.equal(await reader.readSkill('missing'), undefined);
+});
+
+test('the vendored web_fetch fetcher is a byte copy of builtin, so mcode fetches as builtin does', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const [vendored, builtin] of [
+    ['../adapter/web-fetch.mjs', '../../builtin/web-fetch.mjs'],
+    ['../adapter/runtime/policy.mjs', '../../builtin/runtime/policy.mjs'],
+  ]) {
+    assert.deepEqual(readFileSync(join(here, vendored)), readFileSync(join(here, builtin)), `${vendored} must equal ${builtin}`);
+  }
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {

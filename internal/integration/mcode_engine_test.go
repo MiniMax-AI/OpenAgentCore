@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -703,6 +704,77 @@ func TestMcodeSkills(t *testing.T) {
 	}
 	if !sawSkillReq {
 		t.Fatal("no skill req: (agent.tool_use) was recorded")
+	}
+}
+
+// TestMcodeWebFetch is the U10 check: web_fetch is offered only when the toolset enables it and the
+// networking allows it, it honours allowed_domains and the ask permission, and an allowed or
+// confirmed fetch is metered exactly once.
+func TestMcodeWebFetch(t *testing.T) {
+	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("FETCHEDBODY"))
+	}))
+	defer target.Close()
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	unrestricted := in.call("POST", "/v1/environments", map[string]any{"name": "u", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)["id"]
+	limitedNoHosts := in.call("POST", "/v1/environments", map[string]any{"name": "l", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "limited"}}}, 200)["id"]
+
+	mkAgent := func(name string, toolset map[string]any) string {
+		return in.call("POST", "/v1/agents", map[string]any{"name": name, "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{toolset}}, 200)["id"].(string)
+	}
+	session := func(agent, env string, text string) string {
+		return in.call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env, "initial_events": []any{message(text)}}, 200)["id"].(string)
+	}
+	webFetchRequests := func(sid string) int64 {
+		raw := in.call("GET", "/v1/sessions/"+sid, nil, 200)
+		u, _ := raw["usage"].(map[string]any)
+		if v, ok := u["web_fetch_requests"].(float64); ok {
+			return int64(v)
+		}
+		return 0
+	}
+	fetchURL := target.URL + "/"
+
+	// 1. Enabled + unrestricted: the fetch runs and is counted once.
+	enabled := mkAgent("wf-on", map[string]any{"type": "agent_toolset_20260401"})
+	s1 := session(enabled, unrestricted.(string), "[fetch:"+fetchURL+"]")
+	in.waitFor(s1, "FETCHEDBODY")
+	if n := webFetchRequests(s1); n != 1 {
+		t.Fatalf("an allowed fetch counted %d times, want 1", n)
+	}
+
+	// 2. Toolset disabled: web_fetch is not offered.
+	off := mkAgent("wf-off", map[string]any{"type": "agent_toolset_20260401", "configs": []any{map[string]any{"name": "web_fetch", "enabled": false}}})
+	in.waitFor(session(off, unrestricted.(string), "[fetch:"+fetchURL+"]"), "NO_WEB_FETCH")
+
+	// 3. Limited networking with no allowed hosts: not offered.
+	in.waitFor(session(enabled, limitedNoHosts.(string), "[fetch:"+fetchURL+"]"), "NO_WEB_FETCH")
+
+	// 4. allowed_domains that excludes the target: the fetch is refused (an error result).
+	restricted := mkAgent("wf-dom", map[string]any{"type": "agent_toolset_20260401", "configs": []any{map[string]any{"name": "web_fetch", "allowed_domains": []any{"example.com"}}}})
+	s4 := session(restricted, unrestricted.(string), "[fetch:"+fetchURL+"]")
+	raw4 := in.waitFor(s4, "TOOL_RESULT")
+	if strings.Contains(raw4, "FETCHEDBODY") || !strings.Contains(raw4, "error=true") {
+		t.Fatalf("a fetch outside allowed_domains was not refused:\n%s", raw4)
+	}
+
+	// 5. always_ask: the fetch waits, then a confirmation runs it, counted once.
+	asker := mkAgent("wf-ask", map[string]any{"type": "agent_toolset_20260401", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}}})
+	s5 := session(asker, unrestricted.(string), "[fetch:"+fetchURL+"]")
+	in.waitFor(s5, `"requires_action"`)
+	confirm(in, s5, "allow")
+	in.waitFor(s5, "FETCHEDBODY")
+	if n := webFetchRequests(s5); n != 1 {
+		t.Fatalf("an asked-then-allowed fetch counted %d times, want 1", n)
 	}
 }
 

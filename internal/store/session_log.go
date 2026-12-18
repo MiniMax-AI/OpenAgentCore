@@ -555,6 +555,21 @@ func (l *MySQLSessionLog) RecordToolConfirmation(ctx context.Context, ref contra
 			}
 		}
 		bodyMap["tool_use_id"] = toolUseID
+		// Carry the confirmed tool's name from its req: event, so the usage fold can meter a
+		// confirmed web_fetch (an asked-then-allowed call the agent.tool_use allow rule misses).
+		if use, uErr := tx.ByDedupe(ctx, ref.SessionID, contracts.DedupeToolUse(toolUseID)); uErr == nil && use != nil {
+			var ub struct {
+				ToolName string `json:"tool_name"`
+				Name     string `json:"name"`
+			}
+			if json.Unmarshal(use.Body, &ub) == nil {
+				if name := ub.ToolName; name != "" {
+					bodyMap["tool_name"] = name
+				} else if ub.Name != "" {
+					bodyMap["tool_name"] = ub.Name
+				}
+			}
+		}
 		bodyBytes, err := json.Marshal(bodyMap)
 		if err != nil {
 			return err

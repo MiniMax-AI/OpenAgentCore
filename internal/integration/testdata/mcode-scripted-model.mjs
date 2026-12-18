@@ -128,6 +128,11 @@ function choose(req) {
     const t = findTool(tools, [/^skill$/i]);
     if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { name: m[1] } }];
   }
+  if ((m = /\[fetch:([^\]]+)\]/.exec(userText))) {
+    const t = findTool(tools, [/^web_fetch$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { url: m[1] } }];
+    return [{ type: 'text', text: 'NO_WEB_FETCH' }];
+  }
   if (/\[recall\]/.test(userText)) {
     const all = msgs.map((x) => textOf(x.content)).join('\n');
     const w = /\[remember:([^\]]+)\]/.exec(all);

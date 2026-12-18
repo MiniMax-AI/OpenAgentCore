@@ -11,6 +11,7 @@ import { createTurnUsageRecorder } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
 import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
+import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -124,6 +125,13 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         const skillTool = records.length > 0 && H.LocalSkillTool
           ? [gate(H.toRuntimeTool(new H.LocalSkillTool(reader)), drive, ledger)]
           : [];
+        // The core's web_fetch tool (LocalWebFetchTool), offered when the toolset enables it and the
+        // networking allows it, over OAC's copied fetcher. Gated like the other tools (no dispatch).
+        const networking = await drive.ports.session.getNetworking().catch(() => null);
+        const offer = webFetchOffer(agent, networking);
+        const webFetchTool = offer && H.LocalWebFetchTool
+          ? [gate(H.toRuntimeTool(new H.LocalWebFetchTool(createWebFetchAdapter({ domainPolicy: offer.domainPolicy, allowedDomains: webFetchAllowedDomains(agent) }))), drive, ledger)]
+          : [];
         return {
           tools: {
             // The six core tools, built by the core's own factory, each wrapped by the gate so its
@@ -134,6 +142,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
                 .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
                 .map((tool) => gate(tool, drive, ledger)),
               ...skillTool,
+              ...webFetchTool,
             ],
             mcpEntries: [],
             threadGoalTools: [],
