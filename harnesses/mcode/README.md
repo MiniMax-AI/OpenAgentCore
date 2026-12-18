@@ -17,16 +17,18 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
   core tools behind a per-call gate, compute over the channel, approvals and
   interrupt, usage spans). The core itself is never edited or re-hosted.
 - `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are byte copies of the
-  builtin fetcher (a test asserts equality), so `web_fetch` fetches as builtin
-  does.
+  builtin fetcher, and `adapter/runtime/custom_tools.mjs` and `errors.mjs` of the
+  builtin custom tool answer (a test asserts equality), so `web_fetch` fetches and a
+  `user.custom_tool_result` is taken as builtin does.
 - `worker.mjs` is the sandbox worker: it runs the channel's operations in the
   session's sandbox, journals each open non-idempotent call, and re-attaches a
   re-run so a command never runs twice.
 
 ## Capabilities
 
-The engine declares `skills.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`,
-and `thinking: true`. An agent on `mcode` gets what it had on `builtin`:
+The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1` and `skills.v1`
+besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and `thinking: true`. An agent on
+`mcode` gets what it had on `builtin`:
 
 - The agent's skills, as an `<available_skills>` catalog in the system prompt and
   the core's `skill` tool, which names where the dispatcher mounts the files.
@@ -41,6 +43,10 @@ and `thinking: true`. An agent on `mcode` gets what it had on `builtin`:
 - Images in user messages: shown to models that list image input, and saved as files
   of the session under `/mnt/session/uploads/` for the agent's own tools.
 - A user message that arrives while a turn runs joins that turn.
+- Its custom tools. A call is an `agent.custom_tool_use`, the session idles
+  `requires_action` listing it, and the `user.custom_tool_result` the caller posts is
+  the call's result. A newer user message supersedes the call; a result posted after
+  that reaches the model as a message.
 
 ## Requirements
 

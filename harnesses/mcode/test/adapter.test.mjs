@@ -12,6 +12,7 @@ import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
 import { gate } from '../adapter/calls.mjs';
+import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -155,12 +156,14 @@ test('listArchives maps stored archives to the codec key, and readArchive return
 });
 
 function recordingDrive(threadId = 'main') {
-  const calls = { appendContext: [], putToolResult: [], context: { revision: 0, records: [] } };
+  const calls = { appendContext: [], putToolResult: [], context: { revision: 0, records: [] }, byDedupe: {} };
   const drive = {
     ref: { sessionId: 'sess_1', threadId },
     pendingResults: new Map(),
+    inputTypes: new Map(),
+    clientTools: new Set(),
     ports: {
-      log: { context: async () => calls.context },
+      log: { context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
       writer: {
         appendContext: async (expectedRevision, events) => calls.appendContext.push({ expectedRevision, events }),
         putToolResult: async (toolUseId, result) => calls.putToolResult.push({ toolUseId, result }),
@@ -363,6 +366,7 @@ function steerDrive(unconsumed) {
   const drive = {
     ref: { sessionId: 's', threadId: 'main' },
     steering: { carried: new Set(), claimed: new Set() },
+    inputTypes: new Map(),
     ports: { log: { unconsumedInputs: async () => unconsumed } },
   };
   return drive;
@@ -434,11 +438,13 @@ test('the skill reader returns a skill body and its mount location by name', asy
   assert.equal(await reader.readSkill('missing'), undefined);
 });
 
-test('the vendored web_fetch fetcher is a byte copy of builtin, so mcode fetches as builtin does', () => {
+test('the vendored web_fetch fetcher and custom tool answer are byte copies of builtin, so mcode does as builtin does', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   for (const [vendored, builtin] of [
     ['../adapter/web-fetch.mjs', '../../builtin/web-fetch.mjs'],
     ['../adapter/runtime/policy.mjs', '../../builtin/runtime/policy.mjs'],
+    ['../adapter/runtime/custom_tools.mjs', '../../builtin/runtime/custom_tools.mjs'],
+    ['../adapter/runtime/errors.mjs', '../../builtin/runtime/errors.mjs'],
   ]) {
     assert.deepEqual(readFileSync(join(here, vendored)), readFileSync(join(here, builtin)), `${vendored} must equal ${builtin}`);
   }
@@ -518,4 +524,103 @@ test('a call OAC closed is answered with the result OAC recorded, however the to
     assert.equal(result.text, 'The sandbox could not be started: the build failed', how);
     assert.equal(result.isError, true, how);
   }
+});
+
+// Custom tools: the caller runs them, and a call waits on the user for the caller's result.
+
+const weather = { type: 'custom', name: 'lookup_weather', description: 'Lookup weather', input_schema: { type: 'object', properties: { city: { type: 'string' } } } };
+
+test('a custom tool is offered as the agent defines it, and runs without asking whatever the toolset says', async () => {
+  const agent = { tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }, weather, { type: 'custom' }] };
+  const entries = customToolEntries(agent);
+  assert.deepEqual(entries, [weather]);
+  const tool = createClientTool(entries[0], {}, {});
+  assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, executionMode: 'parallel' });
+  const drive = { ref: { sessionId: 's', threadId: 'main' }, clientTools: new Set(['lookup_weather']) };
+  assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
+  // Without the built-in toolset the agent has no built-in tools, and still has its custom tool.
+  assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
+  assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'bash' })).behavior, 'deny');
+});
+
+// A drive double for a custom tool call: the ledger reads facts.result, which the test sets when
+// the caller answers.
+function clientCallDrive() {
+  const appended = [];
+  const facts = { requested: false, result: undefined };
+  const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
+  drive.ports = {
+    writer: { append: async (evs) => { appended.push(...evs); } },
+    log: { unconsumedInputs: async () => [] },
+  };
+  const ledger = { facts: async () => ({ ...facts }) };
+  return { drive, ledger, facts, appended };
+}
+
+test('a custom tool call records its use, waits on the user listing it, and returns the result the caller posted', async () => {
+  const { drive, ledger, facts, appended } = clientCallDrive();
+  const run = createClientTool(weather, drive, ledger).impl.execute({ toolCallId: 'tu_1' }, { city: 'Hangzhou' });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(appended.map((e) => e.type), ['agent.custom_tool_use', 'session.status_idle']);
+  assert.equal(appended[0].dedupeKey, 'req:tu_1');
+  assert.deepEqual(appended[0].body, { tool_use_id: 'tu_1', name: 'lookup_weather', tool_name: 'lookup_weather', input: { city: 'Hangzhou' }, executor: 'client' });
+  assert.deepEqual(appended[1].body.stop_reason, { type: 'requires_action', event_ids: ['tu_1'] });
+  assert.equal(drive.waits.approvals.size, 1, 'the hold watchdog counts the wait');
+  facts.result = { content: [{ type: 'text', text: 'sunny' }], is_error: false };
+  const result = await run;
+  assert.equal(result.text, 'sunny');
+  assert.equal(result.isError, false);
+  assert.equal(drive.waits.approvals.size, 0);
+  assert.equal(appended[2].type, 'session.status_running', 'the turn runs on once the user answered');
+});
+
+test('a custom tool call with a committed result returns it without asking again', async () => {
+  const { drive, ledger, facts, appended } = clientCallDrive();
+  facts.requested = true;
+  facts.result = { content: [{ type: 'text', text: 'sunny' }], is_error: false };
+  const result = await createClientTool(weather, drive, ledger).impl.execute({ toolCallId: 'tu_1' }, {});
+  assert.equal(result.text, 'sunny');
+  assert.deepEqual(appended, []);
+});
+
+test('a newer user message supersedes a custom tool call', async () => {
+  const { drive, ledger, appended } = clientCallDrive();
+  drive.ports.log.unconsumedInputs = async () => [{ seq: 9, type: 'user.message', body: { content: [{ type: 'text', text: 'never mind' }] } }];
+  const result = await createClientTool(weather, drive, ledger).impl.execute({ toolCallId: 'tu_1' }, {});
+  assert.equal(result.isError, true);
+  assert.equal(result.text, 'Tool call superseded by user input.');
+  assert.deepEqual(appended.map((e) => e.type), ['agent.custom_tool_use']);
+});
+
+test('the result the caller posted for a custom tool is a user.custom_tool_result naming its event', async () => {
+  const { drive, calls } = recordingDrive();
+  drive.clientTools.add('lookup_weather');
+  calls.byDedupe['res:tu_1'] = { seq: 12, type: 'user.custom_tool_result' };
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  const record = (id, name) => ({ message_id: `msg-tr-${id}`, turn_id: 't1', message: { role: 'toolResult', toolCallId: id, toolName: name, content: [{ type: 'text', text: 'x' }], isError: false } });
+  await sink.append('sess_1', { expectedRevision: '5', records: [record('tu_1', 'lookup_weather'), record('tu_2', 'lookup_weather'), record('tu_3', 'bash')] });
+  const [posted, closed, builtin] = calls.appendContext[0].events;
+  assert.equal(posted.type, 'user.custom_tool_result');
+  assert.equal(posted.body.input_event_id, 'sevt_12');
+  assert.equal(posted.toolUseId, 'tu_1');
+  // A custom call closed another way (superseded), and any other tool, is an agent.tool_result.
+  assert.equal(closed.type, 'agent.tool_result');
+  assert.equal(builtin.type, 'agent.tool_result');
+  assert.equal(calls.putToolResult.length, 3);
+});
+
+test('a custom tool result posted after its call closed starts a turn and is consumed under its own type', async () => {
+  const late = { seq: 14, type: 'user.custom_tool_result', body: { custom_tool_use_id: 'tu_1', delivery: 'message', content: [{ type: 'text', text: 'sunny' }] } };
+  assert.equal(startsTurn(late), true);
+  const drive = steerDrive([late]);
+  const [m] = await createSteering(drive).drainSteering();
+  assert.equal(m.genuineUserQueryText, 'sunny');
+  const { drive: d, calls } = recordingDrive();
+  d.inputTypes = drive.inputTypes;
+  const { sink } = createHistorySink(stubH(), () => ({ ports: d.ports, drive: d }));
+  await sink.append('sess_1', { expectedRevision: '0', records: [{ message_id: 'msg-user-v1-14', turn_id: 't1', message: { role: 'user', content: [{ type: 'text', text: 'sunny' }] } }] });
+  const ev = calls.appendContext[0].events[0];
+  assert.equal(ev.type, 'user.custom_tool_result');
+  assert.equal(ev.dedupeKey, 'use:main:sevt_14');
+  assert.equal(ev.body.input_event_id, 'sevt_14');
 });

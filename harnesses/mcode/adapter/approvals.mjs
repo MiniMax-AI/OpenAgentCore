@@ -1,9 +1,8 @@
 // The approval port. The core calls request(X) for an ask tool before running it. The adapter
 // answers from events: a confirmation allow/deny resolves it; a pending interrupt or a newer user
-// message denies it; otherwise it records the ask (req:<id>), marks the thread requires_action
-// once, and waits for the confirmation (woken by the ring, with a poll as a backstop). A hold or a
-// cancel fences the drive and rejects the wait, so the adapter abandons with the ask recorded and
-// a later drive resumes it.
+// message denies it; otherwise it records the ask (req:<id>) and waits on the user for it
+// (waitForUser). A hold or a cancel fences the drive and rejects the wait, so the adapter abandons
+// with the ask recorded and a later drive resumes it.
 export function createApproval(drive, ledger) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
@@ -31,66 +30,73 @@ export function createApproval(drive, ledger) {
       if (f.result !== undefined) return 'deny';
       if (!f.requested) await ledger.request(X, name, input.toolInput, 'ask');
 
-      await ensureRequiresAction(drive);
-
-      drive.waits.approvals.add(X);
-      try {
-        return await waitForConfirmation(drive, X, confirmationOf, () => supersededByUser(ports));
-      } finally {
-        drive.waits.approvals.delete(X);
-      }
+      const answer = await waitForUser(drive, X, async () => {
+        const c = await confirmationOf(X);
+        if (c === 'allow') return 'allowOnce';
+        if (c === 'deny') return 'deny';
+        return undefined;
+      });
+      return answer.value ?? 'deny';
     },
   };
 }
 
-// Writes session.status_idle{requires_action} once per drive, listing the asked calls.
-async function ensureRequiresAction(drive) {
-  if (drive.requiresActionWritten) return;
-  drive.requiresActionWritten = true;
-  // Reset so a RUNNING event after the confirmation writes status_running again.
-  drive.statusRunning = false;
-  await drive.ports.writer
-    .append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'requires_action' } } }], {})
-    .catch(() => {});
+// Waits on the user for call X: an ask's confirmation, or the result of a tool the caller runs.
+// It marks the thread requires_action, listing every call the drive waits on, and resolves with
+// {value} once answer() gives one (woken by the ring, polled as a backstop), {superseded} when a
+// newer user message supersedes the call, or {interrupted} on an interrupt. A fenced drive rejects.
+// While it waits the hold watchdog counts it, so a wait past the hold abandons the drive and a
+// later drive asks again. When the last wait ends and the turn goes on, the thread is running
+// again, as it is when builtin's next drive starts.
+export async function waitForUser(drive, X, answer) {
+  drive.waits.approvals.add(X);
+  let outcome;
+  try {
+    drive.statusRunning = false;
+    await drive.ports.writer
+      .append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'requires_action', event_ids: [...drive.waits.approvals] } } }], {})
+      .catch(() => {});
+    outcome = await new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (fn, v) => {
+        if (done) return;
+        done = true;
+        drive.bell.delete(onBell);
+        clearInterval(timer);
+        fn(v);
+      };
+      const check = async () => {
+        if (done) return;
+        if (drive.fence.state === 'fenced' || drive.cancelled) {
+          finish(reject, new Error('drive fenced while waiting on the user'));
+          return;
+        }
+        if (drive.interrupted) {
+          finish(resolve, { interrupted: true });
+          return;
+        }
+        const v = await answer().catch(() => undefined);
+        if (v !== undefined) finish(resolve, { value: v });
+        else if (await supersededByUser(drive.ports).catch(() => false)) finish(resolve, { superseded: true });
+      };
+      const onBell = () => void check();
+      drive.bell.add(onBell);
+      const timer = setInterval(() => void check(), 200);
+      void check();
+    });
+    return outcome;
+  } finally {
+    drive.waits.approvals.delete(X);
+    if (outcome && !outcome.interrupted && drive.waits.approvals.size === 0 && !drive.statusRunning) {
+      drive.statusRunning = true;
+      await drive.ports.writer.append([{ type: 'session.status_running', affects: '', body: {} }], {}).catch(() => {});
+    }
+  }
 }
 
 // Whether an unconsumed user message (new steering) is waiting; the turn's own input is already
 // consumed, so one here supersedes the ask as on builtin.
-async function supersededByUser(ports) {
+export async function supersededByUser(ports) {
   const inputs = await ports.log.unconsumedInputs().catch(() => []);
   return (Array.isArray(inputs) ? inputs : []).some((e) => e?.type === 'user.interrupt' || e?.type === 'user.message');
-}
-
-// Resolves when the confirmation arrives (woken by the ring, polled as a backstop), denies when a
-// new user message supersedes the ask or an interrupt lands, or rejects when the drive is fenced.
-function waitForConfirmation(drive, toolUseId, confirmationOf, superseded) {
-  return new Promise((resolve, reject) => {
-    let done = false;
-    const finish = (fn, v) => {
-      if (done) return;
-      done = true;
-      drive.bell.delete(onBell);
-      clearInterval(timer);
-      fn(v);
-    };
-    const check = async () => {
-      if (done) return;
-      if (drive.fence.state === 'fenced' || drive.cancelled) {
-        finish(reject, new Error('drive fenced before approval'));
-        return;
-      }
-      if (drive.interrupted) {
-        finish(resolve, 'deny');
-        return;
-      }
-      const c = await confirmationOf(toolUseId).catch(() => undefined);
-      if (c === 'allow') finish(resolve, 'allowOnce');
-      else if (c === 'deny') finish(resolve, 'deny');
-      else if (await superseded().catch(() => false)) finish(resolve, 'deny');
-    };
-    const onBell = () => void check();
-    drive.bell.add(onBell);
-    const timer = setInterval(() => void check(), 200);
-    void check();
-  });
 }

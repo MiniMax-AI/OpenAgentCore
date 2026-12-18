@@ -36,7 +36,7 @@
     },
     {
       "id": "mcode",
-      "version": "0.2.3",
+      "version": "0.3.0",
       "dir": "mcode",
       "driver": {
         "runtime": "node",
@@ -47,9 +47,11 @@
       "worker": "worker.mjs",
       "protocol": 1,
       "capabilities": [
+        "custom_tools.v1",
         "resume_by_call_id.v1",
         "sandbox_ops.v1",
-        "skills.v1"
+        "skills.v1",
+        "submit_custom_tool_result.v1"
       ],
       "model_protocols": [
         "anthropic-messages",

@@ -1,6 +1,7 @@
 // The mcode engine driver: a stdio JSON-RPC 2.0 peer that runs the unmodified MiniMax Code core
 // (loaded from ./core) as an OAC engine. It speaks the runner's driver protocol (ping, drive,
-// cancel, ring) and calls `runner.*` back for context, history, previews and sandbox operations.
+// cancel, ring, submitCustomToolResult) and calls `runner.*` back for context, history, previews
+// and sandbox operations, and `answer.*` for a custom tool result.
 //
 // stdout is the RPC channel, one frame per line, so console output must go to stderr. This runs
 // before the core is imported (an import-time log would corrupt the first frame).
@@ -22,6 +23,8 @@ const peer = createPeer({
         return engine.cancel(params);
       case 'ring':
         return engine.ring(params);
+      case 'submitCustomToolResult':
+        return engine.submitCustomToolResult(params);
       default: {
         const e = new Error(`Method not found: ${method}`);
         e.name = 'MethodNotFound';
