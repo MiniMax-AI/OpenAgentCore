@@ -1011,19 +1011,22 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 // as a message posted just after the close is. The other is older, when the turn took an input:
 // an engine that takes one message a turn answers the ones that came during a turn one after
 // another. A turn that took nothing does not run again for an older message, so an engine that
-// never takes one is not run forever. A turn that waits for a tool confirmation takes new input
-// once the confirmation comes.
+// never takes one is not run forever. A turn that waits for a tool confirmation has not ended:
+// it takes new input once the confirmation comes, and the turn it resumes closes for it.
 //
 // Only a user message counts. A notice, such as that the sandbox was restarted, rides along
 // with the next turn and does not start one of its own. settled is the thread's settled seq
 // before the closure: no input before it is left untaken.
 func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent, settled int64) (bool, error) {
-	var b struct {
-		StopReason struct {
-			Type string `json:"type"`
-		} `json:"stop_reason"`
+	waits := func(ev contracts.StoredEvent) bool {
+		var b struct {
+			StopReason struct {
+				Type string `json:"type"`
+			} `json:"stop_reason"`
+		}
+		return json.Unmarshal(ev.Body, &b) == nil && b.StopReason.Type == "requires_action"
 	}
-	if json.Unmarshal(closure.Body, &b) == nil && b.StopReason.Type == "requires_action" {
+	if waits(closure) {
 		return false, nil
 	}
 	var previous int64
@@ -1033,7 +1036,7 @@ func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, clos
 			return false, err
 		}
 		for _, ev := range idles {
-			if IsClosureEvent(ev) {
+			if IsClosureEvent(ev) && !waits(ev) {
 				previous = ev.Seq
 				break
 			}

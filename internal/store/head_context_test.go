@@ -166,4 +166,15 @@ func TestAMessageTheTurnClosedOnRunsTheThreadAgain(t *testing.T) {
 		t.Error("a turn waiting for a confirmation runs again for a message")
 	}
 	sameHead(ref)
+	// An engine that resumes the turn without taking the message runs again for it once.
+	turn(ref, 2, func() {}, "end_turn")
+	if !runnable(ref) {
+		t.Error("a message that came before a confirmation is left without a turn")
+	}
+	sameHead(ref)
+	turn(ref, 3, func() {}, "end_turn")
+	if runnable(ref) {
+		t.Error("a turn that did not take the message that came before a confirmation runs the thread again")
+	}
+	sameHead(ref)
 }
