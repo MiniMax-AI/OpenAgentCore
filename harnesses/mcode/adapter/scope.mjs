@@ -52,6 +52,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     contextWindow: Number(llm.context_window) > 0 ? Number(llm.context_window) : 200_000,
     maxTokens: Number(llm.max_tokens) > 0 ? Number(llm.max_tokens) : 8192,
     ...(thinking.thinkingLevelMap ? { thinkingLevelMap: thinking.thinkingLevelMap } : {}),
+    // Keep the OpenAI system-prompt role as `system` (not `developer`), as builtin does, while the
+    // reasoning effort is still sent.
+    ...((llm.api || 'anthropic-messages') === 'openai-completions' ? { compat: { supportsDeveloperRole: false } } : {}),
   };
 
   const credentials = new WeakMap();

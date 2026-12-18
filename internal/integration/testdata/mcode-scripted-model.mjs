@@ -143,6 +143,11 @@ function choose(req) {
     if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { url: m[1] } }];
     return [{ type: 'text', text: 'NO_WEB_FETCH' }];
   }
+  if (/\[toolsearch\]/.test(userText)) {
+    const t = findTool(tools, [/^tool_search$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { query: 'anything' } }];
+    return [{ type: 'text', text: 'NO_TOOL_SEARCH' }];
+  }
   if (/\[recall\]/.test(userText)) {
     const all = msgs.map((x) => textOf(x.content)).join('\n');
     const w = /\[remember:([^\]]+)\]/.exec(all);
@@ -285,6 +290,7 @@ const server = http.createServer((req, res) => {
       tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name),
       thinking: thinkingParam ?? null,
       thinkingHeader: req.headers['x-thinking-probe'] ?? null,
+      systemRole: completions ? (body.messages?.find((mm) => mm.role === 'system' || mm.role === 'developer')?.role ?? null) : null,
       availableSkills: /<available_skills>/.test(sys),
       systemHead: sys.slice(0, 600),
       reply: out,

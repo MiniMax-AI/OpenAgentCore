@@ -17,9 +17,30 @@ selects `mcode` with `{"harness": {"id": "mcode"}}`.
   bundle and contributes OAC-backed ports (history over the event log, the six
   core tools behind a per-call gate, compute over the channel, approvals and
   interrupt, usage spans). The core itself is never edited or re-hosted.
+- `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are byte copies of the
+  builtin fetcher (a test asserts equality), so `web_fetch` fetches as builtin
+  does.
 - `worker.mjs` is the sandbox worker: it runs the channel's operations in the
   session's sandbox, journals each open non-idempotent call, and re-attaches a
   re-run so a command never runs twice.
+
+## Capabilities
+
+The engine declares `skills.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`,
+and `thinking: true`. An agent on `mcode` gets what it had on `builtin`:
+
+- The agent's skills, as an `<available_skills>` catalog in the system prompt and
+  the core's `skill` tool, which names where the dispatcher mounts the files.
+- `web_fetch` from the toolset, over OAC's own fetcher, honouring the networking,
+  the toolset's `allowed_domains` and the ask policy.
+- Context compaction by the core, committed to OAC so a later drive in any process
+  resumes from the events alone.
+- One `span.model_request_end` per model request, compaction included, counted once.
+- Thinking as the model config asks. A thinking level the core does not know is sent
+  as `medium` carrying the configured word, so an OpenAI-protocol model gets that
+  word and an Anthropic-protocol model gets the core's medium budget.
+- Images in user messages, for models that list image input.
+- A user message that arrives while a turn runs joins that turn.
 
 ## Requirements
 

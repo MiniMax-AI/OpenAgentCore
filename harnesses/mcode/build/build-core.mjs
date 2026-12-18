@@ -103,7 +103,7 @@ const photon = createRequire(path.join(root, 'third_party/pi-mono/packages/codin
 // index plus its skill and web_fetch tools, so all three ship in one module graph with one copy of
 // the module state the catalog window keeps. Nothing in the checkout is edited; the entry only
 // re-exports the checkout's unmodified sources. The re-exports are absent from the harness index,
-// so bundling them here adds the tools without a second bundle (part 2a, candidate 1 §1.1).
+// so bundling them here adds the tools without a second bundle.
 const entryDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'mcode-core-entry-'));
 const harnessEntry = path.join(entryDir, 'harness-entry.ts');
 fs.writeFileSync(

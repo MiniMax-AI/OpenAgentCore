@@ -58,16 +58,22 @@ async function cmdExport(a) {
   const oac = (cmd) => JSON.parse(execFileSync('oac', [...cmd, '--json'], { encoding: 'utf8' }));
   const sess = oac(['sessions', 'retrieve', session]);
   const agent = oac(['agents', 'retrieve', String(sess.agent?.id ?? sess.agent)]);
+  const envId = sess.environment_id;
+  let networking = { type: 'unrestricted' };
+  if (envId) {
+    try { networking = oac(['environments', 'retrieve', String(envId)]).networking || networking; } catch { /* keep default */ }
+  }
   const events = oac(['sessions', 'events', 'list', session, '--limit', '500', '--order', 'asc']);
   const messages = (events.data || [])
     .filter((e) => e.type === 'user.message')
     .map((e) => e.content);
   const task = {
     label: `session ${session}`,
+    model: agent.model?.id ?? agent.model,
     system: agent.system,
     tools: agent.tools,
     skills: agent.skills,
-    networking: sess.resources?.networking ?? { type: 'unrestricted' },
+    networking,
     messages,
   };
   const tasks = fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : [];
@@ -103,31 +109,49 @@ async function runTask(call, task, harnessId) {
     name: 'parity-' + (harnessId || 'builtin'),
     model,
     ...(task.system ? { system: task.system } : {}),
-    ...(task.tools ? { tools: task.tools } : {}),
+    // The toolset must be present for bash, web_fetch and a skill step to be offered.
+    tools: task.tools || [{ type: 'agent_toolset_20260401' }],
     ...(task.skills ? { skills: task.skills } : {}),
     ...(harnessId ? { harness: { id: harnessId } } : {}),
   };
   const agent = await call('POST', '/v1/agents', agentBody);
   const messages = normalizeMessages(task.messages);
   const sid = (await call('POST', '/v1/sessions', { agent: agent.id, environment_id: env.id, initial_events: [{ type: 'user.message', content: messages[0] }] })).id;
-  await settle(call, sid);
-  // Remaining turns, or the scripted driver's extra inputs.
   if (task.scripted === 'mid_tool') {
-    // messages[0] held a tool open; a mid-tool message joins the running turn.
+    // messages[0] holds a tool open; a message posted while it runs must join the running turn.
+    await waitForRunningTool(call, sid);
     await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.message', content: messages[1] || [{ type: 'text', text: 'and now?' }] }] });
     await settle(call, sid);
   } else if (task.scripted === 'stop_bash') {
+    await waitForRunningTool(call, sid);
     await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.interrupt' }] });
     await settle(call, sid);
   } else {
+    await settle(call, sid);
     for (const m of messages.slice(1)) {
       await call('POST', `/v1/sessions/${sid}/events`, { events: [{ type: 'user.message', content: m }] });
       await settle(call, sid);
     }
   }
-  const events = (await call('GET', `/v1/sessions/${sid}/events?order=asc&limit=500`)).data || [];
+  const events = (await readEvents(call, sid)) || [];
   const usage = (await call('GET', `/v1/sessions/${sid}`)).usage || {};
-  return { sid, events, usage, card: cardOf(events) };
+  return { sid, events, usage, card: cardOf(events), idles: countIdle(events) };
+}
+
+async function readEvents(call, sid) {
+  return (await call('GET', `/v1/sessions/${sid}/events?order=asc&limit=500`)).data;
+}
+
+// Wait until a tool call is running (a req: with no result yet), so a steering message or an
+// interrupt lands while it holds the turn, not after it ends.
+async function waitForRunningTool(call, sid, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const evs = (await readEvents(call, sid)) || [];
+    const resolved = new Set(evs.filter((e) => e.type === 'agent.tool_result').map((e) => e.tool_use_id));
+    if (evs.some((e) => e.type === 'agent.tool_use' && e.id && !resolved.has(e.id))) return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
 }
 
 function normalizeMessages(messages) {
@@ -172,7 +196,7 @@ function cardOf(events) {
   return { steps, failed, answer, error, stop };
 }
 
-// Compare the two engines' observations across the dimensions the synthesis lists. mcode may add a
+// Compare the two engines' observations across the dimensions below. mcode may add a
 // `skill` step and may compact; everything else should match.
 function compare(task, b, m, modelLog) {
   const notes = [];
@@ -186,20 +210,27 @@ function compare(task, b, m, modelLog) {
   flag(sameStepMultiset(b.card.steps.filter((s) => s !== 'skill'), mSteps) || task.scripted != null, `step names match aside from skill (builtin=${JSON.stringify(b.card.steps)} mcode=${JSON.stringify(m.card.steps)})`);
   flag(b.card.failed.length === m.card.failed.length, `failed-step count matches (builtin=${b.card.failed.length} mcode=${m.card.failed.length})`);
 
+  // Final stop reason matches (mcode never surfaces max_tokens; /stop is interrupted on both).
+  flag(b.card.stop === m.card.stop || task.scripted != null, `final stop reason matches (builtin=${b.card.stop} mcode=${m.card.stop})`);
+
   // Usage: nonzero tokens on both; and equal to the model log's sum when a log is given.
   flag((b.usage.input_tokens || 0) > 0 && (m.usage.input_tokens || 0) > 0, `token usage is nonzero (builtin=${b.usage.input_tokens} mcode=${m.usage.input_tokens})`);
-  if (modelLog) {
-    const sum = modelLog.reduce((n, r) => n + (r.usage?.input_tokens || 0), 0);
-    expect(sum, 'model-log input-token sum (compare against usage by hand if needed)');
-  }
+  if (modelLog) expect(modelLog.reduce((n, r) => n + (r.usage?.input_tokens || 0), 0), 'model-log input-token sum (compare against usage totals)');
 
-  // Thinking, images, skill body, web_fetch, compaction, steering: observed per task, mcode side.
+  // web_fetch outcomes: the same number of requests counted on both.
+  flag((b.usage.web_fetch_requests || 0) === (m.usage.web_fetch_requests || 0), `web_fetch_requests match (builtin=${b.usage.web_fetch_requests || 0} mcode=${m.usage.web_fetch_requests || 0})`);
+
+  // A mid-run message joins the one running turn: the same (one extra) idle on both.
+  if (task.scripted === 'mid_tool') flag(b.idles === m.idles, `mid-run message answered in one turn (builtin idles=${b.idles} mcode idles=${m.idles})`);
+
+  // Observed differences a person reads in the card pairs: thinking, images, the skill body reaching
+  // the model, compaction, and the disclosure-tool and max_tokens counters (both expected 0).
   expect(hasType(m.events, 'agent.thinking'), 'mcode agent.thinking present');
+  expect(firstRequestImages(m.events), 'mcode image blocks on the first user record');
+  expect(skillBodyReached(m.events), 'mcode skill body reached the model (tool result)');
   expect(countType(m.events, 'agent.thread_context_compacted'), 'mcode compactions');
   expect(countDisclosureCalls(m.events), 'mcode tool_search/mcp_invoke calls (expect 0)');
   expect(countMaxTokens(m.events), 'mcode max_tokens stops drawn as failed (expect 0)');
-  expect(m.usage.web_fetch_requests || 0, 'mcode web_fetch_requests');
-  expect(b.usage.web_fetch_requests || 0, 'builtin web_fetch_requests');
   return { notes, unexpected };
 }
 
@@ -211,6 +242,13 @@ function hasType(evs, t) { return evs.some((e) => e.type === t); }
 function countType(evs, t) { return evs.filter((e) => e.type === t).length; }
 function countDisclosureCalls(evs) { return evs.filter((e) => e.type === 'agent.tool_use' && (e.name === 'tool_search' || e.name === 'mcp_invoke')).length; }
 function countMaxTokens(evs) { return evs.filter((e) => e.type === 'session.status_idle' && e.stop_reason?.type === 'max_tokens').length; }
+function firstRequestImages(evs) {
+  const u = evs.find((e) => e.type === 'user.message');
+  return Array.isArray(u?.content) ? u.content.filter((b) => b?.type === 'image').length : 0;
+}
+function skillBodyReached(evs) {
+  return evs.some((e) => e.type === 'agent.tool_result' && Array.isArray(e.content) && e.content.some((b) => /Location: \/mnt\/session\/skills\//.test(b.text || '')));
+}
 
 function renderTask(i, task, b, m, cmp) {
   return [

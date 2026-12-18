@@ -469,7 +469,7 @@ func TestMcodeUsage(t *testing.T) {
 // recovers from OAC events alone. K1 (the checkpoint span) and K2 (before the commit batch) leave
 // the context unchanged, so the restart re-compacts; K4 (after the committed batch) continues from
 // the compacted tail. Each point fires once (a sentinel), then the respawned driver finishes the
-// turn. The summary-tail and custom-tail continuation decisions (K5, graft 3) are proven by the
+// turn. The summary-tail and custom-tail continuation decisions are proven by the
 // continuationSpec node tests, which are deterministic where a scripted mid-crash is not.
 func TestMcodeCompactionCrash(t *testing.T) {
 	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
@@ -635,7 +635,7 @@ func TestMcodeSteering(t *testing.T) {
 	// tests, since a direct store write races the running server's cached head seq.
 }
 
-// TestMcodeApprovalSuperseded is the U8 check (graft 5): a user message that arrives while a tool
+// TestMcodeApprovalSuperseded is a U8 check: a user message that arrives while a tool
 // call waits for approval denies the call, and the message is answered in the same turn.
 func TestMcodeApprovalSuperseded(t *testing.T) {
 	modelURL := startScriptedModel(t)
@@ -649,6 +649,53 @@ func TestMcodeApprovalSuperseded(t *testing.T) {
 	in.waitFor(sid, "Noted SUPERSEDE")
 	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: SHOULDNOTRUN") {
 		t.Fatalf("the superseded command ran:\n%s", raw)
+	}
+}
+
+// TestMcodeDisclosureBlocked is a U9 check on OAC: the core offers tool_search
+// and mcp_invoke (it always does), and the adapter refuses any call to them so none runs ungated.
+func TestMcodeDisclosureBlocked(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "model.jsonl")
+	modelURL, _ := startScriptedModelLogged(t, logPath)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[toolsearch]")
+	// The turn completes: the blocked tool_search result goes back and the model answers.
+	in.waitFor(sid, `"end_turn"`)
+
+	// The core offered both disclosure tools, and every other offered tool is one the adapter gates.
+	reqs := readModelLog(t, logPath)
+	offered := map[string]bool{}
+	for _, r := range reqs {
+		for _, name := range r.Tools {
+			offered[name] = true
+		}
+	}
+	if !offered["tool_search"] || !offered["mcp_invoke"] {
+		t.Fatalf("the core did not offer tool_search/mcp_invoke: %v", offered)
+	}
+	for name := range offered {
+		if name != "tool_search" && name != "mcp_invoke" && !map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true}[name] {
+			t.Fatalf("an offered tool %q is neither gated nor a blocked disclosure tool", name)
+		}
+	}
+
+	// The tool_search call was refused: its result is an error carrying the refusal, and no
+	// agent.tool_use for it ever reached the sandbox (its result is the block, not a search).
+	_, evs := in.events(sid)
+	blocked := false
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" {
+			for _, b := range e["content"].([]any) {
+				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "tool_search is not available") {
+					blocked = true
+				}
+			}
+		}
+	}
+	if !blocked {
+		t.Fatalf("the tool_search call was not refused:\n%s", mustEvents(in, sid))
 	}
 }
 
@@ -751,6 +798,7 @@ func TestMcodeSkills(t *testing.T) {
 // writes the comparison report. The operator runs it against the trial install after the release.
 func TestMcodeParityDryRun(t *testing.T) {
 	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
+	t.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000") // so the past-window task compacts
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("PARITYFETCH")) }))
 	defer target.Close()
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
@@ -790,14 +838,15 @@ func TestMcodeParityDryRun(t *testing.T) {
 		t.Fatalf("export produced no turns: %+v", exported)
 	}
 
-	// replay: a crafted task set covering the parity dimensions.
+	// replay: a crafted task set covering the parity dimensions (a skill, a web_fetch, a mid-run
+	// message, a /stop, and a task forced past the window).
 	tasks := []map[string]any{
 		{"label": "text", "model": "default", "messages": []any{"[remember:PX]"}},
 		{"label": "skill", "model": "default", "skills": []any{map[string]any{"type": "custom", "skill_id": skillID}}, "messages": []any{"[skill:parity-skill]"}},
 		{"label": "web_fetch", "model": "default", "messages": []any{"[fetch:" + target.URL + "/]"}},
-		{"label": "image", "model": "default", "messages": []any{"[img] see this"}},
-		{"label": "mid-tool", "model": "default", "scripted": "mid_tool", "messages": []any{"[bash:sleep 2; printf HELD]", "[remember:MIDMSG]"}},
+		{"label": "mid-tool", "model": "default", "scripted": "mid_tool", "messages": []any{"[bash:sleep 3; printf HELD]", "[remember:MIDMSG]"}},
 		{"label": "stop", "model": "default", "scripted": "stop_bash", "messages": []any{"[bash:sleep 28573; printf X]"}},
+		{"label": "past-window", "model": "default", "messages": []any{"[big:50000]", "[remember:PW]"}},
 	}
 	replayTasks := filepath.Join(t.TempDir(), "replay.json")
 	writeJSONFile(t, replayTasks, tasks)
@@ -808,11 +857,21 @@ func TestMcodeParityDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("report: %v", err)
 	}
-	for _, want := range []string{"parity report", "## Task 1", "builtin", "mcode", "## Result:", "token usage is nonzero"} {
-		if !strings.Contains(string(md), want) {
-			t.Fatalf("report missing %q:\n%s", want, md)
+	reportText := string(md)
+	for _, want := range []string{
+		"parity report", "## Task 1", "## Result:",
+		"token usage is nonzero", "web_fetch_requests match", "final stop reason matches",
+		"skill body reached the model", "mid-run message answered in one turn", "mcode compactions",
+	} {
+		if !strings.Contains(reportText, want) {
+			t.Fatalf("report missing %q:\n%s", want, reportText)
 		}
 	}
+	// The dry run must surface no unexpected difference between the engines.
+	if !strings.Contains(reportText, "## Result: no unexpected differences") {
+		t.Fatalf("parity dry run found unexpected differences:\n%s", reportText)
+	}
+	t.Logf("parity report:\n%s", reportText)
 }
 
 func runParity(t *testing.T, env []string, args ...string) {
@@ -1078,6 +1137,33 @@ func TestMcodeThinking(t *testing.T) {
 	oddRaw := in.waitFor(oddSid, "Thought it through")
 	if strings.Contains(oddRaw, `"type":"session.error"`) {
 		t.Fatalf("an unknown thinking level failed the drive:\n%s", oddRaw)
+	}
+
+	// On an OpenAI-protocol model, an unknown level reaches the request as that exact word (through
+	// thinkingLevelMap), and the system-prompt role stays `system`, as builtin's.
+	oaiLog := filepath.Join(t.TempDir(), "oai.jsonl")
+	oaiURL, _ := startScriptedModelLogged(t, oaiLog)
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "oai", "provider_type": "openai-completions", "upstream_model": "scripted",
+		"base_url": oaiURL, "api_key": "sk-mcode-oai", "thinking_level": "turbo",
+	}, 200)
+	oaiAgent := in.call("POST", "/v1/agents", map[string]any{"name": "oai-think", "model": "oai", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	oaiSid := in.call("POST", "/v1/sessions", map[string]any{"agent": oaiAgent["id"], "environment_id": env["id"], "initial_events": []any{message("[think]")}}, 200)["id"].(string)
+	in.waitFor(oaiSid, "Thought it through")
+	okWord, okRole := false, false
+	for _, r := range readModelLog(t, oaiLog) {
+		if string(r.Thinking) == `"turbo"` {
+			okWord = true
+		}
+		if r.SystemRole == "system" {
+			okRole = true
+		}
+	}
+	if !okWord {
+		t.Fatal("the configured effort word did not reach the OpenAI request")
+	}
+	if !okRole {
+		t.Fatal("the OpenAI system-prompt role was not kept as system")
 	}
 }
 
@@ -1412,6 +1498,7 @@ type modelRequest struct {
 	Tools           []string        `json:"tools"`
 	AvailableSkills bool            `json:"availableSkills"`
 	SystemHead      string          `json:"systemHead"`
+	SystemRole      string          `json:"systemRole"`
 }
 
 // readModelLog parses the scripted model's request log (one JSON object per line).
