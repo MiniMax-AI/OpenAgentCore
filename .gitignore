@@ -7,7 +7,13 @@
 *.pw
 **/bin/
 harnesses/*/dist/
+harnesses/mcode/core/
 apps/ma-console/dist/
 pnpm-lock.yaml
 !apps/ma-console/pnpm-lock.yaml
 dist/
+
+# built test binaries at repo root
+/fake-harness
+/oac-server
+oac-dispatcher-sandboxes.json

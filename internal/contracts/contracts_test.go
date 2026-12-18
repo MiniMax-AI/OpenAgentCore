@@ -631,3 +631,30 @@ func TestResourcesBeyondTheMostASandboxIsGiven(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxOpsCapabilityIsKnownButNoAgentNeedsIt(t *testing.T) {
+	found := false
+	for _, c := range contracts.HarnessCapabilities {
+		if c == contracts.CapSandboxOps {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("sandbox_ops.v1 must be a known capability")
+	}
+	// An agent never requires it: the channel is the engine's, not the agent's.
+	for _, agent := range []string{
+		`{"tools":[{"type":"agent_toolset_20260401"}]}`,
+		`{"tools":[{"type":"mcp_toolset","mcp_server_name":"s"}],"skills":[{}],"multiagent":{}}`,
+	} {
+		for _, need := range contracts.AgentNeeds(contracts.RawJSON(agent)) {
+			if need == contracts.CapSandboxOps {
+				t.Fatalf("AgentNeeds returned sandbox_ops.v1 for %s", agent)
+			}
+		}
+	}
+	decl := contracts.HarnessDeclaration{ID: "mcode", Version: "0.1.0", DriverCommand: []string{"driver.mjs"}, SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages}, Capabilities: []string{contracts.CapSandboxOps}}
+	if err := contracts.ValidateHarnessDeclaration(decl); err != nil {
+		t.Fatalf("a build declaring sandbox_ops.v1 must validate: %v", err)
+	}
+}

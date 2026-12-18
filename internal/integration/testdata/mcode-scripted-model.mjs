@@ -1,0 +1,200 @@
+// A scripted model server for the mcode engine integration tests. It answers the Anthropic
+// Messages API (streaming and not) and the OpenAI Chat Completions API from markers in the last
+// user-authored text, so every run is fixed:
+//   [remember:WORD]  -> text "Noted WORD."
+//   [recall]         -> text naming the WORD of any earlier [remember:WORD] in the request, else NO_CONTEXT
+//   [read:PATH]      -> one read-tool call on PATH
+//   [write:PATH|TEXT]-> one write-tool call
+//   [bash:CMD]       -> one bash-tool call
+//   [grep:PAT]       -> one grep-tool call
+//   [glob:PAT]       -> one glob-tool call
+//   [edit:PATH|A|B]  -> one edit-tool call (replace A with B in PATH)
+//   a tool result in the last message -> text "TOOL_RESULT <id> error=<bool>: <first 200 chars>"
+//   anything else    -> text "OK"
+// Usage: node mcode-scripted-model.mjs <port> [<logfile>]
+import http from 'node:http';
+import fs from 'node:fs';
+
+const port = Number(process.argv[2] || 0);
+const logFile = process.argv[3] || '';
+let n = 0;
+const log = (rec) => {
+  if (logFile) fs.appendFileSync(logFile, JSON.stringify({ ts: new Date().toISOString(), ...rec }) + '\n');
+};
+
+const blocks = (c) => (typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : []);
+const textOf = (c) => blocks(c).map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('');
+const isReminder = (c) => {
+  const bs = blocks(c);
+  return bs.length > 0 && bs.every((b) => b?.type === 'text' && String(b.text ?? '').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim() === '');
+};
+
+const usage = { input_tokens: 100, cache_read_input_tokens: 7, cache_creation_input_tokens: 3, output_tokens: 11 };
+const completionsUsage = { prompt_tokens: 110, completion_tokens: 11, total_tokens: 121, prompt_tokens_details: { cached_tokens: 7 } };
+
+function findTool(tools, patterns) {
+  for (const p of patterns) {
+    const t = tools.find((x) => p.test(String(x.name)));
+    if (t) return t;
+  }
+  return null;
+}
+function pathKey(tool) {
+  const props = Object.keys(tool?.input_schema?.properties ?? tool?.parameters?.properties ?? {});
+  return ['file_path', 'path', 'filePath', 'absolute_path', 'target_file'].find((k) => props.includes(k)) || props[0] || 'path';
+}
+
+// Normalise an Anthropic or OpenAI request body to { messages:[{role,content}], tools:[{name,input_schema}] }.
+function normalize(body, isCompletions) {
+  if (!isCompletions) {
+    const tools = (body.tools ?? []).map((t) => ({ name: t.name, input_schema: t.input_schema }));
+    return { messages: body.messages ?? [], tools };
+  }
+  const messages = [];
+  for (const m of body.messages ?? []) {
+    if (m?.role === 'tool') messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: m.content }] });
+    else if (m?.role === 'user') messages.push({ role: 'user', content: m.content });
+    else if (m?.role === 'assistant') messages.push({ role: 'assistant', content: m.content });
+  }
+  const tools = (body.tools ?? []).map((t) => ({ name: t?.function?.name, input_schema: t?.function?.parameters }));
+  return { messages, tools };
+}
+
+function choose(req) {
+  const { messages: msgs, tools } = req;
+  let last = null;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].role === 'user' && !isReminder(msgs[i].content)) {
+      last = msgs[i];
+      break;
+    }
+  }
+  const lastBlocks = blocks(last?.content);
+  const results = lastBlocks.filter((b) => b?.type === 'tool_result');
+  if (results.length > 0) {
+    const parts = results.map((r) => `TOOL_RESULT ${r.tool_use_id} error=${r.is_error === true}: ${textOf(r.content).replace(/\s+/g, ' ').slice(0, 200)}`);
+    return [{ type: 'text', text: parts.join('\n') }];
+  }
+  const userText = lastBlocks.map((b) => (b?.type === 'text' ? b.text : '')).join('\n');
+  const id = () => `toolu_scripted_${n}_${Math.random().toString(36).slice(2, 8)}`;
+  let m;
+  if ((m = /\[read:([^\]]+)\]/.exec(userText))) {
+    const t = findTool(tools, [/^read$/i, /^read_file$/i, /read/i]);
+    if (t) return [{ type: 'text', text: 'Reading.' }, { type: 'tool_use', id: id(), name: t.name, input: { [pathKey(t)]: m[1] } }];
+  }
+  if ((m = /\[write:([^|\]]+)\|([^\]]*)\]/.exec(userText))) {
+    const t = findTool(tools, [/^write$/i, /^write_file$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { [pathKey(t)]: m[1], content: m[2] } }];
+  }
+  if ((m = /\[edit:([^|\]]+)\|([^|\]]*)\|([^\]]*)\]/.exec(userText))) {
+    const t = findTool(tools, [/^edit$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { [pathKey(t)]: m[1], old_string: m[2], new_string: m[3] } }];
+  }
+  if ((m = /\[bash:([^\]]+)\]/.exec(userText))) {
+    const t = findTool(tools, [/^bash$/i, /^shell$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { command: m[1], description: 'scripted command' } }];
+  }
+  if ((m = /\[grep:([^\]]+)\]/.exec(userText))) {
+    const t = findTool(tools, [/^grep$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { pattern: m[1] } }];
+  }
+  if ((m = /\[glob:([^\]]+)\]/.exec(userText))) {
+    const t = findTool(tools, [/^glob$/i]);
+    if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { pattern: m[1] } }];
+  }
+  if (/\[recall\]/.test(userText)) {
+    const all = msgs.map((x) => textOf(x.content)).join('\n');
+    const w = /\[remember:([^\]]+)\]/.exec(all);
+    return [{ type: 'text', text: w ? `The codeword was ${w[1]}.` : 'NO_CONTEXT' }];
+  }
+  if ((m = /\[remember:([^\]]+)\]/.exec(userText))) return [{ type: 'text', text: `Noted ${m[1]}.` }];
+  return [{ type: 'text', text: 'OK' }];
+}
+
+function writeAnthropic(res, out, stream) {
+  const stop = out.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+  const base = { id: `msg_scripted_${n}`, type: 'message', role: 'assistant', model: 'scripted', stop_sequence: null };
+  if (!stream) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ...base, content: out, stop_reason: stop, usage }));
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  const emit = (ev) => res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+  emit({ type: 'message_start', message: { ...base, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } });
+  out.forEach((b, i) => {
+    if (b.type === 'tool_use') {
+      emit({ type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
+      emit({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+    } else {
+      emit({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
+      emit({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: b.text } });
+    }
+    emit({ type: 'content_block_stop', index: i });
+  });
+  emit({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
+  emit({ type: 'message_stop' });
+  res.end();
+}
+
+function writeCompletions(res, out, stream) {
+  const toolCalls = out.filter((b) => b.type === 'tool_use');
+  const text = out.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const finish = toolCalls.length > 0 ? 'tool_calls' : 'stop';
+  const message = {
+    role: 'assistant',
+    content: text || null,
+    ...(toolCalls.length > 0
+      ? { tool_calls: toolCalls.map((b, i) => ({ index: i, id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input) } })) }
+      : {}),
+  };
+  const base = { id: `cmpl_scripted_${n}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: 'scripted' };
+  if (!stream) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ...base, choices: [{ index: 0, message, finish_reason: finish }], usage: completionsUsage }));
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  const chunk = (delta, finishReason) =>
+    res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finishReason ?? null }] })}\n\n`);
+  chunk({ role: 'assistant', content: '' }, null);
+  if (text) chunk({ content: text }, null);
+  if (toolCalls.length > 0) {
+    chunk({ tool_calls: toolCalls.map((b, i) => ({ index: i, id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input) } })) }, null);
+  }
+  chunk({}, finish);
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+const server = http.createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    if (req.method === 'GET') {
+      const model = { type: 'model', id: 'scripted', display_name: 'Scripted', max_input_tokens: 200000, max_tokens: 8192 };
+      const ok = path.endsWith('/models');
+      res.writeHead(ok ? 200 : 404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(ok ? { data: [model], object: 'list', has_more: false } : { error: 'not found' }));
+      return;
+    }
+    let body = {};
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      /* keep empty */
+    }
+    n += 1;
+    const completions = path.includes('chat/completions');
+    const out = choose(normalize(body, completions));
+    log({ n, path, stream: !!body.stream, apiKeyPresent: Boolean(req.headers['x-api-key'] || req.headers.authorization), tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name), reply: out });
+    if (completions) writeCompletions(res, out, !!body.stream);
+    else writeAnthropic(res, out, !!body.stream);
+  });
+});
+
+server.listen(port, '127.0.0.1', () => {
+  const addr = server.address();
+  process.stdout.write(`SCRIPTED_MODEL_READY http://127.0.0.1:${addr.port}\n`);
+});

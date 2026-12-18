@@ -1,0 +1,64 @@
+// The OAC-side ports the adapter uses, scoped to one drive. Every call carries the drive's
+// scope_id and is rejected once the drive is fenced (a hold, an approval pause, a cancel), so a
+// stale drive never reaches OAC. These are thin wrappers over the stdio peer's `runner.*` methods.
+import { OwnershipLostError } from './rpc.mjs';
+
+export function createRunnerPorts(peer, drive) {
+  // Reads and writes reject once the drive is fenced (a hold, an approval pause, a cancel) so a
+  // stale drive never reaches OAC, and ride on detach so a cancel or abandon aborts in flight; an
+  // interrupt leaves detach live so the adapter can settle the interrupted calls.
+  const rpc = async (method, params = {}, signal = drive.detach.signal) => {
+    if (drive.fence.state === 'fenced' || drive.cancelled) throw new OwnershipLostError('drive fenced');
+    try {
+      return await peer.call(method, { scope_id: drive.scopeId, ...params }, signal);
+    } catch (err) {
+      if (err?.data?.name === 'OwnershipLostError') throw new OwnershipLostError(err.message);
+      throw err;
+    }
+  };
+  const ref = drive.ref;
+
+  const log = {
+    context: (r = ref) => rpc('runner.log.context', { ref: r }),
+    unconsumedInputs: (r = ref) => rpc('runner.log.unconsumedInputs', { ref: r }),
+    read: (r, opts) => rpc('runner.log.read', { ref: r ?? ref, opts }),
+    // user.interrupt is not an input type, so it is read directly rather than via unconsumedInputs.
+    interrupts: () => rpc('runner.log.read', { ref, opts: { types: ['user.interrupt'], order: 'asc' } }),
+    toolUse: (sessionId, toolUseId) => rpc('runner.log.toolUse', { sessionId, toolUseId }),
+    getToolResult: (sessionId, toolUseId) => rpc('runner.log.getToolResult', { sessionId, toolUseId }),
+    pendingSandboxRequests: (r = ref) => rpc('runner.log.pendingSandboxRequests', { ref: r }),
+    events: {
+      now: () => rpc('runner.log.events.now', {}),
+      head: (r = ref) => rpc('runner.log.events.head', { ref: r }),
+      byDedupe: (sessionId, key) => rpc('runner.log.events.byDedupe', { sessionId, key }),
+    },
+  };
+
+  const writer = {
+    ref,
+    append: (events, opts = {}) => rpc('runner.writer.append', { ref, events, opts }),
+    appendContext: (expectedRevision, events) => rpc('runner.writer.appendContext', { ref, expectedRevision, events }),
+    requestTool: (event) => rpc('runner.writer.requestTool', { ref, event }),
+    putToolResult: (toolUseId, result) => rpc('runner.writer.putToolResult', { ref, toolUseId, result }),
+  };
+
+  const previews = {
+    append: (sessionId, batch) => rpc('runner.previews.append', { sessionId, previews: batch }),
+  };
+
+  const agents = {
+    getSessionAgent: (sessionId) => rpc('runner.agents.getSessionAgent', { sessionId: sessionId ?? ref.sessionId }),
+  };
+
+  const session = {
+    getNetworking: () => rpc('runner.session.getNetworking', {}),
+  };
+
+  // The operations channel (U7). Enqueue-or-reattach and cancel, both guarded by the drive's lease.
+  const sandbox = {
+    op: (op, waitMs, signal) => rpc('runner.sandbox.op', { ref, op, wait_ms: waitMs }, signal),
+    cancelOp: (toolUseId, seq) => rpc('runner.sandbox.cancelOp', { ref, tool_use_id: toolUseId, seq }),
+  };
+
+  return { log, writer, previews, agents, session, sandbox };
+}

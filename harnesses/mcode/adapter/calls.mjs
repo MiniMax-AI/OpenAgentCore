@@ -1,0 +1,97 @@
+// The call ledger and the gate. The ledger reads a call's facts from OAC events (req:, res:, the
+// confirmation) and writes req: when a call first runs. The gate wraps each core tool's execute:
+// it reuses a committed result, writes req: before any operation, runs the tool inside the call's
+// operation context (so every sandbox operation carries this call's id and seq), and on a closed
+// call returns the committed result instead of running again. seq restarts at 0 each execution, so
+// a re-run issues the same operation keys and the worker's journal re-attaches it.
+import { callContext } from './compute.mjs';
+import { maybeCrash } from './crash.mjs';
+
+export function createCallLedger(drive) {
+  const ports = drive.ports;
+  const sid = drive.ref.sessionId;
+  return {
+    async facts(toolUseId) {
+      const [use, res, conf] = await Promise.all([
+        ports.log.toolUse(sid, toolUseId),
+        ports.log.getToolResult(sid, toolUseId),
+        ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${toolUseId}`).catch(() => null),
+      ]);
+      const body = use?.body || {};
+      return {
+        id: toolUseId,
+        name: body.tool_name || body.name,
+        requested: Boolean(use),
+        permission: body.evaluated_permission,
+        confirmation: conf?.body?.result,
+        result: res?.result,
+      };
+    },
+    async request(toolUseId, name, input, permission) {
+      await ports.writer.requestTool({
+        type: 'agent.tool_use',
+        affects: '',
+        dedupeKey: `req:${toolUseId}`,
+        toolUseId,
+        body: {
+          tool_use_id: toolUseId,
+          name,
+          tool_name: name,
+          input,
+          evaluated_permission: permission,
+          // Idempotency is left to the store, which reads the engine's manifest idempotent_tools.
+          dispatch: { kind: 'sandbox_ops', result_timeout_ms: drive.resultTimeoutMs },
+        },
+      });
+    },
+  };
+}
+
+// Reconstructs the core ToolResult from a committed res:<id>. The gate stashed the core's own
+// result in `core`, so a reused call returns the exact object the model saw the first time.
+export function toToolResult(stored, name, toolUseId) {
+  if (stored && stored.core !== undefined) return stored.core;
+  const content = Array.isArray(stored?.content) ? stored.content : [{ type: 'text', text: String(stored?.content ?? '') }];
+  return { tool_name: name, content, isError: Boolean(stored?.is_error), text: content.map((b) => (b?.type === 'text' ? b.text : '')).join('') };
+}
+
+export function gate(tool, drive, ledger) {
+  const name = tool.def?.name;
+  return {
+    ...tool,
+    impl: {
+      ...tool.impl,
+      execute: async (ctx, input, signal, onUpdate) => {
+        const X = ctx?.toolCallId;
+        if (!X) return tool.impl.execute(ctx, input, signal, onUpdate);
+        const f = await ledger.facts(X);
+        if (f.result !== undefined) return toToolResult(f.result, name, X);
+        if (f.permission === 'deny' || f.confirmation === 'deny') {
+          return denyResult(name);
+        }
+        // C4: the assistant record is committed (the core did so before calling execute) but req:
+        // is not written yet; the driver dies here.
+        maybeCrash('C4');
+        // An allow tool reaches the gate with no req: yet (an ask tool's req: was written by the
+        // approval port before the core called execute). req: precedes the first operation.
+        if (!f.requested) await ledger.request(X, name, input, 'allow');
+        try {
+          const result = await callContext.run({ toolUseId: X, run: { seq: 0 } }, () => tool.impl.execute(ctx, input, signal, onUpdate));
+          drive.pendingResults.set(X, result);
+          return result;
+        } catch (err) {
+          if (err?.name === 'ToolCallClosedError') {
+            const after = await ledger.facts(X);
+            if (after.result !== undefined) return toToolResult(after.result, name, X);
+          }
+          throw err;
+        }
+      },
+    },
+  };
+}
+
+function denyResult(name) {
+  const text = 'Permission to run this tool was denied.';
+  return { tool_name: name, content: [{ type: 'text', text }], isError: true, text };
+}

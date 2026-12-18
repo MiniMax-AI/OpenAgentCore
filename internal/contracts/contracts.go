@@ -1918,10 +1918,22 @@ const (
 	// CapSubmitCustomToolResult: the driver takes a user.custom_tool_result through
 	// submitCustomToolResult. Without it the server records the result itself.
 	CapSubmitCustomToolResult = "submit_custom_tool_result.v1"
+	// CapSandboxOps: the driver builds its tools from fine-grained file and process operations
+	// and runs them in the session's sandbox over the sandbox_ops.v1 channel. The runner serves
+	// runner.sandbox.op and runner.sandbox.cancelOp to its drives, and the worker RPC serves
+	// sandbox.ops and sandbox.opResult to its workers. No agent needs it.
+	CapSandboxOps = "sandbox_ops.v1"
 )
 
 // HarnessCapabilities lists every capability the platform knows.
-var HarnessCapabilities = []string{CapCustomTools, CapMCP, CapResumeByCallID, CapSkills, CapSubagents, CapSubmitCustomToolResult}
+var HarnessCapabilities = []string{CapCustomTools, CapMCP, CapResumeByCallID, CapSandboxOps, CapSkills, CapSubagents, CapSubmitCustomToolResult}
+
+// The two sandbox paths every worker is given. They were passed as literals to each worker by
+// the dispatcher; a driver that builds its tools from operations reads them from DriveParams.Sandbox.
+const (
+	SandboxWorkspace = "/workspace"
+	SandboxHome      = "/root"
+)
 
 // PingParams is what the host sends with ping; PingResult is a driver's answer.
 type PingParams struct {
@@ -2119,6 +2131,37 @@ type DriveParams struct {
 	ResultTimeoutMs int64           `json:"result_timeout_ms"`
 	Traceparent     string          `json:"traceparent,omitempty"`
 	LLM             DriverLLMConfig `json:"llm"`
+	// Sandbox gives a driver that runs its tools in the sandbox the two paths the worker uses.
+	// A driver that does not read it is unaffected.
+	Sandbox *DriveSandbox `json:"sandbox,omitempty"`
+}
+
+// DriveSandbox carries the workspace and home paths of the session's sandbox to the driver.
+type DriveSandbox struct {
+	Workspace string `json:"workspace"`
+	Home      string `json:"home"`
+}
+
+// SandboxOpRequestWire is one operation the driver sends over runner.sandbox.op.
+type SandboxOpRequestWire struct {
+	ToolUseID string  `json:"tool_use_id"`
+	Seq       int     `json:"seq"`
+	Kind      string  `json:"kind"`
+	Args      RawJSON `json:"args"`
+}
+
+// SandboxOpReply is what runner.sandbox.op returns. state is one of done, pending, closed or
+// no_sandbox. On done, exactly one of result or error is set.
+type SandboxOpReply struct {
+	State  string          `json:"state"`
+	Result RawJSON         `json:"result,omitempty"`
+	Error  *SandboxOpError `json:"error,omitempty"`
+}
+
+// SandboxOpError is a node-style error code and message from an operation.
+type SandboxOpError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 type DriveResult struct {

@@ -99,8 +99,6 @@ person and in the agent's message.
 Limits:
 
 - The agent answers in text: it cannot send files or images to the chat.
-- An agent on the `minimax-code-cli` harness gets the text only: that harness shows its
-  model no images and does not run in the sandbox.
 - An agent whose tools ask for permission cannot be answered from the chat; give such an
   agent tools that are always allowed.
 - Private text chats have been used with a real Feishu tenant. Group topics, and everything

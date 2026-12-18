@@ -1,0 +1,213 @@
+// The driver's engine: it loads the unmodified core bundle, builds one Harness for the process,
+// and keeps a facade per session (the events and artifacts ports a session's runs share by object
+// identity) and a Drive per active `drive` call. It owns the runner RPC callbacks (ping, drive,
+// cancel, ring). Nothing it holds survives the process; a new process rebuilds it and continues
+// each session from OAC events alone.
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { createRunnerPorts } from './runner-ports.mjs';
+import { createHistorySink } from './history.mjs';
+import { createEventPorts } from './events.mjs';
+import { newDrive, runDrive } from './drive.mjs';
+import { createApproval } from './approvals.mjs';
+import { OwnershipLostError } from './rpc.mjs';
+
+const CAPABILITIES = ['resume_by_call_id.v1', 'sandbox_ops.v1'];
+
+export async function createEngine({ peer, corePath, logOp = () => {} }) {
+  const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
+  const H = await import(entry);
+
+  const facades = new Map(); // sessionId -> facade
+  const drives = new Map(); // scopeId -> drive
+
+  const getDriveForSession = (sessionId) => facades.get(sessionId)?.current ?? null;
+
+  const history = createHistorySink(H, (sessionId) => {
+    const facade = facades.get(sessionId);
+    if (!facade || !facade.current) throw new OwnershipLostError(`no active drive for session ${sessionId}`);
+    return { ports: facade.current.ports, drive: facade.current };
+  }, logOp);
+
+  const harness = H.createHarness({
+    policy: {
+      toolCatalog: { skillReceipts: H.createSkillReceiptStore() },
+      // Selects the command-line product policy, so the permission port sees the core's builtin
+      // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
+      cliProductPolicy: true,
+    },
+    compaction: {
+      compactionTriggerAt: () => undefined,
+      toolResults: () => undefined,
+      checkpointRequestMessages: (messages) => messages,
+    },
+    pools: { disposeSession: async () => undefined },
+    limits: { ...H.UNBOUNDED_HARNESS_LIMITS },
+    closeDrainTimeoutMs: 0,
+    observability: {
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        // Log the message only; the fields object can carry request headers and must not be logged.
+        warn: (_fields, message) => console.error('[mcode core.warn]', message),
+        error: (_fields, message) => console.error('[mcode core.error]', message),
+      },
+      observeLLMRequest: (info) => {
+        const drive = getDriveForSession(info?.sessionId);
+        if (drive) drive.waits.models += 1;
+        const startedAtMs = info?.startedAtMs ?? Date.now();
+        return (settled) => {
+          if (drive) {
+            drive.waits.models -= 1;
+            // One span per model request. Token buckets are not exposed by the core's
+            // observability port in v0.8.5 (settled carries only endedAtMs and cacheOutcome), so
+            // model_usage is empty here; the span still records the request for counting.
+            void drive.ports.writer
+              .append([{
+                type: 'span.model_request_end',
+                affects: '',
+                body: {
+                  model_request_id: `mr-${randomUUID().slice(0, 8)}`,
+                  model: info?.model || drive.llm.model || '',
+                  model_usage: {},
+                  caller: info?.caller || 'turn',
+                  cache: settled?.cacheOutcome,
+                  ms: (settled?.endedAtMs ?? Date.now()) - startedAtMs,
+                },
+              }], {})
+              .catch(() => {});
+          }
+        };
+      },
+    },
+  });
+
+  const getFacade = (sessionId) => {
+    let facade = facades.get(sessionId);
+    if (facade) return facade;
+    let acc = 0;
+    facade = {
+      sessionId,
+      current: null,
+      nextAcceptedSequence: () => (acc += 1),
+      artifacts: artifactStore(() => facade.current),
+    };
+    facade.events = createEventPorts(() => facade.current, logOp).events;
+    facades.set(sessionId, facade);
+    return facade;
+  };
+
+  const engine = {
+    H,
+    harness,
+    history,
+    logOp,
+    // The approval port for ask tools: records the ask, marks requires_action, and waits for the
+    // user's confirmation (or a hold abandons and a later drive resumes).
+    approval: (drive, ledger) => createApproval(drive, ledger),
+
+    ping: () => ({ protocol: 1, capabilities: CAPABILITIES, active_drives: drives.size }),
+
+    drive: async (params) => {
+      const drive = newDrive(params, peer);
+      drive.ports = createRunnerPorts(peer, drive);
+      const facade = getFacade(drive.ref.sessionId);
+      drive.facade = facade;
+      drives.set(drive.scopeId, drive);
+      const prevCurrent = facade.current;
+      facade.current = drive;
+      try {
+        return await runDrive(engine, drive, facade);
+      } catch (err) {
+        if (drive.cancelled || err?.name === 'OwnershipLostError') {
+          return { lost: true, closed: false, yielded: false, waitingSandbox: false };
+        }
+        throw err;
+      } finally {
+        if (facade.current === drive) facade.current = prevCurrent;
+        drives.delete(drive.scopeId);
+      }
+    },
+
+    cancel: (params) => {
+      const drive = drives.get(params.scope_id);
+      if (!drive) return { cancelled: false, reason: 'not_found' };
+      drive.cancelled = true;
+      drive.fence = { state: 'fenced', reason: 'cancel' };
+      const reason = new OwnershipLostError(params.reason ?? 'cancel');
+      drive.lease.abort(reason);
+      drive.detach.abort(reason);
+      for (const fn of [...drive.bell]) {
+        try {
+          fn();
+        } catch {
+          /* ignore */
+        }
+      }
+      return { cancelled: true };
+    },
+
+    ring: (params) => {
+      const scopeId = params.scope_id;
+      if (scopeId) {
+        const drive = drives.get(scopeId);
+        if (!drive) return { delivered: false };
+        wake(drive);
+        return { delivered: true };
+      }
+      let delivered = false;
+      for (const drive of drives.values()) {
+        if (drive.ref.sessionId === params.ring?.sessionId) {
+          wake(drive);
+          delivered = true;
+        }
+      }
+      return { delivered };
+    },
+
+    close: async () => {
+      try {
+        await harness.lifecycle.close();
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+
+  return engine;
+}
+
+function wake(drive) {
+  for (const fn of [...drive.bell]) {
+    try {
+      fn();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// Tool-result overflow goes into the sandbox state dir through the active drive's compute; a later
+// process repeats the same write (same path, same bytes), so it is idempotent.
+function artifactStore(getDrive) {
+  return {
+    write: async (input) => {
+      const drive = getDrive();
+      const dir = `${drive.layout.workspace}/.mavis/tool-results/${drive.ref.sessionId}`;
+      const p = `${dir}/${input.toolCallId}.txt`;
+      const text = typeof input.text === 'string' ? input.text : JSON.stringify(input.content ?? input);
+      await drive.compute.fs.writeFile(p, new TextEncoder().encode(text), { mkdirp: true });
+      return { reference: p };
+    },
+    writeImage: async (input) => {
+      const drive = getDrive();
+      return { reference: `${drive.layout.workspace}/.mavis/tool-results/${drive.ref.sessionId}/${input.toolCallId}.png` };
+    },
+    resolveEarlierFiles: async () => {
+      const drive = getDrive();
+      const base = `${drive.layout.workspace}/.mavis`;
+      return { snapshots: `${base}/snapshots`, toolOutputs: `${base}/tool-results/${drive.ref.sessionId}` };
+    },
+  };
+}

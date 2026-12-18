@@ -518,11 +518,12 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		scopeID := fmt.Sprintf("sc_%s_%s_%d_%s", claim.SessionID, claim.ThreadID, claim.Epoch, suffix)
 		turnTP := telemetry.TraceparentFromContext(ctx)
 		binding := harness.ScopeBinding{
-			ScopeID:     scopeID,
-			GroupID:     routing.GroupID,
-			Ref:         ref,
-			Ownership:   ownership,
-			Traceparent: turnTP,
+			ScopeID:      scopeID,
+			GroupID:      routing.GroupID,
+			Ref:          ref,
+			Ownership:    ownership,
+			Traceparent:  turnTP,
+			Capabilities: decl.Capabilities,
 		}
 		ad := &activeDrive{ref: ref, epoch: claim.Epoch, dp: dp}
 
@@ -547,6 +548,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 			HoldMs:          r.cfg.HoldMs,
 			ResultTimeoutMs: r.cfg.ResultTimeoutMs,
 			LLM:             llmCfg,
+			Sandbox:         &contracts.DriveSandbox{Workspace: contracts.SandboxWorkspace, Home: contracts.SandboxHome},
 		})
 		if tel != nil && tel.Metrics != nil {
 			modelLabel := telemetry.NormalizeModelLabel(llmCfg.Model)

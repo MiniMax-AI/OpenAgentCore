@@ -598,6 +598,14 @@ func insertToolResultTx(ctx context.Context, tx *EventTx, appendHead func([]cont
 	if err != nil {
 		return false, err
 	}
+	// Closing a call drops its sandbox_ops transport rows in the same transaction. Every path
+	// that writes res:<id> goes through here, so no closed call keeps queued operations.
+	if _, err := tx.SQLTx().ExecContext(ctx,
+		`DELETE FROM sandbox_ops WHERE session_id = ? AND tool_use_id = ?`,
+		tx.Ref().SessionID, toolUseID,
+	); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 

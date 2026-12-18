@@ -176,6 +176,13 @@ func (in *installation) start(defaultHarness string) {
 		}
 	}
 	env = append(env, "OAC_HARNESS_MANIFEST="+filepath.Join(in.dir, "harnesses.json"), "OAC_DEFAULT_HARNESS="+defaultHarness)
+	// Forward the mcode fault-injection vars (stripped above with the other OAC_*) so the driver,
+	// which inherits the server's environment, can see them.
+	for _, key := range []string{"OAC_MCODE_CRASH_AT", "OAC_MCODE_CRASH_SENTINEL"} {
+		if v := os.Getenv(key); v != "" {
+			env = append(env, key+"="+v)
+		}
+	}
 	in.log = &bytes.Buffer{}
 	in.cmd = exec.Command(in.bin, "-role=all", "-sandbox-provider=fake", "-dsn", in.dsn, "-data-dir", in.data,
 		"-addr", ports[0], "-rpc-addr", ports[1], "-worker-addr", ports[2], "-worker-public-url", "http://"+ports[2]+"/rpc")
@@ -607,8 +614,16 @@ func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
 	in.dir = filepath.Dir(sealedManifest(t, "../../harnesses/harnesses.json", nil))
 	in.start("builtin")
 	listed := in.call("GET", "/v1/harnesses", nil, 200)
-	if data := listed["data"].([]any); len(data) != 1 || data[0].(map[string]any)["id"] != "builtin" || data[0].(map[string]any)["status"] != "available" ||
-		!reflect.DeepEqual(listed["default_harness"], map[string]any{"id": "builtin", "version": nil, "status": "available"}) {
+	// The shipped manifest lists builtin (the default) and mcode; builtin must be available and
+	// the default. mcode is also listed (its availability depends on whether its core is built).
+	builtinAvailable := false
+	for _, h := range listed["data"].([]any) {
+		m := h.(map[string]any)
+		if m["id"] == "builtin" && m["status"] == "available" {
+			builtinAvailable = true
+		}
+	}
+	if !builtinAvailable || !reflect.DeepEqual(listed["default_harness"], map[string]any{"id": "builtin", "version": nil, "status": "available"}) {
 		t.Fatalf("the harnesses after the rename: %v", listed)
 	}
 	in.send(bound, message("after"))
@@ -633,7 +648,7 @@ func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
 	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "builtin", "version": "0.2.0-beta.8"}) {
 		t.Errorf("a new session of the same agent: %v", got)
 	}
-	refused := `the harness \"minimax-code\" is not installed. Installed: builtin@0.2.0-beta.8.`
+	refused := `the harness \"minimax-code\" is not installed.`
 	if code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/sessions", in.adminKey, nil, map[string]any{"agent": named, "environment_id": env["id"]}); code != 400 || !strings.Contains(raw, refused) {
 		t.Errorf("a session of an agent that names minimax-code: %d %s", code, raw)
 	}

@@ -282,10 +282,12 @@ func main() {
 	}
 
 	cb := harness.HostCallbacks{
-		Log:      sl,
-		Agents:   agents,
-		Skills:   skills,
-		Previews: previews,
+		Log:        sl,
+		Agents:     agents,
+		Skills:     skills,
+		Previews:   previews,
+		SandboxOps: sl,
+		Doorbell:   bell,
 		GroupOf: func(c context.Context, sessionID string) (string, error) {
 			info, err := sessions.GetSessionRouting(c, sessionID)
 			if err != nil {
@@ -376,6 +378,17 @@ func main() {
 
 	workerRPCSrv := api.NewWorkerRPCServer(db, es, sl, bell, wq, workSecret)
 	workerRPCSrv.Telemetry = tel
+	workerRPCSrv.SandboxOpsFor = func(c context.Context, sessionID string) (bool, error) {
+		info, err := sessions.GetSessionRouting(c, sessionID)
+		if err != nil {
+			return false, err
+		}
+		decl, err := harnesses.Bound(info.Harness)
+		if err != nil {
+			return false, nil
+		}
+		return decl.Has(contracts.CapSandboxOps), nil
+	}
 	rpcSrv.WorkFailer = workerRPCSrv
 
 	var consoleHandler http.Handler

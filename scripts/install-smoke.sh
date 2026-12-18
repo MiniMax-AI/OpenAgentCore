@@ -72,6 +72,21 @@ jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(con
 # The session reports the tokens the model said its requests used.
 api "/v1/sessions/$session" | jq -e '.usage.input_tokens > 0 and .usage.output_tokens > 0' >/dev/null
 
+# Only when the sandbox runs the image under test: the MicroSandbox job's VMs run an older release.
+if [[ -z "$sandbox_image" ]]; then
+  echo "The sandbox image carries ripgrep and bash, which the mcode engine runs its grep, glob and bash through"
+  tools_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `rg --version | head -1; bash -c true && echo rgbash-ok`"}]}]}' | jq -er .id)
+  reply "$tools_session" 1 240
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("ripgrep") and contains("rgbash-ok"))' <<<"$events" >/dev/null
+
+  echo "The mcode engine runs a command in the session sandbox through its operations channel"
+  mcode_agent=$(api /v1/agents "${json[@]}" -d '{"name":"mcode","model":{"id":"default"},"harness":{"id":"mcode"},"system":"You are a coding agent. Use the tools.","tools":[{"type":"agent_toolset_20260401"}]}' | jq -er .id)
+  mcode_session=$(api /v1/sessions "${json[@]}" -d '{"agent":"'"$mcode_agent"'","environment_id":"'"$environment"'","initial_events":[{"type":"user.message","content":[{"type":"text","text":"Run `printf MCODESMOKE > notes.txt && sed -i s/MCODESMOKE/MCODEEDITED/ notes.txt && cat notes.txt && rg -l MCODEEDITED . && echo mcode-tools-ok`"}]}]}' | jq -er .id)
+  reply "$mcode_session" 1 300
+  jq -e '[.data[] | select(.type == "agent.message") | .content[0].text] | any(contains("MCODEEDITED")) and any(contains("mcode-tools-ok"))' <<<"$events" >/dev/null
+  api "/v1/sessions/$mcode_session" | jq -e '.harness.id == "mcode"' >/dev/null
+fi
+
 say() { api "/v1/sessions/$1/events" "${json[@]}" -d '{"events":[{"type":"user.message","content":[{"type":"text","text":"'"$2"'"}]}]}' >/dev/null; }
 
 echo "Files in /workspace survive a restart of the server"

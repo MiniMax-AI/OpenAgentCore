@@ -10,6 +10,24 @@ RUN pnpm --dir /src/apps/ma-console typecheck && pnpm --dir /src/apps/ma-console
 COPY harnesses/builtin harnesses/builtin
 RUN cd harnesses/builtin && node build.mjs && rm build.mjs
 
+# The MiniMax Code engine core (@mavis/harness, MIT) is built from the unmodified public source at
+# the commit core.lock.json pins, with the repository's own esbuild settings (build/build-core.mjs).
+# The source is checked out, not edited; the build output is verified against core.lock.json and the
+# stage fails on any drift. The pnpm store is cached in CI to keep the install off the critical path.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS mcode-core-builder
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && corepack enable && corepack prepare pnpm@9.12.0 --activate
+COPY harnesses/mcode/core.lock.json harnesses/mcode/core.lock.json
+COPY harnesses/mcode/build harnesses/mcode/build
+RUN set -eux; \
+    commit=$(node -p "require('./harnesses/mcode/core.lock.json').commit"); \
+    tag=$(node -p "require('./harnesses/mcode/core.lock.json').tag"); \
+    git clone --depth 1 --branch "$tag" https://github.com/MiniMax-AI/minimax-code checkout; \
+    test "$(git -C checkout rev-parse HEAD)" = "$commit"; \
+    cd checkout && pnpm install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code
+RUN node harnesses/mcode/build/build-core.mjs checkout harnesses/mcode/core harnesses/mcode/core.lock.json
+
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-builder
 ARG TARGETOS TARGETARCH BUILDARCH
 ENV GOOS=$TARGETOS GOARCH=$TARGETARCH
@@ -57,6 +75,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 \
       python3-pip \
       python3-venv \
+      ripgrep \
       unzip && \
     rm -rf /var/lib/apt/lists/* && \
     useradd --system --uid 10001 --create-home --home-dir /var/lib/oac oac && \
@@ -71,6 +90,10 @@ COPY --from=go-builder /out/oac-feishu /usr/local/bin/oac-feishu
 COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
 COPY --from=console-builder /src/harnesses/builtin /opt/oac/harnesses/builtin
+# The mcode engine: its adapter driver and worker, and the core the core-builder stage built and
+# verified against core.lock.json.
+COPY harnesses/mcode /opt/oac/harnesses/mcode
+COPY --from=mcode-core-builder /src/harnesses/mcode/core /opt/oac/harnesses/mcode/core
 # The harness manifest lists what the image bundles, sealed with the digests of these files.
 COPY harnesses/harnesses.json /opt/oac/harnesses/harnesses.json
 RUN oac-server -seal-harness-manifest /opt/oac/harnesses/harnesses.json

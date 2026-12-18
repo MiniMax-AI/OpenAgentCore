@@ -1,0 +1,614 @@
+package integration_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+)
+
+// mcodeCoreDir is the built core the driver loads. It is gitignored (the Dockerfile builds it from
+// the locked tag), so a checkout without it skips these tests loudly rather than failing.
+const mcodeCoreDir = "../../harnesses/mcode/core"
+
+// mcodeDriverEngine installs the real mcode engine (driver + adapter + core + worker) into the
+// installation and seals its manifest. The engine is not the default; an agent selects it.
+func mcodeDriverEngine(in *installation) {
+	in.t.Helper()
+	if _, err := os.Stat(filepath.Join(mcodeCoreDir, "harness.mjs")); err != nil {
+		in.t.Skip("the mcode core is not built (harnesses/mcode/core); CI builds it from the locked tag")
+	}
+	dir := filepath.Join(in.dir, "mcode")
+	for _, item := range []string{"driver.mjs", "worker.mjs", "package.json", "adapter", "core"} {
+		copyTree(in.t, filepath.Join("../../harnesses/mcode", item), filepath.Join(dir, item))
+	}
+	e := harness.ManifestEntry{
+		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
+		Protocol:        contracts.HarnessProtocolVersion,
+		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps},
+		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
+		Thinking:        false,
+		IdempotentTools: []string{"read", "grep", "glob"},
+	}
+	e.Driver.Runtime = "node"
+	e.Driver.Command = []string{"driver.mjs"}
+	in.manifest(true, e)
+}
+
+// mcodeAgentSession wires a scripted model, creates an mcode agent and a cloud session, and starts
+// it with the first message.
+func mcodeAgentSession(in *installation, modelURL, firstText string) string {
+	in.t.Helper()
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "coder", "model": "scripted", "harness": map[string]any{"id": "mcode"},
+		"tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+	}, 200)
+	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message(firstText)}}, 200)
+	return s["id"].(string)
+}
+
+// mcodeAskSession wires an mcode agent whose tools all require confirmation (always_ask) and starts
+// a session with the first message.
+func mcodeAskSession(in *installation, modelURL, firstText string) string {
+	in.t.Helper()
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "asker", "model": "scripted", "harness": map[string]any{"id": "mcode"},
+		"tools": []any{map[string]any{"type": "agent_toolset_20260401", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}}}},
+	}, 200)
+	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message(firstText)}}, 200)
+	return s["id"].(string)
+}
+
+// confirm answers the session's open (unresolved) tool call with allow or deny. It waits for a
+// tool call that has neither a result nor a confirmation yet, so it never answers a stale call
+// from an earlier turn.
+func confirm(in *installation, sid, decision string) {
+	in.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		_, evs := in.events(sid)
+		resolved := map[string]bool{}
+		for _, e := range evs {
+			if e["type"] == "agent.tool_result" {
+				if id, _ := e["tool_use_id"].(string); id != "" {
+					resolved[id] = true
+				}
+			}
+			if e["type"] == "user.tool_confirmation" {
+				if id, _ := e["tool_use_id"].(string); id != "" {
+					resolved[id] = true
+				}
+			}
+		}
+		var open string
+		for _, e := range evs {
+			if e["type"] == "agent.tool_use" {
+				if id, _ := e["id"].(string); id != "" && !resolved[id] {
+					open = id
+				}
+			}
+		}
+		if open != "" {
+			in.send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": open, "result": decision})
+			return
+		}
+	}
+	in.t.Fatalf("no open tool call to confirm:\n%s", in.log)
+}
+
+// TestMcodeApprovals is the U8 approvals check: always_ask gives requires_action; allow resumes the
+// same call and runs it; deny runs nothing.
+func TestMcodeApprovals(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+
+	// allow: the call runs after the confirmation and its output comes back (the "error=false: "
+	// echo appears only once the tool actually ran, not in the input text).
+	sid := mcodeAskSession(in, modelURL, "[bash:printf APPROVEDMARK]")
+	confirm(in, sid, "allow")
+	in.waitFor(sid, "error=false: APPROVEDMARK")
+
+	// deny: the command never runs, so its successful-run echo never appears.
+	before := strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`)
+	in.send(sid, message("[bash:printf DENIEDMARK]"))
+	confirm(in, sid, "deny")
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`) > before {
+			break
+		}
+	}
+	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: DENIEDMARK") {
+		t.Fatalf("the denied command ran:\n%s", raw)
+	}
+}
+
+// TestMcodeInterrupt is the U8 interrupt check: an interrupt during a long command kills it and
+// leaves the thread idle interrupted, with one result for the call.
+func TestMcodeInterrupt(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[bash:sleep 28463]")
+
+	// Wait until the command is running in the sandbox.
+	running := false
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		out, _ := exec.Command("pgrep", "-f", "sleep 28463").Output()
+		if strings.TrimSpace(string(out)) != "" {
+			running = true
+			break
+		}
+	}
+	if !running {
+		t.Fatalf("the command never started:\n%s", in.log)
+	}
+
+	in.send(sid, map[string]any{"type": "user.interrupt"})
+	in.waitFor(sid, `"interrupted"`)
+
+	// The sleep process is killed.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		out, _ := exec.Command("pgrep", "-f", "sleep 28463").Output()
+		if strings.TrimSpace(string(out)) == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the interrupted command was not killed")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Exactly one tool result for the call, and it is the interruption.
+	_, evs := in.events(sid)
+	results := 0
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" {
+			results++
+		}
+	}
+	if results != 1 {
+		t.Fatalf("want one tool result after interrupt, got %d", results)
+	}
+}
+
+// killDriver SIGKILLs the installation's mcode driver process(es) so the next turn runs in a fresh
+// process that must recover from OAC events alone.
+func killDriver(in *installation) {
+	in.t.Helper()
+	driver := filepath.Join(in.dir, "mcode", "driver.mjs")
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		out, _ := exec.Command("pgrep", "-f", driver).Output()
+		if strings.TrimSpace(string(out)) == "" {
+			continue
+		}
+		_ = exec.Command("pkill", "-9", "-f", driver).Run()
+		// Wait until the process is actually gone.
+		for g := time.Now().Add(3 * time.Second); time.Now().Before(g); time.Sleep(50 * time.Millisecond) {
+			out, _ := exec.Command("pgrep", "-f", driver).Output()
+			if strings.TrimSpace(string(out)) == "" {
+				return
+			}
+		}
+		return
+	}
+	in.t.Fatal("no mcode driver process was running to kill")
+}
+
+// TestMcodeRecallAcrossDriverRestart is the U6 check: two turns recall a code word, the driver is
+// SIGKILLed between them, and the second turn still recalls it from OAC events alone.
+func TestMcodeRecallAcrossDriverRestart(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[remember:BANANA-77]")
+
+	in.waitFor(sid, "Noted BANANA-77")
+	killDriver(in)
+
+	in.send(sid, message("[recall]"))
+	raw := in.waitFor(sid, "The codeword was BANANA-77")
+	if strings.Contains(raw, "NO_CONTEXT") {
+		t.Fatalf("the second turn did not recall from OAC events:\n%s", raw)
+	}
+}
+
+// runTurn sends one message and waits for the turn to settle (a new status_idle), then returns the
+// session's events. Waiting on idle (not a substring) avoids matching the marker in the input text.
+func runTurn(in *installation, sid, text string) string {
+	in.t.Helper()
+	before := strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`)
+	in.send(sid, message(text))
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		raw := mustEvents(in, sid)
+		if strings.Count(raw, `"type":"session.status_idle"`) > before {
+			return raw
+		}
+	}
+	in.t.Fatalf("turn %q never settled:\n%s", text, in.log)
+	return ""
+}
+
+func mustEvents(in *installation, sid string) string {
+	raw, _ := in.events(sid)
+	return raw
+}
+
+// TestMcodeToolsRunInSandbox is the U7 check: the six core tools read and write the fake sandbox's
+// root (not the host), req:<id> precedes a call's first operation, and read issues one operation.
+func TestMcodeToolsRunInSandbox(t *testing.T) {
+	opLog := filepath.Join(t.TempDir(), "ops.jsonl")
+	t.Setenv("MCODE_OP_LOG", opLog)
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[write:/workspace/mcode-u7.txt|SANDBOXMARK]")
+	in.waitFor(sid, "TOOL_RESULT")
+
+	// read sees what write wrote, so both ran against the sandbox. The read result (not the write
+	// input) is what shows the marker, so assert on the read tool's result text.
+	if raw := runTurn(in, sid, "[read:/workspace/mcode-u7.txt]"); !strings.Contains(raw, "error=false: ") || !strings.Contains(raw, "SANDBOXMARK") {
+		t.Fatalf("read did not see the written file:\n%s", raw)
+	}
+	// bash runs in the sandbox's root, not the host's working directory.
+	if raw := runTurn(in, sid, "[bash:printf 'ran-in '; pwd]"); !strings.Contains(raw, "oac-fake-sbx") {
+		t.Fatalf("bash did not run in the fake sandbox root:\n%s", raw)
+	}
+	// grep and glob find the file in the sandbox.
+	if raw := runTurn(in, sid, "[grep:SANDBOXMARK]"); !strings.Contains(raw, "mcode-u7.txt") {
+		t.Fatalf("grep did not find the file in the sandbox:\n%s", raw)
+	}
+	if raw := runTurn(in, sid, "[glob:*.txt]"); !strings.Contains(raw, "mcode-u7.txt") {
+		t.Fatalf("glob did not find the file in the sandbox:\n%s", raw)
+	}
+	// edit changes the file; a later read sees the new content.
+	runTurn(in, sid, "[edit:/workspace/mcode-u7.txt|SANDBOXMARK|EDITEDMARK]")
+	if raw := runTurn(in, sid, "[read:/workspace/mcode-u7.txt]"); !strings.Contains(raw, "EDITEDMARK") {
+		t.Fatalf("read did not see the edited file:\n%s", raw)
+	}
+
+	// The host's literal /workspace path never received the file; it lives only in the sandbox.
+	if _, err := os.Stat("/workspace/mcode-u7.txt"); err == nil {
+		t.Fatal("the tools wrote to the host's /workspace, not the sandbox")
+	}
+
+	// Every tool call recorded a req: (agent.tool_use) event, and its operations ran under that
+	// same call id (the gate writes req: before the first operation). The six tool names all appear.
+	_, evs := in.events(sid)
+	readCalls := map[string]bool{}
+	names := map[string]bool{}
+	for _, e := range evs {
+		if e["type"] != "agent.tool_use" {
+			continue
+		}
+		name, _ := e["name"].(string)
+		names[name] = true
+		id, _ := e["id"].(string)
+		if name == "read" && id != "" {
+			readCalls[id] = true
+		}
+	}
+	for _, want := range []string{"write", "read", "bash", "grep", "glob", "edit"} {
+		if !names[want] {
+			t.Fatalf("no req: event for tool %q:\n%s", want, mustJSON(evs))
+		}
+	}
+	if len(readCalls) == 0 {
+		t.Fatal("no read call was recorded")
+	}
+
+	// A read call's operations all carry its call id (so req: preceded them), and read issues
+	// exactly one operation (readFileChunk, not stat+readFile).
+	ops := readOpLog(t, opLog)
+	for id := range readCalls {
+		var kinds []string
+		for _, op := range ops {
+			if op.ToolUseID == id {
+				kinds = append(kinds, op.Kind)
+			}
+		}
+		if len(kinds) != 1 || kinds[0] != "readFileChunk" {
+			t.Fatalf("read call %s issued %v, want one readFileChunk", id, kinds)
+		}
+	}
+}
+
+type loggedOp struct {
+	ToolUseID string `json:"tool_use_id"`
+	Seq       int    `json:"seq"`
+	Kind      string `json:"kind"`
+}
+
+func readOpLog(t *testing.T, path string) []loggedOp {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("op log: %v", err)
+	}
+	var out []loggedOp
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var op loggedOp
+		if err := json.Unmarshal([]byte(line), &op); err != nil {
+			t.Fatalf("op log line %q: %v", line, err)
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+func mustJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b)
+}
+
+// TestMcodeOpenAICompletions checks the core runs against an OpenAI Chat Completions model through
+// its model access. The scripted model answers /chat/completions; recall across a turn proves the
+// protocol works end to end. Only once this passes does the shipped manifest declare the protocol.
+func TestMcodeOpenAICompletions(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "gpt", "provider_type": "openai-completions", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-openai",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "oai", "model": "gpt", "harness": map[string]any{"id": "mcode"},
+		"tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+	}, 200)
+	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[remember:OAIMARK-55]")}}, 200)
+	sid := s["id"].(string)
+	in.waitFor(sid, "Noted OAIMARK-55")
+	in.send(sid, message("[recall]"))
+	raw := in.waitFor(sid, "The codeword was OAIMARK-55")
+	if strings.Contains(raw, "NO_CONTEXT") {
+		t.Fatalf("recall failed over the completions protocol:\n%s", raw)
+	}
+}
+
+// TestMcodeCrashMatrix is the U9 check: for each driver-crash boundary, the command a bash call
+// runs appends exactly one line (it runs once despite the crash and recovery), and the model's
+// result equals the sandbox's.
+func TestMcodeCrashMatrix(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	// Set up the account, model and agent once (sign-up is once per installation), then restart the
+	// server per crash point with that point's fault-injection environment.
+	in.start("mcode")
+	in.firstAccount()
+	in.call("POST", "/v1/model_configs", map[string]any{
+		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
+		"base_url": modelURL, "api_key": "sk-mcode-test",
+	}, 200)
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{"name": "crasher", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+
+	for _, point := range []string{"C4", "C6", "C7", "C8", "C9", "C10", "C11"} {
+		t.Run(point, func(t *testing.T) {
+			sentinel := filepath.Join(t.TempDir(), "crash-"+point)
+			os.Setenv("OAC_MCODE_CRASH_AT", point)
+			os.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+			defer os.Unsetenv("OAC_MCODE_CRASH_AT")
+			defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
+			in.start("mcode")
+			// A fresh file per run, cwd-relative so it lands in the sandbox workspace. The command
+			// appends one line, waits (so C7 lands mid-run), and prints the file, so the model's
+			// result equals the file's content. Recovery must leave exactly one line.
+			marker := "crash-" + strings.ToLower(point) + ".txt"
+			s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"],
+				"initial_events": []any{message("[bash:printf 'CRASHLINE\\n' >> " + marker + "; sleep 2; cat " + marker + "]")}}, 200)
+			sid := s["id"].(string)
+			raw := ""
+			for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+				raw, _ = in.events(sid)
+				if strings.Contains(raw, "CRASHLINE") && (strings.Contains(raw, `"end_turn"`) || strings.Contains(raw, "unknown_outcome")) {
+					break
+				}
+			}
+			n := bashResultLineCount(t, in, sid, "CRASHLINE")
+			if n != 1 {
+				t.Fatalf("%s: the command ran %d times, want once:\n%s", point, n, raw)
+			}
+		})
+	}
+}
+
+// bashResultLineCount reads the bash call's tool result and counts the marker occurrences in it,
+// which equals the number of times the command appended to its file.
+func bashResultLineCount(t *testing.T, in *installation, sid, marker string) int {
+	t.Helper()
+	_, evs := in.events(sid)
+	count := -1
+	for _, e := range evs {
+		if e["type"] != "agent.tool_result" {
+			continue
+		}
+		content, _ := e["content"].([]any)
+		for _, b := range content {
+			text, _ := b.(map[string]any)["text"].(string)
+			if strings.Contains(text, marker) {
+				count = strings.Count(text, marker)
+			}
+		}
+	}
+	if count < 0 {
+		t.Fatalf("no bash tool result with %q found", marker)
+	}
+	return count
+}
+
+// TestMcodeToolLatency measures, not asserts: it prints the end-to-end latency of a read, a grep
+// and a bash call (req: event to tool_result event) through the real core, in single-process and
+// split-process installations, for the report.
+func TestMcodeToolLatency(t *testing.T) {
+	if testing.Short() {
+		t.Skip("measurement only")
+	}
+	modelURL := startScriptedModel(t)
+
+	measure := func(mode string, in *installation, agentID, envID string) {
+		seed := in.call("POST", "/v1/sessions", map[string]any{"agent": agentID, "environment_id": envID,
+			"initial_events": []any{message("[write:/workspace/lat.txt|LATMARK]")}}, 200)
+		sid := seed["id"].(string)
+		in.waitFor(sid, "TOOL_RESULT")
+		for _, step := range []struct{ text, name string }{
+			{"[read:/workspace/lat.txt]", "read"},
+			{"[grep:LATMARK]", "grep"},
+			{"[bash:echo lat-ok]", "bash"},
+		} {
+			runTurn(in, sid, step.text)
+			if ms, ok := toolLatencyMs(in, sid, step.name); ok {
+				t.Logf("MCODE_TOOL_LATENCY mode=%s tool=%s ms=%d", mode, step.name, ms)
+			}
+		}
+	}
+
+	single := newInstallation(t)
+	mcodeDriverEngine(single)
+	single.start("mcode")
+	single.firstAccount()
+	single.call("POST", "/v1/model_configs", map[string]any{"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted", "base_url": modelURL, "api_key": "k"}, 200)
+	env := single.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	agent := single.call("POST", "/v1/agents", map[string]any{"name": "lat", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	measure("single", single, agent["id"].(string), env["id"].(string))
+
+	s := newSplitInstallationWith(t, mcodeDriverEngine)
+	sp := s.as()
+	sp.firstAccount()
+	sp.call("POST", "/v1/model_configs", map[string]any{"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted", "base_url": modelURL, "api_key": "k"}, 200)
+	spEnv := sp.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	spAgent := sp.call("POST", "/v1/agents", map[string]any{"name": "lat", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	measure("split", sp, spAgent["id"].(string), spEnv["id"].(string))
+}
+
+// toolLatencyMs returns the ms between the last req: (agent.tool_use) of the given tool and its
+// result (agent.tool_result), both by processed_at.
+func toolLatencyMs(in *installation, sid, toolName string) (int64, bool) {
+	_, evs := in.events(sid)
+	var useAt time.Time
+	var useID string
+	for _, e := range evs {
+		if e["type"] == "agent.tool_use" && e["name"] == toolName {
+			if ts, ok := e["processed_at"].(string); ok {
+				if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+					useAt, useID = parsed, e["id"].(string)
+				}
+			}
+		}
+	}
+	if useID == "" {
+		return 0, false
+	}
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" && e["tool_use_id"] == useID {
+			if ts, ok := e["processed_at"].(string); ok {
+				if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+					return parsed.Sub(useAt).Milliseconds(), true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// startScriptedModel runs the scripted model server and returns its base URL.
+func startScriptedModel(t *testing.T) string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node is not on PATH: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, node, "testdata/mcode-scripted-model.mjs", "0")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+	})
+	reader := bufio.NewReader(stdout)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		line, err := reader.ReadString('\n')
+		if strings.HasPrefix(line, "SCRIPTED_MODEL_READY ") {
+			go io.Copy(io.Discard, reader)
+			return strings.TrimSpace(strings.TrimPrefix(line, "SCRIPTED_MODEL_READY "))
+		}
+		if err != nil {
+			break
+		}
+	}
+	t.Fatal("the scripted model did not become ready")
+	return ""
+}
+
+// copyTree copies a file or directory tree.
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	if !info.IsDir() {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, raw, info.Mode()); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		copyTree(t, filepath.Join(src, ent.Name()), filepath.Join(dst, ent.Name()))
+	}
+}
