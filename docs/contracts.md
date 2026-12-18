@@ -326,7 +326,9 @@ A transaction that locks rows in more than one of these tables takes them in thi
 4. `work`, the session's row
 
 `CompareThreadLockOrder` in `contracts.go` gives the thread order. Any other order can
-deadlock against existing code.
+deadlock against existing code. A transaction that writes the end of a child thread's turn
+locks the parent's thread row up front, in this order; the store refuses the write when it
+does not.
 
 ## Leases
 
