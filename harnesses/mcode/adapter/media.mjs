@@ -17,14 +17,16 @@ export function createAssetMaterializer(drive) {
       if (!attachment.filePath?.startsWith(UPLOADS)) throw new Error('mcode asset materializer expects a path under the session uploads');
       const mimeType = attachment.mimeType || m[1];
       const data = m[2];
-      // Keyed by the path, which names the input event: a re-run attaches nothing new.
-      await drive.ports.files.attach(attachment.filePath, mimeType, data);
+      const bytes = Buffer.from(data, 'base64');
+      // Keyed by the path, which names the input event: a re-run attaches nothing new. The bytes go
+      // re-encoded as padded base64, which the server decodes strictly, however they were posted.
+      await drive.ports.files.attach(attachment.filePath, mimeType, bytes.toString('base64'));
       return {
         filePath: attachment.filePath,
         fileName: attachment.fileName,
         mimeType,
         kind: 'image',
-        inlineMedia: { id: `${messageIndex}-${attachmentIndex}`, sizeBytes: Buffer.from(data, 'base64').length, data },
+        inlineMedia: { id: `${messageIndex}-${attachmentIndex}`, sizeBytes: bytes.length, data },
       };
     },
   };

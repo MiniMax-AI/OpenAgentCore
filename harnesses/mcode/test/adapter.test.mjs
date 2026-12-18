@@ -351,6 +351,11 @@ test('the asset materializer attaches the original bytes at the path the reminde
     { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
     { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
   ]);
+  // Base64 posted without padding reaches the server padded; the inline copy stays as posted.
+  const unpadded = await mat.materialize({ messageIndex: 2, attachmentIndex: 0, attachment: { ...attachment, dataUrl: 'data:image/png;base64,QUJDRA' } });
+  assert.equal(attached[2].data, 'QUJDRA==');
+  assert.equal(unpadded.inlineMedia.data, 'QUJDRA');
+  assert.equal(unpadded.inlineMedia.sizeBytes, 4);
 });
 
 function steerDrive(unconsumed) {
