@@ -926,6 +926,15 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 	case IsClosureEvent(ev) || ev.Type == "session.thread_status_terminated":
 		next.Status = contracts.ThreadStatusIdle
 		next.WakeAt = nil
+		if IsClosureEvent(ev) {
+			left, err := leftInput(ctx, r, ref, ev)
+			if err != nil {
+				return head, err
+			}
+			if left {
+				next.WakeAt = &ev.CreatedAt
+			}
+		}
 	}
 
 	if IsClosureEvent(ev) || ev.Type == "agent.thread_context_compacted" {
@@ -994,6 +1003,41 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 		}
 	}
 	return next, nil
+}
+
+// leftInput reports whether the turn that closure closes left behind an input that arrived
+// while it ran: one posted after the previous closure that nothing has taken. Such an input
+// came after the engine last looked, and the thread wakes for it as for an input posted just
+// after the close. One posted before the previous closure has had its run. A turn that waits
+// for a tool confirmation takes new input once the confirmation comes.
+func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent) (bool, error) {
+	var b struct {
+		StopReason struct {
+			Type string `json:"type"`
+		} `json:"stop_reason"`
+	}
+	if json.Unmarshal(closure.Body, &b) == nil && b.StopReason.Type == "requires_action" {
+		return false, nil
+	}
+	var previous int64
+	for before, lim := closure.Seq, 16; previous == 0; {
+		idles, err := r.Read(ctx, ref, contracts.EventQuery{Types: []string{"session.status_idle"}, BeforeSeq: before, Order: "desc", Limit: &lim})
+		if err != nil {
+			return false, err
+		}
+		for _, ev := range idles {
+			if IsClosureEvent(ev) {
+				previous = ev.Seq
+				break
+			}
+		}
+		if len(idles) < lim {
+			break
+		}
+		before = idles[len(idles)-1].Seq
+	}
+	left, err := UnconsumedInputsAfter(ctx, r, ref, previous, &closure.Seq)
+	return len(left) > 0, err
 }
 
 func settledAt(ctx context.Context, r eventReader, ref contracts.ThreadRef, settledSeq int64) (bool, error) {
@@ -1248,6 +1292,15 @@ func RebuildHead(ctx context.Context, r eventReader, ref contracts.ThreadRef) (c
 			}
 			_ = json.Unmarshal(last.Body, &b)
 			wakeAt = b.WakeAt
+		}
+		if IsClosureEvent(last) {
+			left, err := leftInput(ctx, r, ref, last)
+			if err != nil {
+				return contracts.ThreadHead{}, err
+			}
+			if left {
+				wakeAt = &last.CreatedAt
+			}
 		}
 	}
 	for _, ev := range events[statusIdx+1:] {
