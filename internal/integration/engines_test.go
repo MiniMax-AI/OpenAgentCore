@@ -375,7 +375,18 @@ func TestAnInstallationRunsTheHarnessesOfItsManifest(t *testing.T) {
 	}
 	in.start("fake-harness")
 	in.send(first, message("after removal"))
-	raw := in.waitFor(first, "the harness fake-harness@1 this session runs with is no longer installed")
+	raw := in.waitFor(first, "the harness fake-harness@1 this session runs with is no longer installed. Start a new session to continue.")
+	// The error says what kind it is, so a client can tell the person to start over.
+	_, evs := in.events(first)
+	var errType any
+	for _, e := range evs {
+		if e["type"] == "session.error" {
+			errType = e["error"].(map[string]any)["type"]
+		}
+	}
+	if errType != contracts.SessionErrorHarnessNotInstalled {
+		t.Errorf("the session.error of the turn is of type %v: %s", errType, raw)
+	}
 	time.Sleep(time.Second)
 	if raw, _ = in.events(first); strings.Contains(raw, "reply: after removal") {
 		t.Fatalf("the turn ran on another build: %s", raw)

@@ -1620,7 +1620,13 @@ type RunReleaseOptions struct {
 	LastError       string
 	// Stop ends the turn with LastError at once instead of retrying it.
 	Stop bool
+	// ErrorType is the type of the error the turn ends with; server_error when empty.
+	ErrorType string
 }
+
+// SessionErrorHarnessNotInstalled is the type of the session.error of a turn that cannot run
+// because the build its session is bound to is no longer installed.
+const SessionErrorHarnessNotInstalled = "harness_not_installed_error"
 
 type RunQueue interface {
 	Claim(ctx context.Context, owner string, leaseMs int64, maxAttempts int) (*RunClaim, error)

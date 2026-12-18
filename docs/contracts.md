@@ -494,7 +494,9 @@ are stored with it, and `/v1` shows `harness: {"id", "version"}` on the session.
 turn, sub-agent thread and sandbox of the session uses that build, whatever the default
 becomes. When the build is gone or its digests differ, the turn stops with the reason and
 runs nowhere else, and the dispatcher does not start a worker whose SHA-256 is not the
-bound one.
+bound one. A turn whose build is no longer installed ends with a `session.error` of type
+`harness_not_installed_error`: the session cannot go on, and a new one runs with what is
+installed.
 
 ### Upgrades
 

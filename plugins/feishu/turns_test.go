@@ -619,6 +619,30 @@ func TestCardsOfATurn(t *testing.T) {
 	}
 }
 
+// A session whose engine was removed cannot go on. Sending the message again does not help, and
+// the card says what does: /clear, which starts a new conversation.
+func TestAConversationWhoseEngineWasRemovedIsToldToSendClear(t *testing.T) {
+	w := newWorld(t)
+	w.addBot()
+	w.say("om_1", "ou_a", "hello")
+	waitFor(t, "the message to be posted", func() bool { return len(w.server.posts(1)) == 1 })
+	// The turn never runs: the server takes the message in and ends the turn with the error.
+	w.server.emit(1, evTake, `{"type":"session.error","error":{"type":"harness_not_installed_error","message":"the harness old@1 this session runs with is no longer installed. Start a new session to continue."}}`,
+		evIdle("retries_exhausted"))
+	waitFor(t, "the turn to end", func() bool { return !strings.Contains(w.feishu.card(1), `"template":"blue"`) })
+	card := w.feishu.card(1)
+	for _, want := range []string{`"template":"red"`, "执行失败", "这个对话用的引擎已经下线。发送 /clear 开始新对话。"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("the card lacks %q: %s", want, card)
+		}
+	}
+	for _, not := range []string{"直接再发一条消息即可重试", "调用模型没有成功", "old@1"} {
+		if strings.Contains(card, not) {
+			t.Errorf("the card says %q: %s", not, card)
+		}
+	}
+}
+
 func TestReplyToQuestionCardStaysInTheTopic(t *testing.T) {
 	w := newWorld(t)
 	w.addBot()

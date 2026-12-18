@@ -391,7 +391,12 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	// gone or changed ends with the reason.
 	decl, err := r.harnesses.Bound(routing.Harness)
 	if err != nil {
-		releaseWith(contracts.RunReleaseOptions{LastError: err.Error(), Stop: true})
+		opts := contracts.RunReleaseOptions{LastError: err.Error(), Stop: true}
+		var gone *harness.NotInstalledError
+		if errors.As(err, &gone) {
+			opts.ErrorType = contracts.SessionErrorHarnessNotInstalled
+		}
+		releaseWith(opts)
 		return
 	}
 	if routing.Harness.DriverDigest == "" && decl.DriverDigest != "" {

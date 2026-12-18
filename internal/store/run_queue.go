@@ -506,8 +506,12 @@ func (q *MySQLRunQueue) Release(ctx context.Context, ref contracts.ThreadRef, ep
 					return err
 				}
 			} else if curAttempts >= q.maxAttempts || opts.Stop {
+				errType := opts.ErrorType
+				if errType == "" {
+					errType = "server_error"
+				}
 				errJSON, _ := json.Marshal(map[string]string{
-					"type":    "server_error",
+					"type":    errType,
 					"message": opts.LastError,
 				})
 				var appended []contracts.StoredEvent

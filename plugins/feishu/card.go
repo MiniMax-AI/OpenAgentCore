@@ -15,6 +15,7 @@ const (
 	cardRunning   = "running"
 	cardCompleted = "completed"
 	cardFailed    = "failed"
+	cardEnded     = "ended" // failed for good: the conversation has to start over
 	cardStopped   = "stopped"
 	cardWaiting   = "waiting" // stopped for a tool confirmation or a custom tool result
 	cardMerged    = "merged"  // a later message joined the turn, and its card goes on with it
@@ -180,6 +181,9 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 		}
 	case cardWaiting:
 		title, color = pick(english, "需要处理", "Needs a change"), "orange"
+		body, notice = text, reason
+	case cardEnded:
+		title, color = pick(english, "执行失败", "Failed"), "red"
 		body, notice = text, reason
 	default:
 		title, color = pick(english, "执行失败", "Failed"), "red"
@@ -428,6 +432,11 @@ func waitingReason(english bool, v view, eventIDs []string) string {
 		reasons = append(reasons, pick(english, "自定义工具正在等待外部程序返回结果。", "A custom tool is waiting for a result from an external program."))
 	}
 	return strings.Join(append(reasons, pick(english, "请在 OAC 中查看这个会话。", "Check the session in OAC.")), " ")
+}
+
+// engineRemoved is why a conversation cannot go on: the engine its session ran on is gone.
+func engineRemoved(english bool) string {
+	return pick(english, "这个对话用的引擎已经下线。发送 /clear 开始新对话。", "The engine this conversation ran on was removed. Send /clear to start a new conversation.")
 }
 
 // A provider error can echo requests. Only local explanations belong in a chat.

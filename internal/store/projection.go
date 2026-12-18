@@ -877,7 +877,7 @@ func (p *Projector) idleRow(body map[string]any, id string) {
 	}
 
 	if stopType == "retries_exhausted" && !p.exhaustedError {
-		errMsg := "The session stopped after repeated failures."
+		errMsg, errType := "The session stopped after repeated failures.", "unknown_error"
 		switch ev := body["error"].(type) {
 		case string:
 			if ev != "" {
@@ -887,12 +887,16 @@ func (p *Projector) idleRow(body map[string]any, id string) {
 			if em, ok := ev["message"].(string); ok && em != "" {
 				errMsg = em
 			}
+			// A type the server chose for the client says what the client can do about it.
+			if et, ok := ev["type"].(string); ok && et != "" && et != "server_error" {
+				errType = et
+			}
 		}
 		p.emit(map[string]any{
 			"type": "session.error",
 			"id":   id + "_error",
 			"error": map[string]any{
-				"type":         "unknown_error",
+				"type":         errType,
 				"message":      errMsg,
 				"retry_status": map[string]any{"type": "exhausted"},
 			},

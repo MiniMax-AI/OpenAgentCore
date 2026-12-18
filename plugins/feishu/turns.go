@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
 // A card that could not be sent within Feishu's de-duplication window is given up: after
@@ -354,6 +356,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 	// The session's log shows a message where the Agent takes it in, which may be in the
 	// middle of a turn or after it. What comes before is not this message's turn.
 	taken, dirty, shown := false, false, ""
+	removed := false // the turn ended because the session's engine is gone
 	finish := func(status, reason string) bool {
 		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
 		// The final card matters most. Feishu not answering is waited out: the turn stays
@@ -424,6 +427,9 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			}
 			v.apply(ev)
 			dirty = true
+			if ev.Type == "session.error" && ev.Error != nil && ev.Error.Type == contracts.SessionErrorHarnessNotInstalled {
+				removed = true
+			}
 			if ev.Type != "session.status_idle" || ev.StopReason == nil {
 				continue
 			}
@@ -440,6 +446,9 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			case "requires_action":
 				return finish(cardWaiting, waitingReason(rt.english, v, ev.StopReason.EventIDs))
 			default:
+				if removed {
+					return finish(cardEnded, engineRemoved(rt.english))
+				}
 				return finish(cardFailed, failureReason(rt.english, stop))
 			}
 		case <-tick.C:

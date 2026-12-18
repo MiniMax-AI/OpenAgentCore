@@ -236,6 +236,9 @@ type sessionEvent struct {
 		Type     string   `json:"type"`
 		EventIDs []string `json:"event_ids"`
 	} `json:"stop_reason"`
+	Error *struct {
+		Type string `json:"type"`
+	} `json:"error"`
 }
 
 func (e *sessionEvent) text() string {
