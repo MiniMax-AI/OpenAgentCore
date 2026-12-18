@@ -68,8 +68,11 @@ func ParseCron(expr, tz string) (*CronSchedule, error) {
 		Raw:      raw,
 		Timezone: tz,
 		loc:      loc,
-		domWild:  fields[2] == "*",
-		dowWild:  fields[4] == "*",
+		// POSIX/Vixie cron treats stepped wildcards such as */1 as wild
+		// for the DOM/DOW OR rule. Checking the first character preserves
+		// that distinction from a restricted range or list.
+		domWild: strings.HasPrefix(fields[2], "*"),
+		dowWild: strings.HasPrefix(fields[4], "*"),
 	}
 
 	mins, err := parseCronField(fields[0], 0, 59, nil, false)
