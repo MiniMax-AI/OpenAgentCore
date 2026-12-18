@@ -332,3 +332,63 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 		t.Fatalf("a cost budget after the price was removed: %v", err)
 	}
 }
+
+// A driver gets a model's base URL in the form its protocol documents, whichever form the config
+// was saved in: a completions base URL ends in its API version, /v1 when it names none, and a
+// messages one does not end in /v1. A provider's own version path is left as it is.
+func TestADriverGetsTheBaseURLItsProtocolDocuments(t *testing.T) {
+	const completions, messages = contracts.ModelProtocolOpenAICompletions, contracts.ModelProtocolAnthropicMessages
+	for _, tc := range []struct {
+		protocol  contracts.ModelProtocol
+		saved     string
+		forDriver string
+	}{
+		{completions, "http://10.0.0.5:8000", "http://10.0.0.5:8000/v1"},
+		{completions, "http://10.0.0.5:8000/", "http://10.0.0.5:8000/v1"},
+		{completions, "http://10.0.0.5:8000/v1", "http://10.0.0.5:8000/v1"},
+		{completions, "http://10.0.0.5:8000/v1/", "http://10.0.0.5:8000/v1"},
+		{completions, "https://gateway.example.com/llm", "https://gateway.example.com/llm/v1"},
+		{completions, "https://ark.example.com/api/v3", "https://ark.example.com/api/v3"},
+		{completions, "https://generativelanguage.example.com/v1beta/openai/", "https://generativelanguage.example.com/v1beta/openai"},
+		{messages, "https://api.example.com", "https://api.example.com"},
+		{messages, "https://api.example.com/", "https://api.example.com"},
+		{messages, "https://api.example.com/v1", "https://api.example.com"},
+		{messages, "https://api.example.com/v1/", "https://api.example.com"},
+		{messages, "https://api.example.com/anthropic/v1", "https://api.example.com/anthropic"},
+		{messages, "https://api.example.com/v1/proxy", "https://api.example.com/v1/proxy"},
+		{completions, "", ""},
+	} {
+		got := driverBaseURL(tc.protocol, tc.saved)
+		if got != tc.forDriver || driverBaseURL(tc.protocol, got) != got {
+			t.Errorf("%s %q: the driver gets %q, then %q; want %q", tc.protocol, tc.saved, got, driverBaseURL(tc.protocol, got), tc.forDriver)
+		}
+	}
+
+	// The store gives the driver that form, and keeps the config as it was saved.
+	ctx := context.Background()
+	db, _ := openScratchMySQL(t)
+	defer db.Close()
+	models, err := NewModelConfigStore(db, []byte("0123456789abcdef0123456789abcdef"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grp := "grp_" + newRandomID("u")
+	for alias, in := range map[string]ModelConfigInput{
+		"local":  {ProviderType: string(completions), BaseURL: "http://10.0.0.5:8000/", UpstreamModel: "qwen"},
+		"claude": {ProviderType: string(messages), BaseURL: "https://api.example.com/v1", UpstreamModel: "claude"},
+	} {
+		in.ModelAlias = alias
+		if _, err := models.Put(ctx, grp, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cfg, err := models.ResolveDriverLLMConfig(ctx, grp, "local"); err != nil || cfg.BaseURL != "http://10.0.0.5:8000/v1" {
+		t.Errorf("the completions model's driver config: %q %v", cfg.BaseURL, err)
+	}
+	if cfg, err := models.ResolveDriverLLMConfig(ctx, grp, "claude"); err != nil || cfg.BaseURL != "https://api.example.com" {
+		t.Errorf("the messages model's driver config: %q %v", cfg.BaseURL, err)
+	}
+	if v, err := models.Get(ctx, grp, "claude"); err != nil || v.BaseURL != "https://api.example.com/v1" {
+		t.Errorf("the saved config: %q %v", v.BaseURL, err)
+	}
+}
