@@ -1,8 +1,3 @@
-// The test harness's sandbox worker. The dispatcher runs it in a session's sandbox for a build
-// that sends whole tool calls there: it reads the calls with sandbox.read, runs each one (bash,
-// read, write, edit, glob, grep), posts the result with sandbox.submitResult, writes the
-// session's events under /mnt/session/events, and fetches files attached to the session later.
-// One file with no npm dependencies, so a test copies it as it is.
 import { randomUUID, createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';

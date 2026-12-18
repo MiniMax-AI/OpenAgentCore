@@ -1,5 +1,3 @@
-// The JSON-RPC client the conformance runner calls the server's internal RPC with: a method
-// table, HTTP transport with retries, and clients bound to a session log writer.
 import { randomUUID } from 'node:crypto';
 import { InvalidInputError, OwnershipLostError, ToolCallClosedError } from './errors.mjs';
 

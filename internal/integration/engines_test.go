@@ -25,7 +25,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
 
-// fakeHarnessWorker is the test harness's sandbox worker.
 const fakeHarnessWorker = "../../cmd/fake-harness/worker.mjs"
 
 // fakeHarness is a build of the test harness that says it has caps, and declares them.
@@ -116,8 +115,6 @@ func newInstallation(t *testing.T) *installation {
 	return in
 }
 
-// build puts a copy of the test harness under dir/name, as program, with a copy of its
-// sandbox worker.
 func (in *installation) build(name, program string) {
 	in.t.Helper()
 	for src, dst := range map[string]string{fakeHarnessBinPath: program, fakeHarnessWorker: "worker.mjs"} {
