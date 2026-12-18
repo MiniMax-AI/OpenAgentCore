@@ -45,6 +45,7 @@ type HostCallbacks struct {
 	ResolveMCPHeaders   func(ctx context.Context, sessionID, serverURL string) (map[string]string, error)
 	SessionNetworking   func(ctx context.Context, sessionID string) (contracts.RawJSON, error)
 	ReadFileText        func(ctx context.Context, groupID, fileID string) (string, error)
+	AttachSessionFile   func(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error)
 	VerifyMainLease     func(ctx context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error)
 	ReviewSafetyEvents  func(ctx context.Context, groupID, sessionID string, events []contracts.NewEvent) ([]contracts.NewEvent, error)
 	SafetyActive        func() bool
@@ -1073,6 +1074,25 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 			return nil, &store.InvalidInputError{Message: "file reader is unavailable"}
 		}
 		return cb.ReadFileText(ctx, resolveGroup(scope.Ref.SessionID), strings.TrimSpace(p.FileID))
+
+	case "runner.files.attach":
+		// A file the drive was handed (an image a user posted) becomes a file of the scope's own
+		// session at mountPath, so the sandbox has it at the path the drive tells its model.
+		if err := verifyScopeLease(); err != nil {
+			return nil, err
+		}
+		var p struct {
+			MountPath string `json:"mountPath"`
+			MimeType  string `json:"mimeType"`
+			Data      []byte `json:"data"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if cb.AttachSessionFile == nil {
+			return nil, &store.InvalidInputError{Message: "session files are unavailable"}
+		}
+		return cb.AttachSessionFile(ctx, resolveGroup(scope.Ref.SessionID), scope.Ref.SessionID, p.MountPath, p.MimeType, p.Data)
 
 	case "runner.log.holds":
 		var p struct {

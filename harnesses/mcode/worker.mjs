@@ -49,13 +49,24 @@ function codedError(code, message) {
   return e;
 }
 
-// resolveTarget maps the sandbox paths the core uses (/workspace, /root) to where they actually
-// live. In a real sandbox these are identity (workspaceRoot === '/workspace'); under the fake
-// provider, which has no container, they point into this session's directory on the host.
+const SESSION_DIR = '/mnt/session/';
+
+// rootfsPath is where a path of the sandbox's own root (a session file) lives. The fake provider,
+// which has no container, keeps a sandbox's root in a directory of the host and names it in
+// OAC_FAKE_ROOTFS, as the builtin worker reads it; a real sandbox leaves it unset.
+function rootfsPath(p) {
+  const root = process.env.OAC_FAKE_ROOTFS || '';
+  return root ? path.join(root, p) : p;
+}
+
+// resolveTarget maps the sandbox paths the core uses (/workspace, /root, the session's files) to
+// where they actually live. In a real sandbox these are identity (workspaceRoot === '/workspace');
+// under the fake provider they point into this session's directories on the host.
 function resolveTarget(workspaceRoot, home, rawPath) {
   const root = path.resolve(workspaceRoot || '/workspace');
   if (!rawPath || rawPath === '.') return root;
   const p = String(rawPath);
+  if (p.startsWith(SESSION_DIR)) return rootfsPath(path.resolve(p));
   if (p === '/workspace') return root;
   if (p.startsWith('/workspace/')) return path.resolve(root, p.slice('/workspace/'.length));
   if (home) {
@@ -618,7 +629,7 @@ async function main() {
 async function fetchSessionFiles(client, workspaceRoot, scrub) {
   const files = await client.call('resources.resolve', [], {});
   for (const f of Array.isArray(files) ? files : []) {
-    const target = f.mount_path && f.mount_path.startsWith('/') ? f.mount_path : path.join(workspaceRoot, f.mount_path || f.filename || f.file_id);
+    const target = f.mount_path && f.mount_path.startsWith('/') ? rootfsPath(f.mount_path) : path.join(workspaceRoot, f.mount_path || f.filename || f.file_id);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     let offset = 0;
     const fd = await fsp.open(target, 'w');

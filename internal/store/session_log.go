@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -997,6 +998,9 @@ func (w *boundSessionWriter) Append(ctx context.Context, batch []contracts.NewEv
 		if err := validateBatchContextRecords(batch); err != nil {
 			return err
 		}
+		if err := keepPostedContent(ctx, tx, w.ref, batch); err != nil {
+			return err
+		}
 		if opts.ExpectedSeq != nil && tx.Current().LastSeq != *opts.ExpectedSeq {
 			onlyPassive, err := onlyPassiveAfter(ctx, tx, w.ref, *opts.ExpectedSeq)
 			if err != nil {
@@ -1023,6 +1027,9 @@ func (w *boundSessionWriter) AppendContext(ctx context.Context, expectedRevision
 			return err
 		}
 		if err := validateBatchContextRecords(batch); err != nil {
+			return err
+		}
+		if err := keepPostedContent(ctx, tx, w.ref, batch); err != nil {
 			return err
 		}
 		if tx.Current().ContextSeq != expectedRevision {
@@ -1076,6 +1083,68 @@ func (w *boundSessionWriter) PutToolResult(ctx context.Context, toolUseID string
 		return err
 	})
 	return wrote, err
+}
+
+// keepPostedContent gives each user.message in batch that consumes a posted input, and whose record
+// holds other than what was posted (an engine's attachment reminder, its inline copy of an image),
+// the posted content beside the record. The event is listed with it (projection.go), so a client
+// sees what the user sent. The record is not touched: the content is added after the body's last
+// field, byte for byte as the input holds it. An event that carries content already keeps its own.
+func keepPostedContent(ctx context.Context, tx *EventTx, ref contracts.ThreadRef, batch []contracts.NewEvent) error {
+	for i, ev := range batch {
+		if ev.Type != "user.message" {
+			continue
+		}
+		var b struct {
+			InputEventID string          `json:"input_event_id"`
+			Record       json.RawMessage `json:"record"`
+			Content      json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(ev.Body, &b) != nil || len(b.Record) == 0 || string(b.Record) == "null" || b.Content != nil {
+			continue
+		}
+		seq, ok := SeqOfEventID(b.InputEventID)
+		if !ok {
+			continue
+		}
+		rows, err := tx.ReadSeqs(ctx, ref, []int64{seq})
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0].Type != "user.message" || !IsRawInput(rows[0]) {
+			continue
+		}
+		var in struct {
+			Content json.RawMessage `json:"content"`
+		}
+		var rec struct {
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(rows[0].Body, &in) != nil || len(in.Content) == 0 || json.Unmarshal(b.Record, &rec) != nil || sameJSON(in.Content, rec.Message.Content) {
+			continue
+		}
+		body := bytes.TrimRight(ev.Body, " \t\r\n")
+		if len(body) == 0 || body[len(body)-1] != '}' {
+			continue
+		}
+		withContent := make([]byte, 0, len(body)+len(in.Content)+12)
+		withContent = append(withContent, body[:len(body)-1]...)
+		withContent = append(withContent, `,"content":`...)
+		withContent = append(withContent, in.Content...)
+		batch[i].Body = contracts.RawJSON(append(withContent, '}'))
+	}
+	return nil
+}
+
+// sameJSON reports whether two JSON values are equal as values.
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 func validateBatchContextRecords(batch []contracts.NewEvent) error {

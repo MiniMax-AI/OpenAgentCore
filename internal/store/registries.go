@@ -2885,6 +2885,54 @@ func (s *SessionMetadataStore) GetSessionResource(ctx context.Context, groupID, 
 	return nil, &ResourceNotFoundError{Kind: "session_resource", ID: resourceID}
 }
 
+// AttachSessionFile puts data in the session as a file at mountPath, under /mnt/session/uploads/,
+// so an engine can give its Agent a file it was handed, such as an image a user posted. It is keyed
+// by the path: when the session already has a file there it returns that one and stores nothing, so
+// a re-run of the same input attaches nothing new. The file reaches the sandbox as any session file
+// does: mounted when the sandbox starts, and fetched by one that is already running.
+func (s *SessionMetadataStore) AttachSessionFile(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (*SessionFileResource, error) {
+	cleaned, err := contracts.ValidateSessionFileMountPath(mountPath)
+	if err != nil {
+		return nil, err
+	}
+	if cleaned == "" {
+		return nil, &InvalidInputError{Message: "mount_path is required"}
+	}
+	if s.files == nil {
+		return nil, &InvalidInputError{Message: "file storage is unavailable"}
+	}
+	attached := func() (*SessionFileResource, error) {
+		list, err := s.ListSessionResources(ctx, groupID, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			if list[i].Type == "file" && list[i].MountPath == cleaned {
+				return &list[i], nil
+			}
+		}
+		return nil, nil
+	}
+	if res, err := attached(); err != nil || res != nil {
+		return res, err
+	}
+	rec, err := s.files.UploadFile(ctx, groupID, cleaned[strings.LastIndex(cleaned, "/")+1:], mimeType, "session", sessionID, nil, data)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.AddSessionResource(ctx, groupID, sessionID, rec.FileID, cleaned)
+	if err != nil {
+		_ = s.files.DeleteFile(ctx, groupID, rec.FileID)
+		if errors.As(err, new(*ConflictError)) {
+			if res, lerr := attached(); lerr == nil && res != nil {
+				return res, nil
+			}
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
 func (s *SessionMetadataStore) AddSessionResource(ctx context.Context, groupID, sessionID, fileID, mountPath string) (*SessionFileResource, error) {
 	groupID = normGroup(groupID)
 	fileID = strings.TrimSpace(fileID)

@@ -1,22 +1,26 @@
 // HostInputPreparation.assets: the attachment materializer the core calls for each image on a user
-// input. It is pure: it hands the core the image bytes inline (inlineMedia.data) and writes nothing
-// to the sandbox, so an image turn never waits for a sandbox, as on builtin. The core then inlines
-// the image in the user record when the model takes images, or leaves a path reminder when it does
-// not. A steered image takes the same path (the core calls materialize for both).
+// input, a steered one included (the core calls materialize for both). The core tells the model the
+// file at the returned path is the original, so the materializer makes that true: it attaches the
+// posted bytes as a file of the session at that path, which the sandbox mounts when it starts and a
+// running sandbox fetches before its next call. The image turn never waits for a sandbox. It also
+// hands the core the bytes inline (inlineMedia.data), so a model that takes images sees them.
 
 const DATA_URL = /^data:([^;]+);base64,(.*)$/s;
+// Where a session's files live in its sandbox, as for a file a channel plugin attaches.
+const UPLOADS = '/mnt/session/uploads/';
 
-export function createAssetMaterializer() {
+export function createAssetMaterializer(drive) {
   return {
     materialize: async ({ messageIndex, attachmentIndex, attachment }) => {
       const m = DATA_URL.exec(attachment?.dataUrl ?? '');
       if (!m) throw new Error('mcode asset materializer expects a base64 data URL attachment');
+      if (!attachment.filePath?.startsWith(UPLOADS)) throw new Error('mcode asset materializer expects a path under the session uploads');
       const mimeType = attachment.mimeType || m[1];
       const data = m[2];
+      // Keyed by the path, which names the input event: a re-run attaches nothing new.
+      await drive.ports.files.attach(attachment.filePath, mimeType, data);
       return {
-        // A non-empty filePath is required; the bytes travel in inlineMedia, so nothing is read
-        // from it. It is the attachment's own name, not a sandbox path.
-        filePath: attachment.fileName,
+        filePath: attachment.filePath,
         fileName: attachment.fileName,
         mimeType,
         kind: 'image',
@@ -28,7 +32,8 @@ export function createAssetMaterializer() {
 
 // The image attachments a user.message input event carries, in builtin's input block shape
 // ({type:'image', source:{type:'base64', media_type, data}}). Each becomes a core attachment whose
-// fileName is derived from the input seq, so the core's reminder names a stable path.
+// path is derived from the input event (/mnt/session/uploads/sevt_<seq>/image-<n>.<ext>), so a
+// re-run, or the same input steered into a turn, names the same file.
 export function imageAttachments(inputEvent) {
   const body = inputEvent?.body || {};
   const blocks = Array.isArray(body.content) ? body.content : [];
@@ -39,13 +44,15 @@ export function imageAttachments(inputEvent) {
     if (b?.type !== 'image' || b.source?.type !== 'base64') continue;
     const mediaType = b.source.media_type || 'image/png';
     const ext = (mediaType.split('/')[1] || 'png').split('+')[0];
+    k += 1;
+    const fileName = `image-${k}.${ext}`;
     out.push({
       type: 'image',
       mimeType: mediaType,
-      fileName: `${seq}-${k}.${ext}`,
+      fileName,
+      filePath: `${UPLOADS}sevt_${seq}/${fileName}`,
       dataUrl: `data:${mediaType};base64,${b.source.data ?? ''}`,
     });
-    k += 1;
   }
   return out;
 }

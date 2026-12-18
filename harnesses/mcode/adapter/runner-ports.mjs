@@ -65,11 +65,16 @@ export function createRunnerPorts(peer, drive) {
     getNetworking: () => rpc('runner.session.getNetworking', {}),
   };
 
+  // A file of the session at a path under /mnt/session/uploads/ (data in base64), once per path.
+  const files = {
+    attach: (mountPath, mimeType, data) => rpc('runner.files.attach', { mountPath, mimeType, data }),
+  };
+
   // The operations channel (U7). Enqueue-or-reattach and cancel, both guarded by the drive's lease.
   const sandbox = {
     op: (op, waitMs, signal) => rpc('runner.sandbox.op', { ref, op, wait_ms: waitMs }, signal),
     cancelOp: (toolUseId, seq) => rpc('runner.sandbox.cancelOp', { ref, tool_use_id: toolUseId, seq }),
   };
 
-  return { log, writer, previews, agents, skills, session, sandbox };
+  return { log, writer, previews, agents, skills, session, files, sandbox };
 }

@@ -118,7 +118,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       },
     },
     permissions: createPermissions(drive, agent, approval),
-    input: { reminders: NO_REMINDERS, assets: createAssetMaterializer() },
+    input: { reminders: NO_REMINDERS, assets: createAssetMaterializer(drive) },
     tools: {
       contribute: async () => {
         const records = await getSkillRecords(drive, agent);

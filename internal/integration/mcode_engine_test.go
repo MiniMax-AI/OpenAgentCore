@@ -3,6 +3,9 @@ package integration_test
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -552,7 +556,9 @@ func mcodeImageAgentSession(in *installation, modelURL string, imageInput bool, 
 }
 
 // TestMcodeImages is the U7 check: an image on a user message reaches an image model as an image
-// block (all four formats), reaches a text-only model as none, and never touches the sandbox.
+// block (all four formats) and a text-only model as none, the image turn issues no sandbox
+// operation, the file the core's reminder names holds the posted bytes in the sandbox, and the
+// listed user.message is what the client posted.
 func TestMcodeImages(t *testing.T) {
 	raw, err := os.ReadFile("testdata/mcode-images.json")
 	if err != nil {
@@ -570,7 +576,8 @@ func TestMcodeImages(t *testing.T) {
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
 	in.start("mcode")
-	sid := mcodeImageAgentSession(in, modelURL, true, imageMessage("[img] first", "image/png", imgs["png"]))
+	first := imageMessage("[img] first", "image/png", imgs["png"])
+	sid := mcodeImageAgentSession(in, modelURL, true, first)
 	in.waitFor(sid, "IMAGES=1")
 	for _, f := range []struct{ mt, key string }{{"image/jpeg", "jpeg"}, {"image/gif", "gif"}, {"image/webp", "webp"}} {
 		in.send(sid, imageMessage("[img] more", f.mt, imgs[f.key]))
@@ -581,14 +588,102 @@ func TestMcodeImages(t *testing.T) {
 	in2 := newInstallation(t)
 	mcodeDriverEngine(in2)
 	in2.start("mcode")
-	sid2 := mcodeImageAgentSession(in2, modelURL, false, imageMessage("[img] text only", "image/png", imgs["png"]))
+	textOnly := imageMessage("[img] text only", "image/png", imgs["png"])
+	sid2 := mcodeImageAgentSession(in2, modelURL, false, textOnly)
 	in2.waitFor(sid2, "IMAGES=0")
 
-	// No image turn issued a sandbox operation (the materializer is pure). The op log is created
-	// only on the first operation, so an absent or empty file means none ran.
+	// No image turn issued a sandbox operation: the image reaches the sandbox as a file of the
+	// session. The op log is created only on the first operation, so an absent or empty file
+	// means none ran.
 	if raw, err := os.ReadFile(opLog); err == nil && len(strings.TrimSpace(string(raw))) != 0 {
 		t.Fatalf("an image turn issued a sandbox operation:\n%s", raw)
 	}
+
+	// The reminder told the model the file at its path is the original: it is, in the sandbox, and
+	// the listed user.message is what the client posted, not the core's record.
+	for _, c := range []struct {
+		in     *installation
+		sid    string
+		posted map[string]any
+	}{{in, sid, first}, {in2, sid2, textOnly}} {
+		sandboxHolds(t, c.in, c.sid, namedPaths(c.in, c.sid)[0], imgs["png"])
+		listedAsPosted(t, c.in, c.sid, "sevt_1", c.posted)
+	}
+
+	// A steered image, posted while a command runs, joins the turn; its file reaches the sandbox
+	// that is already running.
+	before := len(namedPaths(in, sid))
+	in.send(sid, message("[bash:sleep 3; printf STEERIMG]"))
+	waitUntilRunning(t, "STEERIMG")
+	steered := imageMessage("[img] steered", "image/jpeg", imgs["jpeg"])
+	in.send(sid, steered)
+	var paths []string
+	for deadline := time.Now().Add(30 * time.Second); len(paths) <= before && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		paths = namedPaths(in, sid)
+	}
+	if len(paths) <= before {
+		t.Fatalf("the steered image was never answered:\n%s", mustEvents(in, sid))
+	}
+	if strings.Contains(mustEvents(in, sid), "error=false: STEERIMG") {
+		t.Fatalf("the image did not join the running turn; the command's result was answered first:\n%s", mustEvents(in, sid))
+	}
+	path := paths[len(paths)-1]
+	sandboxHolds(t, in, sid, path, imgs["jpeg"])
+	listedAsPosted(t, in, sid, strings.Split(strings.TrimPrefix(path, "/mnt/session/uploads/"), "/")[0], steered)
+}
+
+// namedPaths is every attachment path the [img] replies of a session name, in order.
+func namedPaths(in *installation, sid string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`PATHS=([^\s",]+)`).FindAllStringSubmatch(mustEvents(in, sid), -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// sandboxHolds runs sha256sum on the file at path in the session's sandbox (the fake sandbox keeps
+// its root in $OAC_FAKE_ROOTFS) and waits for the digest of the posted bytes.
+func sandboxHolds(t *testing.T, in *installation, sid, path, b64 string) {
+	t.Helper()
+	sum := sha256.Sum256(mustDecodeB64(t, b64))
+	in.send(sid, message(`[bash:sha256sum "$OAC_FAKE_ROOTFS`+path+`"]`))
+	in.waitFor(sid, hex.EncodeToString(sum[:]))
+}
+
+// listedAsPosted checks that the session lists the user.message id with the content posted.
+func listedAsPosted(t *testing.T, in *installation, sid, id string, posted map[string]any) {
+	t.Helper()
+	want, _ := json.Marshal(posted["content"])
+	_, evs := in.events(sid)
+	for _, e := range evs {
+		if e["type"] == "user.message" && e["id"] == id {
+			if got, _ := json.Marshal(e["content"]); string(got) != string(canonicalJSON(t, want)) {
+				t.Errorf("user.message %s is listed as\n%s\nwant what was posted\n%s", id, got, want)
+			}
+			return
+		}
+	}
+	t.Errorf("no user.message %s is listed", id)
+}
+
+func mustDecodeB64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// canonicalJSON re-marshals JSON so object keys are sorted, as the server lists them.
+func canonicalJSON(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.Marshal(v)
+	return out
 }
 
 // waitUntilRunning waits until a command matching the marker is running in the fake sandbox.
