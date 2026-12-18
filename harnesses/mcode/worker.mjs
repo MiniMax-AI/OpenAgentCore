@@ -217,7 +217,9 @@ function runExec(op, { workspaceRoot, home, baseEnv, signal }) {
     try {
       child = spawn('/bin/bash', ['-c', a.command], {
         cwd,
-        env: { ...baseEnv, ...(a.env ?? {}) },
+        // A command runs with the sandbox's home and workspace, as builtin's do, whatever the
+        // worker process itself was started with: an environment's setup script wrote there.
+        env: { ...baseEnv, HOME: home || '/root', WORKSPACE: path.resolve(workspaceRoot || '/workspace'), ...(a.env ?? {}) },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
