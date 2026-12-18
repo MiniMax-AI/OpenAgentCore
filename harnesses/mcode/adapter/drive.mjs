@@ -42,8 +42,7 @@ export function newDrive(params, peer) {
     inputTypes: new Map(),
     // The names of the offered tools the caller runs (the agent's custom tools).
     clientTools: new Set(),
-    // The offered MCP tools, by name, each to the name of its server (mcp-tools.mjs).
-    mcpTools: new Map(),
+    mcpServerOf: new Map(),
     traceparent: params.traceparent || '',
     bell: new Set(),
     cancelled: false,

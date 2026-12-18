@@ -28,10 +28,7 @@ export function createCallLedger(drive) {
       };
     },
     async request(toolUseId, name, input, permission) {
-      // skill, web_fetch and an MCP tool run in the driver, not the sandbox, so their req: carries
-      // no dispatch: a dispatch would make OAC count the call as a sandbox request with a result
-      // timeout. An MCP tool's call is an agent.mcp_tool_use that names its server, as on builtin.
-      const server = drive.mcpTools?.get(name);
+      const server = drive.mcpServerOf?.get(name);
       const inProcess = name === 'skill' || name === 'web_fetch' || server !== undefined;
       await ports.writer.requestTool({
         type: server !== undefined ? 'agent.mcp_tool_use' : 'agent.tool_use',

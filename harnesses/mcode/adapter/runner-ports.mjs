@@ -65,7 +65,6 @@ export function createRunnerPorts(peer, drive) {
     getNetworking: () => rpc('runner.session.getNetworking', {}),
   };
 
-  // The headers OAC resolves for an MCP server's URL from the session's vaults.
   const credentials = {
     resolveMCP: (url) => rpc('runner.credentials.resolveMCP', { url }),
   };

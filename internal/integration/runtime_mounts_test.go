@@ -30,7 +30,6 @@ func TestRuntimeSkillCompanionMountsVaultSecretsAndMCPConfig(t *testing.T) {
 	}
 }
 
-// The agents with MCP servers run on row's engine.
 func runtimeMountsVaultSecretsAndMCPConfig(t *testing.T, row engineRow) {
 	ctx := context.Background()
 	st := newTestStack(t, nil, row.harness(t))
@@ -186,12 +185,11 @@ func runtimeMountsVaultSecretsAndMCPConfig(t *testing.T, row engineRow) {
 	}
 	sessID := sessObj["id"].(string)
 
-	// The sandbox worker below is this test's own script, which only the test harness runs, so its
-	// session is of an agent with the skill that names no harness.
 	code, _, wAgObj, wAgRaw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", apiKey, nil, map[string]any{
-		"name":   "rt-worker-agent",
-		"model":  "claude-sonnet-4-6",
-		"skills": []map[string]any{{"type": "custom", "skill_id": "check-suite"}},
+		"name":    "rt-worker-agent",
+		"model":   "claude-sonnet-4-6",
+		"skills":  []map[string]any{{"type": "custom", "skill_id": "check-suite"}},
+		"harness": map[string]any{"id": "fake-harness"},
 	})
 	if code != 200 {
 		t.Fatalf("create worker agent: %d %s", code, wAgRaw)

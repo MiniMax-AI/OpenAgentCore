@@ -29,8 +29,6 @@ export function evaluateToolPermission(agent, name) {
   return toolsetPermission(tools.find((t) => t?.type === 'agent_toolset_20260401'), name, 'allow');
 }
 
-// An MCP server's tools come with the mcp_toolset entry that names the server, and wait for the
-// user unless it says to allow them, as on builtin.
 export function evaluateMcpToolPermission(agent, serverName, name) {
   const tools = Array.isArray(agent?.tools) ? agent.tools : [];
   return toolsetPermission(tools.find((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === serverName), name, 'ask');
@@ -50,7 +48,7 @@ export function createPermissions(drive, agent, approval) {
         if (drive.clientTools?.has(input.toolName)) {
           return { behavior: 'allow', reason: 'the caller runs this tool' };
         }
-        const server = drive.mcpTools?.get(input.toolName);
+        const server = drive.mcpServerOf?.get(input.toolName);
         const { perm } = server !== undefined ? evaluateMcpToolPermission(agent, server, input.toolName) : evaluateToolPermission(agent, input.toolName);
         if (perm === 'ask') {
           return { behavior: 'ask', reason: `the agent policy asks for ${input.toolName}`, ruleContents: [input.toolName], ruleMatchers: [{ kind: 'tool' }] };

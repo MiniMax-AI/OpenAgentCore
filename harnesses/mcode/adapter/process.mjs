@@ -40,8 +40,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // Selects the command-line product policy, so the permission port sees the core's builtin
       // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
       cliProductPolicy: true,
-      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke); the
-      // adapter offers MCP tools as its own gated tools and defers none, so builtin offers neither.
+      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke).
       toolPolicyGuard: disclosureToolGuard(),
       // Give each assistant message a display id equal to its record's message_id, so a streamed
       // chunk's msg_id matches the committed event's id and the live previews share ids with the

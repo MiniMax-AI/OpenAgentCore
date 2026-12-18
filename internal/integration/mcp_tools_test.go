@@ -73,8 +73,7 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 
 	// A model that calls the tool the user names as "call <tool>", whether or not it was
 	// offered, and repeats a tool's result. It reads the messages after its last one, since an
-	// engine may add one of its own after a tool's result. It keeps the tools each model name
-	// was offered.
+	// engine may add one of its own after a tool's result.
 	offered := map[string][]string{}
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -201,7 +200,6 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		b, _ := json.Marshal(ev["content"])
 		return string(b)
 	}
-	// The tools the model was offered for an agent, less the ones the engine offers every agent.
 	wasOffered := func(name string) []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -215,7 +213,6 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		if got := wasOffered("unlisted"); len(got) != 0 {
 			t.Errorf("offered %v", got)
 		}
-		// The model called it all the same: the call gets an error and nothing ran.
 		if results := ofType(events, "agent.tool_result"); len(results) != 1 || results[0]["is_error"] != true || !strings.Contains(text(results[0]), "lookup") {
 			t.Errorf("results %v", results)
 		}
@@ -321,16 +318,13 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 	})
 }
 
-// The mcode driver dies right after an MCP server ran an allowed call. The run after the restart
-// offers the same system prompt and tools, and sends the call again only when the tool's
-// annotations say it changes nothing; otherwise the call's result says its outcome is unknown.
 func TestMcodeMCPCallAfterCrash(t *testing.T) {
 	row := engineRows[slices.IndexFunc(engineRows, func(r engineRow) bool { return r.id == "mcode" })]
 	for _, tc := range []struct{ tool, result string }{{"wipe", "unknown"}, {"lookup", "lookup ran"}} {
 		t.Run(tc.tool, func(t *testing.T) {
 			decl := row.harness(t)
 			sentinel := filepath.Join(t.TempDir(), "crash")
-			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=M1", "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
+			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=mcp-answered", "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
 			ctx := context.Background()
 			var mu sync.Mutex
 			var called, prefixes []string
@@ -360,8 +354,6 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 			}))
 			defer mcp.Close()
-			// A model that calls the tool, then answers once it has a result. It keeps the system
-			// prompt and tools of each request.
 			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ := io.ReadAll(r.Body)
 				var req struct {

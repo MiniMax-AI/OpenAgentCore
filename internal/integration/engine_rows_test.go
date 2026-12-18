@@ -14,8 +14,7 @@ type engineRow struct {
 	id string
 	// needs is a file the engine runs from that a checkout builds apart; without it the row is
 	// skipped.
-	needs string
-	// ownTools are the tools the engine offers every agent besides the agent's own.
+	needs    string
 	ownTools []string
 }
 

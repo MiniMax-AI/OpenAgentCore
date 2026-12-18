@@ -627,7 +627,6 @@ test('a custom tool result posted after its call closed starts a turn and is con
   assert.equal(ev.body.input_event_id, 'sevt_14');
 });
 
-// A local MCP server that keeps the requests it was sent.
 async function withMcpServer(fn) {
   const seen = [];
   process.env.OAC_ALLOW_LOOPBACK_MCP = '1';
@@ -672,11 +671,10 @@ test('an MCP server gives the agent its tools only through an mcp_toolset, less 
     const got = await mcpTools({ drive: mcpDrive(url, { Authorization: 'Bearer s3' }), agent, networking: { type: 'unrestricted' } });
     assert.deepEqual(got.tools.map((t) => t.def.name), ['lookup']);
     assert.equal(got.tools[0].replaySafe, true, 'readOnlyHint makes a call safe to send again');
-    assert.deepEqual([...got.byName], [['lookup', 'docs']]);
+    assert.deepEqual([...got.serverOf], [['lookup', 'docs']]);
     const res = await got.tools[0].impl.execute({ toolCallId: 'tu_1' }, { q: 'x' }, undefined, undefined);
     assert.equal(res.text, 'lookup ran');
     assert.equal(res.isError, false);
-    // Each request carries the headers OAC resolved for the server's URL.
     assert.ok(seen.length > 0 && seen.every((r) => r.auth === 'Bearer s3'), JSON.stringify(seen));
     assert.deepEqual(seen.at(-1).params, { name: 'lookup', arguments: { q: 'x' } });
   });
@@ -698,7 +696,7 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
   const written = [];
   const drive = {
     ref: { sessionId: 's', threadId: 'main' },
-    mcpTools: new Map([['lookup', 'docs'], ['wipe', 'docs']]),
+    mcpServerOf: new Map([['lookup', 'docs'], ['wipe', 'docs']]),
     resultTimeoutMs: 1000,
     ports: { writer: { requestTool: async (ev) => written.push(ev) } },
   };
@@ -717,7 +715,7 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
 
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
   const { drive, calls } = recordingDrive();
-  drive.mcpTools = new Map([['lookup', 'docs']]);
+  drive.mcpServerOf = new Map([['lookup', 'docs']]);
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   await sink.append('sess_1', {
     expectedRevision: '1',
@@ -736,13 +734,11 @@ test('an allowed MCP call a stopped run sent is sent again only when its tool is
   const gated = { def: { name: 'wipe' }, impl: { execute: async () => { sent += 1; return { text: 'wiped' }; } } };
   const ledgerOf = (facts) => ({ facts: async () => ({ requested: false, permission: undefined, result: undefined, ...facts }) });
   const ctx = { toolCallId: 'tu_1' };
-  // A run that died after sending it: recorded as allowed, no result.
   const lost = await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), false).impl.execute(ctx, {});
   assert.equal(lost.isError, true);
   assert.match(lost.text, /unknown/);
   assert.equal(sent, 0);
   assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), true).impl.execute(ctx, {})).text, 'wiped');
-  // A first call, and a call the user approved, run.
   assert.equal((await guardReplay(gated, ledgerOf({}), false).impl.execute(ctx, {})).text, 'wiped');
   assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'ask', confirmation: 'allow' }), false).impl.execute(ctx, {})).text, 'wiped');
   assert.equal(sent, 3);
