@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,14 +129,14 @@ func TestTopicMentionsSeparateQueuedRequestsFromAnswers(t *testing.T) {
 }
 
 func TestTopicMentionsUseTheQuestionActuallyRepliedTo(t *testing.T) {
-	q := message{CardID: "card", NoticeID: "mention", NoticeAt: 10}
+	q := message{CardID: "card", NoticeID: "mention", QuestionAt: 10}
 	reply := func(sender, parent string, at int64) *message {
 		return &message{SenderID: sender, CreatedAt: at, Kind: kindMessage, Body: toJSON(stored{ParentID: parent})}
 	}
 	// The card was visible before the update was acknowledged. Both answers
 	// belong to one turn, with the most recent answer first.
 	turn := []*message{reply("ou_c", "mention", 11), reply("ou_b", "card", 10)}
-	if got := strings.Join(q.responders("root", turn), ","); got != "ou_c,ou_b" {
+	if got := q.responders("root", turn); !slices.Equal(got, []responder{{"ou_c", 11}, {"ou_b", 10}}) {
 		t.Fatal(got)
 	}
 	if got := q.responders("root", []*message{reply("ou_b", "older_card", 11)}); len(got) != 0 {
@@ -157,6 +158,11 @@ func TestTopicMentionsUseOriginalTimesAcrossRedeliveryAndRestart(t *testing.T) {
 	w.server.emit(1, evRunning, evSay("Input needed\nWhich?"), evIdle("end_turn"))
 	waitFor(t, "visible question", func() bool { return strings.Contains(w.feishu.card(1), "orange") })
 	w.posted(1, 2, groupText("answer", "root", "ou_b", "@_user_1 second", atBot))
+	w.svc.Close()
+	// A long outage before any mention was attempted cannot expire its UUID.
+	if _, err := w.svc.db.Exec("UPDATE plugin_feishu_messages SET question_at = 1 WHERE message_id = 'root'"); err != nil {
+		t.Fatal(err)
+	}
 	w.start()
 	w.wantNotice(1, "root", tagA)
 	w.server.emit(1, evRunning, evSay("Input needed\nAnything else?"), evIdle("end_turn"))
@@ -167,6 +173,32 @@ func TestTopicMentionsUseOriginalTimesAcrossRedeliveryAndRestart(t *testing.T) {
 	w.posted(1, 3, early)
 	w.finish(1, 3, "Separate result")
 	w.wantNotice(3, "root", tagB)
+}
+
+func TestTopicMentionsWaitForTheParentAndUseSendOrder(t *testing.T) {
+	w := newWorld(t)
+	w.svc.notifyNewBots = true
+	w.addBot()
+	w.feishu.mu.Lock()
+	w.feishu.noticeErr = errors.New("lost acknowledgement")
+	w.feishu.messages["om_notice_1"] = groupText("om_notice_1", "root", "ou_bot", "mention")
+	w.feishu.mu.Unlock()
+	w.posted(1, 1, groupText("root", "", "ou_a", "@_user_1 start", atBot))
+	w.server.emit(1, evRunning, evSay("Input needed\nWhich?"), evIdle("end_turn"))
+	w.wantNotice(1, "root", tagA)
+	earlier := groupText("earlier", "root", "ou_b", "@_user_1 first", atBot)
+	later := groupText("later", "root", "ou_c", "@_user_1 second", atBot)
+	earlier.ParentID, later.ParentID = "om_notice_1", "om_notice_1"
+	earlier.SentAt, later.SentAt = now(), now()+1
+	w.posted(1, 2, later)
+	w.server.emit(1, evRunning)
+	w.posted(1, 3, earlier)
+	w.server.emit(1, evTake, evSay("Combined result"), evIdle("end_turn"))
+	waitFor(t, "answer despite missing receipt", func() bool { return strings.Contains(w.feishu.card(3), "Combined result") })
+	w.feishu.mu.Lock()
+	w.feishu.noticeErr = nil
+	w.feishu.mu.Unlock()
+	w.wantNotice(2, "root", tagA+` <at user_id="ou_c"></at>`)
 }
 
 func TestMentionRetryAfterRestartDoesNotReplayTask(t *testing.T) {

@@ -371,8 +371,8 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 		// the first attempt across restarts so a reply in between still counts.
 		if _, question := questionBody(v.answer()); m.Notify && status == cardCompleted && question {
 			status = outcomeQuestion
-			if m.NoticeAt == 0 {
-				m.NoticeAt = now()
+			if m.QuestionAt == 0 {
+				m.QuestionAt = now()
 				if ok, err := s.setMessage(ctx, m, stateRunning, "", stateRunning); err != nil || !ok {
 					return false
 				}
