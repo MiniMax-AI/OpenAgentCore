@@ -25,6 +25,9 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
 
+// fakeHarnessWorker is the test harness's sandbox worker.
+const fakeHarnessWorker = "../../cmd/fake-harness/worker.mjs"
+
 // fakeHarness is a build of the test harness that says it has caps, and declares them.
 // Without resume_by_call_id.v1 the runner drives it as a harness that cannot resume.
 func fakeHarness(id, version string, caps ...string) contracts.HarnessDeclaration {
@@ -113,14 +116,14 @@ func newInstallation(t *testing.T) *installation {
 	return in
 }
 
-// build puts a copy of the test harness under dir/name, as program, with a copy of the
-// repository's sandbox worker.
+// build puts a copy of the test harness under dir/name, as program, with a copy of its
+// sandbox worker.
 func (in *installation) build(name, program string) {
 	in.t.Helper()
-	for src, dst := range map[string]string{fakeHarnessBinPath: program, "../../harnesses/builtin/dist/worker.bundle.mjs": "worker.mjs"} {
+	for src, dst := range map[string]string{fakeHarnessBinPath: program, fakeHarnessWorker: "worker.mjs"} {
 		raw, err := os.ReadFile(src)
 		if err != nil {
-			in.t.Fatalf("%v (build the sandbox worker with node harnesses/builtin/build.mjs)", err)
+			in.t.Fatal(err)
 		}
 		if err := os.MkdirAll(filepath.Join(in.dir, name), 0o755); err != nil {
 			in.t.Fatal(err)
