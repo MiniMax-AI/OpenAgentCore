@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
+import { buildRunScope } from '../adapter/scope.mjs';
+import { createPermissions } from '../adapter/permissions.mjs';
+import { newDrive } from '../adapter/drive.mjs';
+import { createOpsCompute } from '../adapter/compute.mjs';
 
 const coreEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
 const tool = (name) => ({ def: { name }, impl: { execute: async () => ({}) } });
@@ -17,6 +21,30 @@ test('a child thread never gets task, task_append, todowrite or ask_user, whatev
   );
   assert.deepEqual(withoutChildBlockedTools(main, offered).map((t) => t.def.name), offered.map((t) => t.def.name));
   assert.deepEqual([...CHILD_BLOCKED_TOOLS].sort(), ['ask_user', 'task', 'task_append', 'todowrite']);
+});
+
+// The tools a thread's run offers: what the scope contributes, with the core's own question tools
+// added by the core's withUserQuestionTools, as the core assembles them.
+async function offeredTools(H, threadId, agent) {
+  const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: threadId });
+  drive.ports = { session: { getNetworking: async () => ({ type: 'unrestricted' }) } };
+  drive.callables = [];
+  const scope = buildRunScope({ H, drive, agent, historyProvider: {}, facade: {}, compute: createOpsCompute(drive, 'unrestricted'), ledger: {}, approval: {} });
+  const { tools } = await scope.host.tools.contribute({});
+  return { drive, names: H.withUserQuestionTools(tools).nativeTools.map((t) => t.def.name) };
+}
+
+test("a child thread never gets the core's ask_user, which the main thread gets from the toolset without being asked", async () => {
+  const H = await import(coreEntry);
+  const agent = { name: 'lead', tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }] };
+  const main = await offeredTools(H, 'main', agent);
+  assert.ok(main.names.includes('ask_user'), `main offers ${main.names}`);
+  assert.equal((await createPermissions(main.drive, agent, {}).decisions.check({ toolName: 'ask_user' })).behavior, 'allow');
+  assert.equal((await createPermissions(main.drive, agent, {}).decisions.check({ toolName: 'bash' })).behavior, 'ask');
+  const child = await offeredTools(H, 'sthr_x', agent);
+  assert.ok(child.names.includes('bash') && !child.names.includes('ask_user'), `child offers ${child.names}`);
+  const off = await offeredTools(H, 'main', { name: 'lead', tools: [{ type: 'agent_toolset_20260401', configs: [{ name: 'ask_user', enabled: false }] }] });
+  assert.ok(!off.names.includes('ask_user'), 'the toolset turns it off');
 });
 
 test('the callable agents are the ones the multiagent block lists, or the agent itself', () => {

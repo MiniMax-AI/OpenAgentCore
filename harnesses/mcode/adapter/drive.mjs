@@ -43,7 +43,7 @@ export function newDrive(params, peer) {
     // The type of each input this drive takes, by seq, so its user record is written as that
     // input's consumption (history.mjs): a late custom tool result stays a user.custom_tool_result.
     inputTypes: new Map(),
-    // The names of the offered tools the caller runs (the agent's custom tools).
+    // The names of the offered tools the caller answers (the agent's custom tools and ask_user).
     clientTools: new Set(),
     mcpServerOf: new Map(),
     traceparent: params.traceparent || '',

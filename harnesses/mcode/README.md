@@ -15,7 +15,7 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
 - `driver.mjs` and `adapter/` are the host composition: the driver loads the core
   bundle and contributes OAC-backed ports (history over the event log, the six
   core tools behind a per-call gate, compute over the channel, approvals and
-  interrupt, usage spans). The core itself is never edited or re-hosted.
+  interrupt, user questions, usage spans). The core itself is never edited or re-hosted.
 - `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are byte copies of the
   builtin fetcher, `adapter/runtime/mcp.mjs` of the builtin MCP client, and
   `adapter/runtime/custom_tools.mjs` and `errors.mjs` of the builtin custom tool
@@ -61,9 +61,16 @@ An agent on `mcode` gets what it had on `builtin`:
   `<background-task-finished>` delivery: it starts a turn on an idle parent and joins a
   running one, and the core's background reminder lists finished tasks not yet read. A
   foreground task waits for its child; past the hold the parent yields and the child's end
-  wakes the call. A child gets none of the five tools, nor `todowrite` or `ask_user` if the
-  engine ever offers them. Each thread is a core session of its own (`<session>/<thread>`
-  for a child), since the core keys its state by session.
+  wakes the call. A child gets none of the five tools, nor `todowrite` or `ask_user`. Each
+  thread is a core session of its own (`<session>/<thread>` for a child), since the core keys
+  its state by session.
+- `ask_user` from the toolset: the core's own tool, schema, description and results, built
+  by the core from the question port (`adapter/questions.mjs`). A question is an
+  `agent.custom_tool_use` named `ask_user` whose input fills in any step or option id the
+  model left out. A sync one idles the session `requires_action` listing it, and the
+  `user.custom_tool_result` the caller posts is the answer, taken in the same turn. A user
+  message sent instead closes the question unanswered and joins the turn. An async one returns
+  at once, and its answer arrives later as a message.
 - Its custom tools. A call is an `agent.custom_tool_use`, the session idles
   `requires_action` listing it, and the `user.custom_tool_result` the caller posts is
   the call's result. A newer user message supersedes the call; a result posted after

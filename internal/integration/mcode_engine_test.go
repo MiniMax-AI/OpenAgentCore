@@ -804,7 +804,8 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	// The turn completes: the blocked tool_search result goes back and the model answers.
 	in.waitFor(sid, `"end_turn"`)
 
-	// The core offered both disclosure tools, and every other offered tool is one the adapter gates.
+	// The core offered both disclosure tools, and every other offered tool is one the adapter gates,
+	// or ask_user, which the core builds over the adapter's question port.
 	reqs := readModelLog(t, logPath)
 	offered := map[string]bool{}
 	for _, r := range reqs {
@@ -816,7 +817,7 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 		t.Fatalf("the core did not offer tool_search/mcp_invoke: %v", offered)
 	}
 	for name := range offered {
-		if name != "tool_search" && name != "mcp_invoke" && !map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true}[name] {
+		if name != "tool_search" && name != "mcp_invoke" && !map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true, "ask_user": true}[name] {
 			t.Fatalf("an offered tool %q is neither gated nor a blocked disclosure tool", name)
 		}
 	}

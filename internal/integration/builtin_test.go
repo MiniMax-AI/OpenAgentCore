@@ -253,6 +253,7 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 					"question": "Dismiss check?",
 					"options": []map[string]any{
 						{"id": "opt1", "label": "One"},
+						{"id": "opt2", "label": "Two"},
 					},
 				}},
 			}))
@@ -300,6 +301,7 @@ type behaviorMatrix struct {
 	waitTurnAfter        func(sid string, minSeq int64)
 	headSeq              func(sid string) int64
 	postMsg              func(sid, text string)
+	events               func(sid string) []map[string]any
 }
 
 func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behaviorMatrix {
@@ -419,9 +421,23 @@ func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behavio
 			t.Fatalf("post msg %d: %s", c, raw)
 		}
 	}
+	events := func(sid string) []map[string]any {
+		t.Helper()
+		_, _, resp, raw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=asc&limit=500", key, nil, nil)
+		data, ok := resp["data"].([]any)
+		if !ok {
+			t.Fatalf("list events of %s: %s", sid, raw)
+		}
+		out := make([]map[string]any, 0, len(data))
+		for _, e := range data {
+			out = append(out, e.(map[string]any))
+		}
+		return out
+	}
 	return &behaviorMatrix{
 		st: st, llm: llm, ctx: ctx, grp: grp, key: key, agID: agID, askConfirmAgID: askConfirmAgID,
 		createAgent: createAgent, createSession: createSession, waitTurnAfter: waitTurnAfter, headSeq: headSeq, postMsg: postMsg,
+		events: events,
 	}
 }
 
@@ -465,127 +481,6 @@ func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
 			t.Fatalf("expected turn 2 reply, got: %s", ev2)
 		}
 		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
-	})
-
-	// 2. AskUser via AnswerPool (sync valid/400/409 + async new_message + dismissed).
-	t.Run("AskUserAnswerPoolMatrix", func(t *testing.T) {
-		// Sync ask_user
-		sidSync := createSession(agID, "ask-sync")
-		sSeq := headSeq(sidSync)
-		postMsg(sidSync, "[g2:ask-sync]")
-		waitTurnAfter(sidSync, sSeq)
-
-		_, _, _, evRaw := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidSync+"/events?order=asc", key, nil, nil)
-		if !strings.Contains(evRaw, `"tu_ask_sync_1"`) {
-			t.Fatalf("expected agent.custom_tool_use tu_ask_sync_1, got: %s", evRaw)
-		}
-
-		// Invalid step/option must return 400.
-		badPayload, _ := json.Marshal(map[string]any{
-			"answers": []map[string]any{{"stepId": "unknown_step", "selectedOptionIds": []string{"x"}, "selectedOther": false}},
-		})
-		badCode, _, _, badRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidSync+"/events", key, nil, map[string]any{
-			"events": []map[string]any{{
-				"type":               "user.custom_tool_result",
-				"custom_tool_use_id": "tu_ask_sync_1",
-				"content":            []map[string]any{{"type": "text", "text": string(badPayload)}},
-			}},
-		})
-		if badCode != 400 {
-			t.Fatalf("expected 400 for invalid ask_user answer, got %d: %s", badCode, badRaw)
-		}
-
-		// Valid answer -> 200, resumes turn, duplicate -> 409.
-		sSeq2 := headSeq(sidSync)
-		okPayload, _ := json.Marshal(map[string]any{
-			"answers": []map[string]any{{"stepId": "env_step", "selectedOptionIds": []string{"staging"}, "selectedOther": false}},
-		})
-		okReq := map[string]any{
-			"events": []map[string]any{{
-				"type":               "user.custom_tool_result",
-				"custom_tool_use_id": "tu_ask_sync_1",
-				"content":            []map[string]any{{"type": "text", "text": string(okPayload)}},
-			}},
-		}
-		okCode, _, _, okRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidSync+"/events", key, nil, okReq)
-		if okCode != 200 {
-			t.Fatalf("expected 200 for valid ask_user answer, got %d: %s", okCode, okRaw)
-		}
-		dupCode, _, _, dupRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidSync+"/events", key, nil, okReq)
-		if dupCode != 409 {
-			t.Fatalf("expected 409 for duplicate ask_user answer, got %d: %s", dupCode, dupRaw)
-		}
-
-		waitTurnAfter(sidSync, sSeq2)
-		_, _, _, doneEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidSync+"/events?order=asc", key, nil, nil)
-		if !strings.Contains(doneEv, "sync ask resolved:") {
-			t.Fatalf("expected sync ask resolution message, got: %s", doneEv)
-		}
-		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidSync, ThreadID: "main"})
-
-		// Async ask_user + late user.message -> late answer converted to message.
-		sidAsync := createSession(agID, "ask-async")
-		aSeq := headSeq(sidAsync)
-		postMsg(sidAsync, "[g2:ask-async]")
-		waitTurnAfter(sidAsync, aSeq)
-		latePayload, _ := json.Marshal(map[string]any{
-			"answers": []map[string]any{{"stepId": "mode_step", "selectedOptionIds": []string{"yes"}, "selectedOther": false}},
-		})
-		lateCode, _, _, lateRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidAsync+"/events", key, nil, map[string]any{
-			"events": []map[string]any{{
-				"type":               "user.custom_tool_result",
-				"custom_tool_use_id": "tu_ask_async_1",
-				"content":            []map[string]any{{"type": "text", "text": string(latePayload)}},
-			}},
-		})
-		if lateCode != 200 {
-			t.Fatalf("expected 200 for late async ask_user answer, got %d: %s", lateCode, lateRaw)
-		}
-		waitSessionStatus(t, st, key, sidAsync, "idle")
-		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidAsync, ThreadID: "main"})
-
-		// Sync ask_user interrupted by user.message -> late answer after new_message converts cleanly (200).
-		sidLateSync := createSession(agID, "ask-sync-late")
-		lSeq := headSeq(sidLateSync)
-		postMsg(sidLateSync, "[g2:ask-sync]")
-		waitTurnAfter(sidLateSync, lSeq)
-		lSeq2 := headSeq(sidLateSync)
-		postMsg(sidLateSync, "actually never mind that question")
-		waitTurnAfter(sidLateSync, lSeq2)
-		lPay, _ := json.Marshal(map[string]any{
-			"answers": []map[string]any{{"stepId": "env_step", "selectedOptionIds": []string{"prod"}, "selectedOther": false}},
-		})
-		lCode, _, _, lRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidLateSync+"/events", key, nil, map[string]any{
-			"events": []map[string]any{{
-				"type":               "user.custom_tool_result",
-				"custom_tool_use_id": "tu_ask_sync_1",
-				"content":            []map[string]any{{"type": "text", "text": string(lPay)}},
-			}},
-		})
-		if lCode != 200 {
-			t.Fatalf("expected 200 converting late sync ask_user after new_message, got %d: %s", lCode, lRaw)
-		}
-		waitTurnAfter(sidLateSync, lSeq2+1)
-		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidLateSync, ThreadID: "main"})
-
-		// Late dismissed:true is dropped cleanly without error.
-		sidDismiss := createSession(agID, "ask-dismiss")
-		dSeq := headSeq(sidDismiss)
-		postMsg(sidDismiss, "[g2:ask-dismiss]")
-		waitTurnAfter(sidDismiss, dSeq)
-		disPayload, _ := json.Marshal(map[string]any{"dismissed": true})
-		disCode, _, _, disRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidDismiss+"/events", key, nil, map[string]any{
-			"events": []map[string]any{{
-				"type":               "user.custom_tool_result",
-				"custom_tool_use_id": "tu_ask_dismiss_1",
-				"content":            []map[string]any{{"type": "text", "text": string(disPayload)}},
-			}},
-		})
-		if disCode != 200 {
-			t.Fatalf("expected 200 for dismissed ask_user, got %d: %s", disCode, disRaw)
-		}
-		waitSessionStatus(t, st, key, sidDismiss, "idle")
-		assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidDismiss, ThreadID: "main"})
 	})
 
 	// An agent has the tools its definition lists. One that lists none is offered none, and
@@ -871,8 +766,8 @@ func TestBuiltinHarnessFullBehaviorMatrix(t *testing.T) {
 	})
 }
 
-// A custom tool's call waits for the caller's result, and a built-in tool that asks waits for the
-// user's confirmation, on every engine.
+// A custom tool's call waits for the caller's result, a built-in tool that asks waits for the
+// user's confirmation, and ask_user waits for the user's answer, on every engine.
 func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 	for _, row := range engineRows {
 		t.Run(row.id, func(t *testing.T) {
@@ -944,8 +839,201 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCustom, ThreadID: "main"})
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidConf, ThreadID: "main"})
 			})
+
+			answer := func(sid, toolUseID string, payload map[string]any) (int, string) {
+				text, _ := json.Marshal(payload)
+				code, _, _, raw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sid+"/events", key, nil, map[string]any{
+					"events": []map[string]any{{
+						"type":               "user.custom_tool_result",
+						"custom_tool_use_id": toolUseID,
+						"content":            []map[string]any{{"type": "text", "text": string(text)}},
+					}},
+				})
+				return code, raw
+			}
+			pick := func(step, option string) map[string]any {
+				return map[string]any{"answers": []map[string]any{{"stepId": step, "selectedOptionIds": []string{option}, "selectedOther": false}}}
+			}
+
+			// ask_user: a sync question waits on the user and its answer continues the turn; a bad
+			// answer is a 400 and a second one a 409; an async question's answer, and one sent after
+			// a newer message, arrive as messages; a dismissed one is dropped.
+			t.Run("AskUserAnswerPoolMatrix", func(t *testing.T) {
+				t.Run("SyncAnswerContinuesTheTurn", func(t *testing.T) {
+					sid := createSession(agID, "ask-sync")
+					seq := headSeq(sid)
+					postMsg(sid, "[g2:ask-sync]")
+					waitTurnAfter(sid, seq)
+					assertAskShown(t, m.events(sid), "tu_ask_sync_1", "Pick target?")
+					if code, raw := answer(sid, "tu_ask_sync_1", pick("unknown_step", "x")); code != 400 {
+						t.Fatalf("expected 400 for invalid ask_user answer, got %d: %s", code, raw)
+					}
+					seq2 := headSeq(sid)
+					if code, raw := answer(sid, "tu_ask_sync_1", pick("env_step", "staging")); code != 200 {
+						t.Fatalf("expected 200 for valid ask_user answer, got %d: %s", code, raw)
+					}
+					if code, raw := answer(sid, "tu_ask_sync_1", pick("env_step", "staging")); code != 409 {
+						t.Fatalf("expected 409 for duplicate ask_user answer, got %d: %s", code, raw)
+					}
+					waitTurnAfter(sid, seq2)
+					if got := askReplies(m.events(sid)); len(got) != 1 || !strings.Contains(got[0], "Staging") {
+						t.Fatalf("expected one reply carrying the answer, got %q", got)
+					}
+					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+				})
+
+				t.Run("AsyncAnswerArrivesAsMessage", func(t *testing.T) {
+					sid := createSession(agID, "ask-async")
+					seq := headSeq(sid)
+					postMsg(sid, "[g2:ask-async]")
+					waitTurnAfter(sid, seq)
+					if uses := askUses(m.events(sid), "tu_ask_async_1"); uses != 1 {
+						t.Fatalf("expected the async question as one ask_user use, got %d", uses)
+					}
+					if code, raw := answer(sid, "tu_ask_async_1", pick("mode_step", "yes")); code != 200 {
+						t.Fatalf("expected 200 for late async ask_user answer, got %d: %s", code, raw)
+					}
+					waitSessionStatus(t, st, key, sid, "idle")
+					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+				})
+
+				// A message sent instead of an answer closes the question unanswered and joins the
+				// turn: the model call after the question has the message, and no turn of its own
+				// follows for it. An answer sent after that arrives as a message.
+				t.Run("MessageInsteadJoinsTheTurn", func(t *testing.T) {
+					sid := createSession(agID, "ask-sync-late")
+					seq := headSeq(sid)
+					postMsg(sid, "[g2:ask-sync]")
+					waitTurnAfter(sid, seq)
+					assertAskShown(t, m.events(sid), "tu_ask_sync_1", "Pick target?")
+					seq2 := headSeq(sid)
+					postMsg(sid, "actually never mind that question")
+					waitTurnAfter(sid, seq2)
+					evs := m.events(sid)
+					if got := askReplies(evs); len(got) != 1 || !strings.Contains(got[0], "actually never mind that question") {
+						t.Fatalf("expected the message in the one reply after the question, got %q", got)
+					}
+					if !hasToolResult(evs, "tu_ask_sync_1") {
+						t.Fatalf("expected the question closed with a result: %v", evs)
+					}
+					if code, raw := answer(sid, "tu_ask_sync_1", pick("env_step", "prod")); code != 200 {
+						t.Fatalf("expected 200 converting late sync ask_user after new_message, got %d: %s", code, raw)
+					}
+					waitTurnAfter(sid, seq2+1)
+					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+				})
+
+				t.Run("LateDismissIsDropped", func(t *testing.T) {
+					sid := createSession(agID, "ask-dismiss")
+					seq := headSeq(sid)
+					postMsg(sid, "[g2:ask-dismiss]")
+					waitTurnAfter(sid, seq)
+					if code, raw := answer(sid, "tu_ask_dismiss_1", map[string]any{"dismissed": true}); code != 200 {
+						t.Fatalf("expected 200 for dismissed ask_user, got %d: %s", code, raw)
+					}
+					waitSessionStatus(t, st, key, sid, "idle")
+					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+				})
+
+				// A question stays open while its engine restarts, and an answer posted after is used.
+				t.Run("OpenAcrossRestart", func(t *testing.T) {
+					sid := createSession(agID, "ask-restart")
+					seq := headSeq(sid)
+					postMsg(sid, "[g2:ask-sync]")
+					waitTurnAfter(sid, seq)
+					// Kill the engine while the question waits, and give the runner time to drive the
+					// session again on a new process before the answer comes.
+					st.driverPool.CloseAll()
+					time.Sleep(2 * time.Second)
+					assertAskShown(t, m.events(sid), "tu_ask_sync_1", "Pick target?")
+					if code, raw := answer(sid, "tu_ask_sync_1", pick("env_step", "prod")); code != 200 {
+						t.Fatalf("expected 200 for the answer after the restart, got %d: %s", code, raw)
+					}
+					// The answer ends the turn, whichever run of the engine takes it; a run that
+					// started on the restart may idle requires_action once more before it does.
+					evs := m.events(sid)
+					for deadline := time.Now().Add(15 * time.Second); stopReason(evs) != "end_turn" && time.Now().Before(deadline); evs = m.events(sid) {
+						time.Sleep(50 * time.Millisecond)
+					}
+					if got := askReplies(evs); len(got) != 1 || !strings.Contains(got[0], "Prod") {
+						t.Fatalf("expected one reply carrying the answer, got %q", got)
+					}
+					if uses := askUses(evs, "tu_ask_sync_1"); uses != 1 {
+						t.Fatalf("expected the question asked once, got %d", uses)
+					}
+					assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
+				})
+			})
 		})
 	}
+}
+
+// assertAskShown fails t unless the session shows the question as clients see builtin's ask_user:
+// an agent.custom_tool_use named ask_user that carries it, and the session idle requires_action
+// listing it.
+func assertAskShown(t *testing.T, evs []map[string]any, id, question string) {
+	t.Helper()
+	if askUses(evs, id) != 1 {
+		t.Fatalf("expected one ask_user use %s: %v", id, evs)
+	}
+	for _, e := range evs {
+		if e["type"] == "agent.custom_tool_use" && e["id"] == id && !strings.Contains(fmt.Sprint(e["input"]), question) {
+			t.Fatalf("the ask_user use does not carry %q: %v", question, e)
+		}
+	}
+	if got, want := fmt.Sprint(lastIdle(evs)["stop_reason"]), fmt.Sprintf("map[event_ids:[%s] type:requires_action]", id); got != want {
+		t.Fatalf("expected the session idle %s, got %s", want, got)
+	}
+}
+
+// lastIdle gives the session's latest session.status_idle event.
+func lastIdle(evs []map[string]any) map[string]any {
+	var idle map[string]any
+	for _, e := range evs {
+		if e["type"] == "session.status_idle" {
+			idle = e
+		}
+	}
+	return idle
+}
+
+// stopReason gives the type of the latest idle's stop reason.
+func stopReason(evs []map[string]any) string {
+	reason, _ := lastIdle(evs)["stop_reason"].(map[string]any)
+	typ, _ := reason["type"].(string)
+	return typ
+}
+
+// askUses counts the session's ask_user uses with the tool use id.
+func askUses(evs []map[string]any, id string) int {
+	n := 0
+	for _, e := range evs {
+		if e["type"] == "agent.custom_tool_use" && e["id"] == id && e["name"] == "ask_user" {
+			n++
+		}
+	}
+	return n
+}
+
+// askReplies gives the texts of the scripted model's replies after a question.
+func askReplies(evs []map[string]any) []string {
+	var out []string
+	for _, e := range evs {
+		if text := fmt.Sprint(e["content"]); e["type"] == "agent.message" && strings.Contains(text, "sync ask resolved:") {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// hasToolResult says whether the call has an agent.tool_result.
+func hasToolResult(evs []map[string]any, id string) bool {
+	for _, e := range evs {
+		if e["type"] == "agent.tool_result" && e["tool_use_id"] == id {
+			return true
+		}
+	}
+	return false
 }
 
 func TestRealModelSmoke(t *testing.T) {

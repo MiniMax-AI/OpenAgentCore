@@ -15,6 +15,7 @@ import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './
 import { customToolEntries, createClientTool } from './client-tools.mjs';
 import { mcpTools, guardReplay } from './mcp-tools.mjs';
 import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild } from './subagents.mjs';
+import { createQuestions } from './questions.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -140,7 +141,10 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
           : [];
         // The agent's custom tools, which the caller runs; a call waits for the caller's result.
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
-        drive.clientTools = new Set(clientTools.map((tool) => tool.def.name));
+        // The core's own ask_user, which the core builds from the question port, as the toolset
+        // offers it on builtin. A child thread gets no port, and a custom tool of the same name wins.
+        const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientTools.some((tool) => tool.def.name === 'ask_user');
+        drive.clientTools = new Set([...clientTools.map((tool) => tool.def.name), ...(asks ? ['ask_user'] : [])]);
         const taskTools = drive.subagents ? createTaskTools(H, drive, agent, drive.callables).map((tool) => gate(tool, drive, ledger)) : [];
         const own = withoutChildBlockedTools(drive, [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
@@ -171,6 +175,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
             // The core's own task authority for a host without its desktop profile.
             catalog: { delegationAuthority: Boolean(drive.subagents) && !isChild(drive) },
             ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
+            ...(asks ? { questions: createQuestions(drive, ledger) } : {}),
           },
         };
       },

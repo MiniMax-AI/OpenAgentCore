@@ -47,8 +47,8 @@ export function createPermissions(drive, agent, approval) {
         if (TASK_TOOL_NAMES.has(input.toolName)) {
           return { behavior: 'allow', reason: 'delegation runs under the callable agent\'s own policy' };
         }
-        // A custom tool is the agent's own entry, not the toolset's; its call waits for the
-        // caller's result, so it is not asked about.
+        // A custom tool is the agent's own entry, not the toolset's, and ask_user asks the user
+        // itself; their calls wait for the caller's result, so they are not asked about.
         if (drive.clientTools?.has(input.toolName)) {
           return { behavior: 'allow', reason: 'the caller runs this tool' };
         }
