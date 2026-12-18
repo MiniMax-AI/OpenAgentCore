@@ -357,7 +357,7 @@ func subagentsRun(t *testing.T, row engineRow) {
 		}
 	})
 
-	t.Run("a child gets no task tools and the lead gets all five", func(t *testing.T) {
+	t.Run("a child gets no task tools or ask_user, and the lead gets them", func(t *testing.T) {
 		var lead, child []string
 		for _, r := range readModelLog(t, w.modelLog) {
 			switch {
@@ -367,7 +367,7 @@ func subagentsRun(t *testing.T, row engineRow) {
 				child = r.Tools
 			}
 		}
-		for _, name := range []string{"task", "task_append", "task_query", "task_output", "task_stop"} {
+		for _, name := range []string{"task", "task_append", "task_query", "task_output", "task_stop", "ask_user"} {
 			if !slices.Contains(lead, name) {
 				t.Errorf("the lead was not offered %s: %v", name, lead)
 			}

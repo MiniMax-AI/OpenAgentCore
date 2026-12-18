@@ -36,7 +36,7 @@
     },
     {
       "id": "mcode",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "dir": "mcode",
       "driver": {
         "runtime": "node",

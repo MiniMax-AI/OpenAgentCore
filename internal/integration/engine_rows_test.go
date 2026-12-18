@@ -17,11 +17,14 @@ type engineRow struct {
 	needs     string
 	ownTools  []string
 	subagents bool
+	// heldQuestions is true when the engine's drive stays running while a question waits, so a
+	// restart makes the runner drive the session again.
+	heldQuestions bool
 }
 
 var engineRows = []engineRow{
 	{id: "builtin"},
-	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs"), ownTools: []string{"tool_search", "mcp_invoke"}, subagents: true},
+	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs"), ownTools: []string{"tool_search", "mcp_invoke"}, subagents: true, heldQuestions: true},
 }
 
 // skipUnbuilt skips t when the row's engine is not built.
