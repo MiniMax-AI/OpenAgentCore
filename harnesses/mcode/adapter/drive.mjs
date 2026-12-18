@@ -55,7 +55,9 @@ export async function runDrive(engine, drive, facade) {
   const ports = drive.ports;
 
   const ctxHead = await ports.log.context();
-  const records = Array.isArray(ctxHead?.records) ? ctxHead.records.map((r) => r.record) : [];
+  const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
+  const records = located.map((r) => r.record);
+  const lastRecordSeq = located.length > 0 ? located[located.length - 1].seq || 0 : 0;
   const inputs = await ports.log.unconsumedInputs();
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
@@ -75,7 +77,10 @@ export async function runDrive(engine, drive, facade) {
   } else if (firstMessage) {
     request = newTurnRequest(drive, firstMessage);
   } else {
-    const spec = continuationSpec(H, records);
+    // Continue an interrupted turn, but only when no closing idle follows the tail. A turn that
+    // already ended (/stop, a failure, or a normal close) must not be resumed by a spurious wake,
+    // such as a sandbox notice; a requires_action idle is in place and does not close the turn.
+    const spec = (await closedAfterTail(ports, lastRecordSeq)) ? null : continuationSpec(H, records);
     if (spec) {
       request = continuationRequest(drive, spec);
     } else {
@@ -235,6 +240,16 @@ function newTurnRequest(drive, inputEvent) {
     provenance: { source: 'api', routingFingerprint: `api:${drive.scopeId}` },
     userMessageId: USER_MSG_ID(inputEvent.seq),
   };
+}
+
+// Whether a closing idle (not a requires_action pause) was written after the last context record,
+// which means the turn ended and must not be continued.
+export async function closedAfterTail(ports, seq) {
+  const idles = await ports.log.read(undefined, { types: ['session.status_idle'], afterSeq: seq, order: 'asc' }).catch(() => []);
+  return (Array.isArray(idles) ? idles : []).some((e) => {
+    const type = e?.body?.stop_reason?.type;
+    return (e.seq || 0) > seq && type && type !== 'requires_action';
+  });
 }
 
 function continuationRequest(drive, continuation) {

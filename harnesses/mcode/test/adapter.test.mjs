@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
+import { closedAfterTail } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
@@ -411,6 +412,19 @@ test('the vendored web_fetch fetcher is a byte copy of builtin, so mcode fetches
   ]) {
     assert.deepEqual(readFileSync(join(here, vendored)), readFileSync(join(here, builtin)), `${vendored} must equal ${builtin}`);
   }
+});
+
+test('closedAfterTail sees a closing idle after the tail but not a requires_action pause', async () => {
+  const ports = (idles) => ({ log: { read: async () => idles } });
+  // A plain idle after the tail: the turn closed.
+  assert.equal(await closedAfterTail(ports([{ seq: 9, body: { stop_reason: { type: 'end_turn' } } }]), 5), true);
+  // An interrupt close counts too.
+  assert.equal(await closedAfterTail(ports([{ seq: 9, body: { stop_reason: { type: 'interrupted' } } }]), 5), true);
+  // A requires_action pause is in place, not a close.
+  assert.equal(await closedAfterTail(ports([{ seq: 9, body: { stop_reason: { type: 'requires_action' } } }]), 5), false);
+  // An idle before the tail (an earlier turn) does not count.
+  assert.equal(await closedAfterTail(ports([{ seq: 3, body: { stop_reason: { type: 'end_turn' } } }]), 5), false);
+  assert.equal(await closedAfterTail(ports([]), 5), false);
 });
 
 test('pendingToolCalls returns open calls of the last assistant record', () => {
