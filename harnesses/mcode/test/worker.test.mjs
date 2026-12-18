@@ -211,3 +211,24 @@ test('the op digest is argument-order independent', () => {
   assert.notEqual(opDigest('exec', { a: 1 }), opDigest('stat', { a: 1 }));
   assert.equal(canonicalJSON({ b: 1, a: [3, { y: 1, x: 2 }] }), '{"a":[3,{"x":2,"y":1}],"b":1}');
 });
+
+test('under the fake provider a session file is read from the sandbox root it names', async () => {
+  const ws = tmpWorkspace();
+  const rootfs = tmpWorkspace();
+  const was = process.env.OAC_FAKE_ROOTFS;
+  try {
+    const at = path.join(rootfs, 'mnt/session/uploads/sevt_1');
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(at, 'image-1.png'), 'PNGBYTES');
+    process.env.OAC_FAKE_ROOTFS = rootfs;
+    const ex = createOpExecutor({ workspaceRoot: ws, home: ws, baseEnv: { PATH: process.env.PATH } });
+    const outcome = await ex.execute({ kind: 'readFile', args: { path: '/mnt/session/uploads/sevt_1/image-1.png' } });
+    assert.equal(outcome.ok, true);
+    assert.equal(Buffer.from(outcome.result.data, 'base64').toString(), 'PNGBYTES');
+  } finally {
+    if (was === undefined) delete process.env.OAC_FAKE_ROOTFS;
+    else process.env.OAC_FAKE_ROOTFS = was;
+    fs.rmSync(ws, { recursive: true, force: true });
+    fs.rmSync(rootfs, { recursive: true, force: true });
+  }
+});

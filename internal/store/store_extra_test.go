@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -745,5 +747,141 @@ func TestAPostedImageIsListedAsAnImage(t *testing.T) {
 	got, _ := json.Marshal(cmaContentFromMessage(posted))
 	if want := `[{"text":"what is this?","type":"text"},{"source":{"data":"aGk=","media_type":"image/png","type":"base64"},"type":"image"}]`; string(got) != want {
 		t.Errorf("listed as %s, want %s", got, want)
+	}
+}
+
+// A taken user message is listed with what the client posted. An engine whose record holds more
+// than that (an attachment reminder, an inline copy) carries the posted content on the event; an
+// engine whose record is the posted content carries none. A redaction still wins.
+func TestATakenMessageIsListedAsPosted(t *testing.T) {
+	posted := `[{"type":"text","text":"[img] look"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}]`
+	record := `{"message_id":"msg-user-v1-1","turn_id":"t1","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>\nattachments\n</system-reminder>\n\n[img] look"},{"type":"image","data":"QUJD","mimeType":"image/png"}]}}`
+	plain := `[{"type":"text","text":"plain"}]`
+	rows := []contracts.StoredEvent{
+		{Seq: 1, Type: "user.message", Body: contracts.RawJSON(`{"content":` + posted + `}`)},
+		{Seq: 2, Type: "user.message", Body: contracts.RawJSON(`{"input_event_id":"sevt_1","record":` + record + `,"content":` + posted + `}`)},
+		{Seq: 3, Type: "user.message", Body: contracts.RawJSON(`{"content":` + plain + `}`)},
+		{Seq: 4, Type: "user.message", Body: contracts.RawJSON(`{"input_event_id":"sevt_3","record":{"message_id":"msg-user-v1-3","turn_id":"t2","message":{"role":"user","content":` + plain + `}}}`)},
+	}
+	listed := func(p *Projector) map[string]string {
+		out := map[string]string{}
+		for _, it := range p.project(rows) {
+			if it.event["type"] == "user.message" {
+				b, _ := json.Marshal(it.event["content"])
+				out[it.event["id"].(string)] = string(b)
+			}
+		}
+		return out
+	}
+	canon := func(s string) string {
+		var v any
+		_ = json.Unmarshal([]byte(s), &v)
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	got := listed(newProjector(nil, nil))
+	if got["sevt_1"] != canon(posted) {
+		t.Errorf("the image message is listed as %s, want what was posted %s", got["sevt_1"], canon(posted))
+	}
+	if got["sevt_3"] != canon(plain) {
+		t.Errorf("the text message is listed as %s, want %s", got["sevt_3"], canon(plain))
+	}
+	rw := &rewriteSet{hidden: map[string]bool{}, redacted: map[string]bool{"msg-user-v1-1": true}, replaced: map[string]map[string]any{}}
+	if got := listed(newProjector(rw, nil)); got["sevt_1"] != `[{"type":"redacted"}]` {
+		t.Errorf("a redacted message is listed as %s", got["sevt_1"])
+	}
+}
+
+// The store keeps what was posted beside an engine's user record that holds more than that, and
+// the event is listed with it; the record is stored byte for byte as the engine wrote it. A record
+// that is the post (builtin's shape) gets no second copy.
+func TestTheStoreKeepsWhatWasPostedBesideAUserRecord(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openScratchMySQL(t)
+	defer db.Close()
+	es := NewEventStore(db, nil)
+	sl := NewSessionLog(es, SessionLogOptions{Doorbell: NewLocalDoorbell()})
+	ref := contracts.ThreadRef{SessionID: "sess_posted_" + newRandomID("t"), ThreadID: contracts.MainThreadID}
+	if err := sl.CreateThread(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	now, err := es.Now(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE run_leases SET epoch = 1, owner = 'runner-1', lease_until = ? WHERE session_id = ? AND thread_id = ?`, now+60_000, ref.SessionID, ref.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	w := sl.Bind(ref, &contracts.Ownership{Kind: contracts.OwnershipThread, Generation: 1})
+
+	posted := `[{"type":"text","text":"[img] look"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}]`
+	plain := `[{"type":"text","text":"plain"}]`
+	img, err := sl.PostMessage(ctx, ref, contracts.RawJSON(posted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, err := sl.PostMessage(ctx, ref, contracts.RawJSON(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgID, txtID := EventIDOf(img.Seq), EventIDOf(txt.Seq)
+	record := `{"message_id":"msg-user-v1-` + strconv.FormatInt(img.Seq, 10) + `","turn_id":"t1","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>\nattachments & paths\n</system-reminder>\n\n[img] look"},{"type":"image","data":"QUJD","mimeType":"image/png"}]}}`
+	head, err := es.Head(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AppendContext(ctx, head.ContextSeq, []contracts.NewEvent{{
+		Type: "user.message", Affects: "context", DedupeKey: contracts.DedupeInputUse(ref.ThreadID, imgID),
+		Body: contracts.RawJSON(`{"input_event_id":"` + imgID + `","record":` + record + `}`),
+	}}); err != nil {
+		t.Fatalf("AppendContext: %v", err)
+	}
+	if _, err := w.Append(ctx, []contracts.NewEvent{{
+		Type: "user.message", Affects: "context", DedupeKey: contracts.DedupeInputUse(ref.ThreadID, txtID),
+		Body: contracts.RawJSON(`{"input_event_id":"` + txtID + `","record":{"message_id":"msg-user-` + strconv.FormatInt(txt.Seq, 10) + `","turn_id":"t2","message":{"role":"user","content":` + plain + `}}}`),
+	}}, contracts.AppendOptions{}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	rows, err := es.Read(ctx, ref, contracts.EventQuery{Types: []string{"user.message"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		var b struct {
+			InputEventID string          `json:"input_event_id"`
+			Content      json.RawMessage `json:"content"`
+		}
+		_ = json.Unmarshal(row.Body, &b)
+		switch b.InputEventID {
+		case imgID:
+			if !sameJSON(b.Content, json.RawMessage(posted)) {
+				t.Errorf("the image record's event carries %s, want what was posted", b.Content)
+			}
+			if !strings.Contains(string(row.Body), `"record":`+record) {
+				t.Errorf("the record was not stored as written: %s", row.Body)
+			}
+		case txtID:
+			if b.Content != nil {
+				t.Errorf("a record that is the post got a copy: %s", row.Body)
+			}
+		}
+	}
+
+	page, err := ListEvents(ctx, sl, ref, ListEventsOptions{Dialect: contracts.DialectMA, Order: "asc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]string{}
+	for _, ev := range page.Data {
+		if ev["type"] == "user.message" {
+			b, _ := json.Marshal(ev["content"])
+			listed[ev["id"].(string)] = string(b)
+		}
+	}
+	for id, want := range map[string]string{imgID: posted, txtID: plain} {
+		if !sameJSON(json.RawMessage(listed[id]), json.RawMessage(want)) {
+			t.Errorf("user.message %s is listed as %s, want %s", id, listed[id], want)
+		}
 	}
 }

@@ -154,10 +154,12 @@ function choose(req) {
     return [{ type: 'text', text: w ? `The codeword was ${w[1]}.` : 'NO_CONTEXT' }];
   }
   // [img]: report how many image blocks the request carried, so a test can tell an image model
-  // (the image is inlined) from a text model (the core omits it).
+  // (the image is inlined) from a text model (the core omits it), and the attachment paths the
+  // message names, so a test can look for each file in the sandbox.
   if (/\[img\]/.test(userText)) {
     const images = msgs.flatMap((x) => blocks(x.content)).filter((b) => b?.type === 'image').length;
-    return [{ type: 'text', text: `IMAGES=${images}` }];
+    const paths = [...userText.matchAll(/<attachment [^>]*path="([^"]+)"/g)].map((p) => p[1]);
+    return [{ type: 'text', text: `IMAGES=${images} PATHS=${paths.join(',')}` }];
   }
   if (/\[maxtokens\]/.test(userText)) return [{ type: 'text', text: 'Reached the output limit.' }];
   if (/\[think\]/.test(userText)) return [{ type: 'text', text: 'Thought it through.' }];

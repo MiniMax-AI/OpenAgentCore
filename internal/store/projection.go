@@ -384,13 +384,17 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 			if rec != nil {
 				if inID, ok := body["input_event_id"].(string); ok && inID != "" && !p.consumed[inID] {
 					p.consumed[inID] = true
-					cur := p.currentRecord(rec)
-					msg, _ := cur["message"].(map[string]any)
 					mid, _ := rec["message_id"].(string)
 					var content any
-					if p.rewrites != nil && p.rewrites.redacted[mid] {
+					switch {
+					case p.rewrites != nil && p.rewrites.redacted[mid]:
 						content = []map[string]any{{"type": "redacted"}}
-					} else {
+					case body["content"] != nil && (p.rewrites == nil || p.rewrites.replaced[mid] == nil):
+						// What the client posted, kept beside a record that holds more than that,
+						// such as an engine's attachment reminder (keepPostedContent).
+						content = cmaContentFromMessage(body["content"])
+					default:
+						msg, _ := p.currentRecord(rec)["message"].(map[string]any)
 						content = cmaContentFromMessage(msg["content"])
 					}
 					p.emitRaw(map[string]any{

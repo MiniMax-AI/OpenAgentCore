@@ -310,7 +310,7 @@ test('continuationSpec idles a finished turn (the core answers unavailable or wa
   assert.equal(continuationSpec(contH('available'), []), null);
 });
 
-test('imageAttachments turns input image blocks into named core attachments', () => {
+test('imageAttachments names each image after its input event, under the session uploads', () => {
   const ev = {
     seq: 5,
     body: {
@@ -322,21 +322,40 @@ test('imageAttachments turns input image blocks into named core attachments', ()
     },
   };
   assert.deepEqual(imageAttachments(ev), [
-    { type: 'image', mimeType: 'image/jpeg', fileName: '5-0.jpeg', dataUrl: 'data:image/jpeg;base64,QUJD' },
-    { type: 'image', mimeType: 'image/png', fileName: '5-1.png', dataUrl: 'data:image/png;base64,REVG' },
+    { type: 'image', mimeType: 'image/jpeg', fileName: 'image-1.jpeg', filePath: '/mnt/session/uploads/sevt_5/image-1.jpeg', dataUrl: 'data:image/jpeg;base64,QUJD' },
+    { type: 'image', mimeType: 'image/png', fileName: 'image-2.png', filePath: '/mnt/session/uploads/sevt_5/image-2.png', dataUrl: 'data:image/png;base64,REVG' },
   ]);
   assert.deepEqual(imageAttachments({ seq: 1, body: { content: [{ type: 'text', text: 'hi' }] } }), []);
 });
 
-test('the asset materializer hands the core the bytes inline and reads no file', async () => {
-  const mat = createAssetMaterializer();
-  const r = await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment: { fileName: '5-0.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJD' } });
-  assert.equal(r.filePath, '5-0.png');
+// The core tells the model "the file at path is the original", so the materializer must put
+// the posted bytes at that path. It attaches them as a session file there (mounted into the sandbox
+// when it starts, fetched by a running one), and a re-run attaches the same path with the same bytes.
+test('the asset materializer attaches the original bytes at the path the reminder names', async () => {
+  const attached = [];
+  const drive = { ports: { files: { attach: async (mountPath, mimeType, data) => attached.push({ mountPath, mimeType, data }) } } };
+  const mat = createAssetMaterializer(drive);
+  const attachment = { type: 'image', fileName: 'image-1.png', filePath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJD' };
+  const r = await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment });
+  assert.equal(r.filePath, '/mnt/session/uploads/sevt_5/image-1.png');
+  assert.equal(r.fileName, 'image-1.png');
   assert.equal(r.kind, 'image');
   assert.equal(r.mimeType, 'image/png');
+  // The inline copy stays for a model that takes images.
   assert.equal(r.inlineMedia.id, '1-0');
   assert.equal(r.inlineMedia.data, 'QUJD');
   assert.equal(r.inlineMedia.sizeBytes, 3);
+  // A re-run after a crash materializes the same input again: the same path and bytes.
+  await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment });
+  assert.deepEqual(attached, [
+    { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
+    { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
+  ]);
+  // Base64 posted without padding reaches the server padded; the inline copy stays as posted.
+  const unpadded = await mat.materialize({ messageIndex: 2, attachmentIndex: 0, attachment: { ...attachment, dataUrl: 'data:image/png;base64,QUJDRA' } });
+  assert.equal(attached[2].data, 'QUJDRA==');
+  assert.equal(unpadded.inlineMedia.data, 'QUJDRA');
+  assert.equal(unpadded.inlineMedia.sizeBytes, 4);
 });
 
 function steerDrive(unconsumed) {
@@ -372,6 +391,16 @@ test('drainSteering does not re-drain the input the request already carries', as
   const drive = steerDrive([{ seq: 7, type: 'user.message', body: { content: [{ type: 'text', text: 'carried' }] } }]);
   drive.steering.carried.add(7);
   assert.deepEqual(await createSteering(drive).drainSteering(), []);
+});
+
+// A steered image gets the same attachment as a turn's own input, so the core's materialize call
+// for the steering message attaches it at the same stable path.
+test('a steered image carries the same named attachment as a turn input', async () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } };
+  const drive = steerDrive([{ seq: 8, type: 'user.message', body: { content: [{ type: 'text', text: 'look' }, image] } }]);
+  const [m] = await createSteering(drive).drainSteering();
+  assert.deepEqual(m.message.attachments, imageAttachments({ seq: 8, body: { content: [image] } }));
+  assert.equal(m.message.attachments[0].filePath, '/mnt/session/uploads/sevt_8/image-1.png');
 });
 
 test('startsTurn starts a turn only for a user.message with content, never a notice', () => {

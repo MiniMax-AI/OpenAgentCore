@@ -39,7 +39,8 @@ and `thinking: true`. An agent on `mcode` gets what it had on `builtin`:
 - Thinking as the model config asks. A thinking level the core does not know is sent
   as `medium` carrying the configured word, so an OpenAI-protocol model gets that
   word and an Anthropic-protocol model gets the core's medium budget.
-- Images in user messages, for models that list image input.
+- Images in user messages: shown to models that list image input, and saved as files
+  of the session under `/mnt/session/uploads/` for the agent's own tools.
 - A user message that arrives while a turn runs joins that turn.
 
 ## Requirements

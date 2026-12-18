@@ -195,3 +195,33 @@ func TestRunnerSandboxCancelOp(t *testing.T) {
 	}
 }
 
+// runner.files.attach puts a file of the scope's own session at a path, while the drive holds the
+// lease, and passes the bytes as they came.
+func TestRunnerFilesAttachUsesTheScopeSession(t *testing.T) {
+	type call struct {
+		group, session, path, mime string
+		data                       []byte
+	}
+	var got []call
+	held := true
+	cb := HostCallbacks{
+		VerifyMainLease: func(context.Context, contracts.ThreadRef, contracts.Ownership) (bool, error) { return held, nil },
+		AttachSessionFile: func(_ context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error) {
+			got = append(got, call{groupID, sessionID, mountPath, mimeType, data})
+			return map[string]any{"mount_path": mountPath}, nil
+		},
+	}
+	scope := opScope()
+	scope.GroupID = "grp_1"
+	params := contracts.RawJSON(`{"scope_id":"sc_1","mountPath":"/mnt/session/uploads/sevt_1/image-1.png","mimeType":"image/png","data":"QUJD"}`)
+	if _, err := dispatchHostCallback(context.Background(), cb, scope, "runner.files.attach", params); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].group != "grp_1" || got[0].session != "sess_1" || got[0].path != "/mnt/session/uploads/sevt_1/image-1.png" || got[0].mime != "image/png" || string(got[0].data) != "ABC" {
+		t.Fatalf("attached %+v", got)
+	}
+	held = false
+	if _, err := dispatchHostCallback(context.Background(), cb, scope, "runner.files.attach", params); err == nil {
+		t.Fatal("a drive that lost its lease attached a file")
+	}
+}

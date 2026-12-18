@@ -374,3 +374,58 @@ func TestVaultsCredentialsEncryptionAndSessionFileMounts(t *testing.T) {
 		t.Fatalf("expected credential soft-deleted with vault, got %v", err)
 	}
 }
+
+// An engine attaches a file of the session at a path under /mnt/session/uploads/, once: a second
+// attach at the same path (a re-run) returns the first one and stores nothing new.
+func TestAttachSessionFileIsKeyedByItsPath(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openScratchMySQL(t)
+	defer db.Close()
+	fs, err := NewFileStore(db, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := NewEventStore(db, nil)
+	ar := NewAgentRegistry(db, nil)
+	envs := NewEnvironmentStore(db, nil)
+	sms := NewSessionMetadataStore(db, es, ar, envs, NewLocalDoorbell(), nil)
+	sms.SetHarnessResolver(testHarness)
+	sms.SetFileStore(fs)
+	if _, err := ar.CreateOrUpdateAgent(ctx, "grp_a", "agt_attach", nil, func(id string, ver int64) (contracts.RawJSON, error) {
+		return contracts.RawJSON(`{"id":"agt_attach","version":1,"name":"a","model":{"id":"m1"}}`), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	envRec, err := envs.Create(ctx, "grp_a", "e1", "", "cloud", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := sms.CreateSession(ctx, CreateSessionInput{GroupID: "grp_a", AgentRef: contracts.AgentRef{ID: "agt_attach"}, EnvironmentID: envRec.EnvID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const at = "/mnt/session/uploads/sevt_1/image-1.png"
+	data := []byte("\x89PNG original bytes")
+	first, err := sms.AttachSessionFile(ctx, "grp_a", sess.SessionID, at, "image/png", data)
+	if err != nil || first.MountPath != at {
+		t.Fatalf("attach: %+v %v", first, err)
+	}
+	again, err := sms.AttachSessionFile(ctx, "grp_a", sess.SessionID, at, "image/png", data)
+	if err != nil || again.ID != first.ID || again.FileID != first.FileID {
+		t.Fatalf("a second attach at the same path: %+v %v, want %+v", again, err, first)
+	}
+	list, err := sms.ListSessionResources(ctx, "grp_a", sess.SessionID)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("resources: %+v %v", list, err)
+	}
+	if _, got, err := fs.OpenFileContent(ctx, "grp_a", first.FileID); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("the attached file holds %q (%v), want the original bytes", got, err)
+	}
+	if files, _, err := fs.ListFiles(ctx, "grp_a", nil, sess.SessionID, "", 100); err != nil || len(files) != 1 {
+		t.Fatalf("a re-run stored another file: %d files (%v)", len(files), err)
+	}
+	if _, err := sms.AttachSessionFile(ctx, "grp_a", sess.SessionID, "/workspace/x.png", "image/png", data); !errors.As(err, new(*contracts.ValidationError)) {
+		t.Fatalf("a path outside the uploads: %v, want a validation error", err)
+	}
+}
