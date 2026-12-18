@@ -9,6 +9,10 @@
 //   [grep:PAT]       -> one grep-tool call
 //   [glob:PAT]       -> one glob-tool call
 //   [edit:PATH|A|B]  -> one edit-tool call (replace A with B in PATH)
+//   [task:AGENT|MODE|PROMPT] -> one task call (MODE bg or fg; {} in PROMPT stand for [])
+//   [append:TEXT]    -> one task_append call to the last task ({} in TEXT stand for [])
+//   [stop]           -> one task_stop call for the last task
+//   <background-task-finished> -> one task_output call for each task it names
 //   a tool result in the last message -> text "TOOL_RESULT <id> error=<bool>: <first 200 chars>"
 //   anything else    -> text "OK"
 // Usage: node mcode-scripted-model.mjs <port> [<logfile>]

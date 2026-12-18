@@ -24,14 +24,14 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
   const H = await import(entry);
 
-  const facades = new Map();
+  const facadesByCoreSession = new Map();
   const drives = new Map(); // scopeId -> drive
 
-  const getDriveForSession = (sessionId) => facades.get(sessionId)?.current ?? null;
+  const getDriveForCoreSession = (coreSessionId) => facadesByCoreSession.get(coreSessionId)?.current ?? null;
 
-  const history = createHistorySink(H, (sessionId) => {
-    const facade = facades.get(sessionId);
-    if (!facade || !facade.current) throw new OwnershipLostError(`no active drive for session ${sessionId}`);
+  const history = createHistorySink(H, (coreSessionId) => {
+    const facade = facadesByCoreSession.get(coreSessionId);
+    if (!facade || !facade.current) throw new OwnershipLostError(`no active drive for core session ${coreSessionId}`);
     return { ports: facade.current.ports, drive: facade.current };
   }, logOp);
 
@@ -72,7 +72,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // (adapter/accounting.mjs), which knows the request's <callId>:<attempt> and its tokens;
       // observeLLMRequest's info does not, so it writes no span.
       observeLLMRequest: (info) => {
-        const drive = getDriveForSession(info?.sessionId);
+        const drive = getDriveForCoreSession(info?.sessionId);
         if (drive) drive.waits.models += 1;
         return () => {
           if (drive) drive.waits.models -= 1;
@@ -81,18 +81,18 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     },
   });
 
-  const getFacade = (sessionId) => {
-    let facade = facades.get(sessionId);
+  const getFacade = (coreSessionId) => {
+    let facade = facadesByCoreSession.get(coreSessionId);
     if (facade) return facade;
     let acc = 0;
     facade = {
-      sessionId,
+      coreSessionId,
       current: null,
       nextAcceptedSequence: () => (acc += 1),
       artifacts: artifactStore(() => facade.current),
     };
     facade.events = createEventPorts(() => facade.current, logOp).events;
-    facades.set(sessionId, facade);
+    facadesByCoreSession.set(coreSessionId, facade);
     return facade;
   };
 

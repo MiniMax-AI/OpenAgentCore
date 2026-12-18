@@ -49,7 +49,13 @@ export function createSteering(drive) {
 
   // Unconsumed steerable inputs the request does not already carry and this drive has not claimed.
   const pending = async () => {
-    if (drive.subagents || drive.hasChildren) await recordChildCompletions(drive.H, drive).catch(() => {});
+    if (drive.subagents || drive.hasChildren) {
+      // A running turn's foreground task calls record their children's ends themselves. A failed
+      // record is retried on the next call, and after the turn the store wakes the thread for it.
+      await recordChildCompletions(drive.H, drive, { foregroundCallOpen: () => true }).catch((err) =>
+        console.error('[mcode-driver] recording sub-agent ends failed:', err?.message ?? err),
+      );
+    }
     const inputs = await ports.log.unconsumedInputs().catch(() => []);
     return (Array.isArray(inputs) ? inputs : [])
       .filter((e) => isSteerable(e) && !state.carried.has(e.seq) && !state.claimed.has(e.seq))

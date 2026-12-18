@@ -89,7 +89,7 @@ test("a child's end is recorded once: a background task's as the core's delivery
       end({ thread_id: 'sthr_t4', task_id: 't4', tool_use_id: 't4', recorded: true, dedupe_key: 'tdone:sthr_t4:sevt_6' }),
     ],
   });
-  await recordChildCompletions(H, drive, new Set(['t3']));
+  await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => id === 't3' });
   assert.deepEqual(posted.map((e) => e.dedupeKey), ['tdone:sthr_t1:sevt_9', 'tdone:sthr_t2:sevt_4']);
   const [bg, fg] = posted;
   assert.equal(bg.type, 'agent.thread_message_received');
@@ -99,7 +99,7 @@ test("a child's end is recorded once: a background task's as the core's delivery
   assert.equal(fg.body.delivery, 'tool_result');
   const child = stubDrive({ completions: [end()] });
   child.drive.ref.threadId = 'sthr_x';
-  await recordChildCompletions(H, child.drive, new Set());
+  await recordChildCompletions(H, child.drive, { foregroundCallOpen: () => false });
   assert.equal(child.posted.length, 0);
 });
 
@@ -112,6 +112,18 @@ test('the background reminder lists finished background tasks whose output was n
   drive.subagents = true;
   const facts = await createBackgroundReminders(drive).buildBackground({});
   assert.deepEqual(facts, { tasks: [{ taskId: 't2', status: 'canceled', endedAtMs: 1000 }], undeliveredTotal: 1, terminalTotal: 2 });
+});
+
+test('a task read is confirmed only for an ended background task whose task_output succeeded', async () => {
+  const use = (id, taskId) => ({ body: { tool_use_id: id, tool_name: 'task_output', input: { task_id: taskId } } });
+  const { drive } = stubDrive({
+    completions: [end(), end({ thread_id: 'sthr_t2', task_id: 't2', tool_use_id: 't2' }), end({ thread_id: 'sthr_t3', task_id: 't3', tool_use_id: 't3', foreground: true })],
+    uses: [use('u1', 't1'), use('u2', 't2'), use('u3', 't3'), use('u4', 't4')],
+    results: { u1: { result: { is_error: false } }, u2: { result: { is_error: true } }, u3: { result: { is_error: false } }, u4: { result: { is_error: false } } },
+  });
+  drive.subagents = true;
+  const confirmed = await createBackgroundReminders(drive).confirmBackgroundTaskReads({ sessionId: 's', taskIds: ['t1', 't2', 't3', 't4', 't5'] });
+  assert.deepEqual([...confirmed], ['t1']);
 });
 
 test('task refuses a model other than the agent\'s and a session past its child limit, with the core\'s own error shape', async () => {

@@ -19,7 +19,7 @@ import (
 
 func (in *installation) installRow(row engineRow) {
 	in.t.Helper()
-	row.harness(in.t)
+	row.skipUnbuilt(in.t)
 	m, err := harness.ReadManifest("../../harnesses/harnesses.json")
 	if err != nil {
 		in.t.Fatal(err)
@@ -93,6 +93,28 @@ func (w *subagentWorld) mainLog(sid string, types ...string) []contracts.StoredE
 
 func isDelivery(ev contracts.StoredEvent) bool {
 	return ev.Type == "agent.thread_message_received" && strings.Contains(string(ev.Body), "background-task-finished") && !strings.Contains(string(ev.Body), `"record"`)
+}
+
+// waitSettled waits until main is idle with no wake and every end of its children recorded: the
+// store starts a turn only for a wake, so no turn is left to run.
+func (w *subagentWorld) waitSettled(sid string) {
+	w.in.t.Helper()
+	ctx := context.Background()
+	ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		h, err := w.es.Head(ctx, ref)
+		ends, cerr := store.ChildCompletions(ctx, w.es, ref)
+		settled := err == nil && cerr == nil && h != nil && h.Status == contracts.ThreadStatusIdle && h.WakeAt == nil
+		for _, c := range ends {
+			settled = settled && c.Recorded
+		}
+		if settled {
+			return
+		}
+		if time.Now().After(deadline) {
+			w.in.t.Fatalf("main never settled: head %+v %v, ends %+v %v", h, err, ends, cerr)
+		}
+	}
 }
 
 func (w *subagentWorld) session(first string) string {
@@ -251,7 +273,7 @@ func subagentsRun(t *testing.T, row engineRow) {
 				}
 			}
 		}
-		time.Sleep(time.Second)
+		w.waitSettled(sid)
 		if n := len(w.mainLog(sid, "session.status_idle")); len(after) != 2 || after[0] != "delivery" || n != 2 {
 			t.Fatalf("the delivery did not join the running turn: %v, %d closing idles", after, n)
 		}
@@ -365,8 +387,8 @@ func TestSubagentsCrashReentry(t *testing.T) {
 			continue
 		}
 		t.Run(row.id, func(t *testing.T) {
-			sentinel := filepath.Join(t.TempDir(), "crash-T1")
-			os.Setenv("OAC_MCODE_CRASH_AT", "T1")
+			sentinel := filepath.Join(t.TempDir(), "crash-task-child-started")
+			os.Setenv("OAC_MCODE_CRASH_AT", "task-child-started")
 			os.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
 			defer os.Unsetenv("OAC_MCODE_CRASH_AT")
 			defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
@@ -374,7 +396,7 @@ func TestSubagentsCrashReentry(t *testing.T) {
 			sid := w.session("[task:helper|fg|{bash:printf CRASHMARK}]")
 			res := w.waitResult(sid, "task", "error=false: CRASHMARK")
 			if _, err := os.Stat(sentinel); err != nil {
-				t.Fatal("T1 never fired")
+				t.Fatal("the driver never crashed at task-child-started")
 			}
 			children := w.threads(sid)
 			if len(children) != 1 || !strings.Contains(res, fmt.Sprint(children[0]["id"])) {

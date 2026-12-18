@@ -71,7 +71,8 @@ export async function runDrive(engine, drive, facade) {
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
-  await recordChildCompletions(H, drive, new Set(pendingToolCalls(records).map((c) => c.id))).catch(() => {});
+  const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
+  await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
   // The context revision is the seq of the latest context-advancing event. A kept record after a
   // compaction keeps its original (older) seq, so the revision, not the last record's seq, is the
   // boundary for "did a closing idle follow the context".
@@ -161,8 +162,8 @@ export async function runDrive(engine, drive, facade) {
 }
 
 // The supervisor runs while the core runs. It turns a user interrupt into a ports-live abort of the
-// core run, and abandons the drive when only approvals or sandbox operations are in flight past the
-// hold. Both wake on the ring and poll as a backstop.
+// core run, and abandons the drive when only approvals, sandbox operations or foreground sub-agents
+// are in flight past the hold. Both wake on the ring and poll as a backstop.
 function startSupervisor(drive) {
   let holdSince = 0;
   let abandoning = false;

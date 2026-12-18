@@ -80,6 +80,10 @@ export function statusOf(stopReason) {
 const textOfContent = (content) =>
   Array.isArray(content) ? content.map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('') : typeof content === 'string' ? content : '';
 
+// An input starts a task when it carries its own call's id as the task id: a task call's first
+// input, or a task_append to an idle child. A task_append to a running task carries that task's id.
+const startsTask = (ev) => Boolean(ev.body?.task_id) && ev.dedupeKey === `tmsg:${ev.body.task_id}`;
+
 async function loadTasks(drive) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
@@ -98,7 +102,7 @@ async function loadTasks(drive) {
     const ends = (completions ?? []).filter((c) => c.thread_id === tid);
     for (const ev of inputs ?? []) {
       const b = ev.body || {};
-      if (b.record || !b.task_id || ev.dedupeKey !== `tmsg:${b.task_id}`) continue;
+      if (b.record || !startsTask(ev)) continue;
       const end = ends.find((c) => c.seq > ev.seq);
       tasks.push({
         taskId: b.task_id,
@@ -148,9 +152,9 @@ async function taskText(drive, t) {
   return text;
 }
 
-async function waitForEnd(drive, threadId, taskId, { waitMs, count, signal } = {}) {
+async function waitForEnd(drive, threadId, taskId, { waitMs, abandonOnHold, signal } = {}) {
   const deadline = waitMs === undefined ? Infinity : Date.now() + waitMs;
-  if (count) drive.waits.children.add(taskId);
+  if (abandonOnHold) drive.waits.children.add(taskId);
   try {
     return await new Promise((resolve, reject) => {
       let done = false;
@@ -176,7 +180,7 @@ async function waitForEnd(drive, threadId, taskId, { waitMs, count, signal } = {
       void check();
     });
   } finally {
-    if (count) drive.waits.children.delete(taskId);
+    if (abandonOnHold) drive.waits.children.delete(taskId);
   }
 }
 
@@ -213,7 +217,9 @@ function completionRecord(H, c, { foreground, terminalTotal, text }) {
 
 const isForegroundEnd = (c) => c.foreground && (c.task_id || c.tool_use_id) === c.tool_use_id;
 
-export async function recordChildCompletions(H, drive, openCalls) {
+// foregroundCallOpen(toolUseId) says whether a foreground task call is still open, so that the call
+// records its child's end as its result.
+export async function recordChildCompletions(H, drive, { foregroundCallOpen }) {
   if (isChild(drive)) return;
   const all = (await drive.ports.log.childCompletions()) ?? [];
   if (all.length > 0) drive.hasChildren = true;
@@ -221,7 +227,7 @@ export async function recordChildCompletions(H, drive, openCalls) {
   for (const c of all) {
     if (c.recorded) continue;
     const foreground = isForegroundEnd(c);
-    if (foreground && (openCalls === undefined || openCalls.has(c.tool_use_id))) continue;
+    if (foreground && foregroundCallOpen(c.tool_use_id)) continue;
     if (!foreground) terminalTotal += 1;
     await drive.ports.log.postEvent(completionRecord(H, c, { foreground, terminalTotal }));
   }
@@ -240,7 +246,12 @@ export function createBackgroundReminders(drive) {
         terminalTotal: all.length,
       };
     },
-    confirmBackgroundTaskReads: ({ taskIds }) => [...(taskIds ?? [])],
+    confirmBackgroundTaskReads: async ({ taskIds }) => {
+      if (!drive.subagents) return [];
+      const ended = ((await drive.ports.log.childCompletions()) ?? []).filter((c) => !isForegroundEnd(c)).map((c) => c.task_id || c.tool_use_id);
+      const read = await readTaskIds(drive);
+      return (taskIds ?? []).filter((id) => read.has(id) && ended.includes(id));
+    },
   };
 }
 
@@ -316,7 +327,7 @@ export function createTaskPorts(H, drive, agent, callables) {
       }
       throw err;
     }
-    maybeCrash('T1');
+    maybeCrash('task-child-started');
     return { status: 'started', requestedAgentName, resolvedAgentName: callable.name, agentDisplayName: callable.name, taskId: X, subSessionId: threadId };
   };
 
@@ -330,7 +341,7 @@ export function createTaskPorts(H, drive, agent, callables) {
       const started = await dispatch(ctx, input, 'foreground');
       if (started.status !== 'started') return started;
       onChildStarted?.({ subSessionId: started.subSessionId, subTurnId: started.taskId, agentDisplayName: started.agentDisplayName });
-      const end = await waitForEnd(drive, started.subSessionId, started.taskId, { count: true, signal });
+      const end = await waitForEnd(drive, started.subSessionId, started.taskId, { abandonOnHold: true, signal });
       const result = { requestedAgentName: started.requestedAgentName, resolvedAgentName: started.resolvedAgentName, agentDisplayName: started.agentDisplayName, taskId: started.taskId, subSessionId: started.subSessionId };
       if (!end) return { ...result, status: 'aborted', errorMessage: 'The task was interrupted before its sub-agent finished.' };
       const t = await findTask(started.taskId);

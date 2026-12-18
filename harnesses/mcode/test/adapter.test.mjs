@@ -399,6 +399,22 @@ test('drainSteering does not re-drain the input the request already carries', as
   assert.deepEqual(await createSteering(drive).drainSteering(), []);
 });
 
+test('a failed record of sub-agent ends is logged while a turn runs, and fails a drive at its start', async (t) => {
+  const failing = async () => {
+    throw new Error('the log is down');
+  };
+  const drive = steerDrive([{ seq: 7, type: 'user.message', body: { content: [{ type: 'text', text: 'more' }] } }]);
+  drive.subagents = true;
+  drive.ports.log.childCompletions = failing;
+  const logged = t.mock.method(console, 'error', () => {});
+  assert.equal((await createSteering(drive).drainSteering()).length, 1);
+  assert.match(logged.mock.calls[0].arguments.join(' '), /recording sub-agent ends failed: the log is down/);
+
+  const fresh = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
+  fresh.ports = { log: { context: async () => ({ revision: 0, records: [] }), childCompletions: failing } };
+  await assert.rejects(runDrive({ H: {} }, fresh, null), /the log is down/);
+});
+
 // A steered image gets the same attachment as a turn's own input, so the core's materialize call
 // for the steering message attaches it at the same stable path.
 test('a steered image carries the same named attachment as a turn input', async () => {
@@ -476,6 +492,7 @@ test('a bare wake on a turn that closed interrupted re-idles interrupted and doe
       unconsumedInputs: async () => [{ type: 'system.message', seq: 6, body: { text: 'the sandbox was restarted' } }],
       interrupts: async () => [],
       read: async () => [{ seq: 5, body: { stop_reason: { type: 'interrupted' } } }],
+      childCompletions: async () => [],
     },
     writer: { append: async (evs) => { appended.push(...evs); } },
   };
