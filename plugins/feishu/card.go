@@ -15,7 +15,7 @@ const (
 	cardRunning   = "running"
 	cardCompleted = "completed"
 	cardFailed    = "failed"
-	cardEnded     = "ended"
+	cardStartOver = "start_over"
 	cardStopped   = "stopped"
 	cardWaiting   = "waiting" // stopped for a tool confirmation or a custom tool result
 	cardMerged    = "merged"  // a later message joined the turn, and its card goes on with it
@@ -182,7 +182,7 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 	case cardWaiting:
 		title, color = pick(english, "需要处理", "Needs a change"), "orange"
 		body, notice = text, reason
-	case cardEnded:
+	case cardStartOver:
 		title, color = pick(english, "执行失败", "Failed"), "red"
 		body, notice = text, reason
 	default:
@@ -434,7 +434,7 @@ func waitingReason(english bool, v view, eventIDs []string) string {
 	return strings.Join(append(reasons, pick(english, "请在 OAC 中查看这个会话。", "Check the session in OAC.")), " ")
 }
 
-func engineRemoved(english bool) string {
+func engineRemovedReason(english bool) string {
 	return pick(english, "这个对话用的引擎已经下线。发送 /clear 开始新对话。", "The engine this conversation ran on was removed. Send /clear to start a new conversation.")
 }
 

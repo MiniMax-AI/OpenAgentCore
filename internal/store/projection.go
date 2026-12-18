@@ -887,7 +887,7 @@ func (p *Projector) idleRow(body map[string]any, id string) {
 			if em, ok := ev["message"].(string); ok && em != "" {
 				errMsg = em
 			}
-			if et, ok := ev["type"].(string); ok && et != "" && et != "server_error" {
+			if et, ok := ev["type"].(string); ok && et != "" && et != contracts.SessionErrorUntyped {
 				errType = et
 			}
 		}

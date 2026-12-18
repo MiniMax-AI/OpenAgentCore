@@ -1627,6 +1627,8 @@ type RunReleaseOptions struct {
 // because the build its session is bound to is no longer installed.
 const SessionErrorHarnessNotInstalled = "harness_not_installed_error"
 
+const SessionErrorUntyped = "server_error"
+
 type RunQueue interface {
 	Claim(ctx context.Context, owner string, leaseMs int64, maxAttempts int) (*RunClaim, error)
 	Renew(ctx context.Context, ref ThreadRef, epoch int64, owner string, leaseMs int64) (bool, error)
