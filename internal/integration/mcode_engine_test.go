@@ -14,6 +14,7 @@ import (
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 // mcodeCoreDir is the built core the driver loads. It is gitignored (the Dockerfile builds it from
@@ -236,6 +237,125 @@ func TestMcodeRecallAcrossDriverRestart(t *testing.T) {
 	}
 }
 
+// usageSpan is one span.model_request_end: its request id (<callId>:<attempt>), outcome and tokens.
+type usageSpan struct {
+	ModelRequestID string           `json:"model_request_id"`
+	Outcome        string           `json:"outcome"`
+	Model          string           `json:"model"`
+	ModelUsage     store.TokenUsage `json:"model_usage"`
+}
+
+// mcodeSpans reads every span.model_request_end a session wrote, in order. The spans are filtered
+// from the public /events view (they feed the trace view), so the test reads them from the store.
+func mcodeSpans(t *testing.T, in *installation, sid string) []usageSpan {
+	t.Helper()
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(context.Background(),
+		`SELECT body FROM events WHERE session_id = ? AND type = 'span.model_request_end' ORDER BY seq`, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []usageSpan
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		var s usageSpan
+		if err := json.Unmarshal([]byte(body), &s); err != nil {
+			t.Fatalf("span body %q: %v", body, err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// sessionUsage returns the session's folded token usage from GET /v1/sessions/{id}.
+func sessionUsage(in *installation, sid string) store.TokenUsage {
+	in.t.Helper()
+	raw := in.call("GET", "/v1/sessions/"+sid, nil, 200)
+	u, _ := raw["usage"].(map[string]any)
+	n := func(k string) int64 {
+		if v, ok := u[k].(float64); ok {
+			return int64(v)
+		}
+		return 0
+	}
+	return store.TokenUsage{
+		InputTokens:              n("input_tokens"),
+		OutputTokens:             n("output_tokens"),
+		CacheReadInputTokens:     n("cache_read_input_tokens"),
+		CacheCreationInputTokens: n("cache_creation_input_tokens"),
+	}
+}
+
+// TestMcodeUsage is the U2 check: one span.model_request_end per model request, carrying the
+// request's tokens; a 529-then-success call writes two spans under one callId; and the session's
+// folded usage equals the spans' token sum.
+func TestMcodeUsage(t *testing.T) {
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[remember:USAGEMARK]")
+	in.waitFor(sid, "Noted USAGEMARK")
+
+	// One request, one span, carrying the model's reported tokens.
+	spans := mcodeSpans(t, in, sid)
+	if len(spans) != 1 {
+		t.Fatalf("want one span after the first turn, got %d: %+v", len(spans), spans)
+	}
+	want := store.TokenUsage{InputTokens: 100, OutputTokens: 11, CacheReadInputTokens: 7, CacheCreationInputTokens: 3}
+	if spans[0].ModelUsage != want {
+		t.Fatalf("span tokens = %+v, want %+v", spans[0].ModelUsage, want)
+	}
+	if spans[0].Outcome != "success" {
+		t.Fatalf("span outcome = %q, want success", spans[0].Outcome)
+	}
+	// Session usage equals the one span's tokens.
+	if got := sessionUsage(in, sid); got != want {
+		t.Fatalf("session usage = %+v, want %+v", got, want)
+	}
+
+	// A 529-then-success turn: one logical call, two physical requests, two spans under one callId.
+	runTurn(in, sid, "[flaky] hi there")
+	spans = mcodeSpans(t, in, sid)
+	byCall := map[string][]usageSpan{}
+	for _, s := range spans {
+		call := s.ModelRequestID
+		if i := strings.LastIndex(call, ":"); i >= 0 {
+			call = call[:i]
+		}
+		byCall[call] = append(byCall[call], s)
+	}
+	var flaky []usageSpan
+	for _, group := range byCall {
+		if len(group) == 2 {
+			flaky = group
+		}
+	}
+	if flaky == nil {
+		t.Fatalf("want one call with two spans (529 then success), got groups %+v", byCall)
+	}
+	outcomes := map[string]int{}
+	for _, s := range flaky {
+		outcomes[s.Outcome]++
+	}
+	if outcomes["success"] != 1 || flaky[0].ModelRequestID[:len(flaky[0].ModelRequestID)-2] != flaky[1].ModelRequestID[:len(flaky[1].ModelRequestID)-2] {
+		t.Fatalf("flaky call spans not one-success-under-one-callId: %+v", flaky)
+	}
+	// The error attempt added no tokens; the success attempt added one request's worth.
+	want2 := store.TokenUsage{InputTokens: 200, OutputTokens: 22, CacheReadInputTokens: 14, CacheCreationInputTokens: 6}
+	if got := sessionUsage(in, sid); got != want2 {
+		t.Fatalf("session usage after flaky = %+v, want %+v", got, want2)
+	}
+}
+
 // runTurn sends one message and waits for the turn to settle (a new status_idle), then returns the
 // session's events. Waiting on idle (not a substring) avoids matching the marker in the input text.
 func runTurn(in *installation, sid, text string) string {
@@ -439,6 +559,17 @@ func TestMcodeCrashMatrix(t *testing.T) {
 			n := bashResultLineCount(t, in, sid, "CRASHLINE")
 			if n != 1 {
 				t.Fatalf("%s: the command ran %d times, want once:\n%s", point, n, raw)
+			}
+			// U2/U3: a crash during or after a usage-span write never counts a model request
+			// twice. The span's key is <callId>:<attempt>, so a re-run (a new logical call with
+			// its own callId) adds its own span and a retried write of the same attempt is deduped;
+			// either way no two spans share an id.
+			seen := map[string]bool{}
+			for _, sp := range mcodeSpans(t, in, sid) {
+				if seen[sp.ModelRequestID] {
+					t.Fatalf("%s: span %s written twice; a request was counted more than once", point, sp.ModelRequestID)
+				}
+				seen[sp.ModelRequestID] = true
 			}
 		})
 	}

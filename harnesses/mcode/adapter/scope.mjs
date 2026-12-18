@@ -7,6 +7,7 @@
 
 import { gate } from './calls.mjs';
 import { createPermissions, evaluateToolPermission } from './permissions.mjs';
+import { createTurnUsageRecorder } from './accounting.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -96,6 +97,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
       reviewContent: async () => ({ pass: true }),
       check: async () => ({ kind: 'pass' }),
     },
+    // One span.model_request_end per physical request, token counts included, for the agent turn
+    // and compaction; keyed by the request's identity so it is written exactly once.
+    accounting: { resolveTurnUsageRecorder: () => createTurnUsageRecorder(drive) },
     projection: { attemptRecall: { recallAssistantAttempt: async () => undefined } },
   };
 

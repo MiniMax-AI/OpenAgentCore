@@ -20,6 +20,9 @@ export function createRunnerPorts(peer, drive) {
 
   const log = {
     context: (r = ref) => rpc('runner.log.context', { ref: r }),
+    // A keyed event (dedupe by body-carried key): postEvent returns the stored row on a repeat, so
+    // the same key written twice is one event. Usage spans use it (mr:<callId>:<attempt>).
+    postEvent: (event) => rpc('runner.log.postEvent', { ref, event }),
     unconsumedInputs: (r = ref) => rpc('runner.log.unconsumedInputs', { ref: r }),
     read: (r, opts) => rpc('runner.log.read', { ref: r ?? ref, opts }),
     // user.interrupt is not an input type, so it is read directly rather than via unconsumedInputs.

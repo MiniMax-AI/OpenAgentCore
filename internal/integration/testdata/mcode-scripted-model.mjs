@@ -18,6 +18,7 @@ import fs from 'node:fs';
 const port = Number(process.argv[2] || 0);
 const logFile = process.argv[3] || '';
 let n = 0;
+let flakyFired = false;
 const log = (rec) => {
   if (logFile) fs.appendFileSync(logFile, JSON.stringify({ ts: new Date().toISOString(), ...rec }) + '\n');
 };
@@ -58,6 +59,17 @@ function normalize(body, isCompletions) {
   }
   const tools = (body.tools ?? []).map((t) => ({ name: t?.function?.name, input_schema: t?.function?.parameters }));
   return { messages, tools };
+}
+
+// The last user-authored (non-reminder) message's text, joined over its text blocks.
+function lastUserText(req) {
+  const msgs = req.messages ?? [];
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].role === 'user' && !isReminder(msgs[i].content)) {
+      return blocks(msgs[i].content).map((b) => (b?.type === 'text' ? b.text : '')).join('\n');
+    }
+  }
+  return '';
 }
 
 function choose(req) {
@@ -187,7 +199,17 @@ const server = http.createServer((req, res) => {
     }
     n += 1;
     const completions = path.includes('chat/completions');
-    const out = choose(normalize(body, completions));
+    const norm = normalize(body, completions);
+    // [flaky]: the first physical request of the call is overloaded (HTTP 529), so the core retries
+    // it. The retry (same user text) succeeds. One logical call, two physical requests.
+    if (!flakyFired && lastUserText(norm).includes('[flaky]')) {
+      flakyFired = true;
+      log({ n, path, flaky: 'overloaded_529' });
+      res.writeHead(529, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }));
+      return;
+    }
+    const out = choose(norm);
     log({ n, path, stream: !!body.stream, apiKeyPresent: Boolean(req.headers['x-api-key'] || req.headers.authorization), tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name), reply: out });
     if (completions) writeCompletions(res, out, !!body.stream);
     else writeAnthropic(res, out, !!body.stream);

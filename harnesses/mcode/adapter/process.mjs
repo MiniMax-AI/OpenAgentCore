@@ -4,7 +4,6 @@
 // cancel, ring). Nothing it holds survives the process; a new process rebuilds it and continues
 // each session from OAC events alone.
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createRunnerPorts } from './runner-ports.mjs';
 import { createHistorySink } from './history.mjs';
@@ -57,31 +56,15 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
         warn: (_fields, message) => console.error('[mcode core.warn]', message),
         error: (_fields, message) => console.error('[mcode core.error]', message),
       },
+      // Count a physical model request in flight, so the hold watchdog can tell a request from a
+      // sandbox-operation or approval wait. The usage span is written by the accounting recorder
+      // (adapter/accounting.mjs), which knows the request's <callId>:<attempt> and its tokens;
+      // observeLLMRequest's info does not, so it writes no span.
       observeLLMRequest: (info) => {
         const drive = getDriveForSession(info?.sessionId);
         if (drive) drive.waits.models += 1;
-        const startedAtMs = info?.startedAtMs ?? Date.now();
-        return (settled) => {
-          if (drive) {
-            drive.waits.models -= 1;
-            // One span per model request. Token buckets are not exposed by the core's
-            // observability port in v0.8.5 (settled carries only endedAtMs and cacheOutcome), so
-            // model_usage is empty here; the span still records the request for counting.
-            void drive.ports.writer
-              .append([{
-                type: 'span.model_request_end',
-                affects: '',
-                body: {
-                  model_request_id: `mr-${randomUUID().slice(0, 8)}`,
-                  model: info?.model || drive.llm.model || '',
-                  model_usage: {},
-                  caller: info?.caller || 'turn',
-                  cache: settled?.cacheOutcome,
-                  ms: (settled?.endedAtMs ?? Date.now()) - startedAtMs,
-                },
-              }], {})
-              .catch(() => {});
-          }
+        return () => {
+          if (drive) drive.waits.models -= 1;
         };
       },
     },
