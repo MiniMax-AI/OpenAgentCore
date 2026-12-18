@@ -14,12 +14,13 @@ type engineRow struct {
 	id string
 	// needs is a file the engine runs from that a checkout builds apart; without it the row is
 	// skipped.
-	needs string
+	needs    string
+	ownTools []string
 }
 
 var engineRows = []engineRow{
 	{id: "builtin"},
-	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs")},
+	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs"), ownTools: []string{"tool_search", "mcp_invoke"}},
 }
 
 // harness gives the row's build of the repository's manifest.

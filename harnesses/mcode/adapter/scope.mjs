@@ -13,6 +13,7 @@ import { createSteering } from './steering.mjs';
 import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
+import { mcpTools, guardReplay } from './mcp-tools.mjs';
 
 // The text OAC's own builtin engine gives an agent that has no system prompt of its own.
 const DEFAULT_SYSTEM_PROMPT =
@@ -139,18 +140,24 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         // The agent's custom tools, which the caller runs; a call waits for the caller's result.
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
         drive.clientTools = new Set(clientTools.map((tool) => tool.def.name));
+        const own = [
+          ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
+            .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
+            .map((tool) => gate(tool, drive, ledger)),
+          ...skillTool,
+          ...webFetchTool,
+          ...clientTools,
+        ];
+        const mcp = await mcpTools({ drive, agent, networking });
+        const taken = new Set(own.map((tool) => tool.def?.name));
+        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name)));
         return {
           tools: {
-            // The six core tools, built by the core's own factory, each wrapped by the gate so its
-            // file and process operations run in the sandbox under this call's id. A tool the agent
-            // disabled is not offered to the model.
             nativeTools: [
-              ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
-                .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
-                .map((tool) => gate(tool, drive, ledger)),
-              ...skillTool,
-              ...webFetchTool,
-              ...clientTools,
+              ...own,
+              ...mcp.tools
+                .filter((tool) => drive.mcpServerOf.has(tool.def.name))
+                .map(({ replaySafe, ...tool }) => guardReplay(gate(tool, drive, ledger), ledger, replaySafe)),
             ],
             mcpEntries: [],
             threadGoalTools: [],

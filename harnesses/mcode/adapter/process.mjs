@@ -14,7 +14,7 @@ import { disclosureToolGuard } from './disclosure.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
-const CAPABILITIES = ['custom_tools.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'submit_custom_tool_result.v1'];
+const CAPABILITIES = ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'submit_custom_tool_result.v1'];
 // Test-only: an explicit compaction trigger in tokens. Unset in production, where the core's
 // built-in window trigger is used.
 const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
@@ -40,8 +40,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // Selects the command-line product policy, so the permission port sees the core's builtin
       // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
       cliProductPolicy: true,
-      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke); the
-      // adapter contributes no MCP or deferred tools, so builtin parity offers neither.
+      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke).
       toolPolicyGuard: disclosureToolGuard(),
       // Give each assistant message a display id equal to its record's message_id, so a streamed
       // chunk's msg_id matches the committed event's id and the live previews share ids with the
