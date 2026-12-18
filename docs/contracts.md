@@ -475,7 +475,8 @@ has at most 25 children; one more is refused with `ThreadLimitError`.
   `requires_action`, or when the child is archived while a turn is open (the archive closes
   it first). Nothing is written to the parent for it. While its parent has not recorded an
   end, the parent is claimable: the end wakes an idle or yielded parent, and a parent that
-  closes or yields with one unrecorded stays woken. `runner.log.childCompletions` lists each
+  closes or yields with one unrecorded stays woken, unless the store closed it
+  (`retries_exhausted`, `budget_reached`); then only a later end wakes it. `runner.log.childCompletions` lists each
   end of the caller's children (`thread_id`, `event_id`, `stop_reason`, the turn's
   `task_id`, `ended_at`, `dedupe_key`, `recorded`); the parent's own run records one with an
   event keyed `dedupe_key` (`tdone:<thread_id>:<event_id>`).
