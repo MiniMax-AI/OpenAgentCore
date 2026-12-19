@@ -267,6 +267,10 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cost := func(sess *SessionMetadataRecord) *float64 {
+		_, usd := sessions.ListCost(ctx, sess)
+		return usd
+	}
 	// What a harness reports for one model request.
 	use := func(sess *SessionMetadataRecord, usage string) {
 		t.Helper()
@@ -279,7 +283,7 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 	}
 	use(unpriced, `{"input_tokens":700,"output_tokens":400}`)
 	eval, err := segs.EvaluateSessionBudget(ctx, sessions, grp, unpriced.SessionID, 0)
-	if err != nil || eval.ConsumedListCostUSD != nil || !eval.Exceeded || eval.Reason != "max_tokens" || sessions.ListCost(ctx, unpriced) != nil {
+	if err != nil || eval.ConsumedListCostUSD != nil || !eval.Exceeded || eval.Reason != "max_tokens" || cost(unpriced) != nil {
 		t.Fatalf("unpriced: %+v, %v", eval, err)
 	}
 	if _, err := sessions.UpdateSessionWithBudget(ctx, grp, unpriced.SessionID, nil, nil, true, costBudget, segs); !errors.As(err, &invalid) || !strings.Contains(err.Error(), `"`+model+`"`) {
@@ -300,8 +304,8 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 	if err != nil || !near(eval.ConsumedListCostUSD, (1000*3+200*15+2000*3+400*3)/1e6) || !eval.Exceeded || eval.Reason != "max_list_cost" {
 		t.Fatalf("without cache prices: %+v, %v", eval, err)
 	}
-	if !near(sessions.ListCost(ctx, priced), 0.0132) {
-		t.Fatalf("reported cost %v", sessions.ListCost(ctx, priced))
+	if !near(cost(priced), 0.0132) {
+		t.Fatalf("reported cost %v", cost(priced))
 	}
 	// With cache prices, the same tokens cost less, and the budget is no longer reached.
 	if _, err := models.Put(ctx, grp, ModelConfigInput{ModelAlias: model, Info: json.RawMessage(`{"cost":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75}}`)}); err != nil {

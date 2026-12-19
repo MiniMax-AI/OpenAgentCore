@@ -1473,16 +1473,17 @@ func (cp *ControlPlane) presentSession(ctx context.Context, rec *store.SessionMe
 	}
 	var usageVal any
 	if dialect == contracts.DialectMA {
-		// list_cost is what the session has used at its model's price, null when the model
-		// has none.
+		// list_cost is what the session has used, each model's tokens at that model's price,
+		// null when one of them has none.
+		usage, usd := cp.Sessions.ListCost(ctx, rec)
 		var listCost any
-		if usd := cp.Sessions.ListCost(ctx, rec); usd != nil {
+		if usd != nil {
 			listCost = map[string]any{"amount": strconv.FormatFloat(*usd, 'f', 6, 64), "currency": "USD"}
 		}
 		usageVal = struct {
 			store.SessionUsageSnapshot
 			ListCost any `json:"list_cost"`
-		}{rec.Usage, listCost}
+		}{usage, listCost}
 	}
 	var vaultIDs []string
 	_ = json.Unmarshal(rec.VaultIDsJSON, &vaultIDs)

@@ -886,6 +886,7 @@ func finishWithText(ctx context.Context, p contracts.DriveParams, ref contracts.
 	usage, _ := json.Marshal(map[string]any{
 		"model_request_id": "mr-" + p.ScopeID,
 		"model":            p.LLM.Model,
+		"model_alias":      p.LLM.ModelAlias,
 		"model_usage":      map[string]int{"input_tokens": 1, "output_tokens": len(text)},
 	})
 	if err := callHost(ctx, "runner.writer.append", map[string]any{
