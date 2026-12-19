@@ -45,7 +45,7 @@ type HostCallbacks struct {
 	ResolveMCPHeaders   func(ctx context.Context, sessionID, serverURL string) (map[string]string, error)
 	SessionNetworking   func(ctx context.Context, sessionID string) (contracts.RawJSON, error)
 	ReadFileText        func(ctx context.Context, groupID, fileID string) (string, error)
-	AttachSessionFile   func(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error)
+	FindOrAttachSessionFile   func(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error)
 	VerifyMainLease     func(ctx context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error)
 	ReviewSafetyEvents  func(ctx context.Context, groupID, sessionID string, events []contracts.NewEvent) ([]contracts.NewEvent, error)
 	SafetyActive        func() bool
@@ -1124,10 +1124,10 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
 		}
-		if cb.AttachSessionFile == nil {
+		if cb.FindOrAttachSessionFile == nil {
 			return nil, &store.InvalidInputError{Message: "session files are unavailable"}
 		}
-		return cb.AttachSessionFile(ctx, resolveGroup(scope.Ref.SessionID), scope.Ref.SessionID, p.MountPath, p.MimeType, p.Data)
+		return cb.FindOrAttachSessionFile(ctx, resolveGroup(scope.Ref.SessionID), scope.Ref.SessionID, p.MountPath, p.MimeType, p.Data)
 
 	case "runner.log.holds":
 		var p struct {

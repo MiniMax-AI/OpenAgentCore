@@ -2884,7 +2884,7 @@ func (s *SessionMetadataStore) GetSessionResource(ctx context.Context, groupID, 
 	return nil, &ResourceNotFoundError{Kind: "session_resource", ID: resourceID}
 }
 
-func (s *SessionMetadataStore) AttachSessionFile(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (*SessionFileResource, error) {
+func (s *SessionMetadataStore) FindOrAttachSessionFile(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (*SessionFileResource, error) {
 	cleaned, err := contracts.ValidateSessionFileMountPath(mountPath)
 	if err != nil {
 		return nil, err

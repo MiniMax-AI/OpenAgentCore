@@ -375,7 +375,7 @@ func TestVaultsCredentialsEncryptionAndSessionFileMounts(t *testing.T) {
 	}
 }
 
-func TestAttachSessionFileIsKeyedByItsPath(t *testing.T) {
+func TestFindOrAttachSessionFileIsKeyedByItsPath(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()
@@ -405,11 +405,11 @@ func TestAttachSessionFileIsKeyedByItsPath(t *testing.T) {
 
 	const at = "/mnt/session/uploads/sevt_1/image-1.png"
 	data := []byte("\x89PNG original bytes")
-	first, err := sms.AttachSessionFile(ctx, "grp_a", sess.SessionID, at, "image/png", data)
+	first, err := sms.FindOrAttachSessionFile(ctx, "grp_a", sess.SessionID, at, "image/png", data)
 	if err != nil || first.MountPath != at {
 		t.Fatalf("attach: %+v %v", first, err)
 	}
-	again, err := sms.AttachSessionFile(ctx, "grp_a", sess.SessionID, at, "image/png", data)
+	again, err := sms.FindOrAttachSessionFile(ctx, "grp_a", sess.SessionID, at, "image/png", data)
 	if err != nil || again.ID != first.ID || again.FileID != first.FileID {
 		t.Fatalf("a second attach at the same path: %+v %v, want %+v", again, err, first)
 	}
@@ -423,7 +423,7 @@ func TestAttachSessionFileIsKeyedByItsPath(t *testing.T) {
 	if files, _, err := fs.ListFiles(ctx, "grp_a", nil, sess.SessionID, "", 100); err != nil || len(files) != 1 {
 		t.Fatalf("a re-run stored another file: %d files (%v)", len(files), err)
 	}
-	if _, err := sms.AttachSessionFile(ctx, "grp_a", sess.SessionID, "/workspace/x.png", "image/png", data); !errors.As(err, new(*contracts.ValidationError)) {
+	if _, err := sms.FindOrAttachSessionFile(ctx, "grp_a", sess.SessionID, "/workspace/x.png", "image/png", data); !errors.As(err, new(*contracts.ValidationError)) {
 		t.Fatalf("a path outside the uploads: %v, want a validation error", err)
 	}
 }

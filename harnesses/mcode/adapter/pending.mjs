@@ -18,13 +18,17 @@ export function pendingToolCalls(records) {
   return [];
 }
 
+const TURN_COMPACTION_TURN_ID = /^turn-[^:]+:compaction$/;
+
 export function continuationSpec(H, records) {
   if (!Array.isArray(records) || records.length === 0) return null;
+  const located = records.filter((r) => r?.message);
+  if (located.length === 0) return null;
+  const tail = located[located.length - 1];
+  const compactedInTurn = tail.message.role === 'compactionSummary' && TURN_COMPACTION_TURN_ID.test(String(tail.turn_id ?? ''));
   // inspectContinuationHistory reads canonical messages (role at the top), not OAC's record
   // envelopes, so pass each record's inner message.
-  const messages = records.map((r) => r?.message).filter(Boolean);
-  if (messages.length === 0) return null;
-  const compactedInTurn = messages[messages.length - 1]?.role === 'compactionSummary';
+  const messages = located.map((r) => r.message);
   let state;
   try {
     state = H.inspectContinuationHistory(messages, { compactedInTurn });

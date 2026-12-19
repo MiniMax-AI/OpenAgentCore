@@ -23,12 +23,17 @@ const DEFAULT_SYSTEM_PROMPT =
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
 
 const CORE_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const LEVELS_SENT_AS_HIGH_UNLESS_MAPPED = new Set(['xhigh', 'max']);
+const PROTOCOLS_TAKING_ANY_EFFORT_WORD = new Set(['openai-completions']);
+const THINKING_LEVEL_FOR_AN_UNKNOWN_WORD = 'medium';
 
-function resolveThinking(llm) {
-  const level = llm.thinking_level || '';
-  if (!level) return { reasoning: false };
-  if (CORE_THINKING_LEVELS.has(level)) return { reasoning: true, thinkingLevel: level };
-  return { reasoning: true, thinkingLevel: 'medium', thinkingLevelMap: { medium: level } };
+function resolveThinking(llm, api) {
+  const word = llm.thinking_level;
+  if (!word) return { reasoning: false };
+  const known = CORE_THINKING_LEVELS.has(word);
+  const level = known ? word : THINKING_LEVEL_FOR_AN_UNKNOWN_WORD;
+  const sendWordAsIs = known ? LEVELS_SENT_AS_HIGH_UNLESS_MAPPED.has(word) : PROTOCOLS_TAKING_ANY_EFFORT_WORD.has(api);
+  return { reasoning: true, thinkingLevel: level, ...(sendWordAsIs ? { thinkingLevelMap: { [level]: word } } : {}) };
 }
 
 // The core builds its model client from a key. A model saved without one is called without a
@@ -56,12 +61,13 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
   const systemPrompt = agent.system || DEFAULT_SYSTEM_PROMPT;
   const workspaceDir = drive.layout.workspace;
 
-  const thinking = resolveThinking(llm);
+  const api = llm.api || 'anthropic-messages';
+  const thinking = resolveThinking(llm, api);
   const takesImages = Array.isArray(llm.input_modalities) && llm.input_modalities.includes('image');
   const modelConfig = {
     id: llm.model || 'model',
     name: llm.model || 'model',
-    api: llm.api || 'anthropic-messages',
+    api,
     provider: 'oac-model',
     baseUrl: llm.base_url,
     reasoning: thinking.reasoning,
@@ -72,7 +78,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     ...(thinking.thinkingLevelMap ? { thinkingLevelMap: thinking.thinkingLevelMap } : {}),
     // Keep the OpenAI system-prompt role as `system` (not `developer`), as builtin does, while the
     // reasoning effort is still sent.
-    ...((llm.api || 'anthropic-messages') === 'openai-completions' ? { compat: { supportsDeveloperRole: false } } : {}),
+    ...(api === 'openai-completions' ? { compat: { supportsDeveloperRole: false } } : {}),
   };
 
   const credentials = new WeakMap();

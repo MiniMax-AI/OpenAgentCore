@@ -58,7 +58,7 @@ export function createSteering(drive) {
         drive.inputTypes.set(ev.seq, ev.type);
         out.push(steeringMessage(ev));
       }
-      if (out.length > 0) maybeCrash('S4');
+      if (out.length > 0) maybeCrash('steering-drained');
       return out;
     },
     ackSteering: async () => undefined,

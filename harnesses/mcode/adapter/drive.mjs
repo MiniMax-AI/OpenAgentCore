@@ -67,7 +67,7 @@ export async function runDrive(engine, drive, facade) {
   const records = located.map((r) => r.record);
   const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
   await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
-  const contextSeq = Number(ctxHead?.revision) || 0;
+  const contextRevision = Number(ctxHead?.revision) || 0;
   const inputs = await ports.log.unconsumedInputs();
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
@@ -85,7 +85,7 @@ export async function runDrive(engine, drive, facade) {
   } else if (firstMessage) {
     request = newTurnRequest(drive, firstMessage);
   } else {
-    const closingReason = await closingStopReason(ports, contextSeq);
+    const closingReason = await closingStopReason(ports, contextRevision);
     const spec = closingReason ? null : continuationSpec(H, records);
     if (spec) {
       request = continuationRequest(drive, spec);
@@ -215,7 +215,7 @@ export async function mapOutcome(drive, outcome) {
   if (status === 'completed') {
     // C11: the final assistant record is committed; the driver dies before the idle status.
     maybeCrash('C11');
-    await ensureIdle(ports, outcome?.waitingForUser ? { type: 'requires_action' } : stopReasonOf());
+    await ensureIdle(ports, outcome?.waitingForUser ? { type: 'requires_action' } : { type: 'end_turn' });
     return done(null);
   }
   if (status === 'yielded') {
@@ -228,10 +228,6 @@ export async function mapOutcome(drive, outcome) {
   const err = outcome?.error;
   const message = err ? String(err?.message ?? err) : 'the engine run failed';
   return err?.retryable === false ? { error: message, stop: true } : { error: message };
-}
-
-function stopReasonOf() {
-  return { type: 'end_turn' };
 }
 
 function newTurnRequest(drive, inputEvent) {

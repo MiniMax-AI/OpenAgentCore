@@ -46,9 +46,9 @@ An agent on `mcode` gets what it had on `builtin`:
 - Context compaction by the core, committed to OAC so a later drive in any process
   resumes from the events alone.
 - One `span.model_request_end` per model request, compaction included, counted once.
-- Thinking as the model config asks. A thinking level the core does not know is sent
-  as `medium` carrying the configured word, so an OpenAI-protocol model gets that
-  word and an Anthropic-protocol model gets the core's medium budget.
+- Thinking as the model config asks. A level the core knows, `xhigh` and `max`
+  included, reaches the model as that level. Any other word reaches an OpenAI-protocol
+  model as it is and an Anthropic-protocol model as `medium`.
 - Images in user messages: shown to models that list image input, and saved as files
   of the session under `/mnt/session/uploads/` for the agent's own tools.
 - A user message that arrives while a turn runs joins that turn.

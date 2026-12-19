@@ -204,7 +204,7 @@ func TestRunnerFilesAttachUsesTheScopeSession(t *testing.T) {
 	held := true
 	cb := HostCallbacks{
 		VerifyMainLease: func(context.Context, contracts.ThreadRef, contracts.Ownership) (bool, error) { return held, nil },
-		AttachSessionFile: func(_ context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error) {
+		FindOrAttachSessionFile: func(_ context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error) {
 			got = append(got, call{groupID, sessionID, mountPath, mimeType, data})
 			return map[string]any{"mount_path": mountPath}, nil
 		},

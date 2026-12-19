@@ -16,7 +16,7 @@ import { OwnershipLostError } from './rpc.mjs';
 import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
 const CAPABILITIES = ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'subagents.v1', 'submit_custom_tool_result.v1'];
-const COMPACTION_TRIGGER_TOKENS = Number(process.env.MCODE_COMPACTION_TRIGGER_TOKENS) || 0;
+const TEST_COMPACTION_TRIGGER_TOKENS = Number(process.env.OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS) || 0;
 
 export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const entry = corePath || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
@@ -48,9 +48,9 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     },
     compaction: {
       // The core's own trigger (about 95% of the window less an output reserve). A test may set an
-      // explicit token count with MCODE_COMPACTION_TRIGGER_TOKENS to exercise compaction against a
-      // scripted model without a large window; unset (production) uses the built-in trigger.
-      compactionTriggerAt: COMPACTION_TRIGGER_TOKENS > 0 ? () => COMPACTION_TRIGGER_TOKENS : () => undefined,
+      // explicit token count with OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS to exercise compaction
+      // against a scripted model without a large window; unset (production) uses the built-in trigger.
+      compactionTriggerAt: TEST_COMPACTION_TRIGGER_TOKENS > 0 ? () => TEST_COMPACTION_TRIGGER_TOKENS : () => undefined,
       toolResults: () => undefined,
       checkpointRequestMessages: (messages) => messages,
     },

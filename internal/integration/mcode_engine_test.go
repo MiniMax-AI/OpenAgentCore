@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -309,8 +310,8 @@ func waitForCompactions(t *testing.T, in *installation, sid string, n int) {
 }
 
 func TestMcodeCompaction(t *testing.T) {
-	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
-	defer os.Unsetenv("MCODE_COMPACTION_TRIGGER_TOKENS")
+	os.Setenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS", "8000")
+	defer os.Unsetenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS")
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
@@ -444,8 +445,8 @@ func TestMcodeUsage(t *testing.T) {
 }
 
 func TestMcodeCompactionCrash(t *testing.T) {
-	os.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
-	defer os.Unsetenv("MCODE_COMPACTION_TRIGGER_TOKENS")
+	os.Setenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS", "8000")
+	defer os.Unsetenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS")
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
@@ -458,7 +459,7 @@ func TestMcodeCompactionCrash(t *testing.T) {
 	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
 	agent := in.call("POST", "/v1/agents", map[string]any{"name": "kc", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
 
-	for _, point := range []string{"K1", "K2", "K4"} {
+	for _, point := range []string{"compaction-answered", "compaction-before-commit", "compaction-committed"} {
 		t.Run(point, func(t *testing.T) {
 			sentinel := filepath.Join(t.TempDir(), "crash-"+point)
 			os.Setenv("OAC_MCODE_CRASH_AT", point)
@@ -466,7 +467,7 @@ func TestMcodeCompactionCrash(t *testing.T) {
 			defer os.Unsetenv("OAC_MCODE_CRASH_AT")
 			defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
 			in.start("mcode")
-			mark := point + "MARK"
+			mark := strings.ToUpper(strings.ReplaceAll(point, "-", "")) + "MARK"
 			s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"],
 				"initial_events": []any{message("[big:50000]")}}, 200)["id"].(string)
 			in.waitFor(s, `"end_turn"`)
@@ -488,6 +489,36 @@ func TestMcodeCompactionCrash(t *testing.T) {
 				t.Fatalf("%s: no compaction committed after recovery", point)
 			}
 		})
+	}
+}
+
+func TestMcodeCompactionCrashOnSummaryTail(t *testing.T) {
+	t.Setenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS", "8000")
+	sentinel := filepath.Join(t.TempDir(), "crash-compaction-committed-summary-tail")
+	t.Setenv("OAC_MCODE_CRASH_AT", "compaction-committed-summary-tail")
+	t.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+	modelURL := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, modelURL, "[pad:50000] [bash:printf PADDED]")
+	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline) && !strings.Contains(mustEvents(in, sid), `"end_turn"`); time.Sleep(200 * time.Millisecond) {
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("compaction-committed-summary-tail never fired; the turn did not compact mid-turn:\n%s", mustEvents(in, sid))
+	}
+	_, evs := in.events(sid)
+	compacted, resumed := false, false
+	for _, e := range evs {
+		switch e["type"] {
+		case "agent.thread_context_compacted":
+			compacted = true
+		case "agent.message", "agent.tool_use":
+			resumed = resumed || compacted
+		}
+	}
+	if !resumed {
+		t.Fatalf("the turn was not resumed from the summary it compacted to:\n%s", mustEvents(in, sid))
 	}
 }
 
@@ -664,8 +695,8 @@ func TestMcodeSteering(t *testing.T) {
 }
 
 func TestMcodeSteeringCrash(t *testing.T) {
-	sentinel := filepath.Join(t.TempDir(), "crash-S4")
-	os.Setenv("OAC_MCODE_CRASH_AT", "S4")
+	sentinel := filepath.Join(t.TempDir(), "crash-steering-drained")
+	os.Setenv("OAC_MCODE_CRASH_AT", "steering-drained")
 	os.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
 	defer os.Unsetenv("OAC_MCODE_CRASH_AT")
 	defer os.Unsetenv("OAC_MCODE_CRASH_SENTINEL")
@@ -675,26 +706,26 @@ func TestMcodeSteeringCrash(t *testing.T) {
 	in.start("mcode")
 	sid := mcodeAgentSession(in, modelURL, "[bash:sleep 4; printf HELD]")
 	waitUntilRunning(t, "sleep 4")
-	in.send(sid, message("[remember:S4MARK]"))
+	in.send(sid, message("[remember:STEERCRASHMARK]"))
 	recovered := false
 	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if strings.Contains(mustEvents(in, sid), "Noted S4MARK") {
+		if strings.Contains(mustEvents(in, sid), "Noted STEERCRASHMARK") {
 			recovered = true
 			break
 		}
 	}
 	if !recovered {
-		t.Fatalf("the steered message was lost across the S4 crash:\n%s", in.log)
+		t.Fatalf("the steered message was lost across the steering-drained crash:\n%s", in.log)
 	}
 	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatal("S4 never fired; the drain boundary was not reached")
+		t.Fatal("steering-drained never fired; the drain boundary was not reached")
 	}
 	_, evs := in.events(sid)
 	noted := 0
 	for _, e := range evs {
 		if e["type"] == "agent.message" {
 			for _, b := range e["content"].([]any) {
-				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "Noted S4MARK") {
+				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "Noted STEERCRASHMARK") {
 					noted++
 				}
 			}
@@ -849,7 +880,7 @@ func TestMcodeSkills(t *testing.T) {
 
 func TestMcodeParityDryRun(t *testing.T) {
 	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
-	t.Setenv("MCODE_COMPACTION_TRIGGER_TOKENS", "8000")
+	t.Setenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS", "8000")
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("PARITYFETCH")) }))
 	defer target.Close()
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
@@ -1173,7 +1204,7 @@ func TestMcodeThinking(t *testing.T) {
 	in.waitFor(oaiSid, "Thought it through")
 	okWord, okRole := false, false
 	for _, r := range readModelLog(t, oaiLog) {
-		if string(r.Thinking) == `"turbo"` {
+		if string(r.Effort) == `"turbo"` {
 			okWord = true
 		}
 		if r.SystemRole == "system" {
@@ -1185,6 +1216,76 @@ func TestMcodeThinking(t *testing.T) {
 	}
 	if !okRole {
 		t.Fatal("the OpenAI system-prompt role was not kept as system")
+	}
+}
+
+func TestMcodeThinkingLevels(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "model.jsonl")
+	modelURL, _ := startScriptedModelLogged(t, logPath)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	in.firstAccount()
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
+	columns := []struct{ protocol, model string }{
+		{"anthropic-messages", "claude-opus-5"},
+		{"anthropic-messages", "scripted"},
+		{"openai-completions", "scripted"},
+	}
+	sent := func(r modelRequest, column int) string {
+		if column == 1 {
+			var thinking struct {
+				BudgetTokens json.RawMessage `json:"budget_tokens"`
+			}
+			_ = json.Unmarshal(r.Thinking, &thinking)
+			return "budget " + string(thinking.BudgetTokens)
+		}
+		return "effort " + string(r.Effort)
+	}
+	want := map[string][3]string{
+		"off":     {"effort null", "budget ", "effort null"},
+		"minimal": {`effort "low"`, "budget 1024", `effort "minimal"`},
+		"low":     {`effort "low"`, "budget 2048", `effort "low"`},
+		"medium":  {`effort "medium"`, "budget 8192", `effort "medium"`},
+		"high":    {`effort "high"`, "budget 16384", `effort "high"`},
+		"xhigh":   {`effort "xhigh"`, "budget 16384", `effort "xhigh"`},
+		"max":     {`effort "max"`, "budget 16384", `effort "max"`},
+		"default": {`effort "medium"`, "budget 8192", `effort "default"`},
+	}
+	sessions := map[string]string{}
+	for level := range want {
+		for i, c := range columns {
+			alias := fmt.Sprintf("%s-%d", level, i)
+			in.call("POST", "/v1/model_configs", map[string]any{
+				"model_alias": alias, "provider_type": c.protocol, "upstream_model": c.model,
+				"base_url": modelURL, "api_key": "sk-mcode-test", "thinking_level": level,
+				"headers": map[string]any{"X-Thinking-Probe": alias}, "info": map[string]any{"limit": map[string]any{"output": 64000}},
+			}, 200)
+			agent := in.call("POST", "/v1/agents", map[string]any{"name": alias, "model": alias, "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+			sessions[alias] = in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("hello")}}, 200)["id"].(string)
+		}
+	}
+	for _, sid := range sessions {
+		in.waitFor(sid, `"end_turn"`)
+	}
+	got := map[string]string{}
+	for _, r := range readModelLog(t, logPath) {
+		if r.ThinkingHeader == nil {
+			continue
+		}
+		var level string
+		var column int
+		if _, err := fmt.Sscanf(strings.Replace(*r.ThinkingHeader, "-", " ", 1), "%s %d", &level, &column); err == nil {
+			got[*r.ThinkingHeader] = sent(r, column)
+		}
+	}
+	for level, row := range want {
+		for i, w := range row {
+			alias := fmt.Sprintf("%s-%d", level, i)
+			if got[alias] != w {
+				t.Errorf("thinking_level %q on %s %s sent %q, want %q", level, columns[i].protocol, columns[i].model, got[alias], w)
+			}
+		}
 	}
 }
 
@@ -1509,6 +1610,7 @@ func startScriptedModel(t *testing.T) string {
 
 type modelRequest struct {
 	Thinking        json.RawMessage `json:"thinking"`
+	Effort          json.RawMessage `json:"effort"`
 	ThinkingHeader  *string         `json:"thinkingHeader"`
 	Tools           []string        `json:"tools"`
 	AvailableSkills bool            `json:"availableSkills"`
