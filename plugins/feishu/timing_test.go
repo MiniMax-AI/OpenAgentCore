@@ -155,3 +155,24 @@ func TestFailedAttemptsLeaveTheThroughputOfTheRequestsThatAnswered(t *testing.T)
 		t.Error(got)
 	}
 }
+
+func TestCardTimingResumedSandboxReadsAsReuse(t *testing.T) {
+	spans := []timingSpan{
+		{Kind: "user_input", Thread: "main", Start: 1100},
+		{Kind: "sandbox_tool", Thread: "main", Start: 1200, End: 1800, Status: "ok"},
+		{Kind: "turn", Thread: "main", Start: 1100, End: 2000},
+		{Kind: "work", Thread: "main", Name: "ma.sandbox.create", Start: 1150, End: 1480},
+	}
+	spans[2].Attributes.Stop = "end_turn"
+	clock := cardTiming{received: 1000, taken: 1100, spans: spans}
+
+	spans[3].Attributes.SandboxKind = "resumed_paused"
+	if got := clock.footer(false, time.UnixMilli(2000), "end_turn"); !strings.Contains(got, "沙箱复用 0.33s") {
+		t.Fatalf("a resumed start should read as a reuse with its duration: %s", got)
+	}
+
+	spans[3].Attributes.SandboxKind = ""
+	if got := clock.footer(false, time.UnixMilli(2000), "end_turn"); !strings.Contains(got, "沙箱启动请求 0.33s") {
+		t.Fatalf("without a kind a start reads as a first start: %s", got)
+	}
+}
