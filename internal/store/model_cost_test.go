@@ -11,8 +11,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-// A turn that went on with the fallback model counts the tokens of each model request at the
-// model that served it, and its cost budget at that model's price.
 func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 	ctx, _, sl, _, agents, _, _, sessions, segs, grp, _, envID := setupMultiagentStoreDeps(t)
 	connectModel(t, sessions, grp, "primary", `{"input":1,"output":2}`)
@@ -41,7 +39,6 @@ func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c2:1","model":"up-p","model_alias":"primary","model_usage":{},"stop_reason":"error"}`)},
 		{Type: "session.model_switched", Body: contracts.RawJSON(`{"model":{"id":"primary"},"fallback_model":{"id":"backup"},"error":{"message":"down"}}`)},
 		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c3:1","model":"up-b","model_alias":"backup","model_usage":{"input_tokens":200,"output_tokens":200}}`)},
-		// A span that names no model config is the session's model's.
 		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c4:1","model":"up-p","model_usage":{"input_tokens":500}}`)},
 	} {
 		if _, err := sl.PostEvent(ctx, ref, ev); err != nil {
@@ -62,7 +59,6 @@ func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 		t.Errorf("usage %s, want 1700 input and 300 output tokens in all", raw)
 	}
 
-	// At the primary's price alone the session has used $0.0023, under its $0.01 limit.
 	eval, err := segs.EvaluateSessionBudget(ctx, sessions, grp, sess.SessionID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -72,8 +68,6 @@ func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 		t.Errorf("budget used $%v, exceeded %t (%s); want $%.4f, past the limit", deref(used), eval.Exceeded, eval.Reason, want)
 	}
 
-	// The fallback's price is removed after it served, and it serves again: its tokens are
-	// counted at the primary's price, so the cost goes on being known and the limit held.
 	if _, err := models.Put(ctx, grp, ModelConfigInput{ModelAlias: "backup", Info: json.RawMessage(`{"cost":null}`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +87,6 @@ func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 		t.Errorf("list cost $%v, unpriced %v; want $%.4f with backup unpriced", deref(used), unpriced, want)
 	}
 
-	// A cost budget needs the price of the fallback model too, when it is connected.
 	var invalid *InvalidInputError
 	if _, err := create(agent("agent_unpriced_fb", "unpriced")); !errors.As(err, &invalid) || !strings.Contains(err.Error(), `"unpriced"`) {
 		t.Errorf("a cost budget on an agent whose fallback model has no price: %v", err)
@@ -110,8 +103,6 @@ func deref(f *float64) any {
 	return *f
 }
 
-// A cost budget needs a price for each model the session can run on: its agent's model and
-// fallback model, and those of each agent its agent can call.
 func TestCostBudgetNeedsThePriceOfEachModelTheSessionCanReach(t *testing.T) {
 	ctx, _, _, _, agents, _, _, sessions, segs, grp, _, envID := setupMultiagentStoreDeps(t)
 	connectModel(t, sessions, grp, "lead", `{"input":1,"output":2}`)

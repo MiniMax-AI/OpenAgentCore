@@ -503,8 +503,6 @@ func (s *ModelConfigStore) SearchCatalog(ctx context.Context, q string) []modeli
 	return s.info.Search(ctx, q, 20)
 }
 
-// costOf is the price of a model, nil when it has none or is not connected; found says
-// whether it is connected.
 func (s *ModelConfigStore) costOf(ctx context.Context, q queryRunner, groupID, modelAlias string) (cost *modelinfo.Cost, found bool) {
 	if s == nil || modelAlias == "" {
 		return nil, false

@@ -66,10 +66,7 @@ type BudgetEvaluation struct {
 	Reason       string
 	WebhookArmed bool
 	BudgetJSON   contracts.RawJSON
-	// Model is the session's model, and ConsumedListCostUSD what the session has used, each
-	// model's tokens at that model's price: nil when the session's model has none.
-	// UnpricedModels are the models without a price whose tokens were counted at the
-	// session's model's price.
+
 	Model                 string
 	ConsumedListCostUSD   *float64
 	UnpricedModels        []string
@@ -606,7 +603,6 @@ func (s *UsageSegmentStore) EvaluateSessionBudget(ctx context.Context, sessions 
 	return evaluateBudgetFromInputs(sess.BudgetJSON, armedInt != 0, model, usd, unpriced, usage, activeMs)
 }
 
-// sessionModel gives the model a session runs with, its own or its agent's, and its agent.
 func (s *SessionMetadataStore) sessionModel(ctx context.Context, q queryRunner, groupID, modelAlias, agentID string, agentVersion int64) (string, []byte) {
 	var rawAgent string
 	_ = q.QueryRowContext(ctx,
@@ -619,11 +615,6 @@ func (s *SessionMetadataStore) sessionModel(ctx context.Context, q queryRunner, 
 	return modelAlias, []byte(rawAgent)
 }
 
-// priceUsage splits usage by the model that served it and prices each part at that model's
-// cost. Tokens whose span names no model (written before spans named one, or an outcome
-// grader's) are the session's model's. A model without a price, such as one whose price was
-// removed after it served, has its tokens counted at the session's model's price and is
-// named in unpriced. The cost is nil only when the session's model has no price.
 func (s *SessionMetadataStore) priceUsage(ctx context.Context, q queryRunner, groupID, model string, usage SessionUsageSnapshot) (SessionUsageSnapshot, *float64, []string) {
 	rest := usage.TokenUsage
 	for _, t := range usage.ByModel {
@@ -659,9 +650,6 @@ func (s *SessionMetadataStore) priceUsage(ctx context.Context, q queryRunner, gr
 	return priced, &usd, unpriced
 }
 
-// unpricedModel names a model a session can run on that has no price: its model, its agent's
-// fallback model, or the model or fallback model of an agent its agent can call. Of these,
-// only the session's own model must be connected.
 func (s *SessionMetadataStore) unpricedModel(ctx context.Context, q queryRunner, groupID, model string, agentRaw []byte) string {
 	if cost, _ := s.models.costOf(ctx, q, groupID, model); cost == nil {
 		return model
@@ -724,9 +712,6 @@ func noPrice(model string) error {
 	return &InvalidInputError{Message: fmt.Sprintf("budget.max_list_cost needs a price, and the model %q has none. Its administrator can set one in the model config.", model)}
 }
 
-// ListCost is what a session has used across its threads, split by the model that served it;
-// what that cost at each model's price, nil when the session's model has none; and the models
-// without a price whose tokens were counted at the session's model's price.
 func (s *SessionMetadataStore) ListCost(ctx context.Context, rec *SessionMetadataRecord) (SessionUsageSnapshot, *float64, []string) {
 	usage, err := aggregateSessionUsageWithQueryer(ctx, s.db, rec.SessionID, false)
 	if err != nil {
