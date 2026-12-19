@@ -6,9 +6,6 @@ COPY apps/ma-console/package.json apps/ma-console/pnpm-lock.yaml apps/ma-console
 RUN pnpm --dir /src/apps/ma-console install --frozen-lockfile
 COPY apps/ma-console apps/ma-console
 RUN pnpm --dir /src/apps/ma-console typecheck && pnpm --dir /src/apps/ma-console build
-# The worker bundle is built with the console's esbuild.
-COPY harnesses/builtin harnesses/builtin
-RUN cd harnesses/builtin && node build.mjs && rm build.mjs
 
 # The MiniMax Code engine core (@mavis/harness, MIT) is built from the unmodified public source at
 # the commit core.lock.json pins, with the repository's own esbuild settings (build/build-core.mjs).
@@ -83,7 +80,6 @@ COPY --from=go-builder /out/oac-dispatcher /usr/local/bin/oac-dispatcher
 COPY --from=go-builder /out/oac-feishu /usr/local/bin/oac-feishu
 COPY --from=msb-runtime /opt/oac/msb /opt/oac/msb
 COPY --from=console-builder /src/apps/ma-console/dist /opt/oac/console
-COPY --from=console-builder /src/harnesses/builtin /opt/oac/harnesses/builtin
 # The mcode engine: its adapter driver and worker, and the core the core-builder stage built and
 # verified against core.lock.json.
 COPY harnesses/mcode /opt/oac/harnesses/mcode

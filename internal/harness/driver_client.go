@@ -51,7 +51,7 @@ type HostCallbacks struct {
 	SafetyActive            func() bool
 	// SandboxOps serves runner.sandbox.op and runner.sandbox.cancelOp for a build that declares
 	// the sandbox_ops.v1 capability; Doorbell wakes a runner.sandbox.op wait. Both are nil when no
-	// such build is installed, which leaves the builtin engine unaffected.
+	// such build is installed.
 	SandboxOps SandboxOpStore
 	Doorbell   contracts.Doorbell
 }
