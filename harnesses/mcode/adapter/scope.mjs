@@ -17,9 +17,6 @@ import { mcpTools, guardReplay } from './mcp-tools.mjs';
 import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild } from './subagents.mjs';
 import { createQuestions } from './questions.mjs';
 
-// The text OAC's own builtin engine gives an agent that has no system prompt of its own.
-const DEFAULT_SYSTEM_PROMPT =
-  'You are an autonomous agent working inside a Linux sandbox. Use the tools to inspect, edit and run things until the task is done, and verify the result before you stop.';
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
 
 const CORE_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -58,15 +55,15 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
   if (!agent) throw new Error(`the agent of ${drive.ref.sessionId}/${drive.ref.threadId} could not be read`);
   const llm = drive.llm;
   const agentName = agent.name || agent.agentName || agent.id;
-  const systemPrompt = agent.system || DEFAULT_SYSTEM_PROMPT;
+  const systemPrompt = agent.system || '';
   const workspaceDir = drive.layout.workspace;
 
   const api = llm.api || 'anthropic-messages';
   const thinking = resolveThinking(llm, api);
   const takesImages = Array.isArray(llm.input_modalities) && llm.input_modalities.includes('image');
   const modelConfig = {
-    id: llm.model || 'model',
-    name: llm.model || 'model',
+    id: llm.model,
+    name: llm.model,
     api,
     provider: 'oac-model',
     baseUrl: llm.base_url,
@@ -76,8 +73,8 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     contextWindow: Number(llm.context_window) > 0 ? Number(llm.context_window) : 200_000,
     maxTokens: Number(llm.max_tokens) > 0 ? Number(llm.max_tokens) : 8192,
     ...(thinking.thinkingLevelMap ? { thinkingLevelMap: thinking.thinkingLevelMap } : {}),
-    // Keep the OpenAI system-prompt role as `system` (not `developer`), as builtin does, while the
-    // reasoning effort is still sent.
+    // Send the system prompt with the `system` role, which every OpenAI-compatible server takes,
+    // not `developer`; the reasoning effort is still sent.
     ...(api === 'openai-completions' ? { compat: { supportsDeveloperRole: false } } : {}),
   };
 
@@ -100,7 +97,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     });
     return {
       agentConfig: Object.freeze({
-        system_prompt: catalog ? `${systemPrompt}\n\n${catalog}` : systemPrompt,
+        system_prompt: [systemPrompt, catalog].filter(Boolean).join('\n\n'),
         model: { provider: 'oac-model', model_id: modelConfig.id, capabilities: takesImages ? { support_image: true } : {} },
         ptc_enabled: false,
       }),

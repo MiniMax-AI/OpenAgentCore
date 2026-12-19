@@ -4,9 +4,6 @@
 // ask and waits for the user's confirmation on the session before the tool runs.
 import { TASK_TOOL_NAMES } from './subagents.mjs';
 
-// What the agent's toolset entry says of one tool: whether the agent has it and whether a call
-// runs at once (allow), waits for the user (ask), or is refused (deny). Ported from builtin's
-// toolsetPermission so the mcode engine reads the agent's policy the same way.
 function toolsetPermission(toolset, name, unstated) {
   if (!toolset) return { enabled: false, perm: 'deny' };
   let defaultPerm = unstated;

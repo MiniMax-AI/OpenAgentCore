@@ -36,14 +36,14 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const harness = H.createHarness({
     policy: {
       toolCatalog: { skillReceipts: H.createSkillReceiptStore() },
-      // Selects the command-line product policy, so the permission port sees the core's builtin
+      // Selects the command-line product policy, so the permission port sees the core's own
       // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
       cliProductPolicy: true,
       // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke).
       toolPolicyGuard: disclosureToolGuard(),
       // Give each assistant message a display id equal to its record's message_id, so a streamed
       // chunk's msg_id matches the committed event's id and the live previews share ids with the
-      // final agent.message and agent.thinking events (as on builtin).
+      // final agent.message and agent.thinking events.
       alignAssistantMessageIds: true,
     },
     compaction: {

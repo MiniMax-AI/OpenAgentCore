@@ -8,9 +8,6 @@
 // worker already ran or is running: a command is never run twice, and the driver may stop at any
 // instant. The journal dies with the worker (the sandbox generation), which is what recovery waits
 // for.
-//
-// Like the builtin worker it takes the work token on stdin, resolves HOST_GATEWAY, scrubs secret
-// placeholders from every outgoing payload, heartbeats, and fetches session files attached later.
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -437,8 +434,6 @@ export function createOpExecutor({ workspaceRoot, home, baseEnv, scrub }) {
     },
   };
 }
-
-// ---- Secret scrubbing (ported from the builtin worker) ----------------------------------------
 
 export function scrubText(str, secretPlaceholders) {
   let out = String(str);
