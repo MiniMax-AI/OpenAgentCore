@@ -57,7 +57,9 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
   included, reaches the model as that level. Any other word reaches an OpenAI-protocol
   model as it is and an Anthropic-protocol model as `medium`.
 - Images in user messages: shown to models that list image input, and saved as files
-  of the session under `/mnt/session/uploads/` for the agent's own tools.
+  of the session under `/mnt/session/uploads/` for the agent's own tools. An image that
+  names its file of the session (`mount_path`, see [the contracts](../../docs/contracts.md#images))
+  stays that one file.
 - A user message that arrives while a turn runs joins that turn.
 - Sub-agents, through the core's own `task`, `task_append`, `task_query`, `task_output`
   and `task_stop` (`adapter/subagents.mjs`). An agent whose `multiagent` block lists

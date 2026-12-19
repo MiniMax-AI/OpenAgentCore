@@ -424,7 +424,7 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "mcode",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "dir": "mcode",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
   "worker": "worker.mjs",
@@ -569,6 +569,13 @@ event `mr:<call_id>:<attempt>`, so a retried or re-run request counts once.
 A driver reads two optional fields the server fills for it: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),
 and a skill record's `mount_path` (where the dispatcher mounts that skill's files).
+
+### Images
+
+An image block of a `user.message` may name the file of the session that holds the same
+bytes, as `mount_path` beside `source`, once the client has attached that file. A driver
+that keeps a posted image as a file of the session keeps it at that path and attaches no
+copy; the file already there is taken as it is. A driver may ignore the field.
 
 ## Sandbox providers
 

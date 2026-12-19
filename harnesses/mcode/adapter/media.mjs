@@ -4,9 +4,17 @@
 // posted bytes as a file of the session at that path, which the sandbox mounts when it starts and a
 // running sandbox fetches before its next call. The image turn never waits for a sandbox. It also
 // hands the core the bytes inline (inlineMedia.data), so a model that takes images sees them.
+//
+// An image block that names its file of the session (mount_path) is that file: the attach finds
+// it by its path and attaches no copy.
+
+import { posix } from 'node:path';
 
 const DATA_URL = /^data:([^;]+);base64,(.*)$/s;
 const UPLOADS = '/mnt/session/uploads/';
+
+// A path the server takes for a file of the session, or ''.
+const sessionFile = (p) => (typeof p === 'string' && p.startsWith(UPLOADS) && posix.normalize(p) === p && !/[\\\0]|\/$/.test(p) ? p : '');
 
 export function createAssetMaterializer(drive) {
   return {
@@ -40,12 +48,13 @@ export function imageAttachments(inputEvent) {
     const mediaType = b.source.media_type || 'image/png';
     const ext = (mediaType.split('/')[1] || 'png').split('+')[0];
     k += 1;
-    const fileName = `image-${k}.${ext}`;
+    const named = sessionFile(b.mount_path);
+    const fileName = named ? posix.basename(named) : `image-${k}.${ext}`;
     out.push({
       type: 'image',
       mimeType: mediaType,
       fileName,
-      filePath: `${UPLOADS}sevt_${seq}/${fileName}`,
+      filePath: named || `${UPLOADS}sevt_${seq}/${fileName}`,
       dataUrl: `data:${mediaType};base64,${b.source.data ?? ''}`,
     });
   }
