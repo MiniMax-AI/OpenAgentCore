@@ -117,6 +117,7 @@ const sessions: Record<string, string> = {
   'Unknown error': '未知错误',
   'Session terminated': '会话已终止',
   'Stopped: {reason}': '已停止：{reason}',
+  '{model} failed, switched to {fallback}': '{model} 出错，已切换到 {fallback}',
   'Failed to submit confirmation': '提交确认失败',
   'Failed to submit tool result': '提交工具结果失败',
   // composer

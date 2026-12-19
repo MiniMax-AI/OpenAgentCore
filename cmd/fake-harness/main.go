@@ -326,6 +326,9 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 	if ref.ThreadID == "" {
 		ref.ThreadID = contracts.MainThreadID
 	}
+	if err := logDrive(p); err != nil {
+		return contracts.DriveResult{}, err
+	}
 
 	st := &driveState{
 		scopeID:   p.ScopeID,
@@ -452,14 +455,6 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 	}
 
 	if final := strings.Contains(promptText, "[directive:fail_final]"); final || strings.Contains(promptText, "[directive:fail_always]") {
-		if path := os.Getenv("FAKE_HARNESS_DRIVE_LOG"); path != "" {
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-			if err != nil {
-				return contracts.DriveResult{}, err
-			}
-			_, _ = fmt.Fprintln(f, p.ScopeID)
-			_ = f.Close()
-		}
 		return contracts.DriveResult{Error: "upstream 400 deterministic error", Stop: final}, nil
 	}
 
@@ -514,6 +509,37 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		}
 		if len(appended) > 0 {
 			rev = appended[len(appended)-1].Seq
+		}
+	}
+
+	if slices.Contains(directiveArgs(promptText, "model_fails"), p.LLM.Model) {
+		return contracts.DriveResult{Error: "the model " + p.LLM.Model + " is down", ModelFailed: true, Stop: true}, nil
+	}
+
+	if strings.Contains(promptText, "[directive:yield_once]") {
+		var yields []contracts.StoredEvent
+		if err := callHost(ctx, "runner.log.events.read", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"opts":     contracts.EventQuery{Types: []string{"session.status_yielded"}},
+		}, &yields); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if len(yields) == 0 {
+			var nowMs int64
+			if err := callHost(ctx, "runner.log.events.now", map[string]any{"scope_id": p.ScopeID}, &nowMs); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			yielded, _ := json.Marshal(map[string]any{"wake_at": nowMs})
+			if err := callHost(ctx, "runner.writer.append", map[string]any{
+				"scope_id": p.ScopeID,
+				"ref":      ref,
+				"events":   []contracts.NewEvent{{Type: "session.status_yielded", Body: contracts.RawJSON(yielded)}},
+				"opts":     contracts.AppendOptions{},
+			}, nil); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			return contracts.DriveResult{Yielded: true, WakeAt: &nowMs}, nil
 		}
 	}
 
@@ -874,6 +900,39 @@ func finishWithText(ctx context.Context, p contracts.DriveParams, ref contracts.
 		return contracts.DriveResult{}, err
 	}
 	return contracts.DriveResult{Closed: true}, nil
+}
+
+// logDrive writes a line for each drive to FAKE_HARNESS_DRIVE_LOG when it is set.
+func logDrive(p contracts.DriveParams) error {
+	path := os.Getenv("FAKE_HARNESS_DRIVE_LOG")
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "%s model=%s model_fallback=%t\n", p.ScopeID, p.LLM.Model, p.ModelFallback)
+	return err
+}
+
+func directiveArgs(text, name string) []string {
+	var args []string
+	marker := "[directive:" + name + ":"
+	for rest := text; ; {
+		i := strings.Index(rest, marker)
+		if i < 0 {
+			return args
+		}
+		rest = rest[i+len(marker):]
+		end := strings.Index(rest, "]")
+		if end < 0 {
+			return args
+		}
+		args = append(args, rest[:end])
+		rest = rest[end:]
+	}
 }
 
 func extractLatestPrompt(unconsumed []contracts.StoredEvent) string {

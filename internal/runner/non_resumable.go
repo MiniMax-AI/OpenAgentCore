@@ -34,20 +34,15 @@ func customTimeoutResult(name string) contracts.RawJSON {
 }
 
 func sameRequiresAction(ev *contracts.StoredEvent, eventIDs []string) bool {
-	if ev == nil || ev.Type != "session.status_idle" {
+	if ev == nil || !store.IsClosureEvent(*ev) || !store.WaitsForCaller(*ev) {
 		return false
 	}
 	var b struct {
-		InPlace    bool `json:"in_place"`
 		StopReason struct {
-			Type     string   `json:"type"`
 			EventIDs []string `json:"event_ids"`
 		} `json:"stop_reason"`
 	}
-	if json.Unmarshal(ev.Body, &b) != nil || b.InPlace || b.StopReason.Type != "requires_action" {
-		return false
-	}
-	return slices.Equal(b.StopReason.EventIDs, eventIDs)
+	return json.Unmarshal(ev.Body, &b) == nil && slices.Equal(b.StopReason.EventIDs, eventIDs)
 }
 
 // PrepareNonResumableDrive reconciles context/log tool-call state before invoking drive

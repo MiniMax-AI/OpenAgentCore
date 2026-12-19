@@ -325,11 +325,11 @@ type driveAttemptOutcome struct {
 	err                error
 }
 
-// The attempts of a thread's turn: the first, and the in-place retry on an isolated driver
-// after a shared driver failed.
 const (
-	FirstAttempt  = "0"
-	IsolatedRetry = "iso"
+	FirstAttempt          = "0"
+	IsolatedRetry         = "iso"
+	FallbackAttempt       = "fb"
+	FallbackIsolatedRetry = "fbiso"
 )
 
 // ScopeID names the driver scope of one attempt of a thread's turn.
@@ -422,6 +422,9 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		Model struct {
 			ID string `json:"id"`
 		} `json:"model"`
+		FallbackModel struct {
+			ID string `json:"id"`
+		} `json:"fallback_model"`
 	}
 	alias := routing.ModelAlias
 	if len(childAgent) > 0 {
@@ -437,6 +440,26 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	if err != nil {
 		releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("resolve model_config: %v", err)})
 		return
+	}
+	fallbackAlias := agentMeta.FallbackModel.ID
+	var fallbackCfg contracts.DriverLLMConfig
+	hasFallback := fallbackAlias != "" && fallbackAlias != alias
+	if hasFallback {
+		fallbackCfg, err = r.models.ResolveDriverLLMConfig(ctx, routing.GroupID, fallbackAlias)
+		switch {
+		case store.IsNotFound(err):
+			hasFallback = false
+		case err != nil:
+			releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("resolve fallback model_config: %v", err)})
+			return
+		}
+	}
+	onFallback := false
+	if hasFallback {
+		if onFallback, err = turnOnFallback(ctx, r.events, ref); err != nil {
+			releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("read model switch: %v", err)})
+			return
+		}
 	}
 
 	segStore := r.getUsageSegments()
@@ -520,7 +543,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		}
 	}()
 
-	runOnce := func(isolate bool, suffix string, isRetryAttempt bool) driveAttemptOutcome {
+	runOnce := func(isolate bool, suffix string, isRetryAttempt bool, llmCfg contracts.DriverLLMConfig, modelFallback bool) driveAttemptOutcome {
 		if !decl.SupportsResumeByCallID {
 			skip, pErr := PrepareNonResumableDrive(ctx, r.events, r.doorbell, ref, ownership)
 			if pErr != nil {
@@ -577,6 +600,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 			ResultTimeoutMs: r.cfg.ResultTimeoutMs,
 			LLM:             llmCfg,
 			Sandbox:         &contracts.DriveSandbox{Workspace: contracts.SandboxWorkspace, Home: contracts.SandboxHome},
+			ModelFallback:   modelFallback,
 		})
 		if tel != nil && tel.Metrics != nil {
 			modelLabel := telemetry.NormalizeModelLabel(llmCfg.Model)
@@ -604,20 +628,51 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		}
 	}
 
-	initialIsolate := claim.Attempts >= 2
-	outcome := runOnce(initialIsolate, FirstAttempt, false)
+	isolated := claim.Attempts >= 2
+	needsIsolatedRetry := func(o driveAttemptOutcome) bool {
+		return !isolated &&
+			!budgetExceeded.Load() &&
+			!o.skip &&
+			!o.lostBeforeDrive &&
+			!o.canceledByShutdown &&
+			!r.isShuttingDown() &&
+			(errors.Is(o.err, harness.ErrDriverProcessExited) || errors.Is(o.err, harness.ErrCoTenantProcessKilled))
+	}
+	driveOn := func(cfg contracts.DriverLLMConfig, modelFallback bool, attempt, isolatedRetry string) driveAttemptOutcome {
+		outcome := runOnce(isolated, attempt, false, cfg, modelFallback)
+		if needsIsolatedRetry(outcome) {
+			isolated = true
+			outcome = runOnce(true, isolatedRetry, true, cfg, modelFallback)
+		}
+		return outcome
+	}
+	var outcome driveAttemptOutcome
+	if onFallback {
+		outcome = driveOn(fallbackCfg, false, FirstAttempt, IsolatedRetry)
+	} else {
+		outcome = driveOn(llmCfg, hasFallback, FirstAttempt, IsolatedRetry)
+	}
 
-	// Per design.md: if a shared DriverProcess crashes or dies mid-drive on the first attempt,
-	// keep holding the active lease and retry once in-place in an isolated single-session driver
-	// before allowing release (so healthy co-tenants finish and poison-pills are contained).
-	if !initialIsolate &&
-		!budgetExceeded.Load() &&
-		!outcome.skip &&
-		!outcome.lostBeforeDrive &&
-		!outcome.canceledByShutdown &&
-		!r.isShuttingDown() &&
-		(errors.Is(outcome.err, harness.ErrDriverProcessExited) || errors.Is(outcome.err, harness.ErrCoTenantProcessKilled)) {
-		outcome = runOnce(true, IsolatedRetry, true)
+	if hasFallback && !onFallback &&
+		outcome.err == nil && outcome.res.ModelFailed && !outcome.res.Lost &&
+		!outcome.skip && !outcome.lostBeforeDrive && !outcome.canceledByShutdown &&
+		!budgetExceeded.Load() && !r.isShuttingDown() {
+		body, _ := json.Marshal(map[string]any{
+			"model":          map[string]string{"id": alias},
+			"fallback_model": map[string]string{"id": fallbackAlias},
+			"error":          map[string]string{"message": outcome.res.Error},
+		})
+		_, wErr := sl.PostEventFenced(ctx, ref, ownership, ref, contracts.NewEvent{
+			Type:      contracts.EventModelSwitched,
+			Body:      body,
+			DedupeKey: contracts.DedupeModelSwitched(ref.ThreadID, claim.Epoch),
+		})
+		switch {
+		case wErr == nil:
+			outcome = driveOn(fallbackCfg, false, FallbackAttempt, FallbackIsolatedRetry)
+		case errors.As(wErr, new(*store.OwnershipLostError)):
+			outcome = driveAttemptOutcome{err: wErr}
+		}
 	}
 
 	close(renewStop)
@@ -696,6 +751,30 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		closeSegIfSessionIdle("session_idle")
 	}
 	releaseWith(contracts.RunReleaseOptions{ResetAttempts: true})
+}
+
+func turnOnFallback(ctx context.Context, events *store.EventStore, ref contracts.ThreadRef) (bool, error) {
+	if events == nil {
+		return false, nil
+	}
+	for before, lim := int64(0), 16; ; {
+		rows, err := events.Read(ctx, ref, contracts.EventQuery{Types: []string{contracts.EventModelSwitched, "session.status_idle"}, BeforeSeq: before, Order: "desc", Limit: &lim})
+		if err != nil {
+			return false, err
+		}
+		for _, ev := range rows {
+			if ev.Type == contracts.EventModelSwitched {
+				return true, nil
+			}
+			if store.EndsTurn(ev) {
+				return false, nil
+			}
+		}
+		if len(rows) < lim {
+			return false, nil
+		}
+		before = rows[len(rows)-1].Seq
+	}
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

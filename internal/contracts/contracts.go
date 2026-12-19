@@ -1339,6 +1339,10 @@ func DedupeThreadArchived(threadID string) string    { return "tarc:" + threadID
 func DedupeThreadMessage(toolUseID string) string    { return "tmsg:" + toolUseID }
 func DedupeThreadMessageSent(toolUseID string) string { return "tsnt:" + toolUseID }
 
+func DedupeModelSwitched(threadID string, epoch int64) string {
+	return "mswitch:" + threadID + ":" + strconv.FormatInt(epoch, 10)
+}
+
 // DedupeThreadDone keys a parent thread's record of one completion of a child thread: the
 // child's turn that closeEventID (sevt_<seq> on the child) closed.
 func DedupeThreadDone(childThreadID, closeEventID string) string {
@@ -2159,6 +2163,10 @@ type DriveParams struct {
 	// Sandbox gives a driver that runs its tools in the sandbox the two paths the worker uses.
 	// A driver that does not read it is unaffected.
 	Sandbox *DriveSandbox `json:"sandbox,omitempty"`
+	// ModelFallback says the runner drives the turn again on another model when this one
+	// fails, so the driver may end the drive with ModelFailed at the model's first failure
+	// instead of retrying it.
+	ModelFallback bool `json:"model_fallback,omitempty"`
 }
 
 // DriveSandbox carries the workspace and home paths of the session's sandbox to the driver.
@@ -2200,7 +2208,13 @@ type DriveResult struct {
 	// Stop ends the turn with Error at once instead of driving it again: the driver knows
 	// another try would fail the same way.
 	Stop bool `json:"stop,omitempty"`
+	// ModelFailed says the drive ended with Error because its model failed: its endpoint
+	// was down or timed out, or refused the request for a rate limit, a quota, the
+	// credentials, or a model it does not have.
+	ModelFailed bool `json:"model_failed,omitempty"`
 }
+
+const EventModelSwitched = "session.model_switched"
 
 type CancelParams struct {
 	ScopeID string `json:"scope_id"`

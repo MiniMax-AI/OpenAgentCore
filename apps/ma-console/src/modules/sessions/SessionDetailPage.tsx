@@ -933,6 +933,14 @@ export const SessionDetailPage: React.FC<{
                 </div>
               );
             }
+            if (ev.type === 'session.model_switched') {
+              return (
+                <div key={key} className="msg-note" data-testid="event-model-switched">
+                  {t('{model} failed, switched to {fallback}', { model: ev.model?.id ?? '', fallback: ev.fallback_model?.id ?? '' })}
+                  {ev.error?.message ? `: ${ev.error.message}` : ''}
+                </div>
+              );
+            }
             if (ev.type === 'system.message') {
               // A notice the server wrote as one plain text is shown in the reader's language when it is a known one.
               const notice = typeof ev.text === 'string' ? ev.text : Array.isArray(ev.content) && ev.content.length === 1 && typeof ev.content[0]?.text === 'string' ? ev.content[0].text : null;

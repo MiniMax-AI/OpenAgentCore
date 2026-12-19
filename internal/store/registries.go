@@ -2384,7 +2384,7 @@ func (s *SessionMetadataStore) checkHarnessFits(ctx context.Context, groupID str
 			continue
 		}
 		m, err := s.models.Get(ctx, groupID, alias)
-		if isNotFound(err) {
+		if IsNotFound(err) {
 			continue
 		}
 		if err != nil {

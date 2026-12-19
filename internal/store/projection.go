@@ -613,6 +613,15 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 				"id":   id,
 			})
 
+		case contracts.EventModelSwitched:
+			p.emit(map[string]any{
+				"type":           contracts.EventModelSwitched,
+				"id":             id,
+				"model":          body["model"],
+				"fallback_model": body["fallback_model"],
+				"error":          body["error"],
+			})
+
 		case ThreadFeedType:
 			feedThread, _ := body["session_thread_id"].(string)
 			events, _ := body["events"].([]any)
@@ -1250,6 +1259,14 @@ func primaryView(ev map[string]any, threadID, agentName string) map[string]any {
 	case "agent.custom_tool_use":
 		m := clone()
 		m["session_thread_id"] = threadID
+		return m
+	case contracts.EventModelSwitched:
+		m := clone()
+		m["id"] = threadID + ":" + evID
+		m["session_thread_id"] = threadID
+		if agentName != "" {
+			m["agent_name"] = agentName
+		}
 		return m
 	case "user.tool_confirmation", "user.custom_tool_result":
 		m := clone()

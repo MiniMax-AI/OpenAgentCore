@@ -577,17 +577,8 @@ func isThreadAwaitingClientActionWithReader(ctx context.Context, r threadEventRe
 		return false, err
 	}
 	for _, ev := range evs {
-		var body struct {
-			InPlace    bool `json:"in_place"`
-			StopReason struct {
-				Type string `json:"type"`
-			} `json:"stop_reason"`
-		}
-		if json.Unmarshal(ev.Body, &body) == nil {
-			if body.InPlace {
-				continue
-			}
-			return body.StopReason.Type == "requires_action", nil
+		if IsClosureEvent(ev) {
+			return WaitsForCaller(ev), nil
 		}
 	}
 	return false, nil

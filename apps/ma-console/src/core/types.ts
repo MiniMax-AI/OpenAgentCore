@@ -492,6 +492,8 @@ export interface SessionEvent {
     message?: string;
     retry_status?: { type?: string };
   };
+  model?: { id?: string };
+  fallback_model?: { id?: string };
   [k: string]: unknown;
 }
 
