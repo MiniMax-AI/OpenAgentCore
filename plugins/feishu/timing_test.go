@@ -138,13 +138,15 @@ func TestFailedAttemptsLeaveTheThroughputOfTheRequestsThatAnswered(t *testing.T)
 		// A request that a driver which died in an earlier turn left open.
 		{Kind: "llm", Thread: "main", Start: 500, End: 4000, Status: "running"},
 		{Kind: "user_input", Thread: "main", Start: 1100},
-		// The model failed twice, the second time after a wait, and its fallback answered.
+		// A driver died with a request in flight, which the trace aborts; the model then
+		// failed after a wait, and its fallback answered.
 		{Kind: "llm", Thread: "main", Start: 1200, End: 1300, Status: "error"},
 		{Kind: "llm", Thread: "main", Start: 1800, End: 1900, Status: "error"},
 		{Kind: "llm", Thread: "main", Start: 2000, End: 3000, Tokens: 70, Status: "ok"},
 		{Kind: "llm", Thread: "main", Start: 3500, End: 4000, Status: "running"},
 		{Kind: "turn", Thread: "main", Start: 1100, End: 4000},
 	}
+	spans[2].Attributes.Stop = "aborted"
 	clock := cardTiming{received: 1000, taken: 1100, spans: spans, live: liveOutput{bytes: 400}}
 	// (70 + 400/4) tokens in 1000 + 500 ms.
 	if got := clock.footer(false, time.UnixMilli(4000), ""); got != "TPS ≈113 · 已用 3s" {
