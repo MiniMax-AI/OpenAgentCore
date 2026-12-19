@@ -88,9 +88,7 @@ func modelUsageReachesSessionBudgetCostAndSegments(t *testing.T, decl contracts.
 				t.Fatal(err)
 			}
 			if len(evs) >= n {
-				// The runner puts the turn's tokens on the usage segments before it lets the lease go.
-				var owner sql.NullString
-				if err := st.db.QueryRow(`SELECT owner FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, session).Scan(&owner); err == nil && !owner.Valid {
+				if leaseReleased(st.db, session) {
 					return string(evs[n-1].Body)
 				}
 			}
@@ -175,4 +173,10 @@ func modelUsageReachesSessionBudgetCostAndSegments(t *testing.T, decl contracts.
 			}
 		})
 	}
+}
+
+func leaseReleased(db *sql.DB, sessionID string) bool {
+	var owner sql.NullString
+	err := db.QueryRow(`SELECT owner FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, sessionID).Scan(&owner)
+	return err == nil && !owner.Valid
 }
