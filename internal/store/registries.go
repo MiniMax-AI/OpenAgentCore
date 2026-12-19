@@ -2384,8 +2384,11 @@ func (s *SessionMetadataStore) checkHarnessFits(ctx context.Context, groupID str
 			continue
 		}
 		m, err := s.models.Get(ctx, groupID, alias)
+		if isNotFound(err) {
+			continue
+		}
 		if err != nil {
-			continue // The turn says what is wrong with the model.
+			return err
 		}
 		if !slices.Contains(build.SupportedProtocols, contracts.ModelProtocol(m.ProviderType)) {
 			return &InvalidInputError{Message: fmt.Sprintf("the harness %s@%s does not speak %s, the protocol of the model %q", build.ID, build.Version, m.ProviderType, alias)}

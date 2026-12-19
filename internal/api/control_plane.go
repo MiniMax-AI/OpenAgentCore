@@ -748,18 +748,15 @@ func isoPtr(ms *int64) any {
 // Agents
 // -----------------------------------------------------------------------------
 
-// normalizeAgentModelField puts the agent's model and fallback model in their object form,
-// and refuses one no turn could run on: one that is not connected, or is switched off. The
-// fallback model is another model than model, and null takes it away.
-func (cp *ControlPlane) normalizeAgentModelField(ctx context.Context, groupID string, obj *store.OrderedObject) error {
+func (cp *ControlPlane) checkAgentModels(ctx context.Context, groupID string, obj *store.OrderedObject) error {
 	if raw, ok := obj.Fields["fallback_model"]; ok && (len(raw) == 0 || string(raw) == "null") {
 		obj.Delete("fallback_model")
 	}
-	model, err := cp.normalizeModelRef(ctx, groupID, obj, "model")
+	model, err := cp.resolveConnectedModel(ctx, groupID, obj, "model")
 	if err != nil {
 		return err
 	}
-	fallback, err := cp.normalizeModelRef(ctx, groupID, obj, "fallback_model")
+	fallback, err := cp.resolveConnectedModel(ctx, groupID, obj, "fallback_model")
 	if err != nil {
 		return err
 	}
@@ -769,9 +766,7 @@ func (cp *ControlPlane) normalizeAgentModelField(ctx context.Context, groupID st
 	return nil
 }
 
-// normalizeModelRef puts the model the agent names under key in its object form, checks it
-// is connected and switched on, and returns its alias: "" when the agent names none.
-func (cp *ControlPlane) normalizeModelRef(ctx context.Context, groupID string, obj *store.OrderedObject, key string) (string, error) {
+func (cp *ControlPlane) resolveConnectedModel(ctx context.Context, groupID string, obj *store.OrderedObject, key string) (string, error) {
 	rawModel, ok := obj.Fields[key]
 	if !ok || len(rawModel) == 0 || string(rawModel) == "null" {
 		return "", nil
@@ -792,9 +787,6 @@ func (cp *ControlPlane) normalizeModelRef(ctx context.Context, groupID string, o
 	}
 	var model struct{ ID string }
 	if json.Unmarshal(obj.Fields[key], &model) != nil || model.ID == "" {
-		if key == "model" {
-			return "", nil
-		}
 		return "", &store.InvalidInputError{Message: key + ` must be {"id": "<model>"} or the model's name`}
 	}
 	if cp.Models == nil {
@@ -977,7 +969,7 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				if err != nil {
 					return nil, &store.InvalidInputError{Message: "invalid JSON object"}
 				}
-				if err := cp.normalizeAgentModelField(r.Context(), p.GroupID, obj); err != nil {
+				if err := cp.checkAgentModels(r.Context(), p.GroupID, obj); err != nil {
 					return nil, err
 				}
 				if err := cp.checkAgentHarness(r.Context(), p.GroupID, obj, true); err != nil {
@@ -1071,7 +1063,7 @@ func (cp *ControlPlane) handleAgents(w http.ResponseWriter, r *http.Request, dia
 				}
 				baseObj.Set(k, updObj.Fields[k])
 			}
-			if err := cp.normalizeAgentModelField(r.Context(), p.GroupID, baseObj); err != nil {
+			if err := cp.checkAgentModels(r.Context(), p.GroupID, baseObj); err != nil {
 				return nil, err
 			}
 			_, statesHarness := updObj.Fields["harness"]

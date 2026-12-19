@@ -778,10 +778,9 @@ func (cp *ControlPlane) checkTemplateHarness(agent *store.OrderedObject, require
 }
 
 // templateAgentFor prepares the agent of a template for a space: its name, a model that
-// is connected here, the harness it names if it is installed, and where it came from. A
-// fallback model of the template's that cannot run here is left out, and its name returned.
-func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, raw contracts.RawJSON, rec *store.TemplateRecord, name, model, fallback string) (*store.OrderedObject, string, error) {
-	agent, err := store.ParseOrderedObject(raw)
+// is connected here, the harness it names if it is installed, and where it came from.
+func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, raw contracts.RawJSON, rec *store.TemplateRecord, name, model, fallback string) (agent *store.OrderedObject, droppedFallback string, err error) {
+	agent, err = store.ParseOrderedObject(raw)
 	if err != nil {
 		return nil, "", err
 	}
@@ -793,7 +792,7 @@ func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, ra
 		b, _ := json.Marshal(map[string]string{"id": model})
 		agent.Set("model", b)
 	}
-	modelID, err := cp.normalizeModelRef(ctx, groupID, agent, "model")
+	modelID, err := cp.resolveConnectedModel(ctx, groupID, agent, "model")
 	if err != nil {
 		if model != "" || cp.Models == nil {
 			return nil, "", err
@@ -816,17 +815,16 @@ func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, ra
 		}
 		return nil, "", templateInvalid(`the template's model %q is not connected here. Choose one with "model": %s`, theirs.ID, strings.Join(names, ", "))
 	}
-	var dropped string
 	if fallback != "" {
 		b, _ := json.Marshal(map[string]string{"id": fallback})
 		agent.Set("fallback_model", b)
-	} else if theirs, err := cp.normalizeModelRef(ctx, groupID, agent, "fallback_model"); err != nil || (theirs != "" && theirs == modelID) {
+	} else if theirs, err := cp.resolveConnectedModel(ctx, groupID, agent, "fallback_model"); err != nil || (theirs != "" && theirs == modelID) {
 		var ref struct{ ID string }
 		_ = json.Unmarshal(agent.Fields["fallback_model"], &ref)
-		dropped = ref.ID
+		droppedFallback = ref.ID
 		agent.Delete("fallback_model")
 	}
-	if err := cp.normalizeAgentModelField(ctx, groupID, agent); err != nil {
+	if err := cp.checkAgentModels(ctx, groupID, agent); err != nil {
 		return nil, "", err
 	}
 	if err := cp.checkAgentHarness(ctx, groupID, agent, true); err != nil {
@@ -837,5 +835,5 @@ func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, ra
 		return nil, "", err
 	}
 	agent.Set("metadata", meta)
-	return agent, dropped, nil
+	return agent, droppedFallback, nil
 }

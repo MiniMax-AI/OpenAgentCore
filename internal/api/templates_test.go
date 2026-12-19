@@ -475,8 +475,6 @@ func TestTemplateRules(t *testing.T) {
 	}
 }
 
-// A template carries its agent's fallback model. Using it where that model is not connected
-// leaves it out and says so; one named with the use takes its place.
 func TestTemplateFallbackModel(t *testing.T) {
 	ts := newTemplateSpaces(t)
 	saved, _ := ts.call(ts.maker, "POST", "/v1/templates", map[string]any{"name": "Backed", "agent": map[string]any{"name": "helper", "model": "fast", "fallback_model": "backup"}}, 200)
@@ -500,7 +498,6 @@ func TestTemplateFallbackModel(t *testing.T) {
 	if agent := used["agent"].(map[string]any); !reflect.DeepEqual(agent["fallback_model"], map[string]any{"id": "backup"}) || used["dropped_fallback_model"] != nil {
 		t.Errorf("a fallback model connected here: %v", used)
 	}
-	// The template's model chosen for the agent cannot also be its fallback.
 	used, _ = ts.call(ts.maker, "POST", use, map[string]any{"name": "five", "model": "backup"}, 200)
 	if agent := used["agent"].(map[string]any); agent["fallback_model"] != nil || used["dropped_fallback_model"] != "backup" {
 		t.Errorf("the template's fallback model chosen as the model: %v", used)

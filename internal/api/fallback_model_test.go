@@ -12,9 +12,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// An agent's fallback model is kept with its version, must be a model a turn can run on and
-// another than its model, is a /v1 field, and a session is refused when its harness does
-// not speak the fallback model's protocol.
 func TestAgentFallbackModel(t *testing.T) {
 	onlyMessages := testBuild("fake-harness", "7", contracts.HarnessCapabilities...)
 	onlyMessages.SupportedProtocols = []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages}
@@ -55,6 +52,7 @@ func TestAgentFallbackModel(t *testing.T) {
 		{map[string]any{"fallback_model": "main"}, `fallback_model "main" is the agent's model; name another model, or leave it out`},
 		{map[string]any{"model": "backup"}, `fallback_model "backup" is the agent's model; name another model, or leave it out`},
 		{map[string]any{"fallback_model": map[string]any{"name": "backup"}}, `fallback_model must be {"id": "<model>"} or the model's name`},
+		{map[string]any{"model": map[string]any{"name": "main"}}, `model must be {"id": "<model>"} or the model's name`},
 	} {
 		code, out, raw := call("POST", "/v1/agents/"+id, tc.body)
 		if failure, _ := out["error"].(map[string]any); code != 400 || failure["message"] != tc.want {
@@ -69,7 +67,6 @@ func TestAgentFallbackModel(t *testing.T) {
 		}
 	}
 
-	// null takes it away in a new version; the version before keeps it.
 	if code, out, raw := call("POST", "/v1/agents/"+id, map[string]any{"fallback_model": nil}); code != 200 || out["version"] != float64(2) || strings.Contains(raw, "fallback_model") {
 		t.Fatalf("update with fallback_model null: %d %s", code, raw)
 	}
@@ -77,7 +74,6 @@ func TestAgentFallbackModel(t *testing.T) {
 		t.Errorf("version 1 lost its fallback model: %d %s", code, raw)
 	}
 
-	// /cma/v1 has no such field: refused on write, left out on read.
 	if code, _, raw := call("POST", "/cma/v1/agents", map[string]any{"name": "c", "model": "main", "fallback_model": "backup"}); code != 400 || !strings.Contains(raw, "fallback_model is only accepted on /v1 endpoints") {
 		t.Errorf("/cma/v1 create with fallback_model: %d %s", code, raw)
 	}
@@ -85,8 +81,6 @@ func TestAgentFallbackModel(t *testing.T) {
 		t.Errorf("/cma/v1 read shows fallback_model: %d %s", code, raw)
 	}
 
-	// The harness speaks only the Messages protocol: a session of an agent whose fallback
-	// speaks another is refused, and one whose fallback it speaks is not.
 	_, env, raw := call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud"}})
 	if env["id"] == nil {
 		t.Fatalf("environment: %s", raw)

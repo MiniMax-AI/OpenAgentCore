@@ -573,6 +573,12 @@ func (s *ModelConfigStore) Get(ctx context.Context, groupID, modelAlias string) 
 	return &v, nil
 }
 
+// isNotFound says whether err is the store's answer for a row that is not there.
+func isNotFound(err error) bool {
+	var v *contracts.ValidationError
+	return errors.As(err, &v) && v.Status == http.StatusNotFound
+}
+
 func (s *ModelConfigStore) List(ctx context.Context, groupID string) ([]ModelConfigView, error) {
 	groupID, err := s.installGroup(ctx, groupID)
 	if err != nil {

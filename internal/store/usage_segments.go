@@ -626,8 +626,6 @@ func agentModelID(rawAgent []byte) string {
 	return am.Model.ID
 }
 
-// agentFallbackModelID is the model an agent's turn goes on with when its model fails: ""
-// when it names none.
 func agentFallbackModelID(rawAgent []byte) string {
 	var am struct {
 		FallbackModel *struct {

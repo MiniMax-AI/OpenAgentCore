@@ -114,8 +114,6 @@ func TestTemplateCommands(t *testing.T) {
 	sent("GET /v1/templates?limit=100", "POST /v1/templates/tmpl_1/publish")
 }
 
-// An agent's model and fallback model have flags of their own, and using a template says
-// when the template's fallback model was left out.
 func TestFallbackModelFlags(t *testing.T) {
 	f := &fakeServer{answers: map[string]string{
 		"POST /v1/agents":             `{"id":"agent_1"}`,

@@ -109,14 +109,12 @@ func whatNext(raw []byte) error {
 			Name    string
 			Version int64
 		}
-		Agent       *made
-		Environment *made
-		Skills      []struct{ ID, Name, Version, Action string }
-		Build       *struct{ ID, Status string }
-		Missing     []struct{ Name string } `json:"missing_credentials"`
-		// DroppedFallback is the template's fallback model, left out because it cannot be
-		// used here.
-		DroppedFallback string `json:"dropped_fallback_model"`
+		Agent           *made
+		Environment     *made
+		Skills          []struct{ ID, Name, Version, Action string }
+		Build           *struct{ ID, Status string }
+		Missing         []struct{ Name string } `json:"missing_credentials"`
+		DroppedFallback string                  `json:"dropped_fallback_model"`
 	}
 	if err := json.Unmarshal(raw, &used); err != nil {
 		return err
