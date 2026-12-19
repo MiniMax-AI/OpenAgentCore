@@ -269,9 +269,6 @@ func TestSessionTraceSecurityRedactionEmptyAndBootstrapAuth(t *testing.T) {
 	}
 }
 
-// A model request is drawn from its start and the end of the same id only. A request whose end
-// never comes is aborted, with no tokens, at its thread's next request or the end of its turn,
-// and an end without a start (a compaction request's) closes nothing.
 func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 	ctx := context.Background()
 	db := openConsoleTestDB(t)
@@ -304,11 +301,15 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 	ref := contracts.ThreadRef{SessionID: sid, ThreadID: contracts.MainThreadID}
 	for _, ev := range []contracts.NewEvent{
 		{Type: "session.status_running", Body: contracts.RawJSON(`{}`)},
-		// A driver dies with this request in flight.
 		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c1:1"}`)},
 		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c2:1","scope":"compaction","model_usage":{"output_tokens":999}}`)},
 		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c3:1"}`)},
 		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c3:1","model":"m","model_usage":{"output_tokens":45}}`)},
+		// An end stored after its thread's next start still closes its own request.
+		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c5:1"}`)},
+		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c6:1"}`)},
+		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c5:1","model":"m","model_usage":{"output_tokens":7}}`)},
+		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c6:1","model":"m","model_usage":{"output_tokens":8}}`)},
 		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c4:1"}`)},
 		{Type: "session.status_idle", Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`)},
 	} {
@@ -339,18 +340,21 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 		id := s.Attributes["model_request_id"]
 		llm[id] = s
 		got = append(got, id+" "+s.Status+" "+s.Attributes["stop_reason"]+" "+strconv.FormatInt(s.OutputTokens, 10))
-		// What a card counts for TPS: the requests that answered.
 		if s.Status == "ok" && s.OutputTokens > 0 {
 			tokens, ms = tokens+s.OutputTokens, ms+s.EndMs-s.StartMs
 		}
 	}
-	if want := "[c1:1 error aborted 0 c3:1 ok  45 c4:1 error aborted 0]"; fmt.Sprint(got) != want {
+	if want := "[c1:1 error aborted 0 c3:1 ok  45 c5:1 ok  7 c6:1 ok  8 c4:1 error aborted 0]"; fmt.Sprint(got) != want {
 		t.Fatalf("model requests %q, want %q", got, want)
 	}
 	if llm["c1:1"].EndMs != llm["c3:1"].StartMs || llm["c4:1"].EndMs != turnEnd {
 		t.Errorf("c1:1 ended at %d, want the next request's start %d; c4:1 at %d, want the turn's end %d", llm["c1:1"].EndMs, llm["c3:1"].StartMs, llm["c4:1"].EndMs, turnEnd)
 	}
-	if trace.Summary.OutputTokens != 45 || tokens != 45 || ms != llm["c3:1"].EndMs-llm["c3:1"].StartMs {
-		t.Errorf("output tokens %d in the summary and %d over %d ms for TPS, want 45 over c3:1's time alone", trace.Summary.OutputTokens, tokens, ms)
+	answered := int64(0)
+	for _, id := range []string{"c3:1", "c5:1", "c6:1"} {
+		answered += llm[id].EndMs - llm[id].StartMs
+	}
+	if trace.Summary.OutputTokens != 60 || tokens != 60 || ms != answered {
+		t.Errorf("output tokens %d in the summary and %d over %d ms for TPS, want 60 over the %d ms of the requests that answered", trace.Summary.OutputTokens, tokens, ms, answered)
 	}
 }
