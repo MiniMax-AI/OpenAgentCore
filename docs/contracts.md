@@ -580,7 +580,10 @@ model that served the request twice: `model` is its upstream model, and `model_a
 A driver that knows when it sends a request writes a `span.model_request_start` then, with the
 same `model_request_id`, `model` and `model_alias`, keyed `mrs:<call_id>:<attempt>`. The trace
 draws a model request from the two, so the time between them is the time that request took,
-without the tools that ran before or after it or a wait between two attempts.
+without the tools that ran before or after it or a wait between two attempts. A start and an
+end pair by `model_request_id` alone: an end without a start, such as a compaction request's,
+draws nothing. A start whose end never comes (its driver died) is drawn as an aborted request
+with no tokens, ending when its thread starts its next drive or request, or ends its turn.
 
 A driver reads two optional fields the server fills for it: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),

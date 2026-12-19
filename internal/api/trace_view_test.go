@@ -3,8 +3,10 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,5 +266,91 @@ func TestSessionTraceSecurityRedactionEmptyAndBootstrapAuth(t *testing.T) {
 	}
 	if strings.Contains(filteredRaw, "ograd_outc_1_0") || strings.Contains(filteredRaw, "SECRET_GRADER_RUBRIC") {
 		t.Fatalf("expected internal ograd_* thread excluded from /trace: %s", filteredRaw)
+	}
+}
+
+// A model request is drawn from its start and the end of the same id only. A request whose end
+// never comes is aborted, with no tokens, at its thread's next request or the end of its turn,
+// and an end without a start (a compaction request's) closes nothing.
+func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
+	ctx := context.Background()
+	db := openConsoleTestDB(t)
+	es := store.NewEventStore(db, nil)
+	bell := store.NewLocalDoorbell()
+	sl := store.NewSessionLog(es, store.SessionLogOptions{Doorbell: bell})
+	agents := store.NewAgentRegistry(db, nil)
+	envs := store.NewEnvironmentStore(db, nil)
+	sessions := store.NewSessionMetadataStore(db, es, agents, envs, bell, nil)
+	builtinAuth, err := store.NewBuiltinAuthProvider(db, []byte("test-token-secret-32-bytes-long!"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := installed(t, testBuild("builtin", "1", contracts.HarnessCapabilities...))
+	sessions.SetHarnessResolver(hr.Resolve)
+	cp := &api.ControlPlane{Events: es, Log: sl, Doorbell: bell, Agents: agents, Envs: envs, Sessions: sessions, BuiltinAuth: builtinAuth, Auth: builtinAuth, Harnesses: hr}
+	srv := httptest.NewServer(cp.Handler())
+	defer srv.Close()
+	cl := &http.Client{}
+	signup, _, _ := doReq(t, cl, "POST", srv.URL+"/v1/console/signup", "", "", nil, map[string]string{"email": "pair@example.com", "password": "password123"})
+	cookies := signup.Cookies()
+	_, agent, _ := doReq(t, cl, "POST", srv.URL+"/v1/agents", "", "", cookies, map[string]any{"name": "pair", "model": "m"})
+	_, env, _ := doReq(t, cl, "POST", srv.URL+"/v1/environments", "", "", cookies, map[string]any{"name": "pair"})
+	_, sess, raw := doReq(t, cl, "POST", srv.URL+"/v1/sessions", "", "", cookies, map[string]any{"agent": agent["id"], "environment_id": env["id"]})
+	sid, _ := sess["id"].(string)
+	if sid == "" {
+		t.Fatalf("create session: %s", raw)
+	}
+
+	ref := contracts.ThreadRef{SessionID: sid, ThreadID: contracts.MainThreadID}
+	for _, ev := range []contracts.NewEvent{
+		{Type: "session.status_running", Body: contracts.RawJSON(`{}`)},
+		// A driver dies with this request in flight.
+		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c1:1"}`)},
+		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c2:1","scope":"compaction","model_usage":{"output_tokens":999}}`)},
+		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c3:1"}`)},
+		{Type: "span.model_request_end", Body: contracts.RawJSON(`{"model_request_id":"c3:1","model":"m","model_usage":{"output_tokens":45}}`)},
+		{Type: "span.model_request_start", Body: contracts.RawJSON(`{"model_request_id":"c4:1"}`)},
+		{Type: "session.status_idle", Body: contracts.RawJSON(`{"stop_reason":{"type":"end_turn"}}`)},
+	} {
+		if _, err := sl.PostEvent(ctx, ref, ev); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	resp, _, trRaw := doReq(t, cl, "GET", srv.URL+"/v1/sessions/"+sid+"/trace", "", "", cookies, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("trace: %d %s", resp.StatusCode, trRaw)
+	}
+	var trace api.SessionTraceResponse
+	if err := json.Unmarshal([]byte(trRaw), &trace); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var turnEnd, tokens, ms int64
+	llm := map[string]api.TraceSpan{}
+	for _, s := range trace.Spans {
+		if s.Kind == "turn" {
+			turnEnd = s.EndMs
+		}
+		if s.Kind != "llm" {
+			continue
+		}
+		id := s.Attributes["model_request_id"]
+		llm[id] = s
+		got = append(got, id+" "+s.Status+" "+s.Attributes["stop_reason"]+" "+strconv.FormatInt(s.OutputTokens, 10))
+		// What a card counts for TPS: the requests that answered.
+		if s.Status == "ok" && s.OutputTokens > 0 {
+			tokens, ms = tokens+s.OutputTokens, ms+s.EndMs-s.StartMs
+		}
+	}
+	if want := "[c1:1 error aborted 0 c3:1 ok  45 c4:1 error aborted 0]"; fmt.Sprint(got) != want {
+		t.Fatalf("model requests %q, want %q", got, want)
+	}
+	if llm["c1:1"].EndMs != llm["c3:1"].StartMs || llm["c4:1"].EndMs != turnEnd {
+		t.Errorf("c1:1 ended at %d, want the next request's start %d; c4:1 at %d, want the turn's end %d", llm["c1:1"].EndMs, llm["c3:1"].StartMs, llm["c4:1"].EndMs, turnEnd)
+	}
+	if trace.Summary.OutputTokens != 45 || tokens != 45 || ms != llm["c3:1"].EndMs-llm["c3:1"].StartMs {
+		t.Errorf("output tokens %d in the summary and %d over %d ms for TPS, want 45 over c3:1's time alone", trace.Summary.OutputTokens, tokens, ms)
 	}
 }

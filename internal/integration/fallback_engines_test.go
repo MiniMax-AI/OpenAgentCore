@@ -366,6 +366,24 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				if got, want := w.switches(sid), []string{"denied3->up3"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("switches %q, want %q", got, want)
 				}
+				// The request the dead driver sent is aborted in the trace, not left running.
+				var aborted int
+				for _, s := range in.call("GET", "/v1/sessions/"+sid+"/trace?limit=5000", nil, 200)["spans"].([]any) {
+					sp := s.(map[string]any)
+					if sp["kind"] != "llm" {
+						continue
+					}
+					attrs, _ := sp["attributes"].(map[string]any)
+					if sp["status"] == "running" {
+						t.Errorf("a model request is still running after the turn: %v", sp)
+					}
+					if attrs["stop_reason"] == "aborted" {
+						aborted++
+					}
+				}
+				if aborted != 1 {
+					t.Errorf("%d aborted model requests, want the one the dead driver sent", aborted)
+				}
 			})
 		})
 	}
