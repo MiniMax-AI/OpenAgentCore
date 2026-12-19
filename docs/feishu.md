@@ -89,6 +89,11 @@ and a reply of its own. Each conversation is a session in the Console under Sess
   engine a conversation ran on is no longer installed, the card says to send `/clear`.
   An orange **Input needed** card asks a question you can answer in the chat. The plugin
   suggests this heading to the agent. A reply cannot approve a tool that requires permission.
+- Once the agent takes the message, the footer shows the model and OAC thinking
+  level, for example `Model example-v1 · Thinking high`. The labels follow the
+  main agent's replies and tool calls if a resumed turn changes models. The level
+  is the setting OAC passed to the engine. A provider may map it to an effort or
+  token budget. Older messages without these settings keep the timing line alone.
 - While the agent works, elapsed time and output tokens per second (TPS) refresh about
   every three seconds. A leading `≈` marks an estimate for an unfinished model request,
   using about four UTF-8 bytes per token. Once usage arrives it replaces the estimate.

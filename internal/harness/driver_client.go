@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,6 +72,8 @@ type ScopeBinding struct {
 	// capability guards (such as runner.sandbox.* for sandbox_ops.v1) to the builds that declare it.
 	Capabilities []string
 	refusal      *scopeRefusalTracker
+
+	model, thinkingLevel string
 }
 
 // SandboxOpStore is the runner's half of the sandbox_ops.v1 channel: enqueue or re-attach to an
@@ -542,6 +545,8 @@ func (d *DriverProcess) Close() error {
 // Drive executes one fenced drive turn on the child DriverProcess.
 // If a co-tenant scope killed the shared process (e.g. hang on cancel), innocent scopes receive ErrCoTenantProcessKilled.
 func (d *DriverProcess) Drive(ctx context.Context, binding ScopeBinding, params contracts.DriveParams) (contracts.DriveResult, error) {
+	binding.model = telemetry.ScrubSecrets(params.LLM.Model)
+	binding.thinkingLevel = telemetry.ScrubSecrets(cmp.Or(params.LLM.ThinkingLevel, "off"))
 	ent := &scopeEntry{binding: binding, doneCh: make(chan struct{})}
 	d.mu.Lock()
 	if d.peer.IsClosed() {
@@ -1062,6 +1067,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if p.Request != nil && p.Request.DedupeKey != contracts.DedupeToolUse(p.Request.ToolUseID) {
 			return nil, &store.InvalidInputError{Message: "a request must carry its req: key"}
 		}
+		scope.recordModel(p.Request)
 		started, err := starter.StartChildThreadFenced(ctx, scope.Ref, scope.Ownership, p.ThreadID, p.Created, p.Input, p.Request)
 		if err != nil {
 			return nil, err
@@ -1382,6 +1388,9 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if scope != nil {
 			evs, rewroteIdle = rewriteRefusalStopReason(evs, sawFinalRecall || scope.hasThreadRefused(p.Ref.ThreadID))
 		}
+		for i := range evs {
+			scope.recordModel(&evs[i])
+		}
 		res, wErr := w.Append(ctx, evs, p.Opts)
 		if wErr == nil && scope != nil {
 			if rewroteIdle {
@@ -1414,6 +1423,9 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 			}
 			evs, sawFinalRecall = enrichRetractTurnContextEvents(ctx, cb.Log, p.Ref, evs)
 		}
+		for i := range evs {
+			scope.recordModel(&evs[i])
+		}
 		res, wErr := w.AppendContext(ctx, p.ExpectedRevision, evs)
 		if wErr == nil && scope != nil && sawFinalRecall {
 			scope.markThreadRefused(p.Ref.ThreadID)
@@ -1442,6 +1454,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 				ev = reviewed[0]
 			}
 		}
+		scope.recordModel(&ev)
 		return w.RequestTool(ctx, ev)
 
 	case "runner.writer.putToolResult":
@@ -1641,6 +1654,29 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 
 	default:
 		return nil, fmt.Errorf("unknown harness callback method %q", method)
+	}
+}
+
+// A resumed drive may switch models and make a tool call without any text.
+// Record the settings on inputs and outputs, outside the conversation record.
+func (s *ScopeBinding) recordModel(ev *contracts.NewEvent) {
+	if ev == nil || s.model == "" {
+		return
+	}
+	message := ev.Affects == "context" && (ev.Type == "user.message" || ev.Type == "agent.message")
+	if !message && !store.IsToolUseType(ev.Type) {
+		return
+	}
+	body, err := store.ParseOrderedObject(ev.Body)
+	if err != nil || (message && body.Fields["record"] == nil) {
+		return
+	}
+	model, _ := json.Marshal(s.model)
+	level, _ := json.Marshal(s.thinkingLevel)
+	body.Set("model", model)
+	body.Set("thinking_level", level)
+	if raw, err := body.MarshalRaw(); err == nil {
+		ev.Body = raw
 	}
 }
 
