@@ -96,18 +96,7 @@ jobs:
           node-version: 22
       - name: Build the mcode core and run its tests
         run: |
-          corepack enable && corepack prepare pnpm@9.12.0 --activate
-          lock=harnesses/mcode/core.lock.json
-          tag=$(node -p "require('./$lock').tag")
-          for try in 1 2 3; do
-            rm -rf /tmp/mcode-checkout
-            timeout 180 git clone --depth 1 --branch "$tag" https://github.com/MiniMax-AI/minimax-code /tmp/mcode-checkout && break
-            [ "$try" = 3 ] && exit 1
-            sleep 20
-          done
-          test "$(git -C /tmp/mcode-checkout rev-parse HEAD)" = "$(node -p "require('./$lock').commit")"
-          (cd /tmp/mcode-checkout && pnpm install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code)
-          node harnesses/mcode/build/build-core.mjs /tmp/mcode-checkout harnesses/mcode/core "$lock"
+          harnesses/mcode/build/build-core.sh /tmp/mcode-checkout harnesses/mcode/core
           (cd harnesses/mcode && node --test)
       # The end-to-end suites drive the real harness, so its worker bundle is built first.
       - name: Go tests of the remaining packages

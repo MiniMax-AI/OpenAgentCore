@@ -17,16 +17,10 @@ RUN cd harnesses/builtin && node build.mjs && rm build.mjs
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS mcode-core-builder
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && corepack enable && corepack prepare pnpm@9.12.0 --activate
+    rm -rf /var/lib/apt/lists/*
 COPY harnesses/mcode/core.lock.json harnesses/mcode/core.lock.json
 COPY harnesses/mcode/build harnesses/mcode/build
-RUN set -eux; \
-    commit=$(node -p "require('./harnesses/mcode/core.lock.json').commit"); \
-    tag=$(node -p "require('./harnesses/mcode/core.lock.json').tag"); \
-    git clone --depth 1 --branch "$tag" https://github.com/MiniMax-AI/minimax-code checkout; \
-    test "$(git -C checkout rev-parse HEAD)" = "$commit"; \
-    cd checkout && pnpm install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code
-RUN node harnesses/mcode/build/build-core.mjs checkout harnesses/mcode/core harnesses/mcode/core.lock.json
+RUN harnesses/mcode/build/build-core.sh checkout harnesses/mcode/core
 
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-builder
 ARG TARGETOS TARGETARCH BUILDARCH

@@ -112,17 +112,8 @@ if ! "$NODE_BIN" -e '
     const p = "harnesses/mcode/core/" + f;
     if (!fs.existsSync(p) || crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex") !== sha) process.exit(1);
   }' "$LOCK"; then
-  MCODE_TAG="$("$NODE_BIN" -p "require('./$LOCK').tag")"
-  MCODE_COMMIT="$("$NODE_BIN" -p "require('./$LOCK').commit")"
-  MCODE_CHECKOUT="$OAC_CACHE_DIR/minimax-code-$MCODE_COMMIT"
-  if [ "$(git -C "$MCODE_CHECKOUT" rev-parse HEAD 2>/dev/null)" != "$MCODE_COMMIT" ]; then
-    rm -rf "$MCODE_CHECKOUT"
-    git clone --depth 1 --branch "$MCODE_TAG" https://github.com/MiniMax-AI/minimax-code "$MCODE_CHECKOUT"
-    test "$(git -C "$MCODE_CHECKOUT" rev-parse HEAD)" = "$MCODE_COMMIT"
-  fi
-  echo "[2/5] Building the mcode engine core ($MCODE_TAG)..."
-  (cd "$MCODE_CHECKOUT" && PATH="$(dirname "$NODE_BIN"):$PATH" npx -y pnpm@9.12.0 install --frozen-lockfile --ignore-scripts --filter '@mavis/harness...' --filter minimax-code)
-  "$NODE_BIN" harnesses/mcode/build/build-core.mjs "$MCODE_CHECKOUT" harnesses/mcode/core "$LOCK"
+  echo "[2/5] Building the mcode engine core..."
+  PATH="$(dirname "$NODE_BIN"):$PATH" harnesses/mcode/build/build-core.sh "$OAC_CACHE_DIR/minimax-code-$("$NODE_BIN" -p "require('./$LOCK').commit")" harnesses/mcode/core
 else
   echo "[2/5] Using the mcode engine core in harnesses/mcode/core"
 fi
