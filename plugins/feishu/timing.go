@@ -20,6 +20,9 @@ type timingSpan struct {
 	Attributes         struct {
 		Stop  string `json:"stop_reason"`
 		State string `json:"state"`
+		// On an ma.sandbox.create span: how the start reached a usable sandbox ("new",
+		// "resumed_running", "resumed_paused"), set only when it succeeded.
+		SandboxKind string `json:"ma.sandbox.kind"`
 	} `json:"attributes"`
 }
 
@@ -121,6 +124,7 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 	if anchored && (running || complete) && taken > 0 && taken <= end {
 		var ms, tokens, active, create int64
 		var existing, changedLease, sandboxTool, succeeded, incomplete bool
+		var resumed bool
 		for _, s := range c.spans {
 			// All threads share the sandbox. Count only main-thread model requests for TPS.
 			if s.Kind == "sandbox_tool" && s.Start >= taken && s.Start < end {
@@ -157,6 +161,10 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 				if s.Name == "ma.sandbox.create" {
 					// The trace includes failed create calls and retries.
 					create += s.End - s.Start
+					switch s.Attributes.SandboxKind {
+					case "resumed_running", "resumed_paused":
+						resumed = true
+					}
 				}
 			}
 		}
@@ -169,6 +177,10 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 			tps = fmt.Sprintf("%.1f", float64(tokens)*1000/float64(ms))
 		}
 		switch {
+		case resumed && create < 10:
+			boot = fmt.Sprintf(pick(english, "复用 %dms", " reused %dms"), create)
+		case resumed:
+			boot = fmt.Sprintf(pick(english, "复用 %.2fs", " reused %.2fs"), float64(create)/1000)
 		case create > 0 && create < 10:
 			boot = fmt.Sprintf(pick(english, "启动请求 %dms", " create calls %dms"), create)
 		case create > 0:
