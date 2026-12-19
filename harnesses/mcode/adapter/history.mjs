@@ -106,13 +106,13 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
         body: { context: input.active.map((rec) => entryFor(rec, located)) },
       });
 
-      maybeCrash('K2');
+      maybeCrash('compaction-before-commit');
       try {
         await ports.writer.appendContext(Number(input.expectedRevision), events);
       } catch (err) {
         throw mapRevisionConflict(H, err);
       }
-      maybeCrash(input.active[input.active.length - 1]?.message?.role === 'compactionSummary' ? 'K5' : 'K4');
+      maybeCrash(input.active[input.active.length - 1]?.message?.role === 'compactionSummary' ? 'compaction-committed-summary-tail' : 'compaction-committed');
       logEvent({ op: 'history.commit', sessionId, revision: input.expectedRevision, archives: archives.length });
     },
     saveRewindStage: async () => {

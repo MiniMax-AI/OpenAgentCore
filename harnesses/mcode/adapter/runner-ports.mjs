@@ -72,7 +72,7 @@ export function createRunnerPorts(peer, drive) {
   };
 
   const files = {
-    attach: (mountPath, mimeType, data) => rpc('runner.files.attach', { mountPath, mimeType, data }),
+    attach: (mountPath, mimeType, bytes) => rpc('runner.files.attach', { mountPath, mimeType, data: Buffer.from(bytes).toString('base64') }),
   };
 
   // The operations channel (U7). Enqueue-or-reattach and cancel, both guarded by the drive's lease.

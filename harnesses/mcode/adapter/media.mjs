@@ -17,7 +17,7 @@ export function createAssetMaterializer(drive) {
       const mimeType = attachment.mimeType || m[1];
       const data = m[2];
       const bytes = Buffer.from(data, 'base64');
-      await drive.ports.files.attach(attachment.filePath, mimeType, bytes.toString('base64'));
+      await drive.ports.files.attach(attachment.filePath, mimeType, bytes);
       return {
         filePath: attachment.filePath,
         fileName: attachment.fileName,

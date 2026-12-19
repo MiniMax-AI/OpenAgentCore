@@ -2,6 +2,7 @@
 // Messages API (streaming and not) and the OpenAI Chat Completions API from markers in the last
 // user-authored text, so every run is fixed:
 //   [remember:WORD]  -> text "Noted WORD."
+//   [pad:N]          -> the first tool call the server answers comes after about N characters of filler text
 //   [recall]         -> text naming the WORD of any earlier [remember:WORD] in the request, else NO_CONTEXT
 //   [read:PATH]      -> one read-tool call on PATH
 //   [write:PATH|TEXT]-> one write-tool call
@@ -23,6 +24,7 @@ const port = Number(process.argv[2] || 0);
 const logFile = process.argv[3] || '';
 let n = 0;
 let flakyFired = false;
+let padFired = false;
 const log = (rec) => {
   if (logFile) fs.appendFileSync(logFile, JSON.stringify({ ts: new Date().toISOString(), ...rec }) + '\n');
 };
@@ -38,9 +40,7 @@ const usage = { input_tokens: 100, cache_read_input_tokens: 7, cache_creation_in
 // The eight checkpoint sections the core's compaction asks for, text only.
 const CHECKPOINT_SECTIONS = ['Goal', 'Constraints & Preferences', 'Completed Work', 'Current State', 'Blockers', 'Key Decisions', 'Pending User Asks', 'Critical Context & Relevant Files'];
 const checkpointReply = () => CHECKPOINT_SECTIONS.map((s) => `## ${s}\n(none) CHECKPOINTMARK`).join('\n');
-function isCheckpoint(body, norm) {
-  const sys = typeof body.system === 'string' ? body.system : (body.system ?? []).map((b) => b?.text ?? '').join('\n');
-  if (sys.includes('<checkpoint-protocol>')) return true;
+function isCheckpoint(norm) {
   return lastUserText(norm).includes('Checkpoint control: summarize');
 }
 const completionsUsage = { prompt_tokens: 110, completion_tokens: 11, total_tokens: 121, prompt_tokens_details: { cached_tokens: 7 } };
@@ -187,13 +187,14 @@ function choose(req) {
   // [big:N] grows the context by replying with about N characters of varied filler (archived on
   // compaction, so it does not re-trigger the way a re-sent verbatim user message would). The
   // tokens differ so the core's repeated-text guard does not stop the stream.
-  if ((m = /\[big:(\d+)\]/.exec(userText))) {
-    const target = Number(m[1]);
-    let text = '';
-    for (let i = 0; text.length < target; i += 1) text += `line${i} alpha bravo charlie delta echo ${i * 7} ${i * 13}. `;
-    return [{ type: 'text', text }];
-  }
+  if ((m = /\[big:(\d+)\]/.exec(userText))) return [{ type: 'text', text: filler(Number(m[1])) }];
   return [{ type: 'text', text: 'OK' }];
+}
+
+function filler(chars) {
+  let text = '';
+  for (let i = 0; text.length < chars; i += 1) text += `line${i} alpha bravo charlie delta echo ${i * 7} ${i * 13}. `;
+  return text;
 }
 
 function writeAnthropic(res, out, stream, opts = {}) {
@@ -296,18 +297,21 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }));
       return;
     }
-    const out = isCheckpoint(body, norm) ? [{ type: 'text', text: checkpointReply() }] : choose(norm);
+    let out = isCheckpoint(norm) ? [{ type: 'text', text: checkpointReply() }] : choose(norm);
     const ut = lastUserText(norm);
+    const pad = /\[pad:(\d+)\]/.exec(ut);
+    if (pad && !padFired && out.some((b) => b.type === 'tool_use')) {
+      padFired = true;
+      out = [{ type: 'text', text: filler(Number(pad[1])) }, ...out];
+    }
     const opts = { think: /\[think\]/.test(ut), maxtokens: /\[maxtokens\]/.test(ut) };
-    const thinkingParam = completions
-      ? (body.output_config?.effort ?? body.reasoning_effort ?? null)
-      : (body.thinking ?? null);
     const sys = typeof body.system === 'string' ? body.system : (body.system ?? []).map((b) => b?.text ?? '').join('\n');
     log({
       n, path, stream: !!body.stream,
       apiKeyPresent: Boolean(req.headers['x-api-key'] || req.headers.authorization),
       tools: (body.tools ?? []).map((t) => t.name ?? t?.function?.name),
-      thinking: thinkingParam ?? null,
+      thinking: body.thinking ?? null,
+      effort: body.output_config?.effort ?? body.reasoning_effort ?? null,
       thinkingHeader: req.headers['x-thinking-probe'] ?? null,
       systemRole: completions ? (body.messages?.find((mm) => mm.role === 'system' || mm.role === 'developer')?.role ?? null) : null,
       availableSkills: /<available_skills>/.test(sys),

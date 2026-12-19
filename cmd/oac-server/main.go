@@ -318,8 +318,8 @@ func main() {
 			}
 			return string(data), nil
 		},
-		AttachSessionFile: func(c context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error) {
-			return sessions.AttachSessionFile(c, groupID, sessionID, mountPath, mimeType, data)
+		FindOrAttachSessionFile: func(c context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error) {
+			return sessions.FindOrAttachSessionFile(c, groupID, sessionID, mountPath, mimeType, data)
 		},
 		VerifyMainLease: func(c context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error) {
 			return sl.Holds(c, ref, ownership)

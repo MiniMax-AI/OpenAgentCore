@@ -17,7 +17,7 @@ import { maybeCrash } from './crash.mjs';
 export function createTurnUsageRecorder(drive) {
   const write = async (scope, attempt) => {
     if (!attempt || drive.fence.state !== 'live') return;
-    if (scope === 'compaction') maybeCrash('K1');
+    if (scope === 'compaction') maybeCrash('compaction-answered');
     const id = `${attempt.callId}:${attempt.requestAttempt}`;
     const usage = attempt.usage || {};
     const body = {

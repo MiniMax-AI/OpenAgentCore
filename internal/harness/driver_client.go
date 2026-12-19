@@ -36,19 +36,19 @@ const (
 // HostCallbacks supplies the store/registry/preview bindings invoked by reverse JSON-RPC
 // calls from Driver or AnswerPool child processes.
 type HostCallbacks struct {
-	Log      contracts.SessionLog
-	Agents   contracts.AgentConfigs
-	Skills   contracts.SkillRegistry
-	Previews            contracts.PreviewChannel
-	GroupOf             func(ctx context.Context, sessionID string) (string, error)
-	SessionSystemSuffix func(ctx context.Context, sessionID string) string
-	ResolveMCPHeaders   func(ctx context.Context, sessionID, serverURL string) (map[string]string, error)
-	SessionNetworking   func(ctx context.Context, sessionID string) (contracts.RawJSON, error)
-	ReadFileText        func(ctx context.Context, groupID, fileID string) (string, error)
-	AttachSessionFile   func(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error)
-	VerifyMainLease     func(ctx context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error)
-	ReviewSafetyEvents  func(ctx context.Context, groupID, sessionID string, events []contracts.NewEvent) ([]contracts.NewEvent, error)
-	SafetyActive        func() bool
+	Log                     contracts.SessionLog
+	Agents                  contracts.AgentConfigs
+	Skills                  contracts.SkillRegistry
+	Previews                contracts.PreviewChannel
+	GroupOf                 func(ctx context.Context, sessionID string) (string, error)
+	SessionSystemSuffix     func(ctx context.Context, sessionID string) string
+	ResolveMCPHeaders       func(ctx context.Context, sessionID, serverURL string) (map[string]string, error)
+	SessionNetworking       func(ctx context.Context, sessionID string) (contracts.RawJSON, error)
+	ReadFileText            func(ctx context.Context, groupID, fileID string) (string, error)
+	FindOrAttachSessionFile func(ctx context.Context, groupID, sessionID, mountPath, mimeType string, data []byte) (any, error)
+	VerifyMainLease         func(ctx context.Context, ref contracts.ThreadRef, ownership contracts.Ownership) (bool, error)
+	ReviewSafetyEvents      func(ctx context.Context, groupID, sessionID string, events []contracts.NewEvent) ([]contracts.NewEvent, error)
+	SafetyActive            func() bool
 	// SandboxOps serves runner.sandbox.op and runner.sandbox.cancelOp for a build that declares
 	// the sandbox_ops.v1 capability; Doorbell wakes a runner.sandbox.op wait. Both are nil when no
 	// such build is installed, which leaves the builtin engine unaffected.
@@ -63,9 +63,9 @@ type scopeRefusalTracker struct {
 }
 
 type ScopeBinding struct {
-	ScopeID   string
-	GroupID   string
-	Ref       contracts.ThreadRef
+	ScopeID     string
+	GroupID     string
+	Ref         contracts.ThreadRef
 	Ownership   contracts.Ownership
 	Traceparent string
 	// Capabilities are the build's declared capabilities, so the host can gate the methods a
@@ -282,11 +282,11 @@ func (p *stdioPeer) readLoop(r io.Reader) {
 			continue
 		}
 		var frame struct {
-			JSONRPC string          `json:"jsonrpc"`
-			ID      json.RawMessage `json:"id,omitempty"`
-			Method  string          `json:"method,omitempty"`
-			Params  json.RawMessage `json:"params,omitempty"`
-			Result  json.RawMessage `json:"result,omitempty"`
+			JSONRPC string            `json:"jsonrpc"`
+			ID      json.RawMessage   `json:"id,omitempty"`
+			Method  string            `json:"method,omitempty"`
+			Params  json.RawMessage   `json:"params,omitempty"`
+			Result  json.RawMessage   `json:"result,omitempty"`
 			Error   *jsonRPCWireError `json:"error,omitempty"`
 		}
 		if err := json.Unmarshal(line, &frame); err != nil {
@@ -347,9 +347,9 @@ func (p *stdioPeer) serveIncoming(rawID json.RawMessage, method string, params c
 		return
 	}
 	var resp struct {
-		JSONRPC string            `json:"jsonrpc"`
-		ID      json.RawMessage   `json:"id"`
-		Result  any               `json:"result,omitempty"`
+		JSONRPC string                  `json:"jsonrpc"`
+		ID      json.RawMessage         `json:"id"`
+		Result  any                     `json:"result,omitempty"`
 		Error   *contracts.JSONRPCError `json:"error,omitempty"`
 	}
 	resp.JSONRPC = "2.0"
@@ -851,7 +851,7 @@ func (a *AnswerPool) getPeer(ctx context.Context, decl contracts.HarnessDeclarat
 
 	newPeer, err := a.registry.startPeer(ctx, decl, a.env, func(cbCtx context.Context, method string, params contracts.RawJSON) (any, error) {
 		var probe struct {
-			SessionID string            `json:"sessionId"`
+			SessionID string              `json:"sessionId"`
 			Ref       contracts.ThreadRef `json:"ref"`
 		}
 		_ = json.Unmarshal(params, &probe)
@@ -1124,10 +1124,10 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
 		}
-		if cb.AttachSessionFile == nil {
+		if cb.FindOrAttachSessionFile == nil {
 			return nil, &store.InvalidInputError{Message: "session files are unavailable"}
 		}
-		return cb.AttachSessionFile(ctx, resolveGroup(scope.Ref.SessionID), scope.Ref.SessionID, p.MountPath, p.MimeType, p.Data)
+		return cb.FindOrAttachSessionFile(ctx, resolveGroup(scope.Ref.SessionID), scope.Ref.SessionID, p.MountPath, p.MimeType, p.Data)
 
 	case "runner.log.holds":
 		var p struct {
@@ -1144,7 +1144,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 
 	case "runner.log.read", "runner.log.events.read":
 		var p struct {
-			Ref  contracts.ThreadRef `json:"ref"`
+			Ref  contracts.ThreadRef  `json:"ref"`
 			Opts contracts.EventQuery `json:"opts"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -1672,7 +1672,7 @@ func requireScopeThread(scope *ScopeBinding, ref contracts.ThreadRef) error {
 // the channel's done reply.
 func sandboxReplyFromResult(result contracts.RawJSON) contracts.SandboxOpReply {
 	var env struct {
-		Result contracts.RawJSON       `json:"result"`
+		Result contracts.RawJSON         `json:"result"`
 		Error  *contracts.SandboxOpError `json:"error"`
 	}
 	_ = json.Unmarshal(result, &env)

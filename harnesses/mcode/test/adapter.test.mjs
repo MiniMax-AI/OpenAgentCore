@@ -9,6 +9,7 @@ import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
+import { createRunnerPorts } from '../adapter/runner-ports.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
 import { gate, createCallLedger } from '../adapter/calls.mjs';
@@ -288,9 +289,17 @@ test('continuationSpec continues a custom tail (the core calls it available)', (
 
 test('continuationSpec continues a compaction summary tail with the sampling flags', () => {
   const H = contH('available');
-  const records = [{ message: { role: 'compactionSummary', content: 'summary' } }];
+  const records = [{ turn_id: 'turn-a4cb4043-c18:compaction', message: { role: 'compactionSummary', content: 'summary' } }];
   assert.deepEqual(continuationSpec(H, records), { resumeFrom: 'tail', interruptedToolCalls: true, fromCompactionSummary: true });
   assert.equal(contH.lastCtx.compactedInTurn, true, 'a summary tail is inspected as compacted-in-turn');
+});
+
+test('a summary tail resumes from the summary only when its stored turn id says a turn compacted', async () => {
+  const H = await import('../core/harness.mjs');
+  const summaryStoredAs = (turnId) => [{ message_id: 'msg-s', turn_id: turnId, message: { role: 'compactionSummary', summary: 'checkpoint', tokensBefore: 10, timestamp: 1 } }];
+  assert.deepEqual(continuationSpec(H, summaryStoredAs('turn-a4cb4043-c18:compaction')), { resumeFrom: 'tail', interruptedToolCalls: true, fromCompactionSummary: true });
+  assert.equal(continuationSpec(H, summaryStoredAs('compact-1:compaction')), null, 'a compaction no turn ran is finished');
+  assert.equal(continuationSpec(H, summaryStoredAs(undefined)), null);
 });
 
 test('continuationSpec continues a toolResult tail with a plain tail resume', () => {
@@ -325,7 +334,7 @@ test('imageAttachments names each image after its input event, under the session
 
 test('the asset materializer attaches the original bytes at the path the reminder names', async () => {
   const attached = [];
-  const drive = { ports: { files: { attach: async (mountPath, mimeType, data) => attached.push({ mountPath, mimeType, data }) } } };
+  const drive = { ports: { files: { attach: async (mountPath, mimeType, bytes) => attached.push({ mountPath, mimeType, bytes }) } } };
   const mat = createAssetMaterializer(drive);
   const attachment = { type: 'image', fileName: 'image-1.png', filePath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJD' };
   const r = await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment });
@@ -338,13 +347,22 @@ test('the asset materializer attaches the original bytes at the path the reminde
   assert.equal(r.inlineMedia.sizeBytes, 3);
   await mat.materialize({ messageIndex: 1, attachmentIndex: 0, attachment });
   assert.deepEqual(attached, [
-    { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
-    { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJD' },
+    { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', bytes: Buffer.from('ABC') },
+    { mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', bytes: Buffer.from('ABC') },
   ]);
   const unpadded = await mat.materialize({ messageIndex: 2, attachmentIndex: 0, attachment: { ...attachment, dataUrl: 'data:image/png;base64,QUJDRA' } });
-  assert.equal(attached[2].data, 'QUJDRA==');
+  assert.deepEqual(attached[2].bytes, Buffer.from('ABCD'));
   assert.equal(unpadded.inlineMedia.data, 'QUJDRA');
   assert.equal(unpadded.inlineMedia.sizeBytes, 4);
+});
+
+test('an image posted as unpadded base64 reaches the server as the padded base64 it decodes', async () => {
+  const sent = [];
+  const drive = newDrive({ scope_id: 'sc_1', session_id: 'sess_1' });
+  drive.ports = createRunnerPorts({ call: async (method, params) => sent.push({ method, params }) }, drive);
+  const attachment = { type: 'image', fileName: 'image-1.png', filePath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJDRA' };
+  await createAssetMaterializer(drive).materialize({ messageIndex: 1, attachmentIndex: 0, attachment });
+  assert.deepEqual(sent, [{ method: 'runner.files.attach', params: { scope_id: 'sc_1', mountPath: '/mnt/session/uploads/sevt_5/image-1.png', mimeType: 'image/png', data: 'QUJDRA==' } }]);
 });
 
 function steerDrive(unconsumed) {

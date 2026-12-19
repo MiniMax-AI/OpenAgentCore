@@ -1118,17 +1118,32 @@ func keepPostedContent(ctx context.Context, tx *EventTx, ref contracts.ThreadRef
 		if json.Unmarshal(rows[0].Body, &in) != nil || len(in.Content) == 0 || json.Unmarshal(b.Record, &rec) != nil || sameJSON(in.Content, rec.Message.Content) {
 			continue
 		}
-		body := bytes.TrimRight(ev.Body, " \t\r\n")
-		if len(body) == 0 || body[len(body)-1] != '}' {
-			continue
+		if withContent, ok := addJSONField(ev.Body, "content", in.Content); ok {
+			batch[i].Body = contracts.RawJSON(withContent)
 		}
-		withContent := make([]byte, 0, len(body)+len(in.Content)+12)
-		withContent = append(withContent, body[:len(body)-1]...)
-		withContent = append(withContent, `,"content":`...)
-		withContent = append(withContent, in.Content...)
-		batch[i].Body = contracts.RawJSON(append(withContent, '}'))
 	}
 	return nil
+}
+
+func addJSONField(object []byte, name string, value json.RawMessage) ([]byte, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(object, &fields) != nil || fields == nil || !json.Valid(value) {
+		return object, false
+	}
+	if _, has := fields[name]; has {
+		return object, false
+	}
+	key, _ := json.Marshal(name)
+	closing := bytes.LastIndexByte(object, '}')
+	out := make([]byte, 0, len(object)+len(key)+len(value)+2)
+	out = append(out, object[:closing]...)
+	if len(fields) > 0 {
+		out = append(out, ',')
+	}
+	out = append(out, key...)
+	out = append(out, ':')
+	out = append(out, value...)
+	return append(out, object[closing:]...), true
 }
 
 func sameJSON(a, b json.RawMessage) bool {
