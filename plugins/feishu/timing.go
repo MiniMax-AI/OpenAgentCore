@@ -103,8 +103,6 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 			mainEnd = s.End
 		}
 		// The chronological trace can leave interrupted requests open.
-		// A thread sends one request at a time, so one that answered
-		// ends any left open before it.
 		if s.Kind == "llm" {
 			if s.Status == "running" {
 				pending++
@@ -143,8 +141,6 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 			}
 			switch s.Kind {
 			case "llm":
-				// A failed attempt answered nothing: neither its time nor the
-				// wait before the next attempt is the model's output time.
 				switch {
 				case s.Status == "error":
 				case s.Status == "ok" && s.Tokens > 0:
