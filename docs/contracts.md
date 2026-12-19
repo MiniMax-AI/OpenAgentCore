@@ -237,12 +237,13 @@ four counts: `input_tokens` that were neither read from a cache nor written to o
 `cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`. Reasoning
 tokens are output tokens and are counted there, once. An `openai-completions` endpoint
 does not report cache writes, so that count stays 0 for its models. A thread's `usage` and
-the tokens of a usage segment are the same counts. On `/v1`, `usage.by_model` splits the four
-counts by the model config that served each request, keyed by its alias: the `model_alias` a
-driver puts on the request's `span.model_request_end`, which is its drive's `llm.model_alias`
-(the fallback model's on a drive that runs it). A request whose span names none, such as one
-written before spans named it or an outcome grader's, is the session's model's. A sub-agent's
-requests are its own model's. `web_fetch_requests` counts the
+the tokens of a usage segment are the same counts. On `/v1`, a session's `usage.by_model`
+splits all four counts by the model config that served each request, keyed by its alias, so
+its parts add up to them. The alias is the `model_alias` a driver puts on the request's
+`span.model_request_end`, which is its drive's `llm.model_alias` (the fallback model's on a
+drive that runs it). A request whose span names none, such as one written before spans named
+it or an outcome grader's, is counted under the session's model. A sub-agent's requests are
+its own model's. `web_fetch_requests` counts the
 `web_fetch` calls that ran: an allowed call from its `agent.tool_use`, and an asked-then-allowed
 call from its `user.tool_confirmation` (which carries the confirmed call's `tool_name`), each once.
 

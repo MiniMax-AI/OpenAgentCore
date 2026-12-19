@@ -503,7 +503,7 @@ func (s *ModelConfigStore) SearchCatalog(ctx context.Context, q string) []modeli
 	return s.info.Search(ctx, q, 20)
 }
 
-func (s *ModelConfigStore) costOf(ctx context.Context, q queryRunner, groupID, modelAlias string) (cost *modelinfo.Cost, found bool) {
+func (s *ModelConfigStore) costOf(ctx context.Context, q queryRunner, groupID, modelAlias string) (cost *modelinfo.Cost, configured bool) {
 	if s == nil || modelAlias == "" {
 		return nil, false
 	}

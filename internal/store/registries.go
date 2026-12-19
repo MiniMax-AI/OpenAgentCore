@@ -2061,21 +2061,21 @@ type SessionUsageSnapshot struct {
 	TokenUsage
 	WebSearchRequests int64 `json:"web_search_requests"`
 	WebFetchRequests  int64 `json:"web_fetch_requests"`
-	// ByModel is the part of the tokens each model config served, by its alias: those of the
-	// model requests whose span names one.
-	ByModel map[string]TokenUsage `json:"by_model,omitempty"`
+	// NamedModels is the part of TokenUsage of the requests whose span names the model config
+	// that served it, by alias. SessionCost.ByModel splits all of TokenUsage.
+	NamedModels map[string]TokenUsage `json:"named_models,omitempty"`
 }
 
-func (u *SessionUsageSnapshot) addModel(alias string, t TokenUsage) {
+func addModel(by *map[string]TokenUsage, alias string, t TokenUsage) {
 	if alias == "" || t == (TokenUsage{}) {
 		return
 	}
-	if u.ByModel == nil {
-		u.ByModel = map[string]TokenUsage{}
+	if *by == nil {
+		*by = map[string]TokenUsage{}
 	}
-	m := u.ByModel[alias]
+	m := (*by)[alias]
 	m.add(t)
-	u.ByModel[alias] = m
+	(*by)[alias] = m
 }
 
 // SessionMetadataRecord mirrors session_metadata plus the main thread head snapshot.
@@ -2840,7 +2840,7 @@ func (s *SessionMetadataStore) UpdateSessionWithBudget(
 						if eval.ConsumedListCostUSD == nil {
 							return noPrice(eval.Model)
 						}
-						model, agentRaw := s.sessionModel(ctx, tx, groupID, modelAlias, agentID, agentVersion)
+						model, agentRaw := s.sessionModelAndAgent(ctx, tx, groupID, modelAlias, agentID, agentVersion)
 						if m := s.unpricedModel(ctx, tx, groupID, model, agentRaw); m != "" {
 							return noPrice(m)
 						}
@@ -3559,7 +3559,7 @@ func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
 	case "span.model_request_end":
 		if json.Unmarshal(ev.Body, &b) == nil {
 			u.add(b.ModelUsage)
-			u.addModel(b.ModelAlias, b.ModelUsage)
+			addModel(&u.NamedModels, b.ModelAlias, b.ModelUsage)
 		}
 	case "span.outcome_evaluation_end":
 		if json.Unmarshal(ev.Body, &b) == nil {
@@ -3651,8 +3651,8 @@ func aggregateSessionUsageWithQueryer(ctx context.Context, q queryRunner, sessio
 		total.add(snap.TokenUsage)
 		total.WebSearchRequests += snap.WebSearchRequests
 		total.WebFetchRequests += snap.WebFetchRequests
-		for alias, t := range snap.ByModel {
-			total.addModel(alias, t)
+		for alias, t := range snap.NamedModels {
+			addModel(&total.NamedModels, alias, t)
 		}
 	}
 	return total, nil

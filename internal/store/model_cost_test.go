@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -46,17 +47,17 @@ func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 		}
 	}
 
-	usage, err := sessions.AggregateSessionUsage(ctx, sess.SessionID)
-	if err != nil {
-		t.Fatal(err)
+	cost := sessions.Cost(ctx, sess)
+	want1 := map[string]TokenUsage{"primary": {InputTokens: 1500, OutputTokens: 100}, "backup": {InputTokens: 200, OutputTokens: 200}}
+	if !reflect.DeepEqual(cost.ByModel, want1) {
+		t.Errorf("tokens by model %+v, want %+v: the unnamed request under the session's model", cost.ByModel, want1)
 	}
-	raw, _ := json.Marshal(usage)
-	if want := `"by_model":{"backup":{"input_tokens":200,"output_tokens":200,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},` +
-		`"primary":{"input_tokens":1000,"output_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}`; !strings.Contains(string(raw), want) {
-		t.Errorf("usage %s, want the tokens of each model in %s", raw, want)
+	var sum TokenUsage
+	for _, part := range cost.ByModel {
+		sum.add(part)
 	}
-	if usage.InputTokens != 1700 || usage.OutputTokens != 300 {
-		t.Errorf("usage %s, want 1700 input and 300 output tokens in all", raw)
+	if sum != cost.Usage.TokenUsage || sum != (TokenUsage{InputTokens: 1700, OutputTokens: 300}) {
+		t.Errorf("the parts add up to %+v, and the session used %+v; want 1700 input and 300 output tokens for both", sum, cost.Usage.TokenUsage)
 	}
 
 	eval, err := segs.EvaluateSessionBudget(ctx, sessions, grp, sess.SessionID, 0)
@@ -83,8 +84,8 @@ func TestUsageAndCostCountEachModelThatServedIt(t *testing.T) {
 	if used := eval.ConsumedListCostUSD; used == nil || math.Abs(*used-want) > 1e-12 || !eval.Exceeded || eval.Reason != "max_list_cost" || fmt.Sprint(eval.UnpricedModels) != "[backup]" {
 		t.Errorf("budget used $%v, exceeded %t (%s), unpriced %v; want $%.4f past the limit, with backup unpriced", deref(used), eval.Exceeded, eval.Reason, eval.UnpricedModels, want)
 	}
-	if _, used, unpriced := sessions.ListCost(ctx, sess); used == nil || math.Abs(*used-want) > 1e-12 || fmt.Sprint(unpriced) != "[backup]" {
-		t.Errorf("list cost $%v, unpriced %v; want $%.4f with backup unpriced", deref(used), unpriced, want)
+	if c := sessions.Cost(ctx, sess); c.ListCostUSD == nil || math.Abs(*c.ListCostUSD-want) > 1e-12 || fmt.Sprint(c.UnpricedModels) != "[backup]" {
+		t.Errorf("list cost $%v, unpriced %v; want $%.4f with backup unpriced", deref(c.ListCostUSD), c.UnpricedModels, want)
 	}
 
 	var invalid *InvalidInputError
