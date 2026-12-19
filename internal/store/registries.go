@@ -2512,7 +2512,7 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 			if model == "" {
 				model = agentModelID(agentRaw)
 			}
-			if m := s.unpricedModel(ctx, s.db, groupID, model, agentFallbackModelID(agentRaw)); m != "" {
+			if m := s.unpricedModel(ctx, s.db, groupID, model, agentRaw); m != "" {
 				return nil, noPrice(m)
 			}
 		}
@@ -2838,10 +2838,10 @@ func (s *SessionMetadataStore) UpdateSessionWithBudget(
 					}
 					if newCfg.MaxListCost != nil {
 						if eval.ConsumedListCostUSD == nil {
-							return noPrice(eval.Unpriced)
+							return noPrice(eval.Model)
 						}
-						model, fallback := s.sessionModels(ctx, tx, groupID, modelAlias, agentID, agentVersion)
-						if m := s.unpricedModel(ctx, tx, groupID, model, fallback); m != "" {
+						model, agentRaw := s.sessionModel(ctx, tx, groupID, modelAlias, agentID, agentVersion)
+						if m := s.unpricedModel(ctx, tx, groupID, model, agentRaw); m != "" {
 							return noPrice(m)
 						}
 						if amt, ok := parseBudgetAmountFloat(newCfg.MaxListCost.Amount); ok && amt <= *eval.ConsumedListCostUSD {

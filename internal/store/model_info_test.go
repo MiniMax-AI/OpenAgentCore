@@ -268,7 +268,7 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	cost := func(sess *SessionMetadataRecord) *float64 {
-		_, usd := sessions.ListCost(ctx, sess)
+		_, usd, _ := sessions.ListCost(ctx, sess)
 		return usd
 	}
 	// What a harness reports for one model request.

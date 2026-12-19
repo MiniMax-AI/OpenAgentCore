@@ -66,10 +66,13 @@ type BudgetEvaluation struct {
 	Reason       string
 	WebhookArmed bool
 	BudgetJSON   contracts.RawJSON
-	// ConsumedListCostUSD is what the session has used, each model's tokens at that model's
-	// price: nil when one of them, or the session's own model, has none, and Unpriced names it.
+	// Model is the session's model, and ConsumedListCostUSD what the session has used, each
+	// model's tokens at that model's price: nil when the session's model has none.
+	// UnpricedModels are the models without a price whose tokens were counted at the
+	// session's model's price.
+	Model                 string
 	ConsumedListCostUSD   *float64
-	Unpriced              string
+	UnpricedModels        []string
 	ConsumedActiveSeconds float64
 	ConsumedTokens        int64
 	Usage                 SessionUsageSnapshot
@@ -598,14 +601,13 @@ func (s *UsageSegmentStore) EvaluateSessionBudget(ctx context.Context, sessions 
 	if s != nil {
 		activeMs, _ = s.SessionActiveMs(ctx, sessionID, nowMs)
 	}
-	model, _ := sessions.sessionModels(ctx, sessions.db, sess.GroupID, sess.ModelAlias, sess.AgentID, sess.AgentVersion)
+	model, _ := sessions.sessionModel(ctx, sessions.db, sess.GroupID, sess.ModelAlias, sess.AgentID, sess.AgentVersion)
 	usage, usd, unpriced := sessions.priceUsage(ctx, sessions.db, sess.GroupID, model, usage)
-	return evaluateBudgetFromInputs(sess.BudgetJSON, armedInt != 0, usd, unpriced, usage, activeMs)
+	return evaluateBudgetFromInputs(sess.BudgetJSON, armedInt != 0, model, usd, unpriced, usage, activeMs)
 }
 
-// sessionModels gives the model a session runs with, its own or its agent's, and its agent's
-// fallback model.
-func (s *SessionMetadataStore) sessionModels(ctx context.Context, q queryRunner, groupID, modelAlias, agentID string, agentVersion int64) (model, fallback string) {
+// sessionModel gives the model a session runs with, its own or its agent's, and its agent.
+func (s *SessionMetadataStore) sessionModel(ctx context.Context, q queryRunner, groupID, modelAlias, agentID string, agentVersion int64) (string, []byte) {
 	var rawAgent string
 	_ = q.QueryRowContext(ctx,
 		`SELECT body FROM agents WHERE group_id = ? AND agent_id = ? AND version = ?`,
@@ -614,14 +616,15 @@ func (s *SessionMetadataStore) sessionModels(ctx context.Context, q queryRunner,
 	if modelAlias == "" {
 		modelAlias = agentModelID([]byte(rawAgent))
 	}
-	return modelAlias, agentFallbackModelID([]byte(rawAgent))
+	return modelAlias, []byte(rawAgent)
 }
 
 // priceUsage splits usage by the model that served it and prices each part at that model's
 // cost. Tokens whose span names no model (written before spans named one, or an outcome
-// grader's) are the session's model's. The cost is nil when a model with tokens, or the
-// session's own model, has no price, and unpriced names it.
-func (s *SessionMetadataStore) priceUsage(ctx context.Context, q queryRunner, groupID, model string, usage SessionUsageSnapshot) (SessionUsageSnapshot, *float64, string) {
+// grader's) are the session's model's. A model without a price, such as one whose price was
+// removed after it served, has its tokens counted at the session's model's price and is
+// named in unpriced. The cost is nil only when the session's model has no price.
+func (s *SessionMetadataStore) priceUsage(ctx context.Context, q queryRunner, groupID, model string, usage SessionUsageSnapshot) (SessionUsageSnapshot, *float64, []string) {
 	rest := usage.TokenUsage
 	for _, t := range usage.ByModel {
 		rest.sub(t)
@@ -639,27 +642,56 @@ func (s *SessionMetadataStore) priceUsage(ctx context.Context, q queryRunner, gr
 		}
 	}
 	sort.Strings(aliases[1:])
+	base, _ := s.models.costOf(ctx, q, groupID, model)
+	if base == nil {
+		return priced, nil, nil
+	}
 	var usd float64
+	var unpriced []string
 	for _, alias := range aliases {
 		cost, _ := s.models.costOf(ctx, q, groupID, alias)
 		if cost == nil {
-			return priced, nil, alias
+			cost, unpriced = base, append(unpriced, alias)
 		}
 		t := priced.ByModel[alias]
 		usd += cost.USD(t.InputTokens, t.OutputTokens, t.CacheReadInputTokens, t.CacheCreationInputTokens)
 	}
-	return priced, &usd, ""
+	return priced, &usd, unpriced
 }
 
-// unpricedModel names a model that can serve a session and has no price: the session's model,
-// or its agent's fallback model where that is connected.
-func (s *SessionMetadataStore) unpricedModel(ctx context.Context, q queryRunner, groupID, model, fallback string) string {
+// unpricedModel names a model a session can run on that has no price: its model, its agent's
+// fallback model, or the model or fallback model of an agent its agent can call. Of these,
+// only the session's own model must be connected.
+func (s *SessionMetadataStore) unpricedModel(ctx context.Context, q queryRunner, groupID, model string, agentRaw []byte) string {
 	if cost, _ := s.models.costOf(ctx, q, groupID, model); cost == nil {
 		return model
 	}
-	if fallback != "" && fallback != model {
-		if cost, found := s.models.costOf(ctx, q, groupID, fallback); found && cost == nil {
-			return fallback
+	reachable := []string{agentFallbackModelID(agentRaw)}
+	refs, _, _ := extractPredefinedRefsFromRaw(contracts.RawJSON(agentRaw))
+	for _, ref := range refs {
+		var called contracts.AgentRef
+		switch r := ref.(type) {
+		case string:
+			called.ID = r
+		case map[string]any:
+			called.ID, _ = r["id"].(string)
+			if v, ok := safePositiveInt(r["version"]); ok {
+				called.Version = &v
+			}
+		}
+		if called.ID == "" || s.agents == nil {
+			continue
+		}
+		if raw, err := s.agents.GetAgent(ctx, groupID, called); err == nil && len(raw) > 0 {
+			reachable = append(reachable, agentModelID(raw), agentFallbackModelID(raw))
+		}
+	}
+	for _, alias := range reachable {
+		if alias == "" || alias == model {
+			continue
+		}
+		if cost, found := s.models.costOf(ctx, q, groupID, alias); found && cost == nil {
+			return alias
 		}
 	}
 	return ""
@@ -692,17 +724,16 @@ func noPrice(model string) error {
 	return &InvalidInputError{Message: fmt.Sprintf("budget.max_list_cost needs a price, and the model %q has none. Its administrator can set one in the model config.", model)}
 }
 
-// ListCost is what a session has used across its threads, split by the model that served it,
-// and what that cost at each model's price: nil when one of them, or the session's own model,
-// has none.
-func (s *SessionMetadataStore) ListCost(ctx context.Context, rec *SessionMetadataRecord) (SessionUsageSnapshot, *float64) {
+// ListCost is what a session has used across its threads, split by the model that served it;
+// what that cost at each model's price, nil when the session's model has none; and the models
+// without a price whose tokens were counted at the session's model's price.
+func (s *SessionMetadataStore) ListCost(ctx context.Context, rec *SessionMetadataRecord) (SessionUsageSnapshot, *float64, []string) {
 	usage, err := aggregateSessionUsageWithQueryer(ctx, s.db, rec.SessionID, false)
 	if err != nil {
 		usage = rec.Usage
 	}
-	model, _ := s.sessionModels(ctx, s.db, rec.GroupID, rec.ModelAlias, rec.AgentID, rec.AgentVersion)
-	usage, usd, _ := s.priceUsage(ctx, s.db, rec.GroupID, model, usage)
-	return usage, usd
+	model, _ := s.sessionModel(ctx, s.db, rec.GroupID, rec.ModelAlias, rec.AgentID, rec.AgentVersion)
+	return s.priceUsage(ctx, s.db, rec.GroupID, model, usage)
 }
 
 func evaluateSessionBudgetTx(
@@ -723,16 +754,17 @@ func evaluateSessionBudgetTx(
 	if err != nil {
 		return nil, err
 	}
-	model, _ := sessions.sessionModels(ctx, tx, groupID, modelAlias, agentID, agentVersion)
+	model, _ := sessions.sessionModel(ctx, tx, groupID, modelAlias, agentID, agentVersion)
 	usage, usd, unpriced := sessions.priceUsage(ctx, tx, groupID, model, usage)
-	return evaluateBudgetFromInputs(budgetJSON, webhookArmed, usd, unpriced, usage, activeMs)
+	return evaluateBudgetFromInputs(budgetJSON, webhookArmed, model, usd, unpriced, usage, activeMs)
 }
 
 func evaluateBudgetFromInputs(
 	budgetJSON contracts.RawJSON,
 	webhookArmed bool,
+	model string,
 	listCostUSD *float64,
-	unpriced string,
+	unpriced []string,
 	usage SessionUsageSnapshot,
 	activeMs int64,
 ) (*BudgetEvaluation, error) {
@@ -742,8 +774,9 @@ func evaluateBudgetFromInputs(
 	ev := &BudgetEvaluation{
 		WebhookArmed:          webhookArmed,
 		BudgetJSON:            budgetJSON,
+		Model:                 model,
 		ConsumedListCostUSD:   listCostUSD,
-		Unpriced:              unpriced,
+		UnpricedModels:        unpriced,
 		ConsumedActiveSeconds: activeSec,
 		ConsumedTokens:        totalTokens,
 		Usage:                 usage,

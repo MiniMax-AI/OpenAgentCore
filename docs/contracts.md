@@ -253,14 +253,17 @@ and `budget.max_list_cost` is counted from `usage.by_model`, each model's tokens
 model's `info.cost`: input and output tokens at `input` and `output`, cache reads and writes
 at `cache_read` and `cache_write`, or at `input` where the model has no price for them. Other
 prices the catalog may list (per tier, per modality) are not used. A cost budget needs a
-price for the session's model, for its agent's fallback model where that is connected, and
-for any model that has served the session: creating or updating a session with
-`max_list_cost` answers `400` and names a model without `cost`. Token and time budgets do not
-need a price.
+price for each model the session can run on: its model, its agent's fallback model, and the
+model and fallback model of each agent its agent can call. Creating or updating a session
+with `max_list_cost` answers `400` and names a model without `cost`; a fallback model or a
+called agent's model that is not connected needs none. Token and time budgets do not need a
+price.
 
-On `/v1`, a session's `usage.list_cost` is what its tokens have cost,
-`{"amount": "0.004200", "currency": "USD"}`, or `null` when the session's model, or a model
-that served it, has no price.
+A model that serves the session without a price, such as one whose price was removed later,
+has its tokens counted at the price of the session's model, so the limit still holds. On
+`/v1`, `usage.unpriced_models` names such models, and `usage.list_cost` is what the tokens
+have cost, `{"amount": "0.004200", "currency": "USD"}`. It is `null` only when the session's
+own model has no price; a cost limit cannot be held then.
 
 ### Automations
 

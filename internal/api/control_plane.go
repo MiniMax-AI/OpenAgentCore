@@ -1474,16 +1474,18 @@ func (cp *ControlPlane) presentSession(ctx context.Context, rec *store.SessionMe
 	var usageVal any
 	if dialect == contracts.DialectMA {
 		// list_cost is what the session has used, each model's tokens at that model's price,
-		// null when one of them has none.
-		usage, usd := cp.Sessions.ListCost(ctx, rec)
+		// null when the session's model has none. unpriced_models are the models without a
+		// price whose tokens it counts at the session's model's price.
+		usage, usd, unpriced := cp.Sessions.ListCost(ctx, rec)
 		var listCost any
 		if usd != nil {
 			listCost = map[string]any{"amount": strconv.FormatFloat(*usd, 'f', 6, 64), "currency": "USD"}
 		}
 		usageVal = struct {
 			store.SessionUsageSnapshot
-			ListCost any `json:"list_cost"`
-		}{usage, listCost}
+			ListCost       any      `json:"list_cost"`
+			UnpricedModels []string `json:"unpriced_models,omitempty"`
+		}{usage, listCost, unpriced}
 	}
 	var vaultIDs []string
 	_ = json.Unmarshal(rec.VaultIDsJSON, &vaultIDs)
