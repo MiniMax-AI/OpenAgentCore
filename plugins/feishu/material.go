@@ -304,7 +304,7 @@ type outbound struct {
 //
 // The result is kept until the message is posted (see posted): posting may have to be
 // tried many times, and composing again would download everything from Feishu again.
-func (s *Service) compose(ctx context.Context, rt *runtime, conv *conversation, m *message, in stored, fresh bool) (*outbound, error) {
+func (s *Service) compose(ctx context.Context, rt *runtime, conv *conversation, m *message, in stored, fresh, notify bool) (*outbound, error) {
 	s.mu.Lock()
 	out := s.composed[m.ID]
 	s.mu.Unlock()
@@ -312,7 +312,7 @@ func (s *Service) compose(ctx context.Context, rt *runtime, conv *conversation, 
 		return out, nil
 	}
 	c := &composer{s: s, ctx: ctx, rt: rt, session: conv.SessionID}
-	text := []string{sourceLine(conv, m)}
+	text := []string{sourceLine(conv, m, notify)}
 	quoted, err := c.quote(conv, in.ParentID, fresh)
 	if err != nil {
 		return nil, err

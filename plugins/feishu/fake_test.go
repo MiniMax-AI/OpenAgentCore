@@ -24,23 +24,23 @@ import (
 // lets a test deliver message events to a connected bot, and serves the messages and the
 // message resources a test gives it.
 type fakeFeishu struct {
-	mu        sync.Mutex
-	apps      map[string]string // app ID -> the secret Feishu knows
-	handlers  map[string]func(context.Context, Message) error
-	replies   []fakeReply
-	notices   []struct{ root, text string }
-	noticeErr error
-	dropAck   bool
-	byUUID    map[string]string
-	cards     map[string][]string    // card message ID -> every version, oldest first
-	failSend  error                  // makes ReplyCard and UpdateCard fail
-	refuse    func(card string) bool // cards Feishu will not take as an update
-	recalled  map[string]bool        // messages that can no longer be replied to
-	messages  map[string]Message     // what Fetch returns, by message ID
-	resources map[string][]byte      // what Resource returns, by "message ID/key/kind"
-	failures  map[string]error       // what Fetch (by message ID) or Resource (by key) fails with
-	asked     map[string]int         // how often each resource or message was asked for
-	tokens    map[string]string      // the tenant token each app is given, by app ID
+	mu           sync.Mutex
+	apps         map[string]string // app ID -> the secret Feishu knows
+	handlers     map[string]func(context.Context, Message) error
+	replies      []fakeReply
+	notices      []struct{ root, text string }
+	noticeAckErr error
+	dropAck      bool
+	byUUID       map[string]string
+	cards        map[string][]string    // card message ID -> every version, oldest first
+	failSend     error                  // makes ReplyCard and UpdateCard fail
+	refuse       func(card string) bool // cards Feishu will not take as an update
+	recalled     map[string]bool        // messages that can no longer be replied to
+	messages     map[string]Message     // what Fetch returns, by message ID
+	resources    map[string][]byte      // what Resource returns, by "message ID/key/kind"
+	failures     map[string]error       // what Fetch (by message ID) or Resource (by key) fails with
+	asked        map[string]int         // how often each resource or message was asked for
+	tokens       map[string]string      // the tenant token each app is given, by app ID
 }
 
 type fakeReply struct {
@@ -145,7 +145,7 @@ func (b *fakeBot) ReplyText(_ context.Context, root, text, uuid string) (string,
 		b.f.byUUID[uuid] = fmt.Sprintf("om_notice_%d", len(b.f.notices)+1)
 		b.f.notices = append(b.f.notices, struct{ root, text string }{root, text})
 	}
-	return b.f.byUUID[uuid], b.f.noticeErr
+	return b.f.byUUID[uuid], b.f.noticeAckErr
 }
 
 func (b *fakeBot) Fetch(_ context.Context, messageID string) (Message, error) {

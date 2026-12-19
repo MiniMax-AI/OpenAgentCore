@@ -13,20 +13,43 @@ import (
 const outcomeQuestion = "input_needed"
 
 var (
-	cardMention = regexp.MustCompile("(?is)(```.*?```|`[^`\\n]*`)|" + `<at\s+(?:id|user_id|email)\s*=[^<>]*>([^<]*)</at>`)
-	atStart     = regexp.MustCompile(`(?i)<at(\s+(?:id|user_id|email)\s*=)`)
-	openID      = regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`)
+	codeOrMention = regexp.MustCompile("(?is)(```.*?```|`[^`\\n]*`)|" + `<at\s+(?:id|user_id|email)\s*=[^<>]*>([^<]*)</at>`)
+	mentionOpen   = regexp.MustCompile(`(?i)<at(\s+(?:id|user_id|email)\s*=)`)
+	openID        = regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`)
 )
 
-func (s *Service) finishCard(ctx context.Context, m *message, status string, shown bool) error {
+// withoutMentions is an answer that mentions no one: outside code a mention becomes the name
+// it shows, and any mention markup left, in code too, is escaped.
+func withoutMentions(text string) string {
+	text = strings.TrimSpace(codeOrMention.ReplaceAllString(text, "$1$2"))
+	return mentionOpen.ReplaceAllString(text, "&lt;at$1")
+}
+
+// notifiesIn says whether the bot mentions people in this conversation's topic.
+func (b *bot) notifiesIn(conv *conversation) bool {
+	return b.Notify && b.Groups && conv.ChatType == "group"
+}
+
+func (s *Service) finishCard(ctx context.Context, m *message, status string, shown, notify bool) error {
+	mention := shown && notify && (status == cardCompleted || status == outcomeQuestion || status == cardWaiting || status == cardFailed)
 	next := stateDone
-	if shown && m.Notify && (status == cardCompleted || status == outcomeQuestion || status == cardWaiting || status == cardFailed) {
+	if mention {
 		next = stateNotice
-	} else if status == outcomeQuestion {
-		status = cardCompleted
 	}
-	_, err := s.setMessage(ctx, m, next, status, m.State)
+	_, err := s.setMessage(ctx, m, next, questionOnlyIfMentioned(status, mention), m.State)
 	return err
+}
+
+func questionOnlyIfMentioned(status string, mentioned bool) string {
+	if status == outcomeQuestion && !mentioned {
+		return cardCompleted
+	}
+	return status
+}
+
+// rejected is a message the server refused: it never joined a turn.
+func (m *message) rejected() bool {
+	return m.StartSeq == 0 && m.Outcome == cardFailed
 }
 
 type responder struct {
@@ -34,95 +57,102 @@ type responder struct {
 	at int64
 }
 
-func (q *message) responders(topic string, turn []*message) []responder {
+func (q *message) responders(topic string, newestFirst []*message) []responder {
+	opener := newestFirst[len(newestFirst)-1]
 	var people []responder
-	for i, msg := range turn {
+	for _, msg := range newestFirst {
 		in := msg.input()
-		if in.SentAt < q.QuestionAt {
+		if in.SentAt < q.QuestionFirstAttemptAt {
 			continue
 		}
-		if parent := in.ParentID; parent != "" && parent != topic {
-			if parent != q.CardID && parent != q.NoticeID {
-				continue
-			}
-		} else if i != len(turn)-1 {
-			continue
+		var answers bool
+		if parent := in.ParentID; parent == "" || parent == topic {
+			answers = msg == opener
+		} else {
+			answers = parent == q.CardID || parent == q.NoticeID
 		}
-		people = append(people, responder{msg.SenderID, in.SentAt})
+		if answers {
+			people = append(people, responder{msg.SenderID, in.SentAt})
+		}
 	}
 	return people
 }
 
 var errPendingMention = errors.New("waiting for the question's mention ID")
 
-func (s *Service) topicMentions(ctx context.Context, conv *conversation, m *message) (string, error) {
+// taskPeople walks back from m over the messages of its turn and the questions answered on
+// the way, to the requester who opened the task and the people who answered its questions.
+func (s *Service) taskPeople(ctx context.Context, conv *conversation, m *message) (requester string, answers []responder, err error) {
 	turn := []*message{m}
 	var rejectedAt int64
-	var replies []responder
 	for before := m.ID; ; {
 		var prev message
 		err := s.db.QueryRowContext(ctx, `SELECT id, sender_id, state, outcome, created_at, question_at, start_seq, card_id, notice_id, kind, body
 			FROM plugin_feishu_messages WHERE conversation_id = ? AND session_id = ? AND id < ?
 			AND (start_seq > 0 OR (? AND outcome = ?)) ORDER BY id DESC LIMIT 1`,
 			conv.ID, m.SessionID, before, rejectedAt == 0, cardFailed).
-			Scan(&before, &prev.SenderID, &prev.State, &prev.Outcome, &prev.CreatedAt, &prev.QuestionAt, &prev.StartSeq, &prev.CardID, &prev.NoticeID, &prev.Kind, &prev.Body)
+			Scan(&before, &prev.SenderID, &prev.State, &prev.Outcome, &prev.CreatedAt, &prev.QuestionFirstAttemptAt, &prev.StartSeq, &prev.CardID, &prev.NoticeID, &prev.Kind, &prev.Body)
 		if errors.Is(err, sql.ErrNoRows) {
 			break
 		}
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		if prev.StartSeq == 0 {
+		if prev.rejected() {
 			rejectedAt = prev.input().SentAt
 			continue
 		}
-		if prev.Outcome == outcomeQuestion && rejectedAt < prev.QuestionAt {
+		if prev.Outcome == outcomeQuestion && rejectedAt < prev.QuestionFirstAttemptAt {
 			// A reply can name the mention before Feishu has returned its ID.
 			if prev.State == stateNotice {
-				return "", errPendingMention
+				return "", nil, errPendingMention
 			}
 			people := prev.responders(conv.Topic, turn)
 			if len(people) == 0 {
 				break
 			}
-			replies = append(replies, people...)
+			answers = append(answers, people...)
 			turn = turn[:0]
-		} else if prev.Outcome != cardMerged || turn[0].StartSeq == 0 {
+		} else if prev.Outcome != cardMerged || turn[0].rejected() {
 			break
 		}
 		turn = append(turn, &prev)
 		rejectedAt = 0
 	}
+	return turn[len(turn)-1].SenderID, answers, nil
+}
+
+// mentionText mentions the requester and the latest other person who answered a question.
+func mentionText(requester string, answers []responder) string {
 	tag := func(id string) string { return fmt.Sprintf(`<at user_id="%s"></at>`, id) }
-	owner := turn[len(turn)-1].SenderID
 	var tags []string
-	if openID.MatchString(owner) {
-		tags = append(tags, tag(owner))
+	if openID.MatchString(requester) {
+		tags = append(tags, tag(requester))
 	}
 	var latest responder
-	for _, p := range replies {
-		if p.id != owner && openID.MatchString(p.id) && (latest.id == "" || p.at > latest.at) {
+	for _, p := range answers {
+		if p.id != requester && openID.MatchString(p.id) && (latest.id == "" || p.at > latest.at) {
 			latest = p
 		}
 	}
 	if latest.id != "" {
 		tags = append(tags, tag(latest.id))
 	}
-	return strings.Join(tags, " "), nil
+	return strings.Join(tags, " ")
 }
 
-func (s *Service) notifyTopic(ctx context.Context, rt *runtime, conv *conversation, m *message) error {
-	if m.Notify && conv.SessionID == m.SessionID && (m.NoticeAt == 0 || time.Since(time.UnixMilli(m.NoticeAt)) < cardSendWindow) {
-		text, err := s.topicMentions(ctx, conv, m)
+func (s *Service) notifyTopic(ctx context.Context, rt *runtime, conv *conversation, m *message, notify bool) error {
+	if notify && conv.SessionID == m.SessionID && (m.NoticeUUIDWindowStart == 0 || time.Since(time.UnixMilli(m.NoticeUUIDWindowStart)) < cardSendWindow) {
+		requester, answers, err := s.taskPeople(ctx, conv, m)
 		if errors.Is(err, errPendingMention) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if text != "" {
-			if m.NoticeAt == 0 {
-				m.NoticeAt = now()
+		if text := mentionText(requester, answers); text != "" {
+			if m.NoticeUUIDWindowStart == 0 {
+				m.NoticeUUIDWindowStart = now()
 				if ok, err := s.setMessage(ctx, m, stateNotice, m.Outcome, stateNotice); err != nil || !ok {
 					return err
 				}

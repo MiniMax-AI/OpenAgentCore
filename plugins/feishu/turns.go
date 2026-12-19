@@ -75,9 +75,9 @@ func (s *Service) advance(convID int64, wait bool) {
 		return
 	}
 	var running int64 // the latest message that is running
+	notify := b.notifiesIn(conv)
 	for i := range open {
 		m := &open[i]
-		m.Notify = b.Notify && b.Groups && conv.ChatType == "group"
 		if m.State == stateNew {
 			if err := s.accept(ctx, rt, conv, m); err != nil {
 				s.retryLater(rt, m, "answered", err)
@@ -99,11 +99,12 @@ func (s *Service) advance(convID int64, wait bool) {
 				return
 			}
 		case stateRunning:
-			s.follow(rt, conv, *m)
+			s.follow(rt, conv, *m, notify)
 			running = m.ID
 		}
-		if m.State == stateNotice && (running == 0 || m.StartSeq == 0) {
-			if err := s.notifyTopic(rt.ctx, rt, conv, m); err != nil {
+		earlierMayStillMerge := running != 0 && !m.rejected()
+		if m.State == stateNotice && !earlierMayStillMerge {
+			if err := s.notifyTopic(rt.ctx, rt, conv, m, notify); err != nil {
 				s.retryLater(rt, m, "notified", err)
 			}
 		}
@@ -217,13 +218,13 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 //
 // It is a plain sentence on purpose. A bracketed line of key=value pairs reads to a model
 // like the context some other product injects, and one model then answered as that product.
-func sourceLine(conv *conversation, m *message) string {
+func sourceLine(conv *conversation, m *message, notify bool) string {
 	where := "a Feishu private chat"
 	if conv.ChatType != "p2p" {
 		where = "a topic of a Feishu group"
 	}
 	line := fmt.Sprintf(sourceHead+"%s %s from %s). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
-	if m.Notify {
+	if notify {
 		line += " The plugin mentions people for you. Do not tag anyone or send a separate reminder. Use 'Input needed' for confirmation requests too."
 	}
 	return line
@@ -237,6 +238,7 @@ func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 // the conversation has none, and starts following it. An error means: try again later.
 // A refusal by the server is final and goes on the card.
 func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conversation, m *message) error {
+	notify := b.notifiesIn(conv)
 	fail := func(ae *apiError) error {
 		s.posted(m)
 		reason := pick(rt.english,
@@ -245,7 +247,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		m.SessionID = conv.SessionID
 		card := turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status))
 		err := s.thrice(ctx, func() error { return rt.ops.UpdateCard(ctx, m.CardID, card) })
-		return s.finishCard(ctx, m, cardFailed, err == nil)
+		return s.finishCard(ctx, m, cardFailed, err == nil, notify)
 	}
 	// A message found in "posting" was being posted when the plugin stopped: it may be in
 	// the session already.
@@ -280,7 +282,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		// What the message carries is fetched and attached before the message is posted. All
 		// of it can be done again, as after a restart: a file the session has is not
 		// attached twice, and the note has one uuid.
-		out, err := s.compose(ctx, rt, conv, m, in, fresh)
+		out, err := s.compose(ctx, rt, conv, m, in, fresh, notify)
 		if err == nil && out.note != "" {
 			target, inThread := replyTo(conv, m)
 			if _, _, err = rt.ops.ReplyCard(ctx, target, inThread, plainNote(out.note), cardUUID(m.MessageID+" note")); errors.Is(err, ErrRefused) {
@@ -314,7 +316,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 	if _, err := s.setMessage(ctx, m, stateRunning, "", statePosting); err != nil {
 		return err
 	}
-	s.follow(rt, conv, *m)
+	s.follow(rt, conv, *m, notify)
 	return nil
 }
 
@@ -323,7 +325,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 // so a turn's answer is on one card. One goroutine per message; calling it again for the same
 // message does nothing. All it needs is in the message's row, so a message found running
 // after a restart is followed the same way.
-func (s *Service) follow(rt *runtime, conv *conversation, m message) {
+func (s *Service) follow(rt *runtime, conv *conversation, m message, notify bool) {
 	s.mu.Lock()
 	if s.following[m.ID] != nil {
 		s.mu.Unlock()
@@ -334,7 +336,7 @@ func (s *Service) follow(rt *runtime, conv *conversation, m message) {
 	s.mu.Unlock()
 
 	s.spawn(func() {
-		finished := s.followTurn(ctx, rt, &m)
+		finished := s.followTurn(ctx, rt, &m, notify)
 		cancel()
 		s.mu.Lock()
 		delete(s.following, m.ID)
@@ -345,7 +347,7 @@ func (s *Service) follow(rt *runtime, conv *conversation, m message) {
 	})
 }
 
-func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (finished bool) {
+func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message, notify bool) (finished bool) {
 	events := make(chan sessionEvent, 64)
 	gone := make(chan error, 1)
 	go func() {
@@ -368,10 +370,10 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
 		// Feishu can display a question before acknowledging the update. Remember
 		// the first attempt across restarts so a reply in between still counts.
-		if _, question := questionBody(v.answer()); m.Notify && status == cardCompleted && question {
+		if _, question := questionBody(v.answer()); notify && status == cardCompleted && question {
 			status = outcomeQuestion
-			if m.QuestionAt == 0 {
-				m.QuestionAt = now()
+			if m.QuestionFirstAttemptAt == 0 {
+				m.QuestionFirstAttemptAt = now()
 				if ok, err := s.setMessage(ctx, m, stateRunning, "", stateRunning); err != nil || !ok {
 					return false
 				}
@@ -389,7 +391,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			if err == nil || errors.Is(err, ErrRefused) {
-				return s.finishCard(ctx, m, status, err == nil) == nil
+				return s.finishCard(ctx, m, status, err == nil, notify) == nil
 			}
 			if attempt == 4 {
 				log.Printf("feishu: bot %s: the final card of message %s is not updated yet, will try again: %v", rt.id, m.MessageID, err)
@@ -443,9 +445,8 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			v.apply(ev)
-			if m.Notify && ev.Type == "agent.message" {
-				v.Text = strings.TrimSpace(cardMention.ReplaceAllString(v.Text, "$1$2"))
-				v.Text = atStart.ReplaceAllString(v.Text, "&lt;at$1")
+			if notify && ev.Type == "agent.message" {
+				v.Text = withoutMentions(v.Text)
 			}
 			dirty = true
 			if ev.Type == "session.error" && ev.Error != nil && ev.Error.Type == contracts.SessionErrorHarnessNotInstalled {

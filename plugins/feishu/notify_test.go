@@ -125,7 +125,7 @@ func TestTopicMentionsSeparateQueuedRequestsFromAnswers(t *testing.T) {
 }
 
 func TestTopicMentionsUseTheQuestionActuallyRepliedTo(t *testing.T) {
-	q := message{CardID: "card", NoticeID: "mention", QuestionAt: 10}
+	q := message{CardID: "card", NoticeID: "mention", QuestionFirstAttemptAt: 10}
 	reply := func(sender, parent string, at int64) *message {
 		return &message{SenderID: sender, CreatedAt: at, Kind: kindMessage, Body: toJSON(stored{ParentID: parent})}
 	}
@@ -172,7 +172,7 @@ func TestTopicMentionsWaitForTheParentAndUseSendOrder(t *testing.T) {
 	w.svc.notifyNewBots = true
 	w.addBot()
 	w.feishu.mu.Lock()
-	w.feishu.noticeErr = errors.New("lost acknowledgement")
+	w.feishu.noticeAckErr = errors.New("lost acknowledgement")
 	w.feishu.messages["om_notice_1"] = groupText("om_notice_1", "root", "ou_bot", "mention")
 	w.feishu.mu.Unlock()
 	w.posted(1, 1, groupText("root", "", "ou_a", "@_user_1 start", atBot))
@@ -188,7 +188,7 @@ func TestTopicMentionsWaitForTheParentAndUseSendOrder(t *testing.T) {
 	w.server.emit(1, evTake, evSay("Combined result"), evIdle("end_turn"))
 	waitFor(t, "answer despite missing receipt", func() bool { return strings.Contains(w.feishu.card(3), "Combined result") })
 	w.feishu.mu.Lock()
-	w.feishu.noticeErr = nil
+	w.feishu.noticeAckErr = nil
 	w.feishu.mu.Unlock()
 	w.wantNotice(2, "root", tagA+` <at user_id="ou_c"></at>`)
 }
@@ -198,14 +198,14 @@ func TestMentionRetryAfterRestartDoesNotReplayTask(t *testing.T) {
 	w.svc.notifyNewBots = true
 	w.addBot()
 	w.feishu.mu.Lock()
-	w.feishu.noticeErr = errors.New("lost reply")
+	w.feishu.noticeAckErr = errors.New("lost reply")
 	w.feishu.mu.Unlock()
 	w.posted(1, 1, groupText("start", "", "ou_a", "@_user_1 work", atBot))
 	w.finish(1, 1, "Delivery")
 	w.wantNotice(1, "start", tagA)
 	w.svc.Close()
 	w.feishu.mu.Lock()
-	w.feishu.noticeErr = nil
+	w.feishu.noticeAckErr = nil
 	updates := len(w.feishu.cards["om_card_1"])
 	w.feishu.mu.Unlock()
 	w.start()

@@ -248,21 +248,20 @@ const (
 
 // message is a row of plugin_feishu_messages: an inbound message and the turn it became.
 type message struct {
-	ID         int64
-	Notify     bool
-	MessageID  string
-	SenderID   string
-	Kind, Body string
-	State      string
-	Outcome    string
-	NoticeID   string
-	QuestionAt int64
-	NoticeAt   int64
-	SessionID  string
-	CardID     string // the message ID of the card that answers it
-	ThreadID   string // the thread of the incoming message or the first reply
-	StartSeq   int64  // where its user message is in the session's log; its turn is read from there
-	CreatedAt  int64
+	ID                     int64
+	MessageID              string
+	SenderID               string
+	Kind, Body             string
+	State                  string
+	Outcome                string
+	NoticeID               string
+	QuestionFirstAttemptAt int64
+	NoticeUUIDWindowStart  int64
+	SessionID              string
+	CardID                 string // the message ID of the card that answers it
+	ThreadID               string // the thread of the incoming message or the first reply
+	StartSeq               int64  // where its user message is in the session's log; its turn is read from there
+	CreatedAt              int64
 }
 
 // openMessages returns a conversation's unfinished messages in the order they arrived.
@@ -276,7 +275,7 @@ func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]mes
 	var out []message
 	for rows.Next() {
 		var m message
-		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.Outcome, &m.QuestionAt, &m.NoticeAt, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.Outcome, &m.QuestionFirstAttemptAt, &m.NoticeUUIDWindowStart, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -296,7 +295,7 @@ func (s *Service) lastStop(ctx context.Context, conversationID int64) (int64, er
 // state the caller saw, and reports whether it wrote anything.
 func (s *Service) setMessage(ctx context.Context, m *message, state, outcome, fromState string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, notice_id = ?, question_at = ?, notice_at = ?, session_id = ?, card_id = ?, thread_id = ?, start_seq = ?
-		WHERE id = ? AND state = ?`, state, outcome, m.NoticeID, m.QuestionAt, m.NoticeAt, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
+		WHERE id = ? AND state = ?`, state, outcome, m.NoticeID, m.QuestionFirstAttemptAt, m.NoticeUUIDWindowStart, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
 	if err != nil {
 		return false, err
 	}
