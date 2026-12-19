@@ -329,6 +329,22 @@ test('imageAttachments names each image after its input event, under the session
   assert.deepEqual(imageAttachments({ seq: 1, body: { content: [{ type: 'text', text: 'hi' }] } }), []);
 });
 
+test('an image that names its file of the session is that file, and one that names another path is not', async () => {
+  const source = { type: 'base64', media_type: 'image/png', data: 'QUJD' };
+  const named = (mount_path) => imageAttachments({ seq: 7, body: { content: [{ type: 'image', source, mount_path }] } })[0];
+  assert.deepEqual(named('/mnt/session/uploads/om_1/photo.png'), {
+    type: 'image', mimeType: 'image/png', fileName: 'photo.png', filePath: '/mnt/session/uploads/om_1/photo.png', dataUrl: 'data:image/png;base64,QUJD',
+  });
+  for (const other of ['/workspace/photo.png', '/mnt/session/uploads/a/../photo.png', '/mnt/session/uploads//photo.png', '/mnt/session/uploads/a/', 'mnt/session/uploads/a.png', 7]) {
+    assert.equal(named(other).filePath, '/mnt/session/uploads/sevt_7/image-1.png', String(other));
+  }
+  const attached = [];
+  const drive = { ports: { files: { attach: async (mountPath) => attached.push(mountPath) } } };
+  const r = await createAssetMaterializer(drive).materialize({ messageIndex: 1, attachmentIndex: 0, attachment: named('/mnt/session/uploads/om_1/photo.png') });
+  assert.equal(r.filePath, '/mnt/session/uploads/om_1/photo.png');
+  assert.deepEqual(attached, ['/mnt/session/uploads/om_1/photo.png']);
+});
+
 test('the asset materializer attaches the original bytes at the path the reminder names', async () => {
   const attached = [];
   const drive = { ports: { files: { attach: async (mountPath, mimeType, bytes) => attached.push({ mountPath, mimeType, bytes }) } } };

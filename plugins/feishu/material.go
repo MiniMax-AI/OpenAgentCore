@@ -205,7 +205,13 @@ func (c *composer) carry(messageID string, files []attachment, quoted bool) (lin
 		}
 		if shown {
 			c.shown += len(data)
-			c.images = append(c.images, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": kind, "data": base64.StdEncoding.EncodeToString(data)}})
+			block := map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": kind, "data": base64.StdEncoding.EncodeToString(data)}}
+			// The image is that file of the session: an engine that keeps images as files
+			// keeps this one there, not a copy.
+			if c.info.Attached[path] {
+				block["mount_path"] = path
+			}
+			c.images = append(c.images, block)
 		}
 		switch line := fmt.Sprintf("- %s (%s): ", f.label(true), about); {
 		case c.info.Attached[path] && shown:

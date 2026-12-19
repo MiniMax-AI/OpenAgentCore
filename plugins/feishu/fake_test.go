@@ -612,7 +612,11 @@ func (s *fakeServer) shown(n int) []string {
 	for _, block := range sess.contents[len(sess.contents)-1][1:] {
 		source, _ := block["source"].(map[string]any)
 		data, _ := base64.StdEncoding.DecodeString(fmt.Sprint(source["data"]))
-		out = append(out, fmt.Sprintf("%v %v %v: %s", block["type"], source["type"], source["media_type"], data))
+		about := fmt.Sprintf("%v %v %v", block["type"], source["type"], source["media_type"])
+		if path, ok := block["mount_path"]; ok {
+			about += fmt.Sprintf(", the file %v", path)
+		}
+		out = append(out, fmt.Sprintf("%s: %s", about, data))
 	}
 	return out
 }

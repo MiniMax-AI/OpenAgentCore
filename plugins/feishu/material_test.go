@@ -71,7 +71,7 @@ func TestAnImageIsSavedForTheAgentAndShownToAModelThatReadsImages(t *testing.T) 
 	if got != want {
 		t.Errorf("posted:\n%s\nwant:\n%s", got, want)
 	}
-	if shown := w.server.shown(1); !reflect.DeepEqual(shown, []string{"image base64 image/png: " + string(pngBytes)}) {
+	if shown := w.server.shown(1); !reflect.DeepEqual(shown, []string{"image base64 image/png, the file /mnt/session/uploads/om_1/image-1.png: " + string(pngBytes)}) {
 		t.Errorf("shown to the model: %q", shown)
 	}
 	if files := w.server.mounted(1); !reflect.DeepEqual(files, map[string]string{"/mnt/session/uploads/om_1/image-1.png": string(pngBytes)}) {
@@ -135,7 +135,7 @@ func TestRichTextKeepsItsStructureLinksAndImages(t *testing.T) {
 	if body(got) != want {
 		t.Errorf("posted:\n%s\nwant:\n%s", body(got), want)
 	}
-	if shown := w.server.shown(1); len(shown) != 2 || !strings.HasPrefix(shown[1], "image base64 image/gif: GIF89a") {
+	if shown := w.server.shown(1); len(shown) != 2 || !strings.HasPrefix(shown[1], "image base64 image/gif, the file /mnt/session/uploads/om_post/image-2.gif: GIF89a") {
 		t.Errorf("shown to the model: %q", shown)
 	}
 	if sess := w.server.sessionN(1); sess.title != "# Plan" {
@@ -432,7 +432,7 @@ func TestWithoutASandboxAnImageIsOnlyShownAndAFileIsRefused(t *testing.T) {
 	if want := "This message carries:\n- image 1 (image/png, 20 bytes): attached here as an image. It is not saved as a file: this installation has no sandbox running for the Agent to open files in"; body(got) != want {
 		t.Errorf("an image without a sandbox:\n%s", body(got))
 	}
-	if shown := w.server.shown(1); len(shown) != 1 {
+	if shown := w.server.shown(1); !reflect.DeepEqual(shown, []string{"image base64 image/png: " + string(pngBytes)}) {
 		t.Errorf("shown to the model: %q", shown)
 	}
 	w.finish(1, 1, "A picture.")
