@@ -424,7 +424,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				kind = "loop_tool"
 				svc = "web-fetch"
 				comp = "Web Fetch Gateway"
-			case b.Dispatch != nil && b.Dispatch.Kind == "sandbox":
+			case b.Dispatch != nil && (b.Dispatch.Kind == "sandbox" || b.Dispatch.Kind == "sandbox_ops"):
 				kind = "sandbox_tool"
 				svc = "microvm-worker"
 				comp = "Sandbox Worker"

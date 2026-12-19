@@ -229,6 +229,10 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				if got, want := w.answeredBy(sid), []string{"up", "up"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("answered by %q, want %q", got, want)
 				}
+				got, err := modelRequests(in, sid)
+				if want := "[down:1 error down:2 error up:1 success down:1 error down:2 error up:1 success]"; err != nil || fmt.Sprint(got) != want {
+					t.Errorf("model requests %v, %v, want %s", got, err, want)
+				}
 			})
 
 			t.Run("a primary that refuses the credentials is left at once", func(t *testing.T) {
