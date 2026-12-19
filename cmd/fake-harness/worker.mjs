@@ -1,7 +1,8 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 class OwnershipLostError extends Error {
@@ -30,7 +31,7 @@ class ToolCallClosedError extends Error {
 
 
 
-function defineMethods(specMap) {
+export function defineMethods(specMap) {
   return Object.freeze({ ...specMap });
 }
 
@@ -67,7 +68,7 @@ const SESSION_LOG_METHODS = defineMethods({
   'log.archiveRecords': {},
 });
 
-const RUNNER_METHODS = defineMethods({
+export const RUNNER_METHODS = defineMethods({
   ...SESSION_LOG_METHODS,
   'bell.rings': { wait: { arg: 1, maxMs: 25_000 } },
   'agents.getAgent': {},
@@ -86,7 +87,7 @@ const SANDBOX_METHODS = defineMethods({
   'resources.read': {},
 });
 
-function fetchSend({ url, token, headers: extraHeaders, timeoutMs = 30_000 } = {}) {
+export function fetchSend({ url, token, headers: extraHeaders, timeoutMs = 30_000 } = {}) {
   return async (payload, { signal, waitMs } = {}) => {
     const reqTimeout = Math.max(timeoutMs, (Number(waitMs) || 0) + 10_000);
     const ac = new AbortController();
@@ -158,7 +159,7 @@ function hydrateRpcError(rpcErr) {
   return err;
 }
 
-function createRpcClient({ table = {}, send, retryForMs = 5_000, onRetry } = {}) {
+export function createRpcClient({ table = {}, send, retryForMs = 5_000, onRetry } = {}) {
   return {
     async call(method, params = [], signal) {
       const spec = table[method] ?? {};
@@ -224,7 +225,7 @@ function setNested(root, pathParts, val) {
   cur[pathParts[pathParts.length - 1]] = val;
 }
 
-function clientOf(table, rpcClient, signalOf) {
+export function clientOf(table, rpcClient, signalOf) {
   const root = {};
   const boundCreators = new Map();
 
@@ -980,7 +981,9 @@ async function main() {
   process.exit(0);
 }
 
-main().catch((err) => {
-  console.error('[worker] fatal:', err?.stack ?? err);
-  process.exit(1);
-});
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('[worker] fatal:', err?.stack ?? err);
+    process.exit(1);
+  });
+}
