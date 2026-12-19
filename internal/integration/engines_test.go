@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -328,6 +329,13 @@ func message(text string) map[string]any {
 	return map[string]any{"type": "user.message", "content": []map[string]any{{"type": "text", "text": text}}}
 }
 
+func fakeSessionFromBeforeBindings(t *testing.T, db *sql.DB, sid, version string) {
+	t.Helper()
+	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = ?, harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, version, sid); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An installation whose only harness is the test harness runs sessions, cancels one, and
 // runs an approved command in a sandbox with its worker. Its sessions keep the build they
 // started with when the default changes, stop with the reason when that build is gone,
@@ -512,9 +520,7 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	// The next release lists only version 2, its default. The session early is as a server
 	// before bindings left it: no digests, and a version the release does not have.
 	in.stop()
-	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.5', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
-		t.Fatal(err)
-	}
+	fakeSessionFromBeforeBindings(t, db, early, "0.5")
 	for _, dir := range []string{"v0", "v1"} {
 		if err := os.RemoveAll(filepath.Join(in.dir, dir)); err != nil {
 			t.Fatal(err)
@@ -599,9 +605,7 @@ func TestAReleaseThatDropsOrRetiresAHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.9', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
-		t.Fatal(err)
-	}
+	fakeSessionFromBeforeBindings(t, db, early, "0.9")
 	if err := os.RemoveAll(filepath.Join(in.dir, "former")); err != nil {
 		t.Fatal(err)
 	}
