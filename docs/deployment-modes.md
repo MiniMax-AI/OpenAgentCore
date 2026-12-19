@@ -73,6 +73,10 @@ Back the secrets up together with the database: stored model keys cannot be read
   worker's calls to the control plane.
 - `-sandbox-idle` stops a sandbox after that long without a command. The default `0` never
   stops it.
+- `-sandbox-start-timeout` (`OAC_SANDBOX_START_TIMEOUT`) is how long one sandbox start may
+  run before the dispatcher gives it up and retries. A cold start on the `e2b` provider can
+  take tens of seconds; the default is 60s. It shares the roughly two-minute wait for the
+  first tool result with any environment setup, so keep it well under that.
 - `-sandbox-max-cpus` and `-sandbox-max-memory-mib` (`OAC_SANDBOX_MAX_CPUS`,
   `OAC_SANDBOX_MAX_MEMORY_MIB`) are the most an environment's
   [`resources`](./install.md#an-environments-resources-and-variables) may give a sandbox; by

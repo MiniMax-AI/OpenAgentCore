@@ -618,3 +618,31 @@ remove volume, inspect.
   found after a crash.
 - On session delete, sandboxes are removed before the volume, and the delete is confirmed
   to the control plane last.
+- One `Create` call is bounded by the sandbox-start timeout (`-sandbox-start-timeout`,
+  `OAC_SANDBOX_START_TIMEOUT`, default 60s), apart from the queue's handoff wait. A cold
+  start can run tens of seconds; the dispatcher keeps the work claim alive for the whole
+  start so the queue does not reclaim it and start a second sandbox for the session.
+- `Create` reports on `SandboxInstance.StartKind` whether it made a new sandbox
+  (`SandboxStartNew`, the empty default) or reused a running or paused one
+  (`SandboxStartResumedRunning`, `SandboxStartResumedPaused`). A provider that never
+  reuses reports new. On a timeout during a provider's own create call, any sandbox the
+  service still made is reused on the next `Create` for that volume or cleaned up, never
+  leaked.
+
+### Sandbox start timing
+
+The dispatcher opens one `ma.sandbox.create` span per `Create` call, with these
+attributes, so a turn's first start, reuse and start retries are told apart with their
+durations:
+
+| Attribute | Meaning |
+|---|---|
+| `ma.sandbox.kind` | `SandboxInstance.StartKind` of a start that succeeded: `new`, `resumed_running` or `resumed_paused` |
+| `ma.sandbox.attempt` | how many create attempts of this start came before this one; `0` is the first try |
+| `ma.sandbox.outcome` | `ok` or `error` |
+
+A tool call runs in the session's sandbox when its `dispatch` names any `sandbox…` kind
+(`sandbox` for a whole command, `sandbox_ops` for the fine-grained channel); readers of
+the trace treat them alike. The span is in-memory, so after a restart, from a separate
+dispatcher process, or once it ages out of the tracer's ring it is gone; the durable
+`work.gen_<n>` lease rows still tell one generation from the next.

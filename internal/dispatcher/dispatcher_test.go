@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
 
 func openDispatcherTestDB(t *testing.T, clock ...func() int64) (*sql.DB, *store.EventStore) {
@@ -411,6 +411,10 @@ func (f *failRecorder) Fail(_ context.Context, workID, token, reason string) err
 	return nil
 }
 
+// Ack is a no-op: keepClaim runs for every start now, so it may ack while a start is in
+// flight, and these tests only care about Fail.
+func (f *failRecorder) Ack(context.Context, string, string) error { return nil }
+
 type refusingProvider struct {
 	contracts.SandboxProvider
 	err error
@@ -422,53 +426,50 @@ func (p refusingProvider) Create(context.Context, contracts.SandboxCreateOptions
 func (p refusingProvider) Stop(context.Context, string) error   { return nil }
 func (p refusingProvider) Remove(context.Context, string) error { return nil }
 
-func TestDispatcherFailsWorkOnlyWhenSandboxIsUnsupported(t *testing.T) {
+// countingRefuser refuses every Create with the same error and counts the attempts.
+type countingRefuser struct {
+	contracts.SandboxProvider
+	err   error
+	calls atomic.Int32
+}
+
+func (p *countingRefuser) Create(context.Context, contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
+	p.calls.Add(1)
+	return nil, p.err
+}
+func (p *countingRefuser) Stop(context.Context, string) error   { return nil }
+func (p *countingRefuser) Remove(context.Context, string) error { return nil }
+
+// A start that cannot work (unsupported) is reported to the session at once; a start that
+// fails for a retryable reason is retried in place up to the cap and then reported. Both
+// happen within one claim, not across reclaim-spaced generations, so the reason reaches the
+// session well before its first tool call times out.
+func TestDispatcherRetriesRetryableStartsThenReports(t *testing.T) {
 	work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x"}
-	run := func(createErr error) [][3]string {
+	run := func(createErr error) ([][3]string, int32) {
 		table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wq := &failRecorder{}
-		NewWithStateStore(Config{}, wq, refusingProvider{err: createErr}, table).handleWorkItem(context.Background(), work)
-		return wq.calls
+		prov := &countingRefuser{err: createErr}
+		NewWithStateStore(Config{}, wq, prov, table).handleWorkItem(context.Background(), work)
+		return wq.calls, prov.calls.Load()
 	}
 
-	calls := run(fmt.Errorf("no limited networking here: %w", sandbox.ErrUnsupported))
+	calls, tries := run(fmt.Errorf("no limited networking here: %w", sandbox.ErrUnsupported))
 	want := [3]string{work.WorkID, work.Secret, "The sandbox could not be started: no limited networking here: " + sandbox.ErrUnsupported.Error()}
-	if len(calls) != 1 || calls[0] != want {
-		t.Fatalf("unsupported sandbox: Fail calls = %q, want exactly %q", calls, want)
+	if len(calls) != 1 || calls[0] != want || tries != 1 {
+		t.Fatalf("unsupported sandbox: Fail=%q tries=%d, want one fail after one attempt", calls, tries)
 	}
 
-	if calls := run(errors.New("engine unreachable")); len(calls) != 0 {
-		t.Fatalf("a retryable Create error must not fail the work, got %q", calls)
+	calls, tries = run(errors.New("pull image nope:1: manifest unknown"))
+	wantReason := "The sandbox could not be started: pull image nope:1: manifest unknown"
+	if len(calls) != 1 || calls[0][2] != wantReason {
+		t.Fatalf("retryable: Fail=%q, want the reason reported once", calls)
 	}
-}
-
-// An image that cannot be pulled fails every attempt. The session must hear about it
-// instead of waiting forever, but not on the first hiccup.
-func TestDispatcherFailsWorkAfterRepeatedStartFailures(t *testing.T) {
-	// Every retry arrives as a new generation of the same session.
-	attempt := func(gen int64) *contracts.WorkItem {
-		return &contracts.WorkItem{WorkID: fmt.Sprintf("work_%d_sess_y", gen), SessionID: "sess_y", Generation: gen, Secret: "tok_y"}
-	}
-	table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wq := &failRecorder{}
-	d := NewWithStateStore(Config{}, wq, refusingProvider{err: errors.New("pull image nope:1: manifest unknown")}, table)
-	for i := 1; i < maxCreateAttempts; i++ {
-		d.handleWorkItem(context.Background(), attempt(int64(i)))
-		if len(wq.calls) != 0 {
-			t.Fatalf("the work was failed after %d attempts, before %d", i, maxCreateAttempts)
-		}
-	}
-	work := attempt(maxCreateAttempts)
-	d.handleWorkItem(context.Background(), work)
-	want := [3]string{work.WorkID, work.Secret, "The sandbox could not be started: pull image nope:1: manifest unknown"}
-	if len(wq.calls) != 1 || wq.calls[0] != want {
-		t.Fatalf("Fail calls = %q, want exactly %q", wq.calls, want)
+	if tries != maxCreateAttempts {
+		t.Fatalf("retryable: tried %d times, want %d in-claim attempts before reporting", tries, maxCreateAttempts)
 	}
 }
 
@@ -527,4 +528,19 @@ func anyHarness(*contracts.HarnessRef) (contracts.HarnessDeclaration, error) {
 		Capabilities:       contracts.HarnessCapabilities,
 		SupportedProtocols: []contracts.ModelProtocol{contracts.ModelProtocolAnthropicMessages, contracts.ModelProtocolOpenAICompletions},
 	}, nil
+}
+
+func TestParseStartTimeout(t *testing.T) {
+	def := time.Duration(contracts.DefaultSandboxStartMs) * time.Millisecond
+	if d, err := ParseStartTimeout(""); err != nil || d != def {
+		t.Fatalf("empty = (%v, %v), want (%v, nil)", d, err, def)
+	}
+	if d, err := ParseStartTimeout(" 90s "); err != nil || d != 90*time.Second {
+		t.Fatalf("90s = (%v, %v), want (90s, nil)", d, err)
+	}
+	for _, bad := range []string{"nope", "0", "-5s"} {
+		if _, err := ParseStartTimeout(bad); err == nil {
+			t.Fatalf("%q was accepted, want an error", bad)
+		}
+	}
 }

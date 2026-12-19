@@ -35,6 +35,12 @@ var (
 	buildReportEvery = time.Second
 	// claimKeepEvery is well inside the time after which the queue gives a start away.
 	claimKeepEvery = 10 * time.Second
+	// claimKeepFraction keeps the ack interval a fraction of the reclaim window, so a few
+	// acks land before the queue would reclaim a start.
+	claimKeepFraction int64 = 3
+	// claimKeepFloor is the shortest ack interval, so a tiny reclaim window does not make
+	// the dispatcher ack in a tight loop.
+	claimKeepFloor = 200 * time.Millisecond
 )
 
 // sandboxSoftware is what a session's sandbox needs for its environment.
@@ -158,9 +164,15 @@ func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []san
 func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	every := claimKeepEvery
+	if d.cfg.ReclaimOlderThanMs > 0 {
+		if frac := time.Duration(d.cfg.ReclaimOlderThanMs/claimKeepFraction) * time.Millisecond; frac >= claimKeepFloor && frac < every {
+			every = frac
+		}
+	}
 	go func() {
 		defer close(done)
-		t := time.NewTicker(claimKeepEvery)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {

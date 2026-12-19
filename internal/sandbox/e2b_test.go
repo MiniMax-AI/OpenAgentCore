@@ -79,6 +79,7 @@ type fakeE2B struct {
 	// reason when that is set.
 	templates  map[string]*fakeE2BTemplate
 	buildFails string
+	createGate chan struct{}
 }
 
 func (f *fakeE2B) count(call string) int {
@@ -120,6 +121,14 @@ func (f *fakeE2B) handler() http.Handler {
 	// The control API. Handlers run with f.mu held.
 	api := func(pattern string, h func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if pattern == "POST /sandboxes" {
+				f.mu.Lock()
+				gate := f.createGate
+				f.mu.Unlock()
+				if gate != nil {
+					<-gate
+				}
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.calls = append(f.calls, r.Method+" "+r.URL.Path)
@@ -1401,5 +1410,48 @@ func TestE2BSandboxWithABearerTokenReachesOnlyTheProxy(t *testing.T) {
 		if len(f.networks) != 2 || fmt.Sprint(f.networks[0]) != fmt.Sprint(locked) || fmt.Sprint(f.networks[1]) != fmt.Sprint(e2bNetwork{AllowOut: []string{"0.0.0.0/0"}}) {
 			t.Fatalf("network updates = %+v, want the lock kept, then lifted", f.networks)
 		}
+	}
+}
+
+// A create cancelled mid-POST can still leave a sandbox on the service. It carries the
+// volume's label, so the next Create for the same session finds and resumes it instead of
+// making a second one: one sandbox, not a leak and not a duplicate.
+func TestE2BCancelledCreateIsAdoptedNotDuplicated(t *testing.T) {
+	gate := make(chan struct{})
+	f := &fakeE2B{boxes: map[string]*fakeE2BBox{}, procs: map[uint32]*fakeE2BProc{}, files: map[string][]byte{}, templates: map[string]*fakeE2BTemplate{}, createGate: gate}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+	p := newTestE2BOn(t, E2BConfig{Scope: "prod"}, srv.URL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := p.Create(ctx, e2bOpts("sess_adopt", 1)); err == nil {
+		t.Fatal("Create returned no error though its context ended")
+	}
+	// Let the held POST through, as a slow service would, and wait for its sandbox.
+	close(gate)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if n, err := p.Count(context.Background()); err == nil && n == 1 {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the cancelled create's sandbox never appeared: count=%d err=%v", n, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// The next Create for the same session adopts it: it resumes the existing sandbox and
+	// does not POST a second one.
+	inst, err := p.Create(context.Background(), e2bOpts("sess_adopt", 2))
+	if err != nil {
+		t.Fatalf("second Create: %v", err)
+	}
+	if got := f.count("POST /sandboxes"); got != 1 {
+		t.Fatalf("second Create made another sandbox: %d POST /sandboxes, want 1", got)
+	}
+	if n, err := p.Count(context.Background()); err != nil || n != 1 {
+		t.Fatalf("session has %d sandboxes, want exactly 1 (err=%v)", n, err)
+	}
+	if inst.StartKind != contracts.SandboxStartResumedRunning {
+		t.Fatalf("adopted start kind = %q, want %q", inst.StartKind, contracts.SandboxStartResumedRunning)
 	}
 }
