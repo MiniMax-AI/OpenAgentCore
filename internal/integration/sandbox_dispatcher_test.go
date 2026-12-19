@@ -26,15 +26,12 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// sandboxCall is one tool call the test harness runs in a session's sandbox.
 type sandboxCall struct {
 	ID    string         `json:"id"`
 	Name  string         `json:"name"`
 	Input map[string]any `json:"input"`
 }
 
-// sandboxCalls is a prompt that has the test harness run calls in the session's sandbox, one after
-// another.
 func sandboxCalls(t *testing.T, calls ...sandboxCall) string {
 	t.Helper()
 	raw, err := json.Marshal(calls)

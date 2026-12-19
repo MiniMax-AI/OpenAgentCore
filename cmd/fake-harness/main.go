@@ -1091,8 +1091,6 @@ func hasAssistantToolCall(recs []contracts.LocatedRecord) bool {
 	return false
 }
 
-// sandboxCallsOf gives the calls of the sandbox_calls directive the turn runs: the one in the
-// prompt, or, while the turn's last assistant record calls tools, the newest one in the context.
 func sandboxCallsOf(promptText string, records []contracts.LocatedRecord) []sandboxCall {
 	if strings.Contains(promptText, sandboxCallsMarker) {
 		return parseSandboxCalls(promptText)
@@ -1103,9 +1101,6 @@ func sandboxCallsOf(promptText string, records []contracts.LocatedRecord) []sand
 	return nil
 }
 
-// runSandboxCalls requests the first call that has no result in the context, allowed and sent to
-// the sandbox, and yields until its result or its deadline. Once every call has a result, it
-// answers with them in order.
 func runSandboxCalls(ctx context.Context, p contracts.DriveParams, ref contracts.ThreadRef, rev int64, records []contracts.LocatedRecord, calls []sandboxCall) (contracts.DriveResult, error) {
 	var results []string
 	for _, c := range calls {
