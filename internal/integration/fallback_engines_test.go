@@ -20,14 +20,10 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// modelGate is one model's endpoint in front of the scripted model: it fails a request with
-// the status fail gives for it, or passes it on, and keeps what it was sent.
 type modelGate struct {
-	url  string
-	fail func(n int) int
-	// hold, when set, keeps the first request waiting until it is closed; arrived is closed
-	// when that request comes.
-	hold, arrived chan struct{}
+	url                     string
+	fail                    func(n int) int
+	holdFirst, firstArrived chan struct{}
 
 	mu     sync.Mutex
 	bodies []string
@@ -52,9 +48,9 @@ func newModelGate(t *testing.T, scripted string, fail func(n int) int) *modelGat
 		g.bodies = append(g.bodies, string(body))
 		n := len(g.bodies)
 		g.mu.Unlock()
-		if n == 1 && g.hold != nil {
-			close(g.arrived)
-			<-g.hold
+		if n == 1 && g.holdFirst != nil {
+			close(g.firstArrived)
+			<-g.holdFirst
 		}
 		if status := g.fail(n); status != 0 {
 			w.Header().Set("Content-Type", "application/json")
@@ -83,7 +79,9 @@ func (g *modelGate) sent() []string {
 	return append([]string(nil), g.bodies...)
 }
 
-func always(status int) func(int) int { return func(int) int { return status } }
+func failsWith(status int) func(int) int { return func(int) int { return status } }
+
+func answers(int) int { return 0 }
 
 func firstFail(k, status int) func(int) int {
 	return func(n int) int {
@@ -94,7 +92,6 @@ func firstFail(k, status int) func(int) int {
 	}
 }
 
-// fallbackWorld is one installation of an engine with the scripted model behind gates.
 type fallbackWorld struct {
 	in       *installation
 	row      engineRow
@@ -113,7 +110,6 @@ func newFallbackWorld(t *testing.T, row engineRow) *fallbackWorld {
 	return &fallbackWorld{in: in, row: row, env: env["id"].(string), scripted: scripted}
 }
 
-// model connects a model on the Messages protocol at the gate's address.
 func (w *fallbackWorld) model(alias, upstream string, g *modelGate, extra map[string]any) {
 	w.in.t.Helper()
 	body := map[string]any{"model_alias": alias, "provider_type": "anthropic-messages", "upstream_model": upstream, "base_url": g.url, "api_key": "sk-" + alias}
@@ -136,8 +132,7 @@ func (w *fallbackWorld) agent(name, model, fallback string, extra map[string]any
 	return w.in.call("POST", "/v1/agents", body, 200)["id"].(string)
 }
 
-// on makes the installation report to t, a test of its own.
-func (w *fallbackWorld) on(t *testing.T) {
+func (w *fallbackWorld) useSubtest(t *testing.T) {
 	parent := w.in.t
 	w.in.t = t
 	t.Cleanup(func() { w.in.t = parent })
@@ -148,7 +143,6 @@ func (w *fallbackWorld) session(agent, text string) string {
 	return w.in.call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": w.env, "initial_events": []any{message(text)}}, 200)["id"].(string)
 }
 
-// stopped waits for the session's nth stop, and gives its reason with the error before it.
 func (w *fallbackWorld) stopped(sid string, n int) string {
 	w.in.t.Helper()
 	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
@@ -175,8 +169,6 @@ func (w *fallbackWorld) stopped(sid string, n int) string {
 	return ""
 }
 
-// switches gives the session's model switches as "model->fallback_model", with the thread
-// of a child's.
 func (w *fallbackWorld) switches(sid string) []string {
 	w.in.t.Helper()
 	_, evs := w.in.events(sid)
@@ -194,7 +186,6 @@ func (w *fallbackWorld) switches(sid string) []string {
 	return out
 }
 
-// answeredBy gives the upstream model of each request of the session that succeeded.
 func (w *fallbackWorld) answeredBy(sid string) []string {
 	w.in.t.Helper()
 	var out []string
@@ -206,9 +197,6 @@ func (w *fallbackWorld) answeredBy(sid string) []string {
 	return out
 }
 
-// An agent whose model fails goes on with its fallback model: after one more try within a
-// short window for a failure that may pass, at once for one that will not. Without a fallback
-// the engine retries as it always did.
 func TestFallbackModelOnEachEngine(t *testing.T) {
 	for _, row := range engineRows {
 		t.Run(row.id, func(t *testing.T) {
@@ -217,8 +205,8 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			in := w.in
 
 			t.Run("a primary that answers 500 every time is left within the window, each turn", func(t *testing.T) {
-				w.on(t)
-				primary, backup := newModelGate(t, w.scripted, always(500)), newModelGate(t, w.scripted, always(0))
+				w.useSubtest(t)
+				primary, backup := newModelGate(t, w.scripted, failsWith(500)), newModelGate(t, w.scripted, answers)
 				w.model("down", "down", primary, nil)
 				w.model("up", "up", backup, nil)
 				start := time.Now()
@@ -244,8 +232,8 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			})
 
 			t.Run("a primary that refuses the credentials is left at once", func(t *testing.T) {
-				w.on(t)
-				primary, backup := newModelGate(t, w.scripted, always(401)), newModelGate(t, w.scripted, always(0))
+				w.useSubtest(t)
+				primary, backup := newModelGate(t, w.scripted, failsWith(401)), newModelGate(t, w.scripted, answers)
 				w.model("denied", "denied", primary, nil)
 				w.model("up401", "up401", backup, nil)
 				sid := w.session(w.agent("a401", "denied", "up401", nil), "[remember:FB401]")
@@ -259,7 +247,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			})
 
 			t.Run("without a fallback the engine retries as before", func(t *testing.T) {
-				w.on(t)
+				w.useSubtest(t)
 				flaky := newModelGate(t, w.scripted, firstFail(2, 500))
 				w.model("flaky", "flaky", flaky, nil)
 				sid := w.session(w.agent("alone", "flaky", "", nil), "[remember:FBNONE]")
@@ -273,8 +261,8 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			})
 
 			t.Run("when both models fail the turn ends with the fallback's error", func(t *testing.T) {
-				w.on(t)
-				primary, backup := newModelGate(t, w.scripted, always(500)), newModelGate(t, w.scripted, always(401))
+				w.useSubtest(t)
+				primary, backup := newModelGate(t, w.scripted, failsWith(500)), newModelGate(t, w.scripted, failsWith(401))
 				w.model("down2", "down2", primary, nil)
 				w.model("denied2", "denied2", backup, nil)
 				sid := w.session(w.agent("both", "down2", "denied2", nil), "[remember:FBBOTH]")
@@ -291,8 +279,8 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 
 			if row.subagents {
 				t.Run("a sub-agent goes on with its own fallback model", func(t *testing.T) {
-					w.on(t)
-					lead, childDown, childUp := newModelGate(t, w.scripted, always(0)), newModelGate(t, w.scripted, always(401)), newModelGate(t, w.scripted, always(0))
+					w.useSubtest(t)
+					lead, childDown, childUp := newModelGate(t, w.scripted, answers), newModelGate(t, w.scripted, failsWith(401)), newModelGate(t, w.scripted, answers)
 					w.model("leadm", "leadm", lead, nil)
 					w.model("childdown", "childdown", childDown, nil)
 					w.model("childup", "childup", childUp, nil)
@@ -310,9 +298,9 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			}
 
 			t.Run("the same upstream model behind another endpoint is not sent the primary's signed thinking", func(t *testing.T) {
-				w.on(t)
+				w.useSubtest(t)
 				primary := newSignedPrimary(t, "toolu_same1", "printf SAMEOK", func(rw http.ResponseWriter, _ string) { fail500(rw) })
-				backup := newModelGate(t, w.scripted, always(0))
+				backup := newModelGate(t, w.scripted, answers)
 				w.in.call("POST", "/v1/model_configs", map[string]any{"model_alias": "same-a", "provider_type": "anthropic-messages", "upstream_model": "same", "base_url": primary.URL, "api_key": "sk-a", "thinking_level": "low"}, 200)
 				w.model("same-b", "same", backup, map[string]any{"thinking_level": "low"})
 				sid := w.session(w.agent("same", "same-a", "same-b", nil), "run it")
@@ -328,7 +316,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			})
 
 			t.Run("a history whose records name the provider of earlier versions goes on with the model's thinking intact", func(t *testing.T) {
-				w.on(t)
+				w.useSubtest(t)
 				var mu sync.Mutex
 				var second string
 				primary := newSignedPrimary(t, "toolu_kept1", "printf KEPTOK", func(rw http.ResponseWriter, body string) {
@@ -338,7 +326,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 					rw.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprint(rw, sseAnthropicText("KEPT-DONE"))
 				})
-				backup := newModelGate(t, w.scripted, always(0))
+				backup := newModelGate(t, w.scripted, answers)
 				w.in.call("POST", "/v1/model_configs", map[string]any{"model_alias": "kept-a", "provider_type": "anthropic-messages", "upstream_model": "kept", "base_url": primary.URL, "api_key": "sk-a", "thinking_level": "low"}, 200)
 				w.model("kept-b", "kept", backup, map[string]any{"thinking_level": "low"})
 				sid := w.session(w.agent("kept", "kept-a", "kept-b", nil), "run it")
@@ -354,19 +342,19 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 			})
 
 			t.Run("a driver that dies during the fallback is driven again on the fallback", func(t *testing.T) {
-				w.on(t)
-				primary, backup := newModelGate(t, w.scripted, always(401)), newModelGate(t, w.scripted, always(0))
-				backup.hold, backup.arrived = make(chan struct{}), make(chan struct{})
+				w.useSubtest(t)
+				primary, backup := newModelGate(t, w.scripted, failsWith(401)), newModelGate(t, w.scripted, answers)
+				backup.holdFirst, backup.firstArrived = make(chan struct{}), make(chan struct{})
 				w.model("denied3", "denied3", primary, nil)
 				w.model("up3", "up3", backup, nil)
 				sid := w.session(w.agent("crash", "denied3", "up3", nil), "[remember:FBCRASH]")
 				select {
-				case <-backup.arrived:
+				case <-backup.firstArrived:
 				case <-time.After(30 * time.Second):
 					t.Fatalf("the fallback was never asked:\n%s", in.log)
 				}
 				killDriver(in)
-				close(backup.hold)
+				close(backup.holdFirst)
 				in.waitFor(sid, "Noted FBCRASH.")
 				if got := w.stopped(sid, 1); got != "end_turn" || primary.posts() != 1 || backup.posts() < 2 {
 					t.Errorf("stopped %q after %d requests to the primary and %d to the fallback, want end_turn after 1 and 2 or more", got, primary.posts(), backup.posts())
@@ -385,8 +373,6 @@ func fail500(w http.ResponseWriter) {
 	fmt.Fprint(w, `{"type":"error","error":{"type":"api_error","message":"the endpoint answered 500"}}`)
 }
 
-// newSignedPrimary is a model's endpoint on the Messages protocol that answers its first request
-// with signed thinking and one bash call, and each later one with then.
 func newSignedPrimary(t *testing.T, callID, command string, then func(rw http.ResponseWriter, body string)) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
@@ -424,7 +410,6 @@ func newSignedPrimary(t *testing.T, callID, command string, then func(rw http.Re
 	return srv
 }
 
-// blockTypesHolding gives the type of each content block of a Messages request that holds text.
 func blockTypesHolding(request, text string) []string {
 	var req struct {
 		Messages []struct {
@@ -445,7 +430,6 @@ func blockTypesHolding(request, text string) []string {
 	return types
 }
 
-// recordProviders gives the provider each assistant record of the session's main thread names.
 func (w *fallbackWorld) recordProviders(sid string) []string {
 	w.in.t.Helper()
 	db, err := store.OpenMySQL(context.Background(), w.in.dsn)

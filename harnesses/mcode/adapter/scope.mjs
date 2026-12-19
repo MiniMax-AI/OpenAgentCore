@@ -36,14 +36,15 @@ function resolveThinking(llm, api) {
 // The core sends signed thinking back as it is to a model of the same provider and protocol,
 // and as text to any other. A thread's fallback model is a provider of its own, since another
 // endpoint of the same upstream model cannot verify the primary's signatures, nor the primary
-// the fallback's. The primary keeps the id every earlier history was written with.
+// the fallback's.
+const PRIMARY_PROVIDER = 'oac-model';
+
 export function providerOf(llm, onFallback) {
-  return onFallback ? `oac-model:${llm.model_alias}` : 'oac-model';
+  return onFallback ? `${PRIMARY_PROVIDER}:${llm.model_alias}` : PRIMARY_PROVIDER;
 }
 
 const RETRIES_BEFORE_FALLBACK = { maxRetries: 1, maxRetryElapsedMs: 20_000 };
 
-// The core's error kinds that are the model's failure.
 const MODEL_FAILURES = new Set(['server_error', 'overloaded', 'timeout', 'network', 'rate_limited', 'tpm_rate_limited', 'usage_limit', 'credits_exhausted', 'auth', 'not_found']);
 
 export function modelFailed(drive) {
