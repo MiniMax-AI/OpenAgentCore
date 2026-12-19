@@ -40,10 +40,10 @@ export function createEventPorts(getDrive, logEvent = () => {}) {
 
   // The core streams assistant deltas as RuntimeEventType 1 (STREAM_RESP), whose payload carries a
   // JSON string `stream_resp` of `{type, agent_message_chunk}`. type 6 is a streaming chunk; the
-  // adapter maps its thinking_content and msg_content to builtin's preview entries so PreviewToCMA
+  // adapter maps its thinking_content and msg_content to OAC's preview entries so PreviewToCMA
   // turns them into event_start and event_delta frames. The chunk's msg_id equals the record's
   // message_id (alignAssistantMessageIds), so the preview ids match the committed events'. tool
-  // call chunks and the final agent_message (type 2) emit nothing, as on builtin.
+  // call chunks and the final agent_message (type 2) emit nothing.
   const stream = {
     projectRuntimeEvent: async ({ event }) => {
       const drive = getDrive();

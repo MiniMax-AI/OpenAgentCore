@@ -16,11 +16,10 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
   bundle and contributes OAC-backed ports (history over the event log, the six
   core tools behind a per-call gate, compute over the channel, approvals and
   interrupt, user questions, usage spans). The core itself is never edited or re-hosted.
-- `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are byte copies of the
-  builtin fetcher, `adapter/runtime/mcp.mjs` of the builtin MCP client, and
-  `adapter/runtime/custom_tools.mjs` and `errors.mjs` of the builtin custom tool
-  answer (a test asserts equality), so `web_fetch` fetches, MCP servers are reached
-  and a `user.custom_tool_result` is taken as builtin does.
+- `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are OAC's fetcher and its
+  domain policy, `adapter/runtime/mcp.mjs` its MCP client, and
+  `adapter/runtime/custom_tools.mjs` and `errors.mjs` how it takes a
+  `user.custom_tool_result`.
 - `worker.mjs` is the sandbox worker: it runs the channel's operations in the
   session's sandbox, journals each open non-idempotent call, and re-attaches a
   re-run so a command never runs twice.
@@ -29,8 +28,7 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
 
 The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
 `skills.v1` and `subagents.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and
-`thinking: true`.
-An agent on `mcode` gets what it had on `builtin`:
+`thinking: true`. An agent on `mcode` gets:
 
 - The agent's skills, as an `<available_skills>` catalog in the system prompt and
   the core's `skill` tool, which names where the dispatcher mounts the files.

@@ -9,10 +9,10 @@
 // (dedupe `use:<thread>:sevt_<seq>`, body.input_event_id), recording and consuming in one write.
 //
 // A toolResult record writes `res:<id>` (the committed result OAC reuses on a re-run) and then the
-// context record, builtin's order. The committed result carries the core's own ToolResult in
+// context record. The committed result carries the core's own ToolResult in
 // `core`, stashed by the gate (calls.mjs), so a re-run returns the exact object the model saw. The
 // record of a custom tool's result that the caller posted is a user.custom_tool_result naming the
-// caller's event, as on builtin; any other result is an agent.tool_result.
+// caller's event; any other result is an agent.tool_result.
 
 import { maybeCrash } from './crash.mjs';
 

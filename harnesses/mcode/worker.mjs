@@ -9,7 +9,7 @@
 // instant. The journal dies with the worker (the sandbox generation), which is what recovery waits
 // for.
 //
-// Like the builtin worker it takes the work token on stdin, resolves HOST_GATEWAY, scrubs secret
+// It takes the work token on stdin, resolves HOST_GATEWAY, scrubs secret
 // placeholders from every outgoing payload, heartbeats, and fetches session files attached later.
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -438,7 +438,7 @@ export function createOpExecutor({ workspaceRoot, home, baseEnv, scrub }) {
   };
 }
 
-// ---- Secret scrubbing (ported from the builtin worker) ----------------------------------------
+// ---- Secret scrubbing ----------------------------------------------------------------------
 
 export function scrubText(str, secretPlaceholders) {
   let out = String(str);

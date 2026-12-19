@@ -52,42 +52,6 @@ func mcodeDriverEngine(in *installation) {
 	in.manifest(true, e)
 }
 
-func mcodeAndBuiltinEngines(in *installation) {
-	in.t.Helper()
-	if _, err := os.Stat(filepath.Join(mcodeCoreDir, "harness.mjs")); err != nil {
-		in.t.Skip("the mcode core is not built (harnesses/mcode/core); CI builds it from the locked tag")
-	}
-	mcodeDir := filepath.Join(in.dir, "mcode")
-	for _, item := range []string{"driver.mjs", "worker.mjs", "package.json", "adapter", "core"} {
-		copyTree(in.t, filepath.Join("../../harnesses/mcode", item), filepath.Join(mcodeDir, item))
-	}
-	builtinDir := filepath.Join(in.dir, "builtin")
-	for _, item := range []string{"driver.mjs", "worker.mjs", "package.json", "runtime", "web-fetch.mjs", "dist"} {
-		copyTree(in.t, filepath.Join("../../harnesses/builtin", item), filepath.Join(builtinDir, item))
-	}
-	builtin := harness.ManifestEntry{
-		ID: "builtin", Version: "1", Dir: "builtin", Worker: "dist/worker.bundle.mjs", Default: true,
-		Protocol:        contracts.HarnessProtocolVersion,
-		Capabilities:    []string{contracts.CapCustomTools, contracts.CapMCP, contracts.CapResumeByCallID, contracts.CapSkills, contracts.CapSubagents, contracts.CapSubmitCustomToolResult},
-		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
-		Thinking:        true,
-		IdempotentTools: []string{"read", "grep", "glob"},
-	}
-	builtin.Driver.Runtime = "node"
-	builtin.Driver.Command = []string{"driver.mjs"}
-	mcode := harness.ManifestEntry{
-		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
-		Protocol:        contracts.HarnessProtocolVersion,
-		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
-		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
-		Thinking:        true,
-		IdempotentTools: []string{"read", "grep", "glob"},
-	}
-	mcode.Driver.Runtime = "node"
-	mcode.Driver.Command = []string{"driver.mjs"}
-	in.manifest(true, builtin, mcode)
-}
-
 // mcodeAgentSession wires a scripted model, creates an mcode agent and a cloud session, and starts
 // it with the first message.
 func mcodeAgentSession(in *installation, modelURL, firstText string) string {
@@ -878,105 +842,40 @@ func TestMcodeSkills(t *testing.T) {
 	}
 }
 
-func TestMcodeParityDryRun(t *testing.T) {
-	t.Setenv("OAC_ALLOW_LOOPBACK_WEB_FETCH", "1")
-	t.Setenv("OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS", "8000")
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("PARITYFETCH")) }))
-	defer target.Close()
+
+// The model is sent the agent's own system prompt and nothing OAC made up: an agent without one
+// gets none from OAC.
+func TestMcodeSendsOnlyTheAgentsSystemPrompt(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
 	in := newInstallation(t)
-	mcodeAndBuiltinEngines(in)
-	in.start("builtin")
-	in.firstAccount()
-	in.call("POST", "/v1/model_configs", map[string]any{
-		"model_alias": "default", "provider_type": "anthropic-messages", "upstream_model": "scripted",
-		"base_url": modelURL, "api_key": "sk-mcode-test",
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	plain := mcodeAgentSession(in, modelURL, "[remember:NOSYSTEM]")
+	in.waitFor(plain, "Noted NOSYSTEM")
+	withoutOwn := readModelLog(t, logPath)
+
+	env := in.call("POST", "/v1/environments", map[string]any{"name": "e2", "config": map[string]any{"type": "cloud"}}, 200)
+	agent := in.call("POST", "/v1/agents", map[string]any{
+		"name": "reviewer", "model": "scripted", "harness": map[string]any{"id": "mcode"}, "system": "You review pull requests.",
+		"tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
 	}, 200)
-	sk := uploadMultipartHelper(t, in.url+"/v1/skills", in.adminKey, []struct{ Field, Filename, Content string }{
-		{"files[]", "parity-skill/SKILL.md", "---\nname: parity-skill\ndescription: a parity skill\n---\nPARITYSKILLBODY"},
-	})
-	skillID := sk["id"].(string)
+	own := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("[remember:OWNSYSTEM]")}}, 200)["id"].(string)
+	in.waitFor(own, "Noted OWNSYSTEM")
+	withOwn := readModelLog(t, logPath)[len(withoutOwn):]
 
-	oacBin := filepath.Join(t.TempDir(), "oac")
-	if out, err := exec.Command("go", "build", "-o", oacBin, "../../cmd/oac").CombinedOutput(); err != nil {
-		t.Fatalf("build oac: %v\n%s", err, out)
+	if len(withoutOwn) == 0 || len(withOwn) == 0 {
+		t.Fatalf("model requests: %d without a system prompt, %d with one", len(withoutOwn), len(withOwn))
 	}
-	toolEnv := append(os.Environ(),
-		"PATH="+filepath.Dir(oacBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"OAC_API_URL="+in.url, "OAC_API_KEY="+in.adminKey, "OAC_CONFIG_DIR="+t.TempDir())
-
-	srcEnv := in.call("POST", "/v1/environments", map[string]any{"name": "src", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
-	srcAgent := in.call("POST", "/v1/agents", map[string]any{"name": "src", "model": "default", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
-	src := in.call("POST", "/v1/sessions", map[string]any{"agent": srcAgent["id"], "environment_id": srcEnv["id"], "initial_events": []any{message("[remember:PARITYSRC]")}}, 200)["id"].(string)
-	in.waitFor(src, "Noted PARITYSRC")
-	tasksFile := filepath.Join(t.TempDir(), "tasks.json")
-	runParity(t, toolEnv, "export", "--session", src, "--out", tasksFile)
-	var exported []map[string]any
-	readJSONFile(t, tasksFile, &exported)
-	if len(exported) != 1 || len(exported[0]["messages"].([]any)) == 0 {
-		t.Fatalf("export produced no turns: %+v", exported)
-	}
-
-	tasks := []map[string]any{
-		{"label": "text", "model": "default", "messages": []any{"[remember:PX]"}},
-		{"label": "skill", "model": "default", "skills": []any{map[string]any{"type": "custom", "skill_id": skillID}}, "messages": []any{"[skill:parity-skill]"}},
-		{"label": "web_fetch", "model": "default", "messages": []any{"[fetch:" + target.URL + "/]"}},
-		{"label": "toolsearch", "model": "default", "messages": []any{"[toolsearch]"}},
-		{"label": "mid-tool", "model": "default", "scripted": "mid_tool", "messages": []any{"[bash:sleep 3; printf HELD]", "[remember:MIDMSG]"}},
-		{"label": "stop", "model": "default", "scripted": "stop_bash", "messages": []any{"[bash:sleep 28573; printf X]"}},
-		{"label": "past-window", "model": "default", "messages": []any{"[big:50000]", "[remember:PW]"}},
-	}
-	replayTasks := filepath.Join(t.TempDir(), "replay.json")
-	writeJSONFile(t, replayTasks, tasks)
-	report := filepath.Join(t.TempDir(), "report.md")
-	runParity(t, toolEnv, "replay", "--tasks", replayTasks, "--out", report, "--model-log", logPath)
-
-	md, err := os.ReadFile(report)
-	if err != nil {
-		t.Fatalf("report: %v", err)
-	}
-	reportText := string(md)
-	t.Logf("parity report:\n%s", reportText)
-	for _, want := range []string{
-		"parity report", "## Result: no unexpected differences",
-		"web_fetch_requests match (builtin=1 mcode=1)",
-		"skill body reached the model (tool result): true",
-		"mcode compactions: 1",
-		"mcode tool_search/mcp_invoke calls refused: 1",
-		"final stop reason matches (builtin=interrupted mcode=interrupted)",
-	} {
-		if !strings.Contains(reportText, want) {
-			t.Fatalf("report missing %q:\n%s", want, reportText)
+	for _, r := range withoutOwn {
+		if strings.TrimSpace(r.SystemHead) != "" {
+			t.Errorf("an agent without a system prompt was sent %q", r.SystemHead)
 		}
 	}
-}
-
-func runParity(t *testing.T, env []string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("node", append([]string{"../../scripts/mcode-parity.mjs"}, args...)...)
-	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("parity %v: %v\n%s", args, err, out)
-	}
-}
-
-func readJSONFile(t *testing.T, path string, v any) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, v); err != nil {
-		t.Fatalf("unmarshal %s: %v", path, err)
-	}
-}
-
-func writeJSONFile(t *testing.T, path string, v any) {
-	t.Helper()
-	raw, _ := json.MarshalIndent(v, "", "  ")
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
-		t.Fatal(err)
+	for _, r := range withOwn {
+		if !strings.HasPrefix(r.SystemHead, "You review pull requests.") {
+			t.Errorf("an agent with a system prompt was sent %q", r.SystemHead)
+		}
 	}
 }
 
@@ -1199,7 +1098,7 @@ func TestMcodeThinking(t *testing.T) {
 		"model_alias": "oai", "provider_type": "openai-completions", "upstream_model": "scripted",
 		"base_url": oaiURL, "api_key": "sk-mcode-oai", "thinking_level": "turbo",
 	}, 200)
-	oaiAgent := in.call("POST", "/v1/agents", map[string]any{"name": "oai-think", "model": "oai", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
+	oaiAgent := in.call("POST", "/v1/agents", map[string]any{"name": "oai-think", "model": "oai", "harness": map[string]any{"id": "mcode"}, "system": "Think before you answer.", "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
 	oaiSid := in.call("POST", "/v1/sessions", map[string]any{"agent": oaiAgent["id"], "environment_id": env["id"], "initial_events": []any{message("[think]")}}, 200)["id"].(string)
 	in.waitFor(oaiSid, "Thought it through")
 	okWord, okRole := false, false

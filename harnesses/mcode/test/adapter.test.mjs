@@ -16,9 +16,6 @@ import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
 import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
 import { credentialOf } from '../adapter/scope.mjs';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -451,19 +448,6 @@ test('the skill reader returns a skill body and its mount location by name', asy
   assert.equal(await reader.readSkill('missing'), undefined);
 });
 
-test('the vendored web_fetch fetcher, MCP client and custom tool answer are byte copies of builtin, so mcode does as builtin does', () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  for (const [vendored, builtin] of [
-    ['../adapter/web-fetch.mjs', '../../builtin/web-fetch.mjs'],
-    ['../adapter/runtime/policy.mjs', '../../builtin/runtime/policy.mjs'],
-    ['../adapter/runtime/custom_tools.mjs', '../../builtin/runtime/custom_tools.mjs'],
-    ['../adapter/runtime/errors.mjs', '../../builtin/runtime/errors.mjs'],
-    ['../adapter/runtime/mcp.mjs', '../../builtin/runtime/mcp.mjs'],
-  ]) {
-    assert.deepEqual(readFileSync(join(here, vendored)), readFileSync(join(here, builtin)), `${vendored} must equal ${builtin}`);
-  }
-});
-
 test('closingStopReason returns the closing idle after the tail, not a requires_action pause', async () => {
   const ports = (idles) => ({ log: { read: async () => idles } });
   assert.deepEqual(await closingStopReason(ports([{ seq: 9, body: { stop_reason: { type: 'end_turn' } } }]), 5), { type: 'end_turn' });
@@ -601,12 +585,12 @@ test('the result the caller posted for a custom tool is a user.custom_tool_resul
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   const record = (id, name) => ({ message_id: `msg-tr-${id}`, turn_id: 't1', message: { role: 'toolResult', toolCallId: id, toolName: name, content: [{ type: 'text', text: 'x' }], isError: false } });
   await sink.append('sess_1', { expectedRevision: '5', records: [record('tu_1', 'lookup_weather'), record('tu_2', 'lookup_weather'), record('tu_3', 'bash')] });
-  const [posted, closed, builtin] = calls.appendContext[0].events;
+  const [posted, closed, bash] = calls.appendContext[0].events;
   assert.equal(posted.type, 'user.custom_tool_result');
   assert.equal(posted.body.input_event_id, 'sevt_12');
   assert.equal(posted.toolUseId, 'tu_1');
   assert.equal(closed.type, 'agent.tool_result');
-  assert.equal(builtin.type, 'agent.tool_result');
+  assert.equal(bash.type, 'agent.tool_result');
   assert.equal(calls.putToolResult.length, 3);
 });
 
@@ -679,7 +663,7 @@ test('an MCP server gives the agent its tools only through an mcp_toolset, less 
   });
 });
 
-test('the networking decides whether MCP servers are reached, as on builtin', () => {
+test('the networking decides whether MCP servers are reached', () => {
   assert.equal(mcpAllowed({ type: 'unrestricted' }), true);
   assert.equal(mcpAllowed({ type: 'unrestricted', allow_mcp_servers: false }), false);
   assert.equal(mcpAllowed({ type: 'limited' }), false);
