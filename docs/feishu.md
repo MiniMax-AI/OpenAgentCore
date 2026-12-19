@@ -85,7 +85,8 @@ and a reply of its own. Each conversation is a session in the Console under Sess
 - A blue card shows the current stage and recent steps. Expand a group of tool calls to
   see individual actions, failures and durations. The step list omits command arguments,
   file paths, tool output and the text of the model's reasoning.
-- A green card puts the answer above the folded steps. A red card shows a failure.
+- A green card puts the answer above the folded steps. A red card shows a failure. When the
+  engine a conversation ran on is no longer installed, the card says to send `/clear`.
   An orange **Input needed** card asks a question you can answer in the chat. The plugin
   suggests this heading to the agent. A reply cannot approve a tool that requires permission.
 - While the agent works, elapsed time and output tokens per second (TPS) refresh about

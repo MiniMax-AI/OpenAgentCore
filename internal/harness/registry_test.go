@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -206,7 +207,8 @@ func TestASessionRunsOnlyWithItsBuild(t *testing.T) {
 	}
 	gone := d.Binding()
 	gone.Version = "2"
-	if _, err := r.Bound(gone); err == nil || !strings.Contains(err.Error(), "eng@2 this session runs with is no longer installed") {
+	var notInstalled *NotInstalledError
+	if _, err := r.Bound(gone); !errors.As(err, &notInstalled) || err.Error() != "the harness eng@2 this session runs with is no longer installed. Start a new session to continue." {
 		t.Errorf("a version that is not installed: %v", err)
 	}
 	// A session from before bindings ran what was installed: it gets the default version.

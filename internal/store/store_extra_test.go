@@ -789,6 +789,25 @@ func TestATakenMessageIsListedAsPosted(t *testing.T) {
 	}
 }
 
+func TestAnExhaustedTurnListsTheTypeTheServerGaveItsError(t *testing.T) {
+	for stored, want := range map[string]string{
+		`{"type":"server_error","message":"model call failed"}`:                      "unknown_error",
+		`{"type":"harness_not_installed_error","message":"the harness x@1 is gone"}`: "harness_not_installed_error",
+		`"a plain message"`: "unknown_error",
+	} {
+		rows := []contracts.StoredEvent{{Seq: 1, Type: "session.status_idle", Body: contracts.RawJSON(`{"stop_reason":{"type":"retries_exhausted"},"error":` + stored + `}`)}}
+		var got []string
+		for _, it := range newProjector(nil, nil).project(rows) {
+			if it.event["type"] == "session.error" {
+				got = append(got, it.event["error"].(map[string]any)["type"].(string))
+			}
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("an idle with the error %s is listed with session.error types %v, want [%s]", stored, got, want)
+		}
+	}
+}
+
 func TestTheStoreKeepsWhatWasPostedBesideAUserRecord(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)

@@ -281,7 +281,7 @@ func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclarati
 	}
 	switch {
 	case e == nil:
-		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %s this session runs with is no longer installed", name)
+		return contracts.HarnessDeclaration{}, &NotInstalledError{Build: name}
 	case e.Failed != "":
 		return contracts.HarnessDeclaration{}, fmt.Errorf("the harness %s this session runs with is not available: %s", name, e.Failed)
 	case b.DriverDigest != "" && (b.DriverDigest != e.Decl.DriverDigest || b.WorkerSHA256 != e.Decl.WorkerArtifactSHA256):
@@ -289,6 +289,14 @@ func (r *Registry) Bound(b contracts.HarnessBinding) (contracts.HarnessDeclarati
 			name, b.DriverDigest, b.WorkerSHA256, e.Decl.DriverDigest, e.Decl.WorkerArtifactSHA256)
 	}
 	return e.Decl, nil
+}
+
+type NotInstalledError struct {
+	Build string
+}
+
+func (e *NotInstalledError) Error() string {
+	return fmt.Sprintf("the harness %s this session runs with is no longer installed. Start a new session to continue.", e.Build)
 }
 
 // Available gives the builds that can run, kept ones too.

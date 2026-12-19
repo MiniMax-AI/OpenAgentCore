@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -270,7 +271,7 @@ func (q *MySQLRunQueue) claimOne(ctx context.Context, ref contracts.ThreadRef, o
 					errMsg = "thread run attempts exhausted after repeated failures or crashes"
 				}
 				errJSON, _ := json.Marshal(map[string]string{
-					"type":    "server_error",
+					"type":    contracts.SessionErrorUntyped,
 					"message": errMsg,
 				})
 				var appended []contracts.StoredEvent
@@ -507,7 +508,7 @@ func (q *MySQLRunQueue) Release(ctx context.Context, ref contracts.ThreadRef, ep
 				}
 			} else if curAttempts >= q.maxAttempts || opts.Stop {
 				errJSON, _ := json.Marshal(map[string]string{
-					"type":    "server_error",
+					"type":    cmp.Or(opts.ErrorType, contracts.SessionErrorUntyped),
 					"message": opts.LastError,
 				})
 				var appended []contracts.StoredEvent
