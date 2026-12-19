@@ -26,7 +26,7 @@ import (
 )
 
 func TestMicroSandboxLiveKVME2E(t *testing.T) {
-	decl := sandboxedFakeHarness(t, "sandboxed")
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -307,8 +307,8 @@ console.log("GEN2_KVM_VERIFY=" + JSON.stringify(out));
 
 	// Gen 1 inside live MicroSandbox KVM VM.
 	ev1 := postAndWait(sandboxCalls(t,
-		[3]any{"tu_msb_gen1_write", "write", map[string]any{"path": "/workspace/gen1_data.txt", "content": "kvm-persisted-v1\n"}},
-		[3]any{"tu_msb_gen1_probe", "bash", map[string]any{"command": gen1Probe}},
+		sandboxCall{"tu_msb_gen1_write", "write", map[string]any{"path": "/workspace/gen1_data.txt", "content": "kvm-persisted-v1\n"}},
+		sandboxCall{"tu_msb_gen1_probe", "bash", map[string]any{"command": gen1Probe}},
 	), 0)
 	if !strings.Contains(ev1, "sandbox calls completed") ||
 		!strings.Contains(ev1, `\"leaked\":false`) ||
@@ -339,7 +339,7 @@ console.log("GEN2_KVM_VERIFY=" + JSON.stringify(out));
 
 	// Gen 2 inside fresh KVM VM on same persistent volume.
 	h1, _ := es.Head(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
-	ev2 := postAndWait(sandboxCalls(t, [3]any{"tu_msb_gen2_verify", "bash", map[string]any{"command": gen2Verify}}), h1.LastSeq)
+	ev2 := postAndWait(sandboxCalls(t, sandboxCall{"tu_msb_gen2_verify", "bash", map[string]any{"command": gen2Verify}}), h1.LastSeq)
 	if !strings.Contains(ev2, "sandbox calls completed") ||
 		!strings.Contains(ev2, `\"gen1_file\":\"kvm-persisted-v1\"`) ||
 		!strings.Contains(ev2, `\"home_marker\":\"home-ok\"`) ||

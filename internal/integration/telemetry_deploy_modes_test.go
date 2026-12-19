@@ -158,7 +158,7 @@ func TestOTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
 }
 
 func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
-	decl := sandboxedFakeHarness(t, "sandboxed")
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx := context.Background()
 
 	st := newTestStack(t, nil, decl)
@@ -303,7 +303,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 	code, _, _, raw = httpJSON(t, "POST", pubSrv.URL+"/v1/sessions/"+sid+"/events", ak.PlainKey, nil, map[string]any{
 		"events": []map[string]any{{
 			"type":    "user.message",
-			"content": []map[string]any{{"type": "text", "text": sandboxCalls(t, [3]any{"tu_mode_c_1", "bash", map[string]any{"command": "echo MODE_C_SANDBOX_OK"}})}},
+			"content": []map[string]any{{"type": "text", "text": sandboxCalls(t, sandboxCall{"tu_mode_c_1", "bash", map[string]any{"command": "echo MODE_C_SANDBOX_OK"}})}},
 		}},
 	})
 	if code != 200 {
@@ -332,7 +332,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 }
 
 func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
-	decl := sandboxedFakeHarness(t, "sandboxed")
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx := context.Background()
 
 	st := newTestStack(t, nil, decl)
@@ -504,7 +504,7 @@ func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
 	c, _, _, raw = httpJSON(t, "POST", pubSrv.URL+"/v1/sessions/"+sessASelf+"/events", keyA, nil, map[string]any{
 		"events": []map[string]any{{
 			"type":    "user.message",
-			"content": []map[string]any{{"type": "text", "text": sandboxCalls(t, [3]any{"tu_mode_d_1", "bash", map[string]any{"command": "echo MODE_D_VPC_OK"}})}},
+			"content": []map[string]any{{"type": "text", "text": sandboxCalls(t, sandboxCall{"tu_mode_d_1", "bash", map[string]any{"command": "echo MODE_D_VPC_OK"}})}},
 		}},
 	})
 	if c != 200 {

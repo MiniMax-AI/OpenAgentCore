@@ -729,77 +729,8 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		return contracts.DriveResult{Closed: true}, nil
 	}
 
-	directive := ""
-	if strings.Contains(promptText, sandboxCallsMarker) {
-		directive = promptText
-	} else if lastAssistantCallsTools(ctxHead.Records) {
-		directive = newestUserText(ctxHead.Records, sandboxCallsMarker)
-	}
-	if calls := parseSandboxCalls(directive); len(calls) > 0 {
-		var results []string
-		for _, c := range calls {
-			if text, ok := toolResultText(ctxHead.Records, c.ID); ok {
-				results = append(results, text)
-				continue
-			}
-			timeoutMs := p.ResultTimeoutMs
-			if timeoutMs <= 0 {
-				timeoutMs = 60_000
-			}
-			tuBody, _ := json.Marshal(map[string]any{
-				"tool_use_id":          c.ID,
-				"name":                 c.Name,
-				"tool_name":            c.Name,
-				"input":                c.Input,
-				"evaluated_permission": "allow",
-				"dispatch":             map[string]any{"kind": "sandbox", "result_timeout_ms": timeoutMs},
-			})
-			if err := callHost(ctx, "runner.writer.requestTool", map[string]any{
-				"scope_id": p.ScopeID,
-				"ref":      ref,
-				"event": contracts.NewEvent{
-					Type:      "agent.tool_use",
-					DedupeKey: contracts.DedupeToolUse(c.ID),
-					ToolUseID: c.ID,
-					Body:      contracts.RawJSON(tuBody),
-				},
-			}, nil); err != nil {
-				return contracts.DriveResult{}, err
-			}
-			rec, _ := json.Marshal(map[string]any{
-				"message_id": "msg-asst-" + c.ID,
-				"turn_id":    "turn_" + p.ScopeID,
-				"message": map[string]any{
-					"role":      "assistant",
-					"content":   []map[string]any{{"type": "toolCall", "id": c.ID, "name": c.Name, "arguments": c.Input}},
-					"timestamp": time.Now().UnixMilli(),
-				},
-			})
-			msgBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(rec)})
-			if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
-				"scope_id":         p.ScopeID,
-				"ref":              ref,
-				"expectedRevision": rev,
-				"events":           []contracts.NewEvent{{Type: "agent.message", Affects: "context", Body: contracts.RawJSON(msgBody)}},
-			}, nil); err != nil {
-				return contracts.DriveResult{}, err
-			}
-			var nowMs int64
-			if err := callHost(ctx, "runner.log.events.now", map[string]any{"scope_id": p.ScopeID}, &nowMs); err != nil {
-				return contracts.DriveResult{}, err
-			}
-			yielded, _ := json.Marshal(map[string]any{"wake_at": nowMs + timeoutMs})
-			if err := callHost(ctx, "runner.writer.append", map[string]any{
-				"scope_id": p.ScopeID,
-				"ref":      ref,
-				"events":   []contracts.NewEvent{{Type: "session.status_yielded", Body: contracts.RawJSON(yielded)}},
-				"opts":     contracts.AppendOptions{},
-			}, nil); err != nil {
-				return contracts.DriveResult{}, err
-			}
-			return contracts.DriveResult{Yielded: true, WaitingSandbox: true}, nil
-		}
-		return finishWithText(ctx, p, ref, rev, "sandbox calls completed: "+strings.Join(results, " | "))
+	if calls := sandboxCallsOf(promptText, ctxHead.Records); len(calls) > 0 {
+		return runSandboxCalls(ctx, p, ref, rev, ctxHead.Records, calls)
 	}
 
 	if strings.Contains(promptText, "[directive:ask_user]") && len(ctxHead.Records) == 0 {
@@ -1158,6 +1089,88 @@ func hasAssistantToolCall(recs []contracts.LocatedRecord) bool {
 		}
 	}
 	return false
+}
+
+// sandboxCallsOf gives the calls of the sandbox_calls directive the turn runs: the one in the
+// prompt, or, while the turn's last assistant record calls tools, the newest one in the context.
+func sandboxCallsOf(promptText string, records []contracts.LocatedRecord) []sandboxCall {
+	if strings.Contains(promptText, sandboxCallsMarker) {
+		return parseSandboxCalls(promptText)
+	}
+	if lastAssistantCallsTools(records) {
+		return parseSandboxCalls(newestUserText(records, sandboxCallsMarker))
+	}
+	return nil
+}
+
+// runSandboxCalls requests the first call that has no result in the context, allowed and sent to
+// the sandbox, and yields until its result or its deadline. Once every call has a result, it
+// answers with them in order.
+func runSandboxCalls(ctx context.Context, p contracts.DriveParams, ref contracts.ThreadRef, rev int64, records []contracts.LocatedRecord, calls []sandboxCall) (contracts.DriveResult, error) {
+	var results []string
+	for _, c := range calls {
+		if text, ok := toolResultText(records, c.ID); ok {
+			results = append(results, text)
+			continue
+		}
+		timeoutMs := p.ResultTimeoutMs
+		if timeoutMs <= 0 {
+			timeoutMs = 60_000
+		}
+		tuBody, _ := json.Marshal(map[string]any{
+			"tool_use_id":          c.ID,
+			"name":                 c.Name,
+			"tool_name":            c.Name,
+			"input":                c.Input,
+			"evaluated_permission": "allow",
+			"dispatch":             map[string]any{"kind": "sandbox", "result_timeout_ms": timeoutMs},
+		})
+		if err := callHost(ctx, "runner.writer.requestTool", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"event": contracts.NewEvent{
+				Type:      "agent.tool_use",
+				DedupeKey: contracts.DedupeToolUse(c.ID),
+				ToolUseID: c.ID,
+				Body:      contracts.RawJSON(tuBody),
+			},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		rec, _ := json.Marshal(map[string]any{
+			"message_id": "msg-asst-" + c.ID,
+			"turn_id":    "turn_" + p.ScopeID,
+			"message": map[string]any{
+				"role":      "assistant",
+				"content":   []map[string]any{{"type": "toolCall", "id": c.ID, "name": c.Name, "arguments": c.Input}},
+				"timestamp": time.Now().UnixMilli(),
+			},
+		})
+		msgBody, _ := json.Marshal(map[string]any{"record": json.RawMessage(rec)})
+		if err := callHost(ctx, "runner.writer.appendContext", map[string]any{
+			"scope_id":         p.ScopeID,
+			"ref":              ref,
+			"expectedRevision": rev,
+			"events":           []contracts.NewEvent{{Type: "agent.message", Affects: "context", Body: contracts.RawJSON(msgBody)}},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		var nowMs int64
+		if err := callHost(ctx, "runner.log.events.now", map[string]any{"scope_id": p.ScopeID}, &nowMs); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		yielded, _ := json.Marshal(map[string]any{"wake_at": nowMs + timeoutMs})
+		if err := callHost(ctx, "runner.writer.append", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"events":   []contracts.NewEvent{{Type: "session.status_yielded", Body: contracts.RawJSON(yielded)}},
+			"opts":     contracts.AppendOptions{},
+		}, nil); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		return contracts.DriveResult{Yielded: true, WaitingSandbox: true}, nil
+	}
+	return finishWithText(ctx, p, ref, rev, "sandbox calls completed: "+strings.Join(results, " | "))
 }
 
 const sandboxCallsMarker = "[directive:sandbox_calls]"

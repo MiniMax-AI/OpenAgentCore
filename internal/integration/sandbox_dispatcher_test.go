@@ -26,13 +26,18 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-func sandboxCalls(t *testing.T, calls ...[3]any) string {
+// sandboxCall is one tool call the test harness runs in a session's sandbox.
+type sandboxCall struct {
+	ID    string         `json:"id"`
+	Name  string         `json:"name"`
+	Input map[string]any `json:"input"`
+}
+
+// sandboxCalls is a prompt that has the test harness run calls in the session's sandbox, one after
+// another.
+func sandboxCalls(t *testing.T, calls ...sandboxCall) string {
 	t.Helper()
-	list := make([]map[string]any, 0, len(calls))
-	for _, c := range calls {
-		list = append(list, map[string]any{"id": c[0], "name": c[1], "input": c[2]})
-	}
-	raw, err := json.Marshal(list)
+	raw, err := json.Marshal(calls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +45,7 @@ func sandboxCalls(t *testing.T, calls ...[3]any) string {
 }
 
 func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
-	decl := sandboxedFakeHarness(t, "sandboxed")
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx := context.Background()
 
 	var nowOffset atomic.Int64
@@ -250,7 +255,7 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 			t.Fatalf("post msg %d: %s", c, raw)
 		}
 	}
-	requested := func(sid, id string) {
+	waitRequested := func(sid, id string) {
 		t.Helper()
 		for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
 			if ev, _ := es.ByDedupe(ctx, sid, contracts.DedupeToolUse(id)); ev != nil {
@@ -284,12 +289,12 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 		sid := newSession("g3-six-tools")
 		zeroLeak := `node -e 'const fs=require("fs"); const p=process.ppid; const pat="wrk"+".eyJ"; const s=[JSON.stringify(process.env), fs.readFileSync("/proc/self/environ","utf8"), fs.readFileSync("/proc/self/cmdline","utf8"), fs.readFileSync("/proc/"+p+"/environ","utf8"), fs.readFileSync("/proc/"+p+"/cmdline","utf8")].join("\n"); if(s.includes(pat)) process.exit(9); console.log("ZERO_LEAK_OK:"+fs.readFileSync("notes.txt","utf8").trim());'`
 		postMsg(sid, sandboxCalls(t,
-			[3]any{"tu_g3_write", "write", map[string]any{"path": "notes.txt", "content": "alpha line\nbeta line\n"}},
-			[3]any{"tu_g3_edit", "edit", map[string]any{"file_path": "notes.txt", "old_string": "beta line", "new_string": "gamma line"}},
-			[3]any{"tu_g3_read", "read", map[string]any{"path": "notes.txt"}},
-			[3]any{"tu_g3_grep", "grep", map[string]any{"pattern": "gamma", "path": "."}},
-			[3]any{"tu_g3_glob", "glob", map[string]any{"pattern": "*.txt", "path": "."}},
-			[3]any{"tu_g3_bash", "bash", map[string]any{"command": zeroLeak}},
+			sandboxCall{"tu_g3_write", "write", map[string]any{"path": "notes.txt", "content": "alpha line\nbeta line\n"}},
+			sandboxCall{"tu_g3_edit", "edit", map[string]any{"file_path": "notes.txt", "old_string": "beta line", "new_string": "gamma line"}},
+			sandboxCall{"tu_g3_read", "read", map[string]any{"path": "notes.txt"}},
+			sandboxCall{"tu_g3_grep", "grep", map[string]any{"pattern": "gamma", "path": "."}},
+			sandboxCall{"tu_g3_glob", "glob", map[string]any{"pattern": "*.txt", "path": "."}},
+			sandboxCall{"tu_g3_bash", "bash", map[string]any{"command": zeroLeak}},
 		))
 		evRaw := waitSettledAfter(sid, 0)
 		if !strings.Contains(evRaw, "sandbox calls completed") || !strings.Contains(evRaw, "ZERO_LEAK_OK:alpha line") || !strings.Contains(evRaw, "gamma line") || strings.Contains(evRaw, `"is_error":true`) {
@@ -368,8 +373,8 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	// 2. Yield on slow bash (with attempts=0) then wake on sandbox.submitResult.
 	t.Run("RunnerYieldsOnSlowBashAndWakesOnResult", func(t *testing.T) {
 		sid := newSession("g3-yield-wake")
-		postMsg(sid, sandboxCalls(t, [3]any{"tu_g3_slow_bash", "bash", map[string]any{"command": "sleep 0.6 && echo YIELD_BASH_DONE"}}))
-		requested(sid, "tu_g3_slow_bash")
+		postMsg(sid, sandboxCalls(t, sandboxCall{"tu_g3_slow_bash", "bash", map[string]any{"command": "sleep 0.6 && echo YIELD_BASH_DONE"}}))
+		waitRequested(sid, "tu_g3_slow_bash")
 		// Must enter yielded and release lease with attempts=0 (waiting briefly for Runner post-drive Release).
 		deadline := time.Now().Add(4 * time.Second)
 		sawYieldedReset := false
@@ -401,10 +406,10 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	// 3. Generation takeover + unknown_outcome + old worker fenced + L0 rebuild system.message + persistent /workspace.
 	t.Run("GenerationTakeoverUnknownOutcomeAndL0Rebuild", func(t *testing.T) {
 		sid := newSession("g3-takeover")
-		postMsg(sid, sandboxCalls(t, [3]any{"tu_g3_crash_bash", "bash", map[string]any{
+		postMsg(sid, sandboxCalls(t, sandboxCall{"tu_g3_crash_bash", "bash", map[string]any{
 			"command": "echo FROM_GEN1 > gen1_persisted.txt && sleep 30 >/dev/null 2>&1 & echo $! > pg_child.pid && sleep 10",
 		}}))
-		requested(sid, "tu_g3_crash_bash")
+		waitRequested(sid, "tu_g3_crash_bash")
 		// Wait until gen1 sandbox is running, tu_g3_crash_bash is delivered, and background child wrote pg_child.pid.
 		pidFile := filepath.Join(prov.VolumePath("vol-"+sid), "pg_child.pid")
 		dlDeadline := time.Now().Add(8 * time.Second)
@@ -452,7 +457,7 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 
 		// Turn 2 boots gen2 VM on same persistent volume, reads gen1_persisted.txt, and emits L0 rebuild system.message!
 		hPre, _ := es.Head(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
-		postMsg(sid, sandboxCalls(t, [3]any{"tu_g3_gen2_read", "read", map[string]any{"path": "gen1_persisted.txt"}}))
+		postMsg(sid, sandboxCalls(t, sandboxCall{"tu_g3_gen2_read", "read", map[string]any{"path": "gen1_persisted.txt"}}))
 		ev2 := waitSettledAfter(sid, hPre.LastSeq)
 		if !strings.Contains(ev2, "sandbox calls completed") || !strings.Contains(ev2, "FROM_GEN1") {
 			t.Fatalf("expected gen2 persistent volume read of FROM_GEN1, got: %s", ev2)
@@ -539,7 +544,7 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 
 		// Timeout test: bash sleeps 10s while ResultTimeoutMs = 1800ms -> Runner closes call and recovers.
 		sidTO := newSession("g3-timeout")
-		postMsg(sidTO, sandboxCalls(t, [3]any{"tu_g3_to_bash", "bash", map[string]any{"command": "sleep 10"}}))
+		postMsg(sidTO, sandboxCalls(t, sandboxCall{"tu_g3_to_bash", "bash", map[string]any{"command": "sleep 10"}}))
 		evTO := waitSettledAfter(sidTO, 0)
 		if !strings.Contains(evTO, "sandbox calls completed") || !strings.Contains(evTO, "No sandbox result for bash (tu_g3_to_bash) within 1800ms.") {
 			t.Fatalf("expected timeout closure and Runner recovery, got: %s", evTO)

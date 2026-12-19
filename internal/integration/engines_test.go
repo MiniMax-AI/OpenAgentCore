@@ -46,7 +46,10 @@ func fakeHarness(id, version string, caps ...string) contracts.HarnessDeclaratio
 	}
 }
 
-func sandboxedFakeHarness(t *testing.T, id string) contracts.HarnessDeclaration {
+// sandboxedHarnessThatCannotResume is a build of the test harness with its sandbox worker. It
+// declares no capability, resume_by_call_id.v1 among them, so the runner waits for the results of
+// the calls it sends to the sandbox and folds them in before driving it again.
+func sandboxedHarnessThatCannotResume(t *testing.T, id string) contracts.HarnessDeclaration {
 	t.Helper()
 	worker, err := os.ReadFile(fakeHarnessWorker)
 	if err != nil {
