@@ -103,11 +103,12 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 			mainEnd = s.End
 		}
 		// The chronological trace can leave interrupted requests open.
-		// A tool-only request may leave their last draft in the replay.
+		// A thread sends one request at a time, so one that answered
+		// ends any left open before it.
 		if s.Kind == "llm" {
 			if s.Status == "running" {
 				pending++
-			} else if s.Attributes.Stop == "end_turn" && s.Tokens > 0 {
+			} else if s.Status == "ok" && s.Tokens > 0 {
 				pending = 0
 			}
 		}
@@ -142,10 +143,14 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 			}
 			switch s.Kind {
 			case "llm":
-				if s.Status == "ok" && s.Tokens > 0 {
+				// A failed attempt answered nothing: neither its time nor the
+				// wait before the next attempt is the model's output time.
+				switch {
+				case s.Status == "error":
+				case s.Status == "ok" && s.Tokens > 0:
 					tokens += s.Tokens
 					ms += s.End - s.Start
-				} else {
+				default:
 					incomplete = true
 				}
 			case "work":
