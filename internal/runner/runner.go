@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -543,6 +544,16 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		}
 	}()
 
+	modelFields := func(onFallback bool) map[string]any {
+		fields := map[string]any{"model": map[string]string{"id": telemetry.ScrubModelLabel(alias)}}
+		level := llmCfg.ThinkingLevel
+		if onFallback {
+			fields["fallback_model"] = map[string]string{"id": telemetry.ScrubModelLabel(fallbackAlias)}
+			level = fallbackCfg.ThinkingLevel
+		}
+		fields["thinking_level"] = telemetry.ScrubModelLabel(cmp.Or(level, "off"))
+		return fields
+	}
 	runOnce := func(isolate bool, suffix string, isRetryAttempt bool, llmCfg contracts.DriverLLMConfig, modelFallback, onFallback bool) driveAttemptOutcome {
 		if !decl.SupportsResumeByCallID {
 			skip, pErr := PrepareNonResumableDrive(ctx, r.events, r.doorbell, ref, ownership)
@@ -575,6 +586,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 			Ownership:    ownership,
 			Traceparent:  turnTP,
 			Capabilities: decl.Capabilities,
+			ModelFields:  modelFields(onFallback),
 		}
 		ad := &activeDrive{ref: ref, epoch: claim.Epoch, dp: dp}
 
@@ -658,11 +670,9 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		outcome.err == nil && outcome.res.ModelFailed && !outcome.res.Lost &&
 		!outcome.skip && !outcome.lostBeforeDrive && !outcome.canceledByShutdown &&
 		!budgetExceeded.Load() && !r.isShuttingDown() {
-		body, _ := json.Marshal(map[string]any{
-			"model":          map[string]string{"id": alias},
-			"fallback_model": map[string]string{"id": fallbackAlias},
-			"error":          map[string]string{"message": outcome.res.Error},
-		})
+		fields := modelFields(true)
+		fields["error"] = map[string]string{"message": outcome.res.Error}
+		body, _ := json.Marshal(fields)
 		_, wErr := sl.PostEventFenced(ctx, ref, ownership, ref, contracts.NewEvent{
 			Type:      contracts.EventModelSwitched,
 			Body:      body,

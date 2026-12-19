@@ -137,6 +137,12 @@ func TestMcodeApprovals(t *testing.T) {
 	sid := mcodeAskSession(in, modelURL, "[bash:printf APPROVEDMARK]")
 	confirm(in, sid, "allow")
 	in.waitFor(sid, "error=false: APPROVEDMARK")
+	_, events := in.events(sid)
+	for _, ev := range events {
+		if ev["type"] == "agent.tool_use" {
+			checkEventModel(t, ev, "scripted", "medium")
+		}
+	}
 
 	// deny: the command never runs, so its successful-run echo never appears.
 	before := strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`)
@@ -1069,6 +1075,18 @@ func TestMcodeThinking(t *testing.T) {
 	if raw := mustEvents(in, sid); !strings.Contains(raw, `"type":"agent.thinking"`) {
 		t.Fatalf("no agent.thinking event:\n%s", raw)
 	}
+	_, events := in.events(sid)
+	for _, ev := range events {
+		if ev["type"] == "agent.thinking" {
+			checkEventModel(t, ev, "scripted", "high")
+		}
+	}
+	cma := in.call("GET", "/cma/v1/sessions/"+sid+"/events", nil, 200)
+	for _, raw := range cma["data"].([]any) {
+		if msg := raw.(map[string]any); msg["model"] != nil || msg["fallback_model"] != nil || msg["thinking_level"] != nil {
+			t.Error("CMA messages must keep their original shape")
+		}
+	}
 
 	raw := runTurn(in, sid, "[maxtokens]")
 	if !strings.Contains(raw, "Reached the output limit") {
@@ -1080,11 +1098,14 @@ func TestMcodeThinking(t *testing.T) {
 
 	in.call("POST", "/v1/model_configs", map[string]any{
 		"model_alias": "oddlevel", "provider_type": "anthropic-messages", "upstream_model": "scripted",
-		"base_url": modelURL, "api_key": "sk-mcode-test", "thinking_level": "turbo",
+		"base_url": modelURL, "api_key": "sk-mcode-test", "thinking_level": "sk-example-effort",
 	}, 200)
 	odd := in.call("POST", "/v1/agents", map[string]any{"name": "odd", "model": "oddlevel", "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
 	oddSid := in.call("POST", "/v1/sessions", map[string]any{"agent": odd["id"], "environment_id": env["id"], "initial_events": []any{message("[think]")}}, 200)["id"].(string)
 	oddRaw := in.waitFor(oddSid, "Thought it through")
+	if strings.Contains(oddRaw, "sk-example-effort") || !strings.Contains(oddRaw, `"thinking_level":"[REDACTED]"`) {
+		t.Error("secret-shaped levels must be scrubbed before reaching the event log")
+	}
 	if strings.Contains(oddRaw, `"type":"session.error"`) {
 		t.Fatalf("an unknown thinking level failed the drive:\n%s", oddRaw)
 	}
@@ -1112,6 +1133,14 @@ func TestMcodeThinking(t *testing.T) {
 	}
 	if !okRole {
 		t.Fatal("the OpenAI system-prompt role was not kept as system")
+	}
+}
+
+func checkEventModel(t *testing.T, ev map[string]any, alias, level string) {
+	t.Helper()
+	ref, _ := ev["model"].(map[string]any)
+	if ref["id"] != alias || ev["thinking_level"] != level || ev["fallback_model"] != nil {
+		t.Errorf("%s settings = %v, %v, %v, want %s, %s without fallback", ev["type"], ref, ev["thinking_level"], ev["fallback_model"], alias, level)
 	}
 }
 
@@ -1160,8 +1189,16 @@ func TestMcodeThinkingLevels(t *testing.T) {
 			agent := in.call("POST", "/v1/agents", map[string]any{"name": alias, "model": alias, "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
 			row = append(row, in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("hello")}}, 200)["id"].(string))
 		}
-		for _, sid := range row {
+		for i, sid := range row {
 			in.waitFor(sid, `"end_turn"`)
+			page := in.call("GET", "/v1/sessions/"+sid+"/events?types=user.message&types=agent.message", nil, 200)
+			messages := page["data"].([]any)
+			if len(messages) != 2 {
+				t.Fatalf("got %d messages, want an input and an answer", len(messages))
+			}
+			for _, raw := range messages {
+				checkEventModel(t, raw.(map[string]any), fmt.Sprintf("%s-%d", level, i), level)
+			}
 		}
 	}
 	got := map[string]string{}

@@ -594,9 +594,12 @@ func TestCardsOfATurn(t *testing.T) {
 	if strings.Contains(failed, "fetch failed") {
 		t.Error("the card echoed the upstream error")
 	}
-	confirm := turn(3, evRunning, evTool("toolu_3", "bash", `{"command":"rm -rf build"}`),
+	confirm := turn(3, evRunning,
+		`{"type":"agent.thinking","model":{"id":"first"},"thinking_level":"high"}`,
+		`{"id":"toolu_3","type":"agent.tool_use","name":"bash","input":{"command":"rm -rf build"},"model":{"id":"first"},"fallback_model":{"id":"resumed"},"thinking_level":"low"}`,
+		`{"id":"child_1","type":"agent.tool_use","name":"read","session_thread_id":"child","model":{"id":"other"},"thinking_level":"max"}`,
 		`{"type":"session.status_idle","stop_reason":{"type":"requires_action","event_ids":["toolu_3"]}}`)
-	for _, want := range []string{`"template":"orange"`, "需要先确认", "飞书里暂时无法审批", "运行命令"} {
+	for _, want := range []string{`"template":"orange"`, "需要先确认", "飞书里暂时无法审批", "运行命令", "模型 first（已切换到备用模型 resumed） · 思考 low"} {
 		if !strings.Contains(confirm, want) {
 			t.Errorf("waiting card lacks %q: %s", want, confirm)
 		}
@@ -695,17 +698,32 @@ func TestLiveFooterTicksWhileAToolIsSilent(t *testing.T) {
 	w.addBot()
 	w.say("om_1", "ou_a", "look it up")
 	waitFor(t, "the first turn", func() bool { return len(w.server.posts(1)) == 1 })
+	w.server.edit(func() {
+		input := &w.server.sessions[w.server.order[0]].events[0]
+		var body map[string]any
+		_ = json.Unmarshal(input.json, &body)
+		body["model"], body["thinking_level"] = map[string]string{"id": "example/model-1"}, "high"
+		input.json, _ = json.Marshal(body)
+	})
+	const settings = "模型 example/model-1 · 思考 high"
 	w.server.emit(1, evRunning, evTool("t1", "bash", `{"command":"echo private"}`))
 	waitFor(t, "a running tool", func() bool { return strings.Contains(w.feishu.card(1), "正在运行") })
 	first := w.feishu.card(1)
 	waitFor(t, "elapsed time to advance without new events", func() bool { return w.feishu.card(1) != first })
-	if got := w.feishu.card(1); !strings.Contains(got, "TPS — · 已用") || strings.Contains(got, "private") {
+	if got := w.feishu.card(1); !strings.Contains(got, settings) || !strings.Contains(got, "TPS — · 已用") || strings.Contains(got, "private") {
 		t.Fatal(got)
 	}
-	w.server.emit(1, evResult("t1", false), evSay("done"), evIdle("end_turn"))
+	const switched = "模型 example/model-1（已切换到备用模型 example/model-2） · 思考 low"
+	w.server.emit(1, evResult("t1", false),
+		`{"type":"session.model_switched","model":{"id":"example/model-1"},"fallback_model":{"id":"example/model-2"},"thinking_level":"low","error":{"message":"private"}}`,
+		`{"type":"session.model_switched","session_thread_id":"child","model":{"id":"other"},"fallback_model":{"id":"child-2"}}`)
+	waitFor(t, "live model switch", func() bool { return strings.Contains(w.feishu.card(1), switched) })
+	w.svc.Close()
+	w.start()
+	w.server.emit(1, evSay("done"), evIdle("end_turn"))
 	waitFor(t, "one final card", func() bool { return strings.Contains(w.feishu.card(1), "已完成") })
-	if len(w.feishu.sent()) != 1 || !strings.Contains(w.feishu.card(1), "done") {
-		t.Fatal(w.feishu.sent())
+	if got := w.feishu.card(1); len(w.feishu.sent()) != 1 || !strings.Contains(got, "done") || strings.Contains(got, "private") || strings.Count(got, switched) != 1 {
+		t.Fatal(got)
 	}
 }
 

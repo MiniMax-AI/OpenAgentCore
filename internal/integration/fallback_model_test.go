@@ -30,7 +30,7 @@ func newFallbackStack(t *testing.T) *fallbackStack {
 	st := newTestStack(t, []string{"FAKE_HARNESS_DRIVE_LOG=" + drives})
 	key, env, agent := seedGroupAndEnvAgent(t, st, "grp_fallback", "fallback@example.com", "primary", "")
 	if _, err := st.models.Put(context.Background(), "grp_fallback", store.ModelConfigInput{
-		ModelAlias: "backup", ProviderType: "anthropic-messages", UpstreamModel: "backup", BaseURL: "http://127.0.0.1:2", APIKey: "sk-backup",
+		ModelAlias: "backup", ProviderType: "anthropic-messages", UpstreamModel: "backup", BaseURL: "http://127.0.0.1:2", APIKey: "sk-backup", ThinkingLevel: "high",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestModelFailureGoesOnWithTheFallbackModel(t *testing.T) {
 		t.Errorf("answered by %q, want the fallback model", got)
 	}
 	sw := fs.switches("/v1", sid)
-	if len(sw) != 1 || !reflect.DeepEqual(sw[0]["model"], map[string]any{"id": "primary"}) || !reflect.DeepEqual(sw[0]["fallback_model"], map[string]any{"id": "backup"}) ||
+	if len(sw) != 1 || sw[0]["thinking_level"] != "high" || !reflect.DeepEqual(sw[0]["model"], map[string]any{"id": "primary"}) || !reflect.DeepEqual(sw[0]["fallback_model"], map[string]any{"id": "backup"}) ||
 		!reflect.DeepEqual(sw[0]["error"], map[string]any{"message": "the model primary is down"}) {
 		t.Errorf("/v1 model switches: %v", sw)
 	}
@@ -162,6 +162,16 @@ func TestModelFailureGoesOnWithTheFallbackModel(t *testing.T) {
 	if got := fs.answeredBy(sid); !reflect.DeepEqual(got, []string{"backup", "primary"}) {
 		t.Errorf("answered by %q", got)
 	}
+	page := fs.call("GET", "/v1/sessions/"+sid+"/events?order=asc&types=agent.message", nil)
+	answers := page["data"].([]any)
+	if len(answers) != 2 {
+		t.Fatalf("got %d answers, want two", len(answers))
+	}
+	first := answers[0].(map[string]any)
+	if !reflect.DeepEqual(first["model"], map[string]any{"id": "primary"}) || !reflect.DeepEqual(first["fallback_model"], map[string]any{"id": "backup"}) || first["thinking_level"] != "high" {
+		t.Errorf("wrong fallback settings: %v", first)
+	}
+	checkEventModel(t, answers[1].(map[string]any), "primary", "medium")
 }
 
 func TestBothModelsFail(t *testing.T) {
