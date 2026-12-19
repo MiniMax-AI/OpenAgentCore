@@ -7,7 +7,7 @@
 
 import { gate } from './calls.mjs';
 import { createPermissions, evaluateToolPermission } from './permissions.mjs';
-import { createTurnUsageRecorder } from './accounting.mjs';
+import { createTurnUsageRecorder, createRequestLifecycle } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
 import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
@@ -216,7 +216,10 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     safety: {
       check: async () => ({ kind: 'pass' }),
     },
-    accounting: { resolveTurnUsageRecorder: () => createTurnUsageRecorder(drive), resolveLlmRetry: () => llmRetry(drive) },
+    accounting: {
+      resolveTurnUsageRecorder: () => createTurnUsageRecorder(drive),
+      resolveLlmRetry: () => ({ ...llmRetry(drive), requestLifecycle: createRequestLifecycle(drive) }),
+    },
     projection: { attemptRecall: { recallAssistantAttempt: async () => undefined } },
   };
 

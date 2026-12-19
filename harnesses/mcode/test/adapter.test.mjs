@@ -16,6 +16,7 @@ import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
 import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
 import { credentialOf, llmRetry, providerOf } from '../adapter/scope.mjs';
+import { createRequestLifecycle } from '../adapter/accounting.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -801,4 +802,39 @@ test('the core retries a model less when the runner has a fallback, and the last
 test('the fallback model of a thread is a provider of its own, and its model keeps the one earlier histories name', () => {
   assert.equal(providerOf({ model_alias: 'main', model: 'm' }, false), 'oac-model');
   assert.equal(providerOf({ model_alias: 'backup', model: 'm' }, true), 'oac-model:backup');
+});
+
+test('each attempt of a request gets a start and an end under its own id, naming the model config that served it', async () => {
+  const posted = [];
+  const drive = {
+    llm: { model: 'm-up', model_alias: 'backup' },
+    fence: { state: 'live' },
+    ports: { log: { postEvent: async (event) => { posted.push(event); } } },
+  };
+  const lifecycle = createRequestLifecycle(drive);
+  assert.deepEqual(await lifecycle.admit({ callId: 'c1' }), { kind: 'send', tools: 'all' });
+  const failed = { requestAttempt: 1, outcome: 'error', usageComplete: false };
+  const answered = { requestAttempt: 2, outcome: 'success', usage: { input: 5, output: 3, cacheRead: 0, cacheWrite: 0 }, usageComplete: true };
+  await lifecycle.beforeAttempt({ callId: 'c1', requestAttempt: 1 });
+  await lifecycle.recordAttempts({ callId: 'c1', attempts: [failed] });
+  await lifecycle.beforeAttempt({ callId: 'c1', requestAttempt: 2 });
+  await lifecycle.settle({ callId: 'c1', outcome: 'success', attempts: [failed, answered] });
+  assert.deepEqual(
+    posted.map((e) => `${e.type} ${e.dedupeKey} ${e.body.model_request_id} ${e.body.model_alias} ${e.body.scope}`),
+    [
+      'span.model_request_start mrs:c1:1 c1:1 backup agent',
+      'span.model_request_end mr:c1:1 c1:1 backup agent',
+      'span.model_request_start mrs:c1:2 c1:2 backup agent',
+      'span.model_request_end mr:c1:1 c1:1 backup agent',
+      'span.model_request_end mr:c1:2 c1:2 backup agent',
+    ],
+  );
+  assert.deepEqual(posted.at(-1).body.model_usage, { input_tokens: 5, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+
+  drive.ports.log.postEvent = async () => { throw new Error('the log is down'); };
+  await lifecycle.beforeAttempt({ callId: 'c2', requestAttempt: 1 });
+  await lifecycle.settle({ callId: 'c2', outcome: 'success', attempts: [answered] });
+  drive.ports = null;
+  await lifecycle.beforeAttempt({ callId: 'c3', requestAttempt: 1 });
+  await lifecycle.recordAttempts({ callId: 'c3', attempts: [answered] });
 });

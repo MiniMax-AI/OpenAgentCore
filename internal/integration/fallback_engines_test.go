@@ -229,6 +229,10 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				if got, want := w.answeredBy(sid), []string{"up", "up"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("answered by %q, want %q", got, want)
 				}
+				got, err := modelRequests(in, sid)
+				if want := "[down:1 error down:2 error up:1 success down:1 error down:2 error up:1 success]"; err != nil || fmt.Sprint(got) != want {
+					t.Errorf("model requests %v, %v, want %s", got, err, want)
+				}
 			})
 
 			t.Run("a primary that refuses the credentials is left at once", func(t *testing.T) {
@@ -361,6 +365,23 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				}
 				if got, want := w.switches(sid), []string{"denied3->up3"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("switches %q, want %q", got, want)
+				}
+				var aborted int
+				for _, s := range in.call("GET", "/v1/sessions/"+sid+"/trace?limit=5000", nil, 200)["spans"].([]any) {
+					sp := s.(map[string]any)
+					if sp["kind"] != "llm" {
+						continue
+					}
+					attrs, _ := sp["attributes"].(map[string]any)
+					if sp["status"] == "running" {
+						t.Errorf("a model request is still running after the turn: %v", sp)
+					}
+					if attrs["stop_reason"] == "aborted" {
+						aborted++
+					}
+				}
+				if aborted != 1 {
+					t.Errorf("%d aborted model requests, want the one the dead driver sent", aborted)
 				}
 			})
 		})

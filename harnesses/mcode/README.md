@@ -43,7 +43,10 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
   result says the outcome is unknown, so the model checks before calling again.
 - Context compaction by the core, committed to OAC so a later drive in any process
   resumes from the events alone.
-- One `span.model_request_end` per model request, compaction included, counted once.
+- One `span.model_request_end` per model request, compaction included, counted once, naming
+  the model config that served it. A request of the agent's turn also gets a
+  `span.model_request_start` when it is sent (the core's request lifecycle); the core gives a
+  compaction request no such moment, so it has none.
 - The agent's [fallback model](../../docs/contracts.md#fallback-model). A drive ends with
   `model_failed` when its last model request failed for a reason the core classifies as the
   model's: `server_error`, `overloaded`, `timeout`, `network`, `rate_limited`,

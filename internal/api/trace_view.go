@@ -203,6 +203,14 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			maxEndMs = eMs
 		}
 	}
+	// When its thread moved on from each model request still open then.
+	movedOnAt := make(map[int]int64)
+	threadMovedOn := func(threadID string, atMs int64) {
+		if idx, ok := activeLLMByThread[threadID]; ok {
+			movedOnAt[idx] = atMs
+			delete(activeLLMByThread, threadID)
+		}
+	}
 
 	for _, ev := range evRows {
 		if contracts.IsGraderThreadID(ev.ThreadID) {
@@ -258,6 +266,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
 
 		case "session.status_running":
+			threadMovedOn(threadID, ev.CreatedAt)
 			// Close any previously open turn on the same thread cleanly.
 			if prevIdx, ok := activeTurnByThread[threadID]; ok {
 				if spans[prevIdx].EndMs < ev.CreatedAt {
@@ -302,6 +311,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
 
 		case "session.status_idle", "session.status_yielded", "session.thread_status_terminated":
+			threadMovedOn(threadID, ev.CreatedAt)
 			statusVal := "ok"
 			stopReasonType := ""
 			var b struct {
@@ -334,6 +344,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			}
 			_ = json.Unmarshal(ev.Body, &b)
 			reqID := firstNonEmpty(b.ModelRequestID, ev.EventID)
+			threadMovedOn(threadID, ev.CreatedAt)
 			idx := len(spans)
 			spans = append(spans, TraceSpan{
 				SpanID:       "llm:" + reqID,
@@ -364,11 +375,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				ModelUsage     store.TokenUsage `json:"model_usage"`
 			}
 			_ = json.Unmarshal(ev.Body, &b)
-			reqID := b.ModelRequestID
-			idx, ok := llmSpanByReqID[reqID]
-			if !ok {
-				idx, ok = activeLLMByThread[threadID]
-			}
+			idx, ok := llmSpanByReqID[b.ModelRequestID]
 			if ok {
 				spans[idx].EndMs = maxInt64(ev.CreatedAt, spans[idx].StartMs+1)
 				spans[idx].DurationMs = maxInt64(1, spans[idx].EndMs-spans[idx].StartMs)
@@ -386,7 +393,9 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				if b.StopReason != "" {
 					spans[idx].Attributes["stop_reason"] = b.StopReason
 				}
-				delete(activeLLMByThread, threadID)
+				if open, isOpen := activeLLMByThread[threadID]; isOpen && open == idx {
+					delete(activeLLMByThread, threadID)
+				}
 				updateBounds(spans[idx].StartMs, spans[idx].EndMs)
 			}
 
@@ -424,7 +433,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				kind = "loop_tool"
 				svc = "web-fetch"
 				comp = "Web Fetch Gateway"
-			case b.Dispatch != nil && b.Dispatch.Kind == "sandbox":
+			case b.Dispatch != nil && (b.Dispatch.Kind == "sandbox" || b.Dispatch.Kind == "sandbox_ops"):
 				kind = "sandbox_tool"
 				svc = "microvm-worker"
 				comp = "Sandbox Worker"
@@ -527,6 +536,18 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				OutputPreview: truncatePreview(b.Error.Message, 360),
 			})
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
+		}
+	}
+
+	// A model request with no end of its id anywhere in the log was aborted when its thread
+	// moved on from it.
+	for idx, at := range movedOnAt {
+		if spans[idx].Status == "running" {
+			spans[idx].EndMs = maxInt64(at, spans[idx].StartMs+1)
+			spans[idx].DurationMs = maxInt64(1, spans[idx].EndMs-spans[idx].StartMs)
+			spans[idx].Status = "error"
+			spans[idx].Attributes["stop_reason"] = "aborted"
+			updateBounds(spans[idx].StartMs, spans[idx].EndMs)
 		}
 	}
 
