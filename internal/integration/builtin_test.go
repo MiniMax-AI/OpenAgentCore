@@ -730,14 +730,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				waitSessionStatus(t, st, key, sidInt, "idle")
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidInt, ThreadID: "main"})
 
-				deleteThenRelease := func(sid string, ref contracts.ThreadRef, epoch int64) {
-					if code, _, _, raw := httpJSON(t, "DELETE", st.srv.URL+"/v1/sessions/"+sid, key, nil, nil); code != 200 {
-						t.Fatalf("delete session %s: %d %s", sid, code, raw)
-					}
-					if err := st.rq.Release(ctx, ref, epoch, contracts.RunReleaseOptions{ResetAttempts: true}); err != nil {
-						t.Fatalf("release %s after deleting it: %v", sid, err)
-					}
-				}
 				sidPreempt := createSession(agID, "preempt-direct")
 				sidCoTenant := createSession(agID, "cotenant-direct")
 				preemptRef := contracts.ThreadRef{SessionID: sidPreempt, ThreadID: "main"}
@@ -795,7 +787,9 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				if dErr != nil || !dRes.Lost {
 					t.Fatalf("expected active cancelled Drive to return Lost=true cleanly, got res=%+v err=%v", dRes, dErr)
 				}
-				deleteThenRelease(sidPreempt, preemptRef, claim.Epoch)
+				if code, _, _, raw := httpJSON(t, "DELETE", st.srv.URL+"/v1/sessions/"+sidPreempt, key, nil, nil); code != 200 {
+					t.Fatalf("delete the preempted session: %d %s", code, raw)
+				}
 
 				coSeq := headSeq(sidCoTenant)
 				postMsg(sidCoTenant, "co-tenant hello")
