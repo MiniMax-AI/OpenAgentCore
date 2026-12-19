@@ -194,6 +194,12 @@ A turn's request carries `info.limit.output` as `max_tokens` (8192 without one).
 A model whose `thinking_level` is `off` or `none`, or whose `info.reasoning` is `false`, is
 not asked to think.
 
+On `/v1`, consumed user messages and committed agent messages, thinking events
+and tool calls carry the upstream `model` and `thinking_level` OAC gave the driver.
+A drive without a thinking level reports `off`. These labels stay with the event,
+so an answer after a restart can show different settings from the input.
+Pending inputs, older records and the `/cma/v1` projection omit these fields.
+
 ### Usage
 
 A session's `usage` adds up what the model's endpoint said each of its requests used, in

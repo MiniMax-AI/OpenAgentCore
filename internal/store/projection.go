@@ -395,11 +395,11 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 						msg, _ := p.currentRecord(rec)["message"].(map[string]any)
 						content = cmaContentFromMessage(msg["content"])
 					}
-					p.emitRaw(map[string]any{
+					p.emitRaw(withModel(map[string]any{
 						"type":    "user.message",
 						"id":      inID,
 						"content": content,
-					})
+					}, body))
 				}
 			}
 			p.flushRunning()
@@ -595,8 +595,7 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 
 		case "agent.message":
 			if rec != nil {
-				msgID, _ := body["msg_id"].(string)
-				p.assistant(rec, msgID)
+				p.assistant(rec, body)
 			}
 
 		case "agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use":
@@ -639,7 +638,16 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 	return p.out
 }
 
-func (p *Projector) assistant(original map[string]any, runtimeID string) {
+func withModel(ev, body map[string]any) map[string]any {
+	for _, key := range []string{"model", "thinking_level"} {
+		if value, _ := body[key].(string); value != "" {
+			ev[key] = value
+		}
+	}
+	return ev
+}
+
+func (p *Projector) assistant(original, body map[string]any) {
 	recordID, _ := original["message_id"].(string)
 	if p.rewrites != nil && p.rewrites.hidden[recordID] {
 		return
@@ -647,7 +655,7 @@ func (p *Projector) assistant(original map[string]any, runtimeID string) {
 	redacted := p.rewrites != nil && p.rewrites.redacted[recordID]
 	record := p.currentRecord(original)
 	messageID := recordID
-	if runtimeID != "" {
+	if runtimeID, _ := body["msg_id"].(string); runtimeID != "" {
 		messageID = runtimeID
 	}
 	msg, _ := record["message"].(map[string]any)
@@ -670,7 +678,7 @@ func (p *Projector) assistant(original map[string]any, runtimeID string) {
 			th, _ := blk["thinking"].(string)
 			ev["thinking"] = th
 		}
-		p.emit(ev)
+		p.emit(withModel(ev, body))
 		thinkingIndex++
 	}
 
@@ -696,11 +704,11 @@ func (p *Projector) assistant(original map[string]any, runtimeID string) {
 		if redacted || hasRedactedBlk {
 			content = []map[string]any{{"type": "redacted"}}
 		}
-		p.emit(map[string]any{
+		p.emit(withModel(map[string]any{
 			"type":    "agent.message",
 			"id":      messageID + ":message",
 			"content": content,
-		})
+		}, body))
 	}
 }
 
@@ -729,7 +737,7 @@ func (p *Projector) toolUse(typ string, body map[string]any) {
 	if typ == "agent.mcp_tool_use" {
 		ev["mcp_server_name"] = body["mcp_server_name"]
 	}
-	p.emit(ev)
+	p.emit(withModel(ev, body))
 
 	ep, _ := body["evaluated_permission"].(string)
 	exec, _ := body["executor"].(string)
