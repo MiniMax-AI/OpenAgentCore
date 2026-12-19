@@ -623,7 +623,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				})
 			})
 
-			// Plain text + multi-turn + thinking dialect projection (/v1 vs /cma/v1).
 			t.Run("PlainTextMultiTurnAndThinkingProjection", func(t *testing.T) {
 				sid := createSession(agID, "plain-think")
 				seq := headSeq(sid)
@@ -656,8 +655,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
 			})
 
-			// An agent has the tools its definition lists. One that lists none is offered none, and
-			// a call the model makes anyway is answered with an error instead of being run.
 			t.Run("AgentWithoutToolsHasNone", func(t *testing.T) {
 				if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
 					ModelAlias: "toolless", ProviderType: "anthropic-messages", UpstreamModel: "toolless", BaseURL: llm.srv.URL, APIKey: "sk-toolless",
@@ -698,7 +695,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
 			})
 
-			// Steering & user.interrupt & <100ms cancel preemption without harming co-tenant.
 			t.Run("SteeringInterruptAndCancelPreemption", func(t *testing.T) {
 				sidSteer := createSession(agID, "steer")
 				postMsg(sidSteer, "[g2:steer-part1]")
@@ -718,7 +714,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				}
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidSteer, ThreadID: "main"})
 
-				// user.interrupt mid-stream
 				sidInt := createSession(agID, "interrupt")
 				postMsg(sidInt, "[g2:interrupt-slow]")
 				select {
@@ -735,7 +730,14 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				waitSessionStatus(t, st, key, sidInt, "idle")
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidInt, ThreadID: "main"})
 
-				// Direct DriverProcess active-scope <100ms cancel preemption check while co-tenant keeps working.
+				deleteThenRelease := func(sid string, ref contracts.ThreadRef, epoch int64) {
+					if code, _, _, raw := httpJSON(t, "DELETE", st.srv.URL+"/v1/sessions/"+sid, key, nil, nil); code != 200 {
+						t.Fatalf("delete session %s: %d %s", sid, code, raw)
+					}
+					if err := st.rq.Release(ctx, ref, epoch, contracts.RunReleaseOptions{ResetAttempts: true}); err != nil {
+						t.Fatalf("release %s after deleting it: %v", sid, err)
+					}
+				}
 				sidPreempt := createSession(agID, "preempt-direct")
 				sidCoTenant := createSession(agID, "cotenant-direct")
 				preemptRef := contracts.ThreadRef{SessionID: sidPreempt, ThreadID: "main"}
@@ -793,19 +795,14 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				if dErr != nil || !dRes.Lost {
 					t.Fatalf("expected active cancelled Drive to return Lost=true cleanly, got res=%+v err=%v", dRes, dErr)
 				}
-				// Delete preempted session before releasing lease so Runner does not re-claim slow-preempt.
-				_, _, _, _ = httpJSON(t, "DELETE", st.srv.URL+"/v1/sessions/"+sidPreempt, key, nil, nil)
-				_ = st.rq.Release(ctx, preemptRef, claim.Epoch, contracts.RunReleaseOptions{ResetAttempts: true})
+				deleteThenRelease(sidPreempt, preemptRef, claim.Epoch)
 
-				// Co-tenant running in the same shared DriverProcess must succeed unharmed.
 				coSeq := headSeq(sidCoTenant)
 				postMsg(sidCoTenant, "co-tenant hello")
 				waitTurnAfter(sidCoTenant, coSeq)
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCoTenant, ThreadID: "main"})
 			})
 
-			// A model's 400 ends the turn at once, and the next turn runs. How long an engine retries
-			// a 5xx is its own; the runner's three attempts are tested on the test harness.
 			t.Run("Deterministic4xxRetriesExhaustedAndRecovery", func(t *testing.T) {
 				sidErr := createSession(agID, "err-4xx")
 				postMsg(sidErr, "[g2:4xx-until-turn2]")
@@ -825,7 +822,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidErr, ThreadID: "main"})
 			})
 
-			// OpenAI-Completions protocol parity.
 			t.Run("OpenAICompletionsProtocol", func(t *testing.T) {
 				if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
 					ModelAlias:    "builtin-openai",
@@ -850,7 +846,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidOAI, ThreadID: "main"})
 			})
 
-			// A model saved without a key is called without a credential; one with a key sends it.
 			t.Run("ModelWithoutKeySendsNoCredential", func(t *testing.T) {
 				for model, protocol := range map[string]string{"local-messages": "anthropic-messages", "local-completions": "openai-completions"} {
 					if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
@@ -879,9 +874,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				}
 			})
 
-			// What a model config states about its model reaches the request: the output limit as
-			// max_tokens, and no thinking for a model said not to think. A config that states
-			// nothing is called as before.
 			t.Run("ModelLimitsAndThinkingReachTheRequest", func(t *testing.T) {
 				for model, tc := range map[string]struct {
 					protocol, info string
