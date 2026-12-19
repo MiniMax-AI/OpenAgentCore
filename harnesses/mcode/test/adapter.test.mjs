@@ -15,7 +15,7 @@ import { createSkillReader } from '../adapter/skills.mjs';
 import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
 import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
-import { credentialOf } from '../adapter/scope.mjs';
+import { credentialOf, llmRetry, providerOf } from '../adapter/scope.mjs';
 
 // A stub core: createHistorySink only needs createSinkCanonicalHistory (to expose the provider),
 // the codec, the sanitizer and HistoryMutationError. The returned `.sink` is the adapter's own.
@@ -756,4 +756,33 @@ test('a failure the core calls final stops the turn, and another is left for the
   const overloaded = Object.assign(new Error('overloaded'), { retryable: true });
   assert.deepEqual(await mapOutcome(drive, { status: 'failed', error: overloaded }), { error: 'overloaded' });
   assert.deepEqual(appended, []);
+});
+
+test('a failed turn whose last model call failed for the model says so, and no other does', async () => {
+  const drive = { ports: { writer: { append: async () => {} } }, lastModelCall: null };
+  const failed = { status: 'failed', error: Object.assign(new Error('upstream 503'), { retryable: false }) };
+  for (const kind of ['server_error', 'overloaded', 'timeout', 'network', 'rate_limited', 'tpm_rate_limited', 'usage_limit', 'credits_exhausted', 'auth', 'not_found']) {
+    drive.lastModelCall = { outcome: 'error', errorKind: kind };
+    assert.deepEqual(await mapOutcome(drive, failed), { error: 'upstream 503', stop: true, model_failed: true }, kind);
+  }
+  for (const last of [null, { outcome: 'success', errorKind: 'none' }, { outcome: 'abort', errorKind: 'abort' }, ...['bad_request', 'content_filter', 'length', 'empty_response', 'reply_loop', 'unknown'].map((kind) => ({ outcome: 'error', errorKind: kind }))]) {
+    drive.lastModelCall = last;
+    assert.deepEqual(await mapOutcome(drive, failed), { error: 'upstream 503', stop: true }, JSON.stringify(last));
+  }
+});
+
+test('the core retries a model less when the runner has a fallback, and the last call of the turn is kept', () => {
+  const drive = { modelFallback: false, lastModelCall: null };
+  assert.equal(llmRetry(drive).policy, undefined, 'without a fallback the core keeps its own retries');
+  drive.modelFallback = true;
+  const retry = llmRetry(drive);
+  assert.deepEqual(retry.policy, { maxRetries: 1, maxRetryElapsedMs: 20_000 });
+  retry.onCallSettled({ scope: 'agent', final: { outcome: 'error', errorKind: 'auth' } });
+  retry.onCallSettled({ scope: 'compaction', final: { outcome: 'success', errorKind: 'none' } });
+  assert.deepEqual(drive.lastModelCall, { outcome: 'error', errorKind: 'auth' });
+});
+
+test('each model config is a provider of its own', () => {
+  assert.equal(providerOf({ model_alias: 'main', model: 'm' }), 'oac-model:main');
+  assert.notEqual(providerOf({ model_alias: 'main', model: 'm' }), providerOf({ model_alias: 'backup', model: 'm' }));
 });

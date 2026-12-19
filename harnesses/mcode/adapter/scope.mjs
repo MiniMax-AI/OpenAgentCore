@@ -33,6 +33,32 @@ function resolveThinking(llm, api) {
   return { reasoning: true, thinkingLevel: level, ...(sendWordAsIs ? { thinkingLevelMap: { [level]: word } } : {}) };
 }
 
+// The core sends signed thinking back as it is to a model of the same provider and protocol,
+// and as text to any other. Each model config is a provider of its own, since another endpoint
+// of the same upstream model cannot verify the signature.
+export function providerOf(llm) {
+  return llm.model_alias ? `oac-model:${llm.model_alias}` : 'oac-model';
+}
+
+const RETRIES_BEFORE_FALLBACK = { maxRetries: 1, maxRetryElapsedMs: 20_000 };
+
+// The core's error kinds that are the model's failure.
+const MODEL_FAILURES = new Set(['server_error', 'overloaded', 'timeout', 'network', 'rate_limited', 'tpm_rate_limited', 'usage_limit', 'credits_exhausted', 'auth', 'not_found']);
+
+export function modelFailed(drive) {
+  const last = drive.lastModelCall;
+  return last?.outcome === 'error' && MODEL_FAILURES.has(last.errorKind);
+}
+
+export function llmRetry(drive) {
+  return {
+    ...(drive.modelFallback ? { policy: RETRIES_BEFORE_FALLBACK } : {}),
+    onCallSettled: (event) => {
+      if (event?.scope === 'agent') drive.lastModelCall = event.final;
+    },
+  };
+}
+
 // The core builds its model client from a key. A model saved without one is called without a
 // credential: the core gets a stand-in key, and the header made of it is taken off the request.
 const NO_KEY = 'oac-model-config-has-no-key';
@@ -65,7 +91,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     id: llm.model,
     name: llm.model,
     api,
-    provider: 'oac-model',
+    provider: providerOf(llm),
     baseUrl: llm.base_url,
     reasoning: thinking.reasoning,
     input: takesImages ? ['text', 'image'] : ['text'],
@@ -98,7 +124,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     return {
       agentConfig: Object.freeze({
         system_prompt: [systemPrompt, catalog].filter(Boolean).join('\n\n'),
-        model: { provider: 'oac-model', model_id: modelConfig.id, capabilities: takesImages ? { support_image: true } : {} },
+        model: { provider: modelConfig.provider, model_id: modelConfig.id, capabilities: takesImages ? { support_image: true } : {} },
         ptc_enabled: false,
       }),
       llm: resolved,
@@ -188,7 +214,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     safety: {
       check: async () => ({ kind: 'pass' }),
     },
-    accounting: { resolveTurnUsageRecorder: () => createTurnUsageRecorder(drive) },
+    accounting: { resolveTurnUsageRecorder: () => createTurnUsageRecorder(drive), resolveLlmRetry: () => llmRetry(drive) },
     projection: { attemptRecall: { recallAssistantAttempt: async () => undefined } },
   };
 

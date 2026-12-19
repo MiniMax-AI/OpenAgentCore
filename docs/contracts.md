@@ -423,7 +423,7 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "mcode",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "dir": "mcode",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
   "worker": "worker.mjs",

@@ -666,6 +666,7 @@ func (s *ModelConfigStore) driverConfig(ctx context.Context, groupID, modelAlias
 		}
 	}
 	cfg := contracts.DriverLLMConfig{
+		ModelAlias:    v.ModelAlias,
 		BaseURL:       driverBaseURL(contracts.ModelProtocol(v.ProviderType), v.BaseURL),
 		APIKey:        string(plainKey),
 		Model:         v.UpstreamModel,

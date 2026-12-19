@@ -2138,6 +2138,9 @@ type OwnershipLostErrorData struct {
 }
 
 type DriverLLMConfig struct {
+	// ModelAlias names the model config, so a driver can tell two configs of the same
+	// upstream model apart.
+	ModelAlias    string            `json:"model_alias,omitempty"`
 	BaseURL       string            `json:"base_url"`
 	APIKey        string            `json:"api_key"`
 	Model         string            `json:"model"`
