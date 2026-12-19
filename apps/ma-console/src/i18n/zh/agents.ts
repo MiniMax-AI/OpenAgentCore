@@ -3,6 +3,7 @@ const agents: Record<string, string> = {
   // list
   'New Agent': '新建智能体',
   Harness: 'Harness',
+  'Fallback model': '备用模型',
   'Default ({name})': '默认（{name}）',
   '{id} (now {version})': '{id}（当前 {version}）',
   '{name} (not available)': '{name}（不可用）',

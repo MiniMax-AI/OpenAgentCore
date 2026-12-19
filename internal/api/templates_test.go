@@ -465,12 +465,44 @@ func TestTemplateRules(t *testing.T) {
 	ts.connectModel(t, "second")
 	ts.refused(ts.third, "POST", use, nil, 400, `the template's model "their-model" is not connected here. Choose one with "model": fast, second`)
 	ts.refused(ts.third, "POST", use, map[string]any{"model": "nope"}, 400, `model "nope" is not connected, or is switched off`)
-	ts.refused(ts.third, "POST", use, map[string]any{"mode": "second"}, 400, `using a template takes "name" and "model"`)
+	ts.refused(ts.third, "POST", use, map[string]any{"mode": "second"}, 400, `using a template takes "name", "model" and "fallback_model"`)
 	if len(ts.list(ts.third, "/v1/agents"))+len(ts.list(ts.third, "/v1/environments")) != 0 {
 		t.Error("a use that was refused for its model made something")
 	}
 	used, _ = ts.call(ts.third, "POST", use, map[string]any{"model": "second"}, 200)
 	if model := used["agent"].(map[string]any)["model"]; !reflect.DeepEqual(model, map[string]any{"id": "second"}) {
 		t.Errorf("the model chosen: %v", model)
+	}
+}
+
+// A template carries its agent's fallback model. Using it where that model is not connected
+// leaves it out and says so; one named with the use takes its place.
+func TestTemplateFallbackModel(t *testing.T) {
+	ts := newTemplateSpaces(t)
+	saved, _ := ts.call(ts.maker, "POST", "/v1/templates", map[string]any{"name": "Backed", "agent": map[string]any{"name": "helper", "model": "fast", "fallback_model": "backup"}}, 200)
+	if fb := saved["agent"].(map[string]any)["fallback_model"]; !reflect.DeepEqual(fb, map[string]any{"id": "backup"}) {
+		t.Fatalf("the template's fallback model: %v", fb)
+	}
+	use := "/v1/templates/" + saved["id"].(string) + "/use"
+
+	used, _ := ts.call(ts.maker, "POST", use, map[string]any{"name": "one"}, 200)
+	if agent := used["agent"].(map[string]any); agent["fallback_model"] != nil || used["dropped_fallback_model"] != "backup" {
+		t.Errorf("a fallback model not connected here: %v", used)
+	}
+	ts.connectModel(t, "second")
+	used, _ = ts.call(ts.maker, "POST", use, map[string]any{"name": "two", "fallback_model": "second"}, 200)
+	if agent := used["agent"].(map[string]any); !reflect.DeepEqual(agent["fallback_model"], map[string]any{"id": "second"}) || used["dropped_fallback_model"] != nil {
+		t.Errorf("a fallback model named with the use: %v", used)
+	}
+	ts.refused(ts.maker, "POST", use, map[string]any{"name": "three", "fallback_model": "fast"}, 400, `fallback_model "fast" is the agent's model`)
+	ts.connectModel(t, "backup")
+	used, _ = ts.call(ts.maker, "POST", use, map[string]any{"name": "four"}, 200)
+	if agent := used["agent"].(map[string]any); !reflect.DeepEqual(agent["fallback_model"], map[string]any{"id": "backup"}) || used["dropped_fallback_model"] != nil {
+		t.Errorf("a fallback model connected here: %v", used)
+	}
+	// The template's model chosen for the agent cannot also be its fallback.
+	used, _ = ts.call(ts.maker, "POST", use, map[string]any{"name": "five", "model": "backup"}, 200)
+	if agent := used["agent"].(map[string]any); agent["fallback_model"] != nil || used["dropped_fallback_model"] != "backup" {
+		t.Errorf("the template's fallback model chosen as the model: %v", used)
 	}
 }

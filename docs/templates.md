@@ -128,6 +128,9 @@ If any of it is refused, nothing is made. Two things can be asked for:
 - `--model`, when the template's model is not connected here. The error lists the ones
   that are.
 
+The template's fallback model is left out when it is not connected here or is the model
+chosen with `--model`, and the command says so; `--fallback-model` names another one.
+
 The agent and the environment record `template_id` and `template_version` in their
 `metadata`. A later version of the template does not change them.
 
@@ -151,5 +154,5 @@ only when one is needed, and shows what it made with **Connect** for the credent
 | `POST /v1/templates/{id}` | the fields to change; makes a new version |
 | `DELETE /v1/templates/{id}` | removes it with its versions |
 | `GET /v1/templates/{id}/versions` | newest first |
-| `POST /v1/templates/{id}/use` | `{"name", "model"}`, both optional; answers `skills`, `environment`, `agent`, `missing_credentials` and `build` |
+| `POST /v1/templates/{id}/use` | `{"name", "model", "fallback_model"}`, all optional; answers `skills`, `environment`, `agent`, `missing_credentials` and `build`, and `dropped_fallback_model` when the template's was left out |
 | `POST /v1/templates/{id}/publish`, `/unpublish` | administrators |

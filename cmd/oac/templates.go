@@ -26,8 +26,8 @@ func withFlagFields(c *client, o *op, in *parsed, body []byte) ([]byte, error) {
 		}
 	}
 	for _, name := range o.set {
-		if in.has(name) {
-			fields[name] = in.get(name)
+		if in.has(flagName(name)) {
+			fields[name] = in.get(flagName(name))
 		}
 	}
 	if len(fields) == 0 {
@@ -114,6 +114,9 @@ func whatNext(raw []byte) error {
 		Skills      []struct{ ID, Name, Version, Action string }
 		Build       *struct{ ID, Status string }
 		Missing     []struct{ Name string } `json:"missing_credentials"`
+		// DroppedFallback is the template's fallback model, left out because it cannot be
+		// used here.
+		DroppedFallback string `json:"dropped_fallback_model"`
 	}
 	if err := json.Unmarshal(raw, &used); err != nil {
 		return err
@@ -142,6 +145,9 @@ func whatNext(raw []byte) error {
 	}
 	if agent := used.Agent; agent != nil {
 		fmt.Fprintf(stdout, "  agent        %s  %s\n", agent.Name, agent.ID)
+	}
+	if used.DroppedFallback != "" {
+		fmt.Fprintf(stdout, "  The template's fallback model %s cannot be used here, so the agent has none.\n", used.DroppedFallback)
 	}
 	if len(used.Missing) > 0 {
 		names := make([]string, len(used.Missing))

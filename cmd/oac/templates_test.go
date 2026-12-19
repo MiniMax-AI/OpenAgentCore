@@ -113,3 +113,35 @@ func TestTemplateCommands(t *testing.T) {
 	}
 	sent("GET /v1/templates?limit=100", "POST /v1/templates/tmpl_1/publish")
 }
+
+// An agent's model and fallback model have flags of their own, and using a template says
+// when the template's fallback model was left out.
+func TestFallbackModelFlags(t *testing.T) {
+	f := &fakeServer{answers: map[string]string{
+		"POST /v1/agents":             `{"id":"agent_1"}`,
+		"POST /v1/agents/agent_1":     `{"id":"agent_1"}`,
+		"GET /v1/templates?limit=100": `{"data":[{"id":"tmpl_1","name":"Backed"}],"next_page":null}`,
+		"POST /v1/templates/tmpl_1/use": `{"type":"template_use","template":{"id":"tmpl_1","name":"Backed","version":1},"skills":[],` +
+			`"agent":{"id":"agent_9","name":"helper"},"missing_credentials":[],"dropped_fallback_model":"backup"}`,
+	}}
+	f.start(t)
+	if _, _, err := output(t, "agents", "create", "-f", "name=helper", "--model", "fast", "--fallback-model", "backup"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.bodies[len(f.bodies)-1]; got != `{"fallback_model":"backup","model":"fast","name":"helper"}` {
+		t.Errorf("create sent %s", got)
+	}
+	if _, _, err := output(t, "agents", "update", "agent_1", "--fallback-model", "other"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.bodies[len(f.bodies)-1]; got != `{"fallback_model":"other"}` {
+		t.Errorf("update sent %s", got)
+	}
+	out, _, err := output(t, "templates", "use", "Backed", "--fallback-model", "second")
+	if err != nil || !strings.Contains(out, "  agent        helper  agent_9\n  The template's fallback model backup cannot be used here, so the agent has none.\n") {
+		t.Errorf("use: %v\n%s", err, out)
+	}
+	if got := f.bodies[len(f.bodies)-1]; got != `{"fallback_model":"second"}` {
+		t.Errorf("use sent %s", got)
+	}
+}

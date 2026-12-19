@@ -366,10 +366,12 @@ func checkTemplateAgent(raw contracts.RawJSON) (contracts.RawJSON, []string, err
 	if _, there := obj.Fields["vault_ids"]; there {
 		return nil, nil, templateInvalid("agent.vault_ids names vaults of one space; a template says what the agent needs in agent.credentials")
 	}
-	var model string
-	if json.Unmarshal(obj.Fields["model"], &model) == nil && strings.TrimSpace(model) != "" {
-		b, _ := json.Marshal(map[string]string{"id": strings.TrimSpace(model)})
-		obj.Set("model", b)
+	for _, key := range []string{"model", "fallback_model"} {
+		var model string
+		if json.Unmarshal(obj.Fields[key], &model) == nil && strings.TrimSpace(model) != "" {
+			b, _ := json.Marshal(map[string]string{"id": strings.TrimSpace(model)})
+			obj.Set(key, b)
+		}
 	}
 	var skills []map[string]any
 	if rawSkills, there := obj.Fields["skills"]; there && string(rawSkills) != "null" {
@@ -643,14 +645,15 @@ func (cp *ControlPlane) useTemplate(w http.ResponseWriter, r *http.Request, grou
 		return
 	}
 	var req struct {
-		Name  string `json:"name"`
-		Model string `json:"model"`
+		Name          string `json:"name"`
+		Model         string `json:"model"`
+		FallbackModel string `json:"fallback_model"`
 	}
 	if len(bytes.TrimSpace(raw)) > 0 && strictJSON(raw, &req) != nil {
-		writeStoreError(w, templateInvalid(`using a template takes "name" and "model", both optional`))
+		writeStoreError(w, templateInvalid(`using a template takes "name", "model" and "fallback_model", all optional`))
 		return
 	}
-	req.Name, req.Model = strings.TrimSpace(req.Name), strings.TrimSpace(req.Model)
+	req.Name, req.Model, req.FallbackModel = strings.TrimSpace(req.Name), strings.TrimSpace(req.Model), strings.TrimSpace(req.FallbackModel)
 	rec, err := cp.Templates.Get(ctx, groupID, templateID, nil)
 	if err != nil {
 		writeStoreError(w, err)
@@ -681,8 +684,10 @@ func (cp *ControlPlane) useTemplate(w http.ResponseWriter, r *http.Request, grou
 		}
 		use.Environment = env
 	}
+	var droppedFallback string
 	if len(doc.Agent) > 0 {
-		agent, err := cp.templateAgentFor(ctx, groupID, doc.Agent, rec, req.Name, req.Model)
+		agent, dropped, err := cp.templateAgentFor(ctx, groupID, doc.Agent, rec, req.Name, req.Model, req.FallbackModel)
+		droppedFallback = dropped
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -727,6 +732,9 @@ func (cp *ControlPlane) useTemplate(w http.ResponseWriter, r *http.Request, grou
 		out["agent"] = presentAgent(used.Agent, contracts.DialectMA)
 	}
 	out["missing_credentials"] = missing
+	if droppedFallback != "" {
+		out["dropped_fallback_model"] = droppedFallback
+	}
 	if used.EnvironmentID != "" {
 		env, err := cp.Envs.Get(ctx, groupID, used.EnvironmentID)
 		if err != nil {
@@ -770,11 +778,12 @@ func (cp *ControlPlane) checkTemplateHarness(agent *store.OrderedObject, require
 }
 
 // templateAgentFor prepares the agent of a template for a space: its name, a model that
-// is connected here, the harness it names if it is installed, and where it came from.
-func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, raw contracts.RawJSON, rec *store.TemplateRecord, name, model string) (*store.OrderedObject, error) {
+// is connected here, the harness it names if it is installed, and where it came from. A
+// fallback model of the template's that cannot run here is left out, and its name returned.
+func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, raw contracts.RawJSON, rec *store.TemplateRecord, name, model, fallback string) (*store.OrderedObject, string, error) {
 	agent, err := store.ParseOrderedObject(raw)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if name != "" {
 		b, _ := json.Marshal(name)
@@ -784,16 +793,17 @@ func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, ra
 		b, _ := json.Marshal(map[string]string{"id": model})
 		agent.Set("model", b)
 	}
-	if err := cp.normalizeAgentModelField(ctx, groupID, agent); err != nil {
+	modelID, err := cp.normalizeModelRef(ctx, groupID, agent, "model")
+	if err != nil {
 		if model != "" || cp.Models == nil {
-			return nil, err
+			return nil, "", err
 		}
 		// The template's own model is not here: say which ones are.
 		var theirs struct{ ID string }
 		_ = json.Unmarshal(agent.Fields["model"], &theirs)
 		list, lErr := cp.Models.List(ctx, groupID)
 		if lErr != nil {
-			return nil, lErr
+			return nil, "", lErr
 		}
 		var names []string
 		for _, v := range list {
@@ -802,17 +812,30 @@ func (cp *ControlPlane) templateAgentFor(ctx context.Context, groupID string, ra
 			}
 		}
 		if len(names) == 0 {
-			return nil, templateInvalid("the template's model %q is not connected here, and no other model is. An administrator connects one under Model Configs", theirs.ID)
+			return nil, "", templateInvalid("the template's model %q is not connected here, and no other model is. An administrator connects one under Model Configs", theirs.ID)
 		}
-		return nil, templateInvalid(`the template's model %q is not connected here. Choose one with "model": %s`, theirs.ID, strings.Join(names, ", "))
+		return nil, "", templateInvalid(`the template's model %q is not connected here. Choose one with "model": %s`, theirs.ID, strings.Join(names, ", "))
+	}
+	var dropped string
+	if fallback != "" {
+		b, _ := json.Marshal(map[string]string{"id": fallback})
+		agent.Set("fallback_model", b)
+	} else if theirs, err := cp.normalizeModelRef(ctx, groupID, agent, "fallback_model"); err != nil || (theirs != "" && theirs == modelID) {
+		var ref struct{ ID string }
+		_ = json.Unmarshal(agent.Fields["fallback_model"], &ref)
+		dropped = ref.ID
+		agent.Delete("fallback_model")
+	}
+	if err := cp.normalizeAgentModelField(ctx, groupID, agent); err != nil {
+		return nil, "", err
 	}
 	if err := cp.checkAgentHarness(ctx, groupID, agent, true); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	meta, err := withTemplateKeys(agent.Fields["metadata"], rec)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	agent.Set("metadata", meta)
-	return agent, nil
+	return agent, dropped, nil
 }

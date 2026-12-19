@@ -748,39 +748,66 @@ func isoPtr(ms *int64) any {
 // Agents
 // -----------------------------------------------------------------------------
 
-// normalizeAgentModelField puts the agent's model in its object form, and refuses a model
-// no turn could run on: one that is not connected, or is switched off.
+// normalizeAgentModelField puts the agent's model and fallback model in their object form,
+// and refuses one no turn could run on: one that is not connected, or is switched off. The
+// fallback model is another model than model, and null takes it away.
 func (cp *ControlPlane) normalizeAgentModelField(ctx context.Context, groupID string, obj *store.OrderedObject) error {
-	rawModel, ok := obj.Fields["model"]
+	if raw, ok := obj.Fields["fallback_model"]; ok && (len(raw) == 0 || string(raw) == "null") {
+		obj.Delete("fallback_model")
+	}
+	model, err := cp.normalizeModelRef(ctx, groupID, obj, "model")
+	if err != nil {
+		return err
+	}
+	fallback, err := cp.normalizeModelRef(ctx, groupID, obj, "fallback_model")
+	if err != nil {
+		return err
+	}
+	if fallback != "" && fallback == model {
+		return &store.InvalidInputError{Message: fmt.Sprintf("fallback_model %q is the agent's model; name another model, or leave it out", fallback)}
+	}
+	return nil
+}
+
+// normalizeModelRef puts the model the agent names under key in its object form, checks it
+// is connected and switched on, and returns its alias: "" when the agent names none.
+func (cp *ControlPlane) normalizeModelRef(ctx context.Context, groupID string, obj *store.OrderedObject, key string) (string, error) {
+	rawModel, ok := obj.Fields[key]
 	if !ok || len(rawModel) == 0 || string(rawModel) == "null" {
-		return nil
+		return "", nil
 	}
 	var modelStr string
 	if json.Unmarshal(rawModel, &modelStr) == nil {
 		modelStr = strings.TrimSpace(modelStr)
 		if modelStr == "" {
-			return &store.InvalidInputError{Message: "model string cannot be empty"}
+			return "", &store.InvalidInputError{Message: key + " string cannot be empty"}
 		}
 		b, err := json.Marshal(struct {
 			ID string `json:"id"`
 		}{ID: modelStr})
 		if err != nil {
-			return err
+			return "", err
 		}
-		obj.Set("model", b)
+		obj.Set(key, b)
 	}
 	var model struct{ ID string }
-	if json.Unmarshal(obj.Fields["model"], &model) != nil || model.ID == "" || cp.Models == nil {
-		return nil
+	if json.Unmarshal(obj.Fields[key], &model) != nil || model.ID == "" {
+		if key == "model" {
+			return "", nil
+		}
+		return "", &store.InvalidInputError{Message: key + ` must be {"id": "<model>"} or the model's name`}
+	}
+	if cp.Models == nil {
+		return model.ID, nil
 	}
 	v, err := cp.Models.Get(ctx, groupID, model.ID)
 	if status, _ := store.ToAPIError(err); err != nil && status != http.StatusNotFound {
-		return err
+		return "", err
 	}
 	if err != nil || !v.Enabled {
-		return &store.InvalidInputError{Message: fmt.Sprintf("model %q is not connected, or is switched off", model.ID)}
+		return "", &store.InvalidInputError{Message: fmt.Sprintf("%s %q is not connected, or is switched off", key, model.ID)}
 	}
-	return nil
+	return model.ID, nil
 }
 
 func (cp *ControlPlane) normalizeAndPinAgentSkills(ctx context.Context, groupID string, obj *store.OrderedObject) error {
@@ -882,6 +909,7 @@ func presentAgent(rec *store.AgentHeadRecord, dialect contracts.Dialect) map[str
 	}
 	if dialect == contracts.DialectCMA {
 		delete(parsed, "harness")
+		delete(parsed, "fallback_model")
 	}
 	projectAgentSkillsForWire(parsed)
 	parsed["type"] = "agent"

@@ -207,6 +207,7 @@ type createAgentCheck struct {
 	PTC         *bool           `json:"ptc"`
 	PTCEnabled  *bool           `json:"ptc_enabled"`
 	Harness     *HarnessRef     `json:"harness"`
+	Fallback    json.RawMessage `json:"fallback_model"`
 }
 
 // ValidateCreateAgentRequest strictly rejects unsupported Agent fields.
@@ -349,6 +350,9 @@ func validateAgentRequest(dialect Dialect, raw []byte, requireName bool) error {
 	}
 	if dialect == DialectCMA && req.Harness != nil {
 		return err400("harness selection is only accepted on /v1 endpoints")
+	}
+	if dialect == DialectCMA && req.Fallback != nil {
+		return err400("fallback_model is only accepted on /v1 endpoints")
 	}
 	return nil
 }

@@ -46,10 +46,10 @@ var (
 // the server serves.
 var ops = []op{
 	{cmd: "agents list", method: "GET", path: "/agents", about: "List agents, the latest version of each", query: onePage},
-	{cmd: "agents create", method: "POST", path: "/agents", about: "Create an agent", body: "json",
-		example: `-f name=helper -f model=fast -f system='You are terse.'`},
+	{cmd: "agents create", method: "POST", path: "/agents", about: "Create an agent", body: "json", set: []string{"model", "fallback_model"},
+		example: `-f name=helper --model fast --fallback-model backup -f system='You are terse.'`},
 	{cmd: "agents retrieve", method: "GET", path: "/agents/{agent_id}", about: "Get an agent", query: []string{"version"}},
-	{cmd: "agents update", method: "POST", path: "/agents/{agent_id}", about: "Change an agent, which makes a new version", body: "json", merge: true,
+	{cmd: "agents update", method: "POST", path: "/agents/{agent_id}", about: "Change an agent, which makes a new version", body: "json", merge: true, set: []string{"model", "fallback_model"},
 		example: `-f system='You are thorough.'`},
 	{cmd: "agents archive", method: "POST", path: "/agents/{agent_id}/archive", about: "Archive an agent: no new sessions, running ones go on"},
 	{cmd: "agents versions list", method: "GET", path: "/agents/{agent_id}/versions", about: "List the versions of an agent, newest first", query: paged},
@@ -199,7 +199,7 @@ var ops = []op{
 		example: `--agent reports`},
 	{cmd: "templates delete", method: "DELETE", path: "/templates/{template_id}", about: "Delete a template; what was made from it stays", named: "template"},
 	{cmd: "templates versions list", method: "GET", path: "/templates/{template_id}/versions", about: "List the versions of a template, newest first", query: paged, named: "template", columns: "id,name,version,updated_at"},
-	{cmd: "templates use", method: "POST", path: "/templates/{template_id}/use", about: "Make the template's skills, environment and agent in this space", body: "json", set: []string{"name", "model"}, named: "template", next: true,
+	{cmd: "templates use", method: "POST", path: "/templates/{template_id}/use", about: "Make the template's skills, environment and agent in this space", body: "json", set: []string{"name", "model", "fallback_model"}, named: "template", next: true,
 		example: `--name reports`},
 	{cmd: "templates publish", method: "POST", path: "/templates/{template_id}/publish", about: "Show a template to every space (administrators)", named: "template"},
 	{cmd: "templates unpublish", method: "POST", path: "/templates/{template_id}/unpublish", about: "Show a template to its own space only again (administrators)", named: "template"},

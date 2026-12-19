@@ -117,6 +117,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
             <Pairs>
               <Pair label={t('Name')} testId="agent-detail-name">{agent.name}</Pair>
               <Pair label={t('Model')} testId="agent-detail-model"><span className="mono">{modelOf(agent)}</span></Pair>
+              {agent.fallback_model?.id && <Pair label={t('Fallback model')} testId="agent-detail-fallback-model"><span className="mono">{agent.fallback_model.id}</span></Pair>}
               <Pair label={t('Harness')}><span className="mono">{harnessOf(agent)}</span></Pair>
               <Pair label={t('Version')}><span className="mono">v{agent.version}</span></Pair>
               {agent.description && <Pair label={t('Description')} wide>{agent.description}</Pair>}

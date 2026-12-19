@@ -441,7 +441,7 @@ func (o *op) flags() []flagSpec {
 		specs = append(specs, flagSpec{name: ref, arg: "name|id", help: "Read it from this " + ref + " of the space, as it is now"})
 	}
 	for _, field := range o.set {
-		specs = append(specs, flagSpec{name: field, arg: "value", help: "The same as -f " + field + "=<value>"})
+		specs = append(specs, flagSpec{name: flagName(field), arg: "value", help: "The same as -f " + field + "=<value>"})
 	}
 	switch o.body {
 	case "json":
