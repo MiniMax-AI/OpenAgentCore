@@ -2,9 +2,12 @@ package integration_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -30,10 +33,11 @@ type setupTestQueue struct {
 // what the waiting command is answered with. A name the sandbox sets is refused.
 func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 	ctx := context.Background()
-	decl, err := repoHarness(t, "builtin")
+	worker, err := os.ReadFile(fakeHarnessWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerSHA := sha256.Sum256(worker)
 	st := newTestStack(t, nil)
 	u, _, err := st.builtin.CreateUser(ctx, "setup@example.com", "pass1234", "grp_setup")
 	if err != nil {
@@ -99,7 +103,7 @@ func TestEnvironmentSetupRunsInEachNewSandbox(t *testing.T) {
 		WorkSecret: workSecret,
 		Vaults:     st.vaults,
 		HarnessResolver: func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
-			return contracts.HarnessDeclaration{ID: b.ID, Version: b.Version, WorkerArtifactPath: decl.WorkerArtifactPath, WorkerArtifactSHA256: decl.WorkerArtifactSHA256}, nil
+			return contracts.HarnessDeclaration{ID: b.ID, Version: b.Version, WorkerArtifactPath: fakeHarnessWorker, WorkerArtifactSHA256: hex.EncodeToString(workerSHA[:])}, nil
 		},
 	})
 	fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{})
