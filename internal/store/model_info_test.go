@@ -333,9 +333,6 @@ func TestBudgetIsPricedFromTheModelCost(t *testing.T) {
 	}
 }
 
-// A driver gets a model's base URL in the form its protocol documents, whichever form the config
-// was saved in: a completions base URL ends in its API version, /v1 when it names none, and a
-// messages one does not end in /v1. A provider's own version path is left as it is.
 func TestADriverGetsTheBaseURLItsProtocolDocuments(t *testing.T) {
 	const completions, messages = contracts.ModelProtocolOpenAICompletions, contracts.ModelProtocolAnthropicMessages
 	for _, tc := range []struct {
@@ -364,7 +361,6 @@ func TestADriverGetsTheBaseURLItsProtocolDocuments(t *testing.T) {
 		}
 	}
 
-	// The store gives the driver that form, and keeps the config as it was saved.
 	ctx := context.Background()
 	db, _ := openScratchMySQL(t)
 	defer db.Close()

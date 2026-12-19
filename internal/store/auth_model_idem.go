@@ -686,11 +686,6 @@ func (s *ModelConfigStore) driverConfig(ctx context.Context, groupID, modelAlias
 	return cfg, nil
 }
 
-// driverBaseURL gives a driver a model's base URL in the form docs/contracts.md documents for its
-// protocol, so every engine calls the same address: an openai-completions base URL ends in its
-// API version, /v1 when it names none, and an anthropic-messages one does not end in /v1. A
-// trailing slash is dropped. Nothing else in the URL changes, so a provider whose path names
-// another version (/api/v3, /v1beta/openai) is called as saved.
 func driverBaseURL(protocol contracts.ModelProtocol, baseURL string) string {
 	u, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || u.Host == "" {
@@ -708,7 +703,6 @@ func driverBaseURL(protocol contracts.ModelProtocol, baseURL string) string {
 	return u.String()
 }
 
-// apiVersion is a path segment that names an API version: v1, v4, v1beta.
 var apiVersion = regexp.MustCompile(`^v[0-9]+[a-z0-9]*$`)
 
 // -----------------------------------------------------------------------------
