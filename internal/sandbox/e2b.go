@@ -436,6 +436,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		if len(network.DenyOut) > 0 {
 			body.Network = &network
 		}
+		// A create cancelled mid-POST may still make a sandbox on the service. It carries
+		// this volume's label, so the next Create for the session finds and resumes it, and
+		// RemoveVolume kills it on delete; nothing extra is needed here.
 		_, err = p.api(ctx, http.MethodPost, "/sandboxes", body, &sb)
 	}
 	if err != nil {
@@ -467,7 +470,14 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		}
 		return nil, fmt.Errorf("initialise sandbox %s: %w", sb.ID, err)
 	}
-	return &contracts.SandboxInstance{InstanceRef: sb.ID, VolumeRef: volName, State: "running"}, nil
+	startKind := contracts.SandboxStartNew
+	if !fresh {
+		startKind = contracts.SandboxStartResumedRunning
+		if existing[0].State == "paused" {
+			startKind = contracts.SandboxStartResumedPaused
+		}
+	}
+	return &contracts.SandboxInstance{InstanceRef: sb.ID, VolumeRef: volName, State: "running", StartKind: startKind}, nil
 }
 
 // e2bTrustScript adds the proxy's certificate, the file named by its first argument, to

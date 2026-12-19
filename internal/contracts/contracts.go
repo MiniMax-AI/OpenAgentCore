@@ -71,12 +71,12 @@ const (
 type APIErrorType string
 
 const (
-	ErrorTypeInvalidRequest APIErrorType = "invalid_request_error"
-	ErrorTypeAuthentication APIErrorType = "authentication_error"
-	ErrorTypePermission     APIErrorType = "permission_error"
-	ErrorTypeNotFound       APIErrorType = "not_found_error"
-	ErrorTypeRateLimit      APIErrorType = "rate_limit_error"
-	ErrorTypeConflict       APIErrorType = "conflict_error"
+	ErrorTypeInvalidRequest      APIErrorType = "invalid_request_error"
+	ErrorTypeAuthentication      APIErrorType = "authentication_error"
+	ErrorTypePermission          APIErrorType = "permission_error"
+	ErrorTypeNotFound            APIErrorType = "not_found_error"
+	ErrorTypeRateLimit           APIErrorType = "rate_limit_error"
+	ErrorTypeConflict            APIErrorType = "conflict_error"
 	ErrorTypeAPI                 APIErrorType = "api_error"
 	ErrorTypeInsufficientBalance APIErrorType = "insufficient_balance_error"
 )
@@ -197,17 +197,17 @@ type agentToolSpec struct {
 }
 
 type createAgentCheck struct {
-	Name        string          `json:"name"`
-	Model       json.RawMessage `json:"model"`
-	Skills      []any           `json:"skills"`
-	MCPServers  []any           `json:"mcp_servers"`
-	Plugins     []any           `json:"plugins"`
-	Tools       []agentToolSpec `json:"tools"`
-	Multiagent  json.RawMessage `json:"multiagent"`
-	PTC         *bool           `json:"ptc"`
-	PTCEnabled  *bool           `json:"ptc_enabled"`
-	Harness     *HarnessRef     `json:"harness"`
-	Fallback    json.RawMessage `json:"fallback_model"`
+	Name       string          `json:"name"`
+	Model      json.RawMessage `json:"model"`
+	Skills     []any           `json:"skills"`
+	MCPServers []any           `json:"mcp_servers"`
+	Plugins    []any           `json:"plugins"`
+	Tools      []agentToolSpec `json:"tools"`
+	Multiagent json.RawMessage `json:"multiagent"`
+	PTC        *bool           `json:"ptc"`
+	PTCEnabled *bool           `json:"ptc_enabled"`
+	Harness    *HarnessRef     `json:"harness"`
+	Fallback   json.RawMessage `json:"fallback_model"`
 }
 
 // ValidateCreateAgentRequest strictly rejects unsupported Agent fields.
@@ -432,6 +432,11 @@ const (
 	SandboxDefaultMemoryMiB = 1024
 )
 
+// DefaultSandboxStartMs is how long one sandbox start may run before the dispatcher gives
+// it up and retries. A cold start on the e2b provider can take tens of seconds, so this is
+// well above the old 30s, yet under the roughly two-minute wait for the first tool result.
+const DefaultSandboxStartMs int64 = 60_000
+
 // SandboxMostResources is the most an installation gives a sandbox: what its operator set,
 // and the default size for what it did not.
 func SandboxMostResources(set EnvironmentResources) EnvironmentResources {
@@ -562,16 +567,16 @@ type EnvironmentBuildQueue interface {
 }
 
 type envConfigCheck struct {
-	Type         string                     `json:"type"`
-	EdgePool     string                     `json:"edge_pool"`
-	Labels       map[string]string          `json:"labels"`
-	Packages     *EnvironmentPackagesSpec   `json:"packages"`
-	FromImage    string                     `json:"from_image"`
-	Steps        []EnvironmentBuildStepSpec `json:"steps"`
-	Setup        string                     `json:"setup"`
-	Resources    json.RawMessage            `json:"resources"`
-	Env          json.RawMessage            `json:"env"`
-	Networking   *struct {
+	Type       string                     `json:"type"`
+	EdgePool   string                     `json:"edge_pool"`
+	Labels     map[string]string          `json:"labels"`
+	Packages   *EnvironmentPackagesSpec   `json:"packages"`
+	FromImage  string                     `json:"from_image"`
+	Steps      []EnvironmentBuildStepSpec `json:"steps"`
+	Setup      string                     `json:"setup"`
+	Resources  json.RawMessage            `json:"resources"`
+	Env        json.RawMessage            `json:"env"`
+	Networking *struct {
 		Type                 string   `json:"type"`
 		AllowedHosts         []string `json:"allowed_hosts"`
 		AllowMCPServers      *bool    `json:"allow_mcp_servers"`
@@ -835,9 +840,9 @@ const SessionFileUploadPrefix = "/mnt/session/uploads/"
 
 const (
 	SessionMemoryMountPrefix = "/mnt/memory/"
-	MemoryPathMaxBytes      = 1024
-	MemoryContentMaxBytes   = 102400
-	MemoryMaxPathSegments   = 20
+	MemoryPathMaxBytes       = 1024
+	MemoryContentMaxBytes    = 102400
+	MemoryMaxPathSegments    = 20
 )
 
 // SlugifyMemoryStoreName derives the mount-path slug under /mnt/memory/ per Managed Agents rules:
@@ -1177,8 +1182,8 @@ func validateSessionRequest(raw []byte, isCreate bool) error {
 
 // SessionBudgetSpec defines an enforced session resource/cost budget.
 type SessionBudgetSpec struct {
-	Type             string   `json:"type"`
-	MaxListCost      *struct {
+	Type        string `json:"type"`
+	MaxListCost *struct {
 		Amount   any    `json:"amount"`
 		Currency string `json:"currency"`
 	} `json:"max_list_cost,omitempty"`
@@ -1334,9 +1339,9 @@ func DedupeCustomToolResult(threadID, toolUseID string) string {
 func DedupeInputUse(threadID, inputEventID string) string {
 	return "use:" + threadID + ":" + inputEventID
 }
-func DedupeThreadCreated(threadID string) string     { return "thr:" + threadID }
-func DedupeThreadArchived(threadID string) string    { return "tarc:" + threadID }
-func DedupeThreadMessage(toolUseID string) string    { return "tmsg:" + toolUseID }
+func DedupeThreadCreated(threadID string) string      { return "thr:" + threadID }
+func DedupeThreadArchived(threadID string) string     { return "tarc:" + threadID }
+func DedupeThreadMessage(toolUseID string) string     { return "tmsg:" + toolUseID }
 func DedupeThreadMessageSent(toolUseID string) string { return "tsnt:" + toolUseID }
 
 func DedupeModelSwitched(threadID string, epoch int64) string {
@@ -1612,11 +1617,11 @@ type PreviewChannel interface {
 }
 
 type RunClaim struct {
-	SessionID  string `json:"sessionId"`
-	ThreadID   string `json:"threadId"`
-	Epoch      int64  `json:"epoch"`
-	Attempts   int    `json:"attempts"`
-	LastError  string `json:"lastError,omitempty"`
+	SessionID   string `json:"sessionId"`
+	ThreadID    string `json:"threadId"`
+	Epoch       int64  `json:"epoch"`
+	Attempts    int    `json:"attempts"`
+	LastError   string `json:"lastError,omitempty"`
 	LeaseUntil  int64  `json:"leaseUntil"`
 	QueueWaitMs int64  `json:"queueWaitMs,omitempty"`
 	ModelAlias  string `json:"modelAlias,omitempty"`
@@ -1661,31 +1666,31 @@ type SandboxFileMount struct {
 }
 
 type SandboxSpec struct {
-	SessionID          string             `json:"sessionId"`
-	GroupID            string             `json:"groupId"`
-	Generation         int64              `json:"generation"`
-	EnvironmentID          string             `json:"environmentId"`
-	EnvironmentBuildID     string             `json:"environmentBuildId"`
-	EnvironmentBuildStatus string             `json:"environmentBuildStatus,omitempty"`
+	SessionID              string `json:"sessionId"`
+	GroupID                string `json:"groupId"`
+	Generation             int64  `json:"generation"`
+	EnvironmentID          string `json:"environmentId"`
+	EnvironmentBuildID     string `json:"environmentBuildId"`
+	EnvironmentBuildStatus string `json:"environmentBuildStatus,omitempty"`
 	// EnvironmentBuildSpec is the software of a ready build; EnvironmentBuildReason says why
 	// a failed one failed.
 	EnvironmentBuildSpec   *EnvironmentBuildSpec `json:"environmentBuildSpec,omitempty"`
-	EnvironmentBuildReason string             `json:"environmentBuildReason,omitempty"`
-	NetworkingJSON         RawJSON            `json:"networkingJson,omitempty"`
-	Traceparent            string             `json:"traceparent,omitempty"`
-	HarnessID          string             `json:"harnessId"`
-	HarnessVersion     string             `json:"harnessVersion"`
+	EnvironmentBuildReason string                `json:"environmentBuildReason,omitempty"`
+	NetworkingJSON         RawJSON               `json:"networkingJson,omitempty"`
+	Traceparent            string                `json:"traceparent,omitempty"`
+	HarnessID              string                `json:"harnessId"`
+	HarnessVersion         string                `json:"harnessVersion"`
 	// WorkerEntrypoint is the worker of the session's harness build and WorkerArtifactSHA
 	// its digest as the session is bound to it. HarnessRefused, when set, is why the
 	// worker must not start: the build is no longer installed as it was.
-	WorkerEntrypoint   string             `json:"workerEntrypoint"`
-	WorkerArtifactSHA  string             `json:"workerArtifactSha256"`
-	HarnessRefused     string                `json:"harnessRefused,omitempty"`
-	FileMounts         []SandboxFileMount    `json:"fileMounts,omitempty"`
-	MemoryMounts       []SandboxMemoryMount  `json:"memoryMounts,omitempty"`
-	SkillMounts        []SandboxSkillMount   `json:"skillMounts,omitempty"`
-	GitRepos           []SandboxGitRepoMount `json:"gitRepos,omitempty"`
-	Secrets            []SandboxSecretSpec   `json:"secrets,omitempty"`
+	WorkerEntrypoint  string                `json:"workerEntrypoint"`
+	WorkerArtifactSHA string                `json:"workerArtifactSha256"`
+	HarnessRefused    string                `json:"harnessRefused,omitempty"`
+	FileMounts        []SandboxFileMount    `json:"fileMounts,omitempty"`
+	MemoryMounts      []SandboxMemoryMount  `json:"memoryMounts,omitempty"`
+	SkillMounts       []SandboxSkillMount   `json:"skillMounts,omitempty"`
+	GitRepos          []SandboxGitRepoMount `json:"gitRepos,omitempty"`
+	Secrets           []SandboxSecretSpec   `json:"secrets,omitempty"`
 	// Env holds the environment's variables and the vaults' plain values, which win over
 	// the environment's: ordinary environment variables of the sandbox. A name a vault
 	// secret holds is not among them.
@@ -2107,10 +2112,10 @@ func (d HarnessDeclaration) IsToolIdempotent(toolName string, dispatchIdempotent
 // -----------------------------------------------------------------------------
 
 const (
-	JSONRPCCodeOwnershipLost = -32000
+	JSONRPCCodeOwnershipLost  = -32000
 	JSONRPCCodeToolCallClosed = -32009
-	JSONRPCInvalidParams     = -32602
-	JSONRPCMethodNotFound    = -32601
+	JSONRPCInvalidParams      = -32602
+	JSONRPCMethodNotFound     = -32601
 )
 
 type JSONRPCRequest struct {
@@ -2202,13 +2207,13 @@ type SandboxOpError struct {
 }
 
 type DriveResult struct {
-	Closed         bool    `json:"closed"`
-	Yielded        bool    `json:"yielded"`
-	WaitingSandbox bool    `json:"waitingSandbox"`
-	Lost           bool    `json:"lost,omitempty"`
-	WakeAt         *int64  `json:"wakeAt"`
-	RetryAfterMs   *int64  `json:"retryAfterMs,omitempty"`
-	Error          string  `json:"error,omitempty"`
+	Closed         bool   `json:"closed"`
+	Yielded        bool   `json:"yielded"`
+	WaitingSandbox bool   `json:"waitingSandbox"`
+	Lost           bool   `json:"lost,omitempty"`
+	WakeAt         *int64 `json:"wakeAt"`
+	RetryAfterMs   *int64 `json:"retryAfterMs,omitempty"`
+	Error          string `json:"error,omitempty"`
 	// Stop ends the turn with Error at once instead of driving it again: the driver knows
 	// another try would fail the same way.
 	Stop bool `json:"stop,omitempty"`
@@ -2266,45 +2271,58 @@ const (
 )
 
 type RootfsPatch struct {
-	Kind    MountPatchKind `json:"kind"`
-	Path    string         `json:"path,omitempty"`
-	Src     string         `json:"src,omitempty"`
-	Target  string         `json:"target,omitempty"`
-	Link    string         `json:"link,omitempty"`
+	Kind     MountPatchKind `json:"kind"`
+	Path     string         `json:"path,omitempty"`
+	Src      string         `json:"src,omitempty"`
+	Target   string         `json:"target,omitempty"`
+	Link     string         `json:"link,omitempty"`
 	Content  string         `json:"content,omitempty"`
 	RawBytes []byte         `json:"raw_bytes,omitempty"`
 	Mode     uint32         `json:"mode,omitempty"`
-	Replace bool           `json:"replace,omitempty"`
+	Replace  bool           `json:"replace,omitempty"`
 }
 
 type SandboxCreateOptions struct {
-	SandboxName        string            `json:"sandboxName"`
-	SessionID          string            `json:"sessionId"`
-	Generation         int64             `json:"generation"`
-	Attempt            int               `json:"attempt"`
-	ImageRef           string            `json:"imageRef"`
-	VolumeName         string            `json:"volumeName"`
-	MemoryMiB          uint32            `json:"memoryMiB"`
-	CPUs               uint8             `json:"cpus"`
-	NetworkingJSON     RawJSON           `json:"networkingJson,omitempty"`
-	WorkerPort         int               `json:"workerPort"`
-	OutboundProxyAddr  string            `json:"outboundProxyAddr,omitempty"`
-	Patches            []RootfsPatch       `json:"patches,omitempty"`
-	Secrets            []SandboxSecretSpec `json:"secrets,omitempty"`
-	Labels             map[string]string   `json:"labels,omitempty"`
+	SandboxName       string              `json:"sandboxName"`
+	SessionID         string              `json:"sessionId"`
+	Generation        int64               `json:"generation"`
+	Attempt           int                 `json:"attempt"`
+	ImageRef          string              `json:"imageRef"`
+	VolumeName        string              `json:"volumeName"`
+	MemoryMiB         uint32              `json:"memoryMiB"`
+	CPUs              uint8               `json:"cpus"`
+	NetworkingJSON    RawJSON             `json:"networkingJson,omitempty"`
+	WorkerPort        int                 `json:"workerPort"`
+	OutboundProxyAddr string              `json:"outboundProxyAddr,omitempty"`
+	Patches           []RootfsPatch       `json:"patches,omitempty"`
+	Secrets           []SandboxSecretSpec `json:"secrets,omitempty"`
+	Labels            map[string]string   `json:"labels,omitempty"`
 }
 
 type SandboxInstance struct {
 	InstanceRef string `json:"instanceRef"`
 	VolumeRef   string `json:"volumeRef"`
 	State       string `json:"state"`
+	// StartKind is how this start reached a usable sandbox, for the turn's timing: a new
+	// sandbox was created, or a running or paused one was reused. The provider sets it; it
+	// is engine-neutral. Empty is read as SandboxStartNew.
+	StartKind string `json:"startKind,omitempty"`
 }
 
+// How a sandbox start reached a usable sandbox, reported on SandboxInstance.StartKind and
+// recorded on the ma.sandbox.create span so a turn's first start, reuse and retries are
+// told apart. A provider that never reuses a sandbox reports SandboxStartNew.
+const (
+	SandboxStartNew            = "new"
+	SandboxStartResumedRunning = "resumed_running"
+	SandboxStartResumedPaused  = "resumed_paused"
+)
+
 type ExecStreamSpec struct {
-	Cmd        string            `json:"cmd"`
-	Args       []string          `json:"args,omitempty"`
-	Cwd        string            `json:"cwd,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
+	Cmd  string            `json:"cmd"`
+	Args []string          `json:"args,omitempty"`
+	Cwd  string            `json:"cwd,omitempty"`
+	Env  map[string]string `json:"env,omitempty"`
 	// User runs the command as this user in place of the one the sandbox runs as. An
 	// environment's software is installed as root, as a Dockerfile RUN would.
 	User      string `json:"user,omitempty"`
@@ -2325,6 +2343,7 @@ type SandboxProvider interface {
 	RemoveVolume(ctx context.Context, volumeRef string) error
 	Inspect(ctx context.Context, instanceRef string) (*SandboxInstance, error)
 }
+
 // Webhook constants and contract validators.
 const (
 	WebhookStatusEnabled  = "enabled"
@@ -2483,6 +2502,7 @@ func ValidateUpdateWebhookEndpointRequest(raw []byte) (*UpdateWebhookEndpointChe
 	}
 	return &req, nil
 }
+
 // HostMatchesAllowList checks if host matches any pattern ("*", exact host, or "*.suffix").
 func HostMatchesAllowList(host string, patterns []string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))

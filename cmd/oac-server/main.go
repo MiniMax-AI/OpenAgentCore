@@ -5,9 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -30,15 +30,15 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/automation"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/config"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/policy"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/webhooks"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/dispatcher"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harness"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/modelinfo"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/policy"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/runner"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/webhooks"
 )
 
 func main() {
@@ -68,6 +68,11 @@ func main() {
 	flag.Var(&pluginFlags, "plugin", "forward /v1/plugins/<name>/ to a plugin process, as name=http://host:port (repeatable, or OAC_PLUGIN_URLS with commas; needs OAC_PLUGIN_TOKEN)")
 	allowSignup := flag.Bool("allow-signup", envOr("OAC_ALLOW_SIGNUP", "") == "true", "keep sign-up open after the first account exists")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
+	startTimeoutDefault, stErr := dispatcher.ParseStartTimeout(os.Getenv("OAC_SANDBOX_START_TIMEOUT"))
+	if stErr != nil {
+		log.Fatal(stErr)
+	}
+	sandboxStartTimeout := flag.Duration("sandbox-start-timeout", startTimeoutDefault, "how long one sandbox start may run before it is given up and retried; a cold start on the e2b provider can take tens of seconds. It shares the roughly two-minute wait for the first tool result with any environment setup, so keep it well under that")
 	sandboxMaxCPUs := flag.Int("sandbox-max-cpus", envInt("OAC_SANDBOX_MAX_CPUS", contracts.SandboxDefaultCPUs), "the most CPUs an environment may give a sandbox, from 1 to 255; the default is what a sandbox has when its environment sets none")
 	sandboxMaxMemory := flag.Int("sandbox-max-memory-mib", envInt("OAC_SANDBOX_MAX_MEMORY_MIB", contracts.SandboxDefaultMemoryMiB), "the most memory, in MiB, an environment may give a sandbox; the default is what a sandbox has when its environment sets none")
 	dataDir := flag.String("data-dir", os.Getenv("OAC_DATA_DIR"), "optional directory for persisted runtime state (secrets.json, uploaded files, harness builds)")
@@ -139,33 +144,34 @@ func main() {
 		}
 		log.Printf("loaded ma.yaml config from %s", cpPath)
 	}
-	tel := telemetry.New(applyTelemetryConfig(maCfg, telemetry.ConfigFromEnv("oac-server-" + rMode)))
+	tel := telemetry.New(applyTelemetryConfig(maCfg, telemetry.ConfigFromEnv("oac-server-"+rMode)))
 
 	if rMode == "dispatcher" {
 		if strings.TrimSpace(*rpcURL) == "" {
 			log.Fatal("-rpc-url or OAC_RPC_URL is required when -role=dispatcher")
 		}
 		runDispatcherRole(dispatcherRoleConfig{
-			RPCURL:           *rpcURL,
-			InternalKey:      *internalKeyFlag,
-			WorkerAddr:       *workerAddr,
-			WorkerPublicURL:  *workerPublicURL,
-			StateFile:        *stateFile,
-			MetricsAddr:      *metricsAddr,
-			SandboxProvider:  *sandboxProvider,
-			MSBHome:          *msbHome,
-			MSBRuntime:       *msbRuntime,
-			MSBImage:         *msbImage,
-			MSBProxy:         *msbProxy,
-			Docker:           dockerCfg,
-			EgressAddr:       strings.TrimSpace(*egressAddr),
-			EgressPublicAddr: strings.TrimSpace(*egressPublicAddr),
-			E2B:              e2bCfg,
-			SandboxIdle:      *sandboxIdle,
-			NodeBin:          *nodeBin,
-			PollScopeGroup:   *pollScopeGroup,
-			PollScopeEnvType: *pollScopeEnvType,
-			Telemetry:        tel,
+			RPCURL:              *rpcURL,
+			InternalKey:         *internalKeyFlag,
+			WorkerAddr:          *workerAddr,
+			WorkerPublicURL:     *workerPublicURL,
+			StateFile:           *stateFile,
+			MetricsAddr:         *metricsAddr,
+			SandboxProvider:     *sandboxProvider,
+			MSBHome:             *msbHome,
+			MSBRuntime:          *msbRuntime,
+			MSBImage:            *msbImage,
+			MSBProxy:            *msbProxy,
+			Docker:              dockerCfg,
+			EgressAddr:          strings.TrimSpace(*egressAddr),
+			EgressPublicAddr:    strings.TrimSpace(*egressPublicAddr),
+			E2B:                 e2bCfg,
+			SandboxIdle:         *sandboxIdle,
+			SandboxStartTimeout: *sandboxStartTimeout,
+			NodeBin:             *nodeBin,
+			PollScopeGroup:      *pollScopeGroup,
+			PollScopeEnvType:    *pollScopeEnvType,
+			Telemetry:           tel,
 		})
 		return
 	}
@@ -495,42 +501,42 @@ func main() {
 		log.Fatal("-plugin needs OAC_PLUGIN_TOKEN, the secret this server and its plugins share")
 	}
 	cp := &api.ControlPlane{
-		TraceUIURL:       traceUIURL,
-		UsageSegments:    usageSegs,
-		Events:           es,
-		Log:              sl,
-		Doorbell:         bell,
-		Previews:         previews,
-		Agents:           agents,
-		Skills:           skills,
-		Files:            fileStore,
-		Vaults:           vaultStore,
-		Memory:           memStore,
-		Envs:             envs,
-		Sessions:         sessions,
-		WebhookEndpoints: whEndpoints,
-		Outbox:           outbox,
-		EnvBuilds:        envBuilds,
-		Policy:           policyEng,
-		Models:           models,
-		Templates:        store.NewTemplateStore(db, agents, skills, envs, nil),
-		Idempotency:      idem,
-		BuiltinAuth:      cpBuiltinAuth,
-		FirstAccountOnly: !*allowSignup,
-		Auth:             activeAuth,
-		DB:               db,
-		WorkQueue:        wq,
-		EdgeDispatchers:  edgeDispatchers,
-		RPCAddr:          *rpcAddr,
-		WorkerAddr:       *workerAddr,
-		Cluster:          clusterReg,
-		Telemetry:        tel,
-		InternalKey:      []byte(internalKey),
-		Plugins:          plugins,
-		PluginToken:      os.Getenv("OAC_PLUGIN_TOKEN"),
-		Harnesses:        harnesses,
-		AnswerPool:       answerPool,
-		ConsoleHandler:   consoleHandler,
+		TraceUIURL:          traceUIURL,
+		UsageSegments:       usageSegs,
+		Events:              es,
+		Log:                 sl,
+		Doorbell:            bell,
+		Previews:            previews,
+		Agents:              agents,
+		Skills:              skills,
+		Files:               fileStore,
+		Vaults:              vaultStore,
+		Memory:              memStore,
+		Envs:                envs,
+		Sessions:            sessions,
+		WebhookEndpoints:    whEndpoints,
+		Outbox:              outbox,
+		EnvBuilds:           envBuilds,
+		Policy:              policyEng,
+		Models:              models,
+		Templates:           store.NewTemplateStore(db, agents, skills, envs, nil),
+		Idempotency:         idem,
+		BuiltinAuth:         cpBuiltinAuth,
+		FirstAccountOnly:    !*allowSignup,
+		Auth:                activeAuth,
+		DB:                  db,
+		WorkQueue:           wq,
+		EdgeDispatchers:     edgeDispatchers,
+		RPCAddr:             *rpcAddr,
+		WorkerAddr:          *workerAddr,
+		Cluster:             clusterReg,
+		Telemetry:           tel,
+		InternalKey:         []byte(internalKey),
+		Plugins:             plugins,
+		PluginToken:         os.Getenv("OAC_PLUGIN_TOKEN"),
+		Harnesses:           harnesses,
+		AnswerPool:          answerPool,
+		ConsoleHandler:      consoleHandler,
 		SandboxMaxResources: sandboxMax,
 	}
 	autoEnabled, autoCfg := resolveAutomationsConfig(maCfg, whCfg.AllowPrivateIPs)
@@ -687,21 +693,22 @@ func main() {
 		dispCancel = dCancel
 		closeDispDone = false
 		disp := dispatcher.New(dispatcher.Config{
-			Owner:           strings.TrimSpace(*dispatcherOwnerID),
-			WorkerIdleMs:    sandboxIdle.Milliseconds(),
-			WorkerRPCURL:    workerURLInSandbox(provMode, pubURL),
-			WorkerPort:      wPort,
-			ImageRef:        imageRef,
-			CopyWorkerFile:      provMode == "microsandbox",
-		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
-			ProviderName:    provMode,
-			PollScope:       contracts.WorkPollScope{GroupID: strings.TrimSpace(*pollScopeGroup), EnvironmentType: strings.TrimSpace(*pollScopeEnvType)},
-			Telemetry:       tel,
-			RebuildReporter: wq.ReportDegradedRebuild,
-			MemorySyncer:    memStore,
-			WorkerStdout:    os.Stderr,
-			WorkerStderr:    os.Stderr,
-			OnError:         func(e error) { log.Printf("dispatcher error: %v", e) },
+			Owner:                 strings.TrimSpace(*dispatcherOwnerID),
+			SandboxStartTimeoutMs: sandboxStartTimeout.Milliseconds(),
+			WorkerIdleMs:          sandboxIdle.Milliseconds(),
+			WorkerRPCURL:          workerURLInSandbox(provMode, pubURL),
+			WorkerPort:            wPort,
+			ImageRef:              imageRef,
+			CopyWorkerFile:        provMode == "microsandbox",
+			AllowPrivateGitURLs:   strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
+			ProviderName:          provMode,
+			PollScope:             contracts.WorkPollScope{GroupID: strings.TrimSpace(*pollScopeGroup), EnvironmentType: strings.TrimSpace(*pollScopeEnvType)},
+			Telemetry:             tel,
+			RebuildReporter:       wq.ReportDegradedRebuild,
+			MemorySyncer:          memStore,
+			WorkerStdout:          os.Stderr,
+			WorkerStderr:          os.Stderr,
+			OnError:               func(e error) { log.Printf("dispatcher error: %v", e) },
 		}, localWorkQueue{wq, workerRPCSrv, envBuilds}, prov, dispatcher.NewSandboxTable(db, nil))
 		workerRPCSrv.OnToolResult = disp.SyncSessionMemories
 		dispOwner = disp.Owner()
@@ -987,7 +994,6 @@ func resolveConsoleDir(explicit string) (string, error) {
 	return "", nil
 }
 
-
 // startEgress starts the proxy that keeps vault secrets out of sandboxes. A proxy that
 // cannot start is logged and left out (nil): sandboxes without secrets work as before, and
 // one with secrets is refused with the reason. listen "off" means none.
@@ -1037,26 +1043,27 @@ type localWorkQueue struct {
 }
 
 type dispatcherRoleConfig struct {
-	RPCURL           string
-	InternalKey      string
-	WorkerAddr       string
-	WorkerPublicURL  string
-	StateFile        string
-	MetricsAddr      string
-	SandboxProvider  string
-	MSBHome          string
-	MSBRuntime       string
-	MSBImage         string
-	MSBProxy         string
-	Docker           sandbox.DockerConfig
-	EgressAddr       string
-	EgressPublicAddr string
-	E2B              sandbox.E2BConfig
-	SandboxIdle      time.Duration
-	NodeBin          string
-	PollScopeGroup   string
-	PollScopeEnvType string
-	Telemetry        *telemetry.Telemetry
+	RPCURL              string
+	InternalKey         string
+	WorkerAddr          string
+	WorkerPublicURL     string
+	StateFile           string
+	MetricsAddr         string
+	SandboxProvider     string
+	MSBHome             string
+	MSBRuntime          string
+	MSBImage            string
+	MSBProxy            string
+	Docker              sandbox.DockerConfig
+	EgressAddr          string
+	EgressPublicAddr    string
+	E2B                 sandbox.E2BConfig
+	SandboxIdle         time.Duration
+	SandboxStartTimeout time.Duration
+	NodeBin             string
+	PollScopeGroup      string
+	PollScopeEnvType    string
+	Telemetry           *telemetry.Telemetry
 }
 
 func runDispatcherRole(cfg dispatcherRoleConfig) {
@@ -1158,20 +1165,21 @@ func runDispatcherRole(cfg dispatcherRoleConfig) {
 		scope.EnvironmentType = "self_hosted"
 	}
 	disp := dispatcher.NewWithStateStore(dispatcher.Config{
-		WorkerIdleMs:        cfg.SandboxIdle.Milliseconds(),
-		WorkerRPCURL:        workerURLInSandbox(provMode, pubURL),
-		WorkerPort:          wPort,
-		ImageRef:            imageRef,
-		CopyWorkerFile:      provMode == "microsandbox",
-		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
-		ProviderName:        provMode,
-		PollScope:           scope,
-		Telemetry:           cfg.Telemetry,
-		RebuildReporter:     rwq.ReportDegradedRebuild,
-		MemorySyncer:        rwq,
-		WorkerStdout:        os.Stderr,
-		WorkerStderr:        os.Stderr,
-		OnError:             func(e error) { log.Printf("dispatcher error: %v", e) },
+		WorkerIdleMs:          cfg.SandboxIdle.Milliseconds(),
+		SandboxStartTimeoutMs: cfg.SandboxStartTimeout.Milliseconds(),
+		WorkerRPCURL:          workerURLInSandbox(provMode, pubURL),
+		WorkerPort:            wPort,
+		ImageRef:              imageRef,
+		CopyWorkerFile:        provMode == "microsandbox",
+		AllowPrivateGitURLs:   strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
+		ProviderName:          provMode,
+		PollScope:             scope,
+		Telemetry:             cfg.Telemetry,
+		RebuildReporter:       rwq.ReportDegradedRebuild,
+		MemorySyncer:          rwq,
+		WorkerStdout:          os.Stderr,
+		WorkerStderr:          os.Stderr,
+		OnError:               func(e error) { log.Printf("dispatcher error: %v", e) },
 	}, rwq, prov, table)
 
 	var metricsHTTP *http.Server

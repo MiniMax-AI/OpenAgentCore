@@ -7,10 +7,10 @@ import (
 	"io"
 	"maps"
 	"os"
-	"slices"
-	"sort"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,6 +38,7 @@ type FakeSandboxOptions struct {
 	Home       string // overrides the reported home
 	NodeBinary string
 	WorkerPath string // fallback host path for /opt/oac/worker.mjs if not staged via Patches
+	StartKind  string
 
 	BeforeCreate       func(ctx context.Context, opts contracts.SandboxCreateOptions) error
 	BeforeExecStream   func(ctx context.Context, instanceRef string, spec contracts.ExecStreamSpec) error
@@ -220,6 +221,7 @@ func (f *FakeSandboxProvider) Create(ctx context.Context, opts contracts.Sandbox
 				InstanceRef: vm.instanceRef,
 				VolumeRef:   vm.volumeRef,
 				State:       vm.state,
+				StartKind:   f.opts.StartKind,
 			}, nil
 		}
 	}
@@ -341,6 +343,7 @@ func (f *FakeSandboxProvider) Create(ctx context.Context, opts contracts.Sandbox
 		InstanceRef: vm.instanceRef,
 		VolumeRef:   vm.volumeRef,
 		State:       vm.state,
+		StartKind:   f.opts.StartKind,
 	}, nil
 }
 

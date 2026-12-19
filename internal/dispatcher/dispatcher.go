@@ -3,9 +3,9 @@ package dispatcher
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,17 +19,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
-	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 )
 
 const (
-	defaultMaxSandboxes       = 32
-	defaultBlockMs      int64 = 5_000
-	defaultReclaimMs    int64 = 45_000
-	defaultHandoffMs    int64 = 30_000
-	defaultSweepEvery         = 30 * time.Second
-	defaultBuildPollEvery     = 2 * time.Second
+	defaultMaxSandboxes         = 32
+	defaultBlockMs        int64 = 5_000
+	defaultReclaimMs      int64 = 45_000
+	defaultHandoffMs      int64 = 30_000
+	defaultSweepEvery           = 30 * time.Second
+	defaultBuildPollEvery       = 2 * time.Second
 )
 
 // RebuildReporter notifies Control Plane when an L0 sandbox is rebuilt for a later generation.
@@ -49,27 +49,30 @@ type Config struct {
 	BlockMs            int64
 	ReclaimOlderThanMs int64
 	HandoffWaitMs      int64
-	SweepInterval      time.Duration
+	// SandboxStartTimeoutMs bounds one Provider.Create call, apart from the queue's
+	// handoff wait. Zero means contracts.DefaultSandboxStartMs.
+	SandboxStartTimeoutMs int64
+	SweepInterval         time.Duration
 	// BuildPollInterval is how often the dispatcher asks for an environment build to run.
 	BuildPollInterval time.Duration
-	WorkerIdleMs       int64
-	WorkerWaitMs       int64
-	WorkerBusyWaitMs   int64
-	WorkerHeartbeatMs  int64
-	ImageRef           string
-	VolumeQuotaMiB     uint32
-	OutboundProxyAddr  string
+	WorkerIdleMs      int64
+	WorkerWaitMs      int64
+	WorkerBusyWaitMs  int64
+	WorkerHeartbeatMs int64
+	ImageRef          string
+	VolumeQuotaMiB    uint32
+	OutboundProxyAddr string
 	// CopyWorkerFile stages the worker as a copy of its file instead of inline text.
 	CopyWorkerFile      bool
 	AllowPrivateGitURLs bool
-	ProviderName    string
-	PollScope       contracts.WorkPollScope
-	Telemetry       *telemetry.Telemetry
-	RebuildReporter RebuildReporter
-	MemorySyncer    MemorySyncer
-	WorkerStdout    io.Writer
-	WorkerStderr    io.Writer
-	OnError         func(error)
+	ProviderName        string
+	PollScope           contracts.WorkPollScope
+	Telemetry           *telemetry.Telemetry
+	RebuildReporter     RebuildReporter
+	MemorySyncer        MemorySyncer
+	WorkerStdout        io.Writer
+	WorkerStderr        io.Writer
+	OnError             func(error)
 }
 
 type activeSandbox struct {
@@ -104,9 +107,37 @@ type Dispatcher struct {
 }
 
 // maxCreateAttempts is how many times in a row a sandbox may fail to start before the
-// session is told. A slow image pull is one attempt, however long it takes. Retries are
-// about 45 seconds apart, so three of them report before the two-minute tool timeout does.
+// session is told.
 const maxCreateAttempts = 3
+
+// sandboxStartBudget bounds all create attempts of one start. A failing start must tell the
+// session why before the runner's wait for the first tool result (~2 minutes), which the
+// dispatcher must not import, so this stays well under it, leaving room for poll latency
+// and for the failure to reach the session. Attempts run in this one claim with no reclaim
+// wait between them.
+const sandboxStartBudget = 90 * time.Second
+
+// minStartAttempt is the least budget left that is worth another create attempt.
+const minStartAttempt = 2 * time.Second
+
+// ParseStartTimeout reads a sandbox-start timeout from raw (a Go duration such as "90s"),
+// giving contracts.DefaultSandboxStartMs when raw is empty and an error when it is
+// malformed or not positive. Both binaries use it so a bad OAC_SANDBOX_START_TIMEOUT is
+// refused the same way rather than silently falling back in one and exiting in the other.
+func ParseStartTimeout(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Duration(contracts.DefaultSandboxStartMs) * time.Millisecond, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("sandbox start timeout %q is not a duration like 90s: %w", raw, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("sandbox start timeout %q must be positive", raw)
+	}
+	return d, nil
+}
 
 func New(cfg Config, wq contracts.WorkQueue, provider contracts.SandboxProvider, table *SandboxTable) *Dispatcher {
 	var st SandboxStateStore
@@ -132,6 +163,9 @@ func NewWithStateStore(cfg Config, wq contracts.WorkQueue, provider contracts.Sa
 	}
 	if cfg.HandoffWaitMs <= 0 {
 		cfg.HandoffWaitMs = defaultHandoffMs
+	}
+	if cfg.SandboxStartTimeoutMs <= 0 {
+		cfg.SandboxStartTimeoutMs = contracts.DefaultSandboxStartMs
 	}
 	if cfg.SweepInterval <= 0 {
 		cfg.SweepInterval = defaultSweepEvery
@@ -487,13 +521,9 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
-	// A start that has software to put in place can take minutes. The queue would take a
-	// start that long for a dead one and hand the session to another dispatcher.
-	stopKeep := func() {}
-	if work.Spec.EnvironmentBuildSpec != nil || work.Spec.Setup != "" {
-		stopKeep = d.keepClaim(slotCtx, work)
-		defer stopKeep()
-	}
+	stopKeep := d.keepClaim(slotCtx, work)
+	defer stopKeep()
+
 	swCtx, swCancel := context.WithTimeout(slotCtx, envInstallTimeout)
 	sw, err := d.software(swCtx, work)
 	swCancel()
@@ -536,8 +566,11 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	createOpts.MemoryMiB, createOpts.CPUs = sandboxSize(work.Spec.Resources)
 
 	createStart := time.Now()
+	startTimeout := time.Duration(d.cfg.SandboxStartTimeoutMs) * time.Millisecond
 	handoffWait := time.Duration(d.cfg.HandoffWaitMs) * time.Millisecond
-	startWait := handoffWait
+	// handoffCtx spans every create attempt within the start budget, then the handoff wait
+	// for the steps after a create succeeds (worker exec, mark running, ack).
+	startWait := sandboxStartBudget + handoffWait
 	if sw.script != "" {
 		startWait += envInstallTimeout
 	}
@@ -550,29 +583,62 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			handoffCtx = telemetry.ContextWithSpanContext(handoffCtx, sc)
 		}
 	}
-	var sbSpan *telemetry.Span
-	if d.cfg.Telemetry != nil {
-		handoffCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(handoffCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
-	}
-	createCtx, createCancel := context.WithTimeout(handoffCtx, handoffWait)
-	inst, err := d.provider.Create(createCtx, createOpts)
-	createCancel()
-	if sbSpan != nil {
-		sbSpan.End()
-	}
-	if err == nil && d.cfg.Telemetry != nil && d.cfg.Telemetry.Metrics != nil {
-		providerName := d.cfg.ProviderName
-		if providerName == "" {
-			providerName = "sandbox"
+
+	// Create the sandbox. A non-final failure is retried here, in this one claim with no
+	// reclaim wait, until the attempt cap or the start budget runs out; then the reason is
+	// given to the session, so a doomed start is reported well before the first tool call's
+	// wait rather than a reclaim window per attempt. keepClaim holds the lease throughout.
+	var inst *contracts.SandboxInstance
+	for attempt := 0; ; attempt++ {
+		attemptTimeout := startTimeout
+		if left := sandboxStartBudget - time.Since(createStart); left < attemptTimeout {
+			attemptTimeout = left
 		}
-		d.cfg.Telemetry.Metrics.SandboxReadyMs.Observe(float64(time.Since(createStart).Microseconds())/1000.0, providerName, "cold")
-	}
-	if err != nil {
-		handoffCancel()
-		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, err))
-		d.startFailed(work, err, errors.Is(err, sandbox.ErrUnsupported))
-		cleanupVM(sbName, "failed", err.Error())
-		return
+		attemptCtx := handoffCtx
+		var sbSpan *telemetry.Span
+		if d.cfg.Telemetry != nil {
+			attemptCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(handoffCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
+		}
+		createCtx, createCancel := context.WithTimeout(attemptCtx, attemptTimeout)
+		got, cErr := d.provider.Create(createCtx, createOpts)
+		createCancel()
+		startKind := contracts.SandboxStartNew
+		if cErr == nil && got != nil && got.StartKind != "" {
+			startKind = got.StartKind
+		}
+		if sbSpan != nil {
+			sbSpan.SetAttr("ma.sandbox.attempt", strconv.Itoa(attempt))
+			if cErr != nil {
+				sbSpan.SetAttr("ma.sandbox.outcome", "error")
+			} else {
+				sbSpan.SetAttr("ma.sandbox.outcome", "ok")
+				sbSpan.SetAttr("ma.sandbox.kind", startKind)
+			}
+			sbSpan.End()
+		}
+		if cErr == nil {
+			inst = got
+			if d.cfg.Telemetry != nil && d.cfg.Telemetry.Metrics != nil {
+				providerName := d.cfg.ProviderName
+				if providerName == "" {
+					providerName = "sandbox"
+				}
+				mode := "cold"
+				if startKind != contracts.SandboxStartNew {
+					mode = "warm"
+				}
+				d.cfg.Telemetry.Metrics.SandboxReadyMs.Observe(float64(time.Since(createStart).Microseconds())/1000.0, providerName, mode)
+			}
+			break
+		}
+		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, cErr))
+		final := errors.Is(cErr, sandbox.ErrUnsupported)
+		if final || attempt+1 >= maxCreateAttempts || sandboxStartBudget-time.Since(createStart) < minStartAttempt {
+			handoffCancel()
+			d.startFailed(work, cErr, true)
+			cleanupVM(sbName, "failed", cErr.Error())
+			return
+		}
 	}
 	d.mu.Lock()
 	delete(d.createFailures, work.SessionID)
@@ -1048,7 +1114,6 @@ func appendFileMountPatches(patches []contracts.RootfsPatch, mounts []contracts.
 	}
 	return patches
 }
-
 
 func appendMemoryMountPatches(patches []contracts.RootfsPatch, mounts []contracts.SandboxMemoryMount) []contracts.RootfsPatch {
 	if len(mounts) == 0 {

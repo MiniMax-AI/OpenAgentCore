@@ -50,6 +50,11 @@ func main() {
 	dockerSocket := flag.String("docker-socket", os.Getenv("OAC_DOCKER_SOCKET"), "Docker Engine unix socket (default DOCKER_HOST, then /var/run/docker.sock)")
 	dockerScope := flag.String("docker-scope", envOr("OAC_DOCKER_SCOPE", "default"), "name of this deployment's sandboxes on the Docker host; must differ between deployments that share a host")
 	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
+	startTimeoutDefault, stErr := dispatcher.ParseStartTimeout(os.Getenv("OAC_SANDBOX_START_TIMEOUT"))
+	if stErr != nil {
+		log.Fatal(stErr)
+	}
+	sandboxStartTimeout := flag.Duration("sandbox-start-timeout", startTimeoutDefault, "how long one sandbox start may run before it is given up and retried; a cold start on the e2b provider can take tens of seconds. It shares the roughly two-minute wait for the first tool result with any environment setup, so keep it well under that")
 	nodeBin := flag.String("node-bin", os.Getenv("OAC_NODE_BIN"), "optional path to node >=22 binary (for fake sandbox provider)")
 	ownerID := flag.String("owner-id", os.Getenv("OAC_DISPATCHER_OWNER_ID"), "optional explicit dispatcher owner ID")
 	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id scope filter")
@@ -141,7 +146,7 @@ func main() {
 			log.Printf("E2B sandboxes cannot be given vault secrets: OAC_EGRESS_PUBLIC_ADDR (-egress-public-addr) names no address at which they reach the egress proxy")
 		}
 		ep, err := sandbox.NewE2BProvider(sandbox.E2BConfig{
-			Egress: eg,
+			Egress:      eg,
 			APIKey:      os.Getenv("E2B_API_KEY"),
 			AccessToken: os.Getenv("E2B_ACCESS_TOKEN"),
 			Template:    strings.TrimSpace(*e2bTemplate),
@@ -175,22 +180,23 @@ func main() {
 	}
 
 	disp := dispatcher.NewWithStateStore(dispatcher.Config{
-		WorkerIdleMs:        sandboxIdle.Milliseconds(),
-		Owner:               strings.TrimSpace(*ownerID),
-		MaxSandboxes:        *maxSandboxes,
-		WorkerRPCURL:        workerRPCURL,
-		WorkerPort:          *workerPort,
-		ImageRef:            imageRef,
-		CopyWorkerFile:      provMode == "microsandbox",
-		AllowPrivateGitURLs: strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
-		ProviderName:        provMode,
-		PollScope:           scope,
-		Telemetry:           tel,
-		RebuildReporter:     rwq.ReportDegradedRebuild,
-		MemorySyncer:        rwq,
-		WorkerStdout:        os.Stderr,
-		WorkerStderr:        os.Stderr,
-		OnError:             func(e error) { log.Printf("dispatcher error: %v", e) },
+		WorkerIdleMs:          sandboxIdle.Milliseconds(),
+		SandboxStartTimeoutMs: sandboxStartTimeout.Milliseconds(),
+		Owner:                 strings.TrimSpace(*ownerID),
+		MaxSandboxes:          *maxSandboxes,
+		WorkerRPCURL:          workerRPCURL,
+		WorkerPort:            *workerPort,
+		ImageRef:              imageRef,
+		CopyWorkerFile:        provMode == "microsandbox",
+		AllowPrivateGitURLs:   strings.EqualFold(os.Getenv("OAC_GIT_ALLOW_PRIVATE_URLS"), "true"),
+		ProviderName:          provMode,
+		PollScope:             scope,
+		Telemetry:             tel,
+		RebuildReporter:       rwq.ReportDegradedRebuild,
+		MemorySyncer:          rwq,
+		WorkerStdout:          os.Stderr,
+		WorkerStderr:          os.Stderr,
+		OnError:               func(e error) { log.Printf("dispatcher error: %v", e) },
 	}, rwq, prov, table)
 
 	var metricsSrv *http.Server
