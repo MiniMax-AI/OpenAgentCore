@@ -15,9 +15,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// fallbackStack is the test harness behind a server with two models, "primary" and "backup",
-// whose upstream names are the same words, and an agent on primary with backup as its
-// fallback model.
 type fallbackStack struct {
 	t      *testing.T
 	st     *testStack
@@ -51,7 +48,6 @@ func (fs *fallbackStack) call(method, path string, body any) map[string]any {
 	return out
 }
 
-// session starts a session of the agent with a first message.
 func (fs *fallbackStack) session(agent, text string) string {
 	fs.t.Helper()
 	_ = os.Remove(fs.drives)
@@ -67,7 +63,6 @@ func (fs *fallbackStack) say(sid, text string) {
 	})
 }
 
-// stopped waits for the session's nth stop and the lease's release, and gives its reason.
 func (fs *fallbackStack) stopped(sid string, n int) string {
 	fs.t.Helper()
 	ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
@@ -89,8 +84,6 @@ func (fs *fallbackStack) stopped(sid string, n int) string {
 	return ""
 }
 
-// driven lists each drive as "c<claim> <attempt> <model> <model_fallback>", oldest first,
-// the claims numbered from 1 in the order they came.
 func (fs *fallbackStack) driven() []string {
 	fs.t.Helper()
 	raw, _ := os.ReadFile(fs.drives)
@@ -111,7 +104,6 @@ func (fs *fallbackStack) driven() []string {
 	return out
 }
 
-// switches gives the session's model switches as /v1 shows them.
 func (fs *fallbackStack) switches(prefix, sid string) []map[string]any {
 	fs.t.Helper()
 	var out []map[string]any
@@ -123,7 +115,6 @@ func (fs *fallbackStack) switches(prefix, sid string) []map[string]any {
 	return out
 }
 
-// answeredBy gives the upstream model of each model request the session's thread counted.
 func (fs *fallbackStack) answeredBy(sid string) []string {
 	fs.t.Helper()
 	evs, err := fs.st.es.Read(context.Background(), contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{Types: []string{"span.model_request_end"}})
@@ -139,9 +130,6 @@ func (fs *fallbackStack) answeredBy(sid string) []string {
 	return out
 }
 
-// A drive that reports its model failed is driven again, in the same claim, on the agent's
-// fallback model, after a session.model_switched that /v1 shows and /cma/v1 does not. The next
-// turn starts on the model again.
 func TestModelFailureGoesOnWithTheFallbackModel(t *testing.T) {
 	fs := newFallbackStack(t)
 	sid := fs.session(fs.agent, "[directive:model_fails:primary] hello")
@@ -164,7 +152,7 @@ func TestModelFailureGoesOnWithTheFallbackModel(t *testing.T) {
 	}
 
 	_ = os.Remove(fs.drives)
-	fs.say(sid, "[directive:model_fails:none] again")
+	fs.say(sid, "again")
 	if got := fs.stopped(sid, 2); got != "end_turn " {
 		t.Fatalf("the next turn stopped with %q", got)
 	}
@@ -176,7 +164,6 @@ func TestModelFailureGoesOnWithTheFallbackModel(t *testing.T) {
 	}
 }
 
-// When the fallback model fails too, the turn ends with its error.
 func TestBothModelsFail(t *testing.T) {
 	fs := newFallbackStack(t)
 	sid := fs.session(fs.agent, "[directive:model_fails:primary] [directive:model_fails:backup] hello")
@@ -191,7 +178,6 @@ func TestBothModelsFail(t *testing.T) {
 	}
 }
 
-// A turn that switched stays on the fallback model in a later claim of the same turn.
 func TestTheRestOfTheTurnStaysOnTheFallbackModel(t *testing.T) {
 	fs := newFallbackStack(t)
 	sid := fs.session(fs.agent, "[directive:model_fails:primary] [directive:yield_once] hello")
@@ -206,8 +192,6 @@ func TestTheRestOfTheTurnStaysOnTheFallbackModel(t *testing.T) {
 	}
 }
 
-// Without a fallback model, a model failure ends the turn as before, and the driver is told
-// it has no fallback.
 func TestModelFailureWithoutAFallbackModel(t *testing.T) {
 	fs := newFallbackStack(t)
 	alone := fs.call("POST", "/v1/agents", map[string]any{"name": "alone", "model": "primary"})
@@ -220,5 +204,33 @@ func TestModelFailureWithoutAFallbackModel(t *testing.T) {
 	}
 	if sw := fs.switches("/v1", sid); len(sw) != 0 {
 		t.Errorf("model switches: %v", sw)
+	}
+}
+
+func TestAFallbackModelSwitchedOffIsNoFallback(t *testing.T) {
+	fs := newFallbackStack(t)
+	if _, err := fs.st.db.Exec(`UPDATE model_configs SET enabled = 0 WHERE model_alias = 'backup'`); err != nil {
+		t.Fatal(err)
+	}
+	sid := fs.session(fs.agent, "[directive:model_fails:primary] hello")
+	if got := fs.stopped(sid, 1); got != "retries_exhausted the model primary is down" {
+		t.Fatalf("the turn stopped with %q", got)
+	}
+	if got, want := fs.driven(), []string{"c1 0 primary false"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("drives %q, want %q", got, want)
+	}
+}
+
+func TestAFallbackModelTheStoreCannotReadEndsTheTurn(t *testing.T) {
+	fs := newFallbackStack(t)
+	if _, err := fs.st.db.Exec(`UPDATE model_configs SET api_key_ciphertext_b64 = 'AAAAAAAAAAAAAAAAAAAAAAAA' WHERE model_alias = 'backup'`); err != nil {
+		t.Fatal(err)
+	}
+	sid := fs.session(fs.agent, "hello")
+	if got := fs.stopped(sid, 1); !strings.HasPrefix(got, "retries_exhausted resolve fallback model_config: ") {
+		t.Fatalf("the turn stopped with %q", got)
+	}
+	if got := fs.driven(); len(got) != 0 {
+		t.Errorf("driven %q", got)
 	}
 }

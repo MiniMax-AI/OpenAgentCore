@@ -326,6 +326,9 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 	if ref.ThreadID == "" {
 		ref.ThreadID = contracts.MainThreadID
 	}
+	if err := logDrive(p); err != nil {
+		return contracts.DriveResult{}, err
+	}
 
 	st := &driveState{
 		scopeID:   p.ScopeID,
@@ -452,14 +455,6 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 	}
 
 	if final := strings.Contains(promptText, "[directive:fail_final]"); final || strings.Contains(promptText, "[directive:fail_always]") {
-		if path := os.Getenv("FAKE_HARNESS_DRIVE_LOG"); path != "" {
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-			if err != nil {
-				return contracts.DriveResult{}, err
-			}
-			_, _ = fmt.Fprintln(f, p.ScopeID)
-			_ = f.Close()
-		}
 		return contracts.DriveResult{Error: "upstream 400 deterministic error", Stop: final}, nil
 	}
 
@@ -517,23 +512,10 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		}
 	}
 
-	// [directive:model_fails:<model>] fails each drive on that upstream model as a model
-	// failure, and logs each drive's model to FAKE_HARNESS_DRIVE_LOG.
-	if failing := directiveArgs(promptText, "model_fails"); len(failing) > 0 {
-		if path := os.Getenv("FAKE_HARNESS_DRIVE_LOG"); path != "" {
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-			if err != nil {
-				return contracts.DriveResult{}, err
-			}
-			_, _ = fmt.Fprintf(f, "%s model=%s model_fallback=%t\n", p.ScopeID, p.LLM.Model, p.ModelFallback)
-			_ = f.Close()
-		}
-		if slices.Contains(failing, p.LLM.Model) {
-			return contracts.DriveResult{Error: "the model " + p.LLM.Model + " is down", ModelFailed: true, Stop: true}, nil
-		}
+	if slices.Contains(directiveArgs(promptText, "model_fails"), p.LLM.Model) {
+		return contracts.DriveResult{Error: "the model " + p.LLM.Model + " is down", ModelFailed: true, Stop: true}, nil
 	}
 
-	// [directive:yield_once] yields the thread's first drive, and lets a later one answer.
 	if strings.Contains(promptText, "[directive:yield_once]") {
 		var yields []contracts.StoredEvent
 		if err := callHost(ctx, "runner.log.events.read", map[string]any{
@@ -920,7 +902,21 @@ func finishWithText(ctx context.Context, p contracts.DriveParams, ref contracts.
 	return contracts.DriveResult{Closed: true}, nil
 }
 
-// directiveArgs gives the argument of each [directive:<name>:<arg>] in text.
+// logDrive writes a line for each drive to FAKE_HARNESS_DRIVE_LOG when it is set.
+func logDrive(p contracts.DriveParams) error {
+	path := os.Getenv("FAKE_HARNESS_DRIVE_LOG")
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "%s model=%s model_fallback=%t\n", p.ScopeID, p.LLM.Model, p.ModelFallback)
+	return err
+}
+
 func directiveArgs(text, name string) []string {
 	var args []string
 	marker := "[directive:" + name + ":"

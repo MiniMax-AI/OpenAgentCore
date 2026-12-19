@@ -114,6 +114,25 @@ func IsClosureEvent(ev contracts.StoredEvent) bool {
 	return !b.InPlace
 }
 
+// WaitsForCaller says whether ev is an idle that waits for the caller to answer
+// (requires_action): the turn goes on once the answer comes.
+func WaitsForCaller(ev contracts.StoredEvent) bool {
+	if ev.Type != "session.status_idle" {
+		return false
+	}
+	var b struct {
+		StopReason struct {
+			Type string `json:"type"`
+		} `json:"stop_reason"`
+	}
+	return json.Unmarshal(ev.Body, &b) == nil && b.StopReason.Type == "requires_action"
+}
+
+// EndsTurn says whether ev ends the thread's turn: a closure that does not wait for the caller.
+func EndsTurn(ev contracts.StoredEvent) bool {
+	return IsClosureEvent(ev) && !WaitsForCaller(ev)
+}
+
 func IsRawInput(ev contracts.StoredEvent) bool {
 	var b map[string]any
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
@@ -1033,15 +1052,7 @@ func stepHead(ctx context.Context, r eventReader, head contracts.ThreadHead, ev 
 // start one of its own. settled is the thread's settled seq before the closure: no input before it
 // is left untaken.
 func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, closure contracts.StoredEvent, settled int64) (bool, error) {
-	waits := func(ev contracts.StoredEvent) bool {
-		var b struct {
-			StopReason struct {
-				Type string `json:"type"`
-			} `json:"stop_reason"`
-		}
-		return json.Unmarshal(ev.Body, &b) == nil && b.StopReason.Type == "requires_action"
-	}
-	if waits(closure) {
+	if WaitsForCaller(closure) {
 		return false, nil
 	}
 	var previous int64
@@ -1051,7 +1062,7 @@ func leftInput(ctx context.Context, r eventReader, ref contracts.ThreadRef, clos
 			return false, err
 		}
 		for _, ev := range idles {
-			if IsClosureEvent(ev) && !waits(ev) {
+			if EndsTurn(ev) {
 				previous = ev.Seq
 				break
 			}

@@ -1339,8 +1339,6 @@ func DedupeThreadArchived(threadID string) string    { return "tarc:" + threadID
 func DedupeThreadMessage(toolUseID string) string    { return "tmsg:" + toolUseID }
 func DedupeThreadMessageSent(toolUseID string) string { return "tsnt:" + toolUseID }
 
-// DedupeModelSwitched keys the switch of a thread's turn to its fallback model in the claim
-// of that epoch.
 func DedupeModelSwitched(threadID string, epoch int64) string {
 	return "mswitch:" + threadID + ":" + strconv.FormatInt(epoch, 10)
 }
@@ -2216,8 +2214,6 @@ type DriveResult struct {
 	ModelFailed bool `json:"model_failed,omitempty"`
 }
 
-// EventModelSwitched is the event the runner writes when a turn goes on with the agent's
-// fallback model because its model failed.
 const EventModelSwitched = "session.model_switched"
 
 type CancelParams struct {

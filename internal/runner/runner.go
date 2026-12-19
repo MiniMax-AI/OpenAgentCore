@@ -325,8 +325,6 @@ type driveAttemptOutcome struct {
 	err                error
 }
 
-// The attempts of a thread's turn in one claim: the first, the in-place retry on an isolated
-// driver after a shared driver failed, and the same two on the agent's fallback model.
 const (
 	FirstAttempt          = "0"
 	IsolatedRetry         = "iso"
@@ -443,14 +441,17 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("resolve model_config: %v", err)})
 		return
 	}
-	// A fallback model that no longer resolves is no fallback: the turn runs as it would
-	// without one.
 	fallbackAlias := agentMeta.FallbackModel.ID
 	var fallbackCfg contracts.DriverLLMConfig
 	hasFallback := fallbackAlias != "" && fallbackAlias != alias
 	if hasFallback {
-		if fallbackCfg, err = r.models.ResolveDriverLLMConfig(ctx, routing.GroupID, fallbackAlias); err != nil {
+		fallbackCfg, err = r.models.ResolveDriverLLMConfig(ctx, routing.GroupID, fallbackAlias)
+		switch {
+		case store.IsNotFound(err):
 			hasFallback = false
+		case err != nil:
+			releaseWith(contracts.RunReleaseOptions{LastError: fmt.Sprintf("resolve fallback model_config: %v", err)})
+			return
 		}
 	}
 	onFallback := false
@@ -628,19 +629,18 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	}
 
 	isolated := claim.Attempts >= 2
-	// driveOn drives the turn on one model. Per design.md: if a shared DriverProcess crashes
-	// or dies mid-drive, keep holding the active lease and retry once in-place in an isolated
-	// single-session driver before allowing release (so healthy co-tenants finish and
-	// poison-pills are contained).
+	needsIsolatedRetry := func(o driveAttemptOutcome) bool {
+		return !isolated &&
+			!budgetExceeded.Load() &&
+			!o.skip &&
+			!o.lostBeforeDrive &&
+			!o.canceledByShutdown &&
+			!r.isShuttingDown() &&
+			(errors.Is(o.err, harness.ErrDriverProcessExited) || errors.Is(o.err, harness.ErrCoTenantProcessKilled))
+	}
 	driveOn := func(cfg contracts.DriverLLMConfig, modelFallback bool, attempt, isolatedRetry string) driveAttemptOutcome {
 		outcome := runOnce(isolated, attempt, false, cfg, modelFallback)
-		if !isolated &&
-			!budgetExceeded.Load() &&
-			!outcome.skip &&
-			!outcome.lostBeforeDrive &&
-			!outcome.canceledByShutdown &&
-			!r.isShuttingDown() &&
-			(errors.Is(outcome.err, harness.ErrDriverProcessExited) || errors.Is(outcome.err, harness.ErrCoTenantProcessKilled)) {
+		if needsIsolatedRetry(outcome) {
 			isolated = true
 			outcome = runOnce(true, isolatedRetry, true, cfg, modelFallback)
 		}
@@ -653,8 +653,6 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		outcome = driveOn(llmCfg, hasFallback, FirstAttempt, IsolatedRetry)
 	}
 
-	// The model failed: the rest of the turn goes on with the fallback model, from where
-	// the failed drive left it.
 	if hasFallback && !onFallback &&
 		outcome.err == nil && outcome.res.ModelFailed && !outcome.res.Lost &&
 		!outcome.skip && !outcome.lostBeforeDrive && !outcome.canceledByShutdown &&
@@ -755,32 +753,28 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	releaseWith(contracts.RunReleaseOptions{ResetAttempts: true})
 }
 
-// turnOnFallback says whether the thread's turn has switched to the fallback model: a
-// switch is recorded since the turn began, at the thread's last idle that is not a wait for
-// the caller.
 func turnOnFallback(ctx context.Context, events *store.EventStore, ref contracts.ThreadRef) (bool, error) {
 	if events == nil {
 		return false, nil
 	}
-	limit := 256
-	rows, err := events.Read(ctx, ref, contracts.EventQuery{Types: []string{contracts.EventModelSwitched, "session.status_idle"}, Order: "desc", Limit: &limit})
-	if err != nil {
-		return false, err
-	}
-	for _, ev := range rows {
-		if ev.Type == contracts.EventModelSwitched {
-			return true, nil
+	for before, lim := int64(0), 16; ; {
+		rows, err := events.Read(ctx, ref, contracts.EventQuery{Types: []string{contracts.EventModelSwitched, "session.status_idle"}, BeforeSeq: before, Order: "desc", Limit: &lim})
+		if err != nil {
+			return false, err
 		}
-		var idle struct {
-			StopReason struct {
-				Type string `json:"type"`
-			} `json:"stop_reason"`
+		for _, ev := range rows {
+			if ev.Type == contracts.EventModelSwitched {
+				return true, nil
+			}
+			if store.EndsTurn(ev) {
+				return false, nil
+			}
 		}
-		if json.Unmarshal(ev.Body, &idle) == nil && idle.StopReason.Type != "requires_action" {
+		if len(rows) < lim {
 			return false, nil
 		}
+		before = rows[len(rows)-1].Seq
 	}
-	return false, nil
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
