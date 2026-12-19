@@ -594,7 +594,6 @@ func TestCardsOfATurn(t *testing.T) {
 	if strings.Contains(failed, "fetch failed") {
 		t.Error("the card echoed the upstream error")
 	}
-	// A resumed model can ask for approval without sending any text.
 	confirm := turn(3, evRunning,
 		`{"type":"agent.thinking","model":{"id":"first"},"thinking_level":"high"}`,
 		`{"id":"toolu_3","type":"agent.tool_use","name":"bash","input":{"command":"rm -rf build"},"model":{"id":"first"},"fallback_model":{"id":"resumed"},"thinking_level":"low"}`,
@@ -699,7 +698,6 @@ func TestLiveFooterTicksWhileAToolIsSilent(t *testing.T) {
 	w.addBot()
 	w.say("om_1", "ou_a", "look it up")
 	waitFor(t, "the first turn", func() bool { return len(w.server.posts(1)) == 1 })
-	// The server adds the resolved settings as it takes in the posted input.
 	w.server.edit(func() {
 		input := &w.server.sessions[w.server.order[0]].events[0]
 		var body map[string]any
@@ -715,7 +713,6 @@ func TestLiveFooterTicksWhileAToolIsSilent(t *testing.T) {
 	if got := w.feishu.card(1); !strings.Contains(got, settings) || !strings.Contains(got, "TPS — · 已用") || strings.Contains(got, "private") {
 		t.Fatal(got)
 	}
-	// Show a switch before any reply arrives. A child's switch does not change the card.
 	const switched = "模型 example/model-1（已切换到备用模型 example/model-2） · 思考 low"
 	w.server.emit(1, evResult("t1", false),
 		`{"type":"session.model_switched","model":{"id":"example/model-1"},"fallback_model":{"id":"example/model-2"},"thinking_level":"low","error":{"message":"private"}}`,

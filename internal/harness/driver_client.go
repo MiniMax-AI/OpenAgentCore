@@ -72,7 +72,7 @@ type ScopeBinding struct {
 	Capabilities []string
 	refusal      *scopeRefusalTracker
 
-	ModelFields map[string]any // Public model labels, separate from the driver's LLM credentials.
+	ModelFields map[string]any
 }
 
 // SandboxOpStore is the runner's half of the sandbox_ops.v1 channel: enqueue or re-attach to an
@@ -1064,7 +1064,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if p.Request != nil && p.Request.DedupeKey != contracts.DedupeToolUse(p.Request.ToolUseID) {
 			return nil, &store.InvalidInputError{Message: "a request must carry its req: key"}
 		}
-		scope.recordModel(p.Request)
+		scope.stampModel(p.Request)
 		started, err := starter.StartChildThreadFenced(ctx, scope.Ref, scope.Ownership, p.ThreadID, p.Created, p.Input, p.Request)
 		if err != nil {
 			return nil, err
@@ -1386,7 +1386,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 			evs, rewroteIdle = rewriteRefusalStopReason(evs, sawFinalRecall || scope.hasThreadRefused(p.Ref.ThreadID))
 		}
 		for i := range evs {
-			scope.recordModel(&evs[i])
+			scope.stampModel(&evs[i])
 		}
 		res, wErr := w.Append(ctx, evs, p.Opts)
 		if wErr == nil && scope != nil {
@@ -1421,7 +1421,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 			evs, sawFinalRecall = enrichRetractTurnContextEvents(ctx, cb.Log, p.Ref, evs)
 		}
 		for i := range evs {
-			scope.recordModel(&evs[i])
+			scope.stampModel(&evs[i])
 		}
 		res, wErr := w.AppendContext(ctx, p.ExpectedRevision, evs)
 		if wErr == nil && scope != nil && sawFinalRecall {
@@ -1451,7 +1451,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 				ev = reviewed[0]
 			}
 		}
-		scope.recordModel(&ev)
+		scope.stampModel(&ev)
 		return w.RequestTool(ctx, ev)
 
 	case "runner.writer.putToolResult":
@@ -1654,9 +1654,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 	}
 }
 
-// A resumed drive may switch models and make a tool call without any text.
-// Record the settings on inputs and outputs, outside the conversation record.
-func (s *ScopeBinding) recordModel(ev *contracts.NewEvent) {
+func (s *ScopeBinding) stampModel(ev *contracts.NewEvent) {
 	if ev == nil || len(s.ModelFields) == 0 {
 		return
 	}

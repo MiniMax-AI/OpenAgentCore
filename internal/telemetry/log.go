@@ -17,12 +17,10 @@ func ScrubSecrets(s string) string {
 	return secretScrubPattern.ReplaceAllString(s, "[REDACTED]")
 }
 
-// A model name can contain a token prefix inside a word, as in task-instruct.
-// Keep the stricter substring match for logs.
-var modelLabelSecret = regexp.MustCompile(`(^|[^a-zA-Z0-9])` + secretScrubPattern.String())
+var secretAtWordStart = regexp.MustCompile(`(^|[^a-zA-Z0-9])` + secretScrubPattern.String())
 
 func ScrubModelLabel(s string) string {
-	return modelLabelSecret.ReplaceAllString(s, "${1}[REDACTED]")
+	return secretAtWordStart.ReplaceAllString(s, "${1}[REDACTED]")
 }
 
 // Logger emits structured stderr JSON lines carrying trace_id when available.

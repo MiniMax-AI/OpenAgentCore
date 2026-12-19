@@ -544,8 +544,6 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		}
 	}()
 
-	// The switch can predate a message that joins a turn. Keep the same route
-	// on each drive's events, including after a yield or restart.
 	modelFields := func(onFallback bool) map[string]any {
 		fields := map[string]any{"model": map[string]string{"id": telemetry.ScrubModelLabel(alias)}}
 		level := llmCfg.ThinkingLevel

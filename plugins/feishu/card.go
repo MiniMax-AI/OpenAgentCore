@@ -287,7 +287,6 @@ func omitted(english bool, n int) string {
 	return grey(fmt.Sprintf(pick(english, "更早的 %d 步已省略", "%d earlier steps left out"), n))
 }
 
-// Keep model labels on their own line. Older inputs have no model settings.
 func (v view) footer(english bool, status string) string {
 	if status == cardMerged {
 		return ""

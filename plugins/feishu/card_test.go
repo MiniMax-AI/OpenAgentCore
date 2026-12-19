@@ -53,8 +53,6 @@ func TestCardModelSettings(t *testing.T) {
 	if got := (view{Metrics: "TPS —"}).footer(false, cardCompleted); got != "TPS —" {
 		t.Fatal("invented settings on a legacy event:", got)
 	}
-	// A message may join a turn after the switch or replay an older switch
-	// that has the two model aliases but no effort.
 	v = viewOf(`{"type":"user.message","model":{"id":"main"},"fallback_model":{"id":"backup"},"thinking_level":"high"}`)
 	if got := plainCard(true, cardFailed, v, ""); !strings.Contains(got, "Model main (switched to fallback model backup) · Thinking high") {
 		t.Fatal(got)
