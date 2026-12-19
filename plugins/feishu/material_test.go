@@ -432,7 +432,6 @@ func TestWithoutASandboxAnImageIsOnlyShownAndAFileIsRefused(t *testing.T) {
 	if want := "This message carries:\n- image 1 (image/png, 20 bytes): attached here as an image. It is not saved as a file: this installation has no sandbox running for the Agent to open files in"; body(got) != want {
 		t.Errorf("an image without a sandbox:\n%s", body(got))
 	}
-	// It is no file of the session, so the image names none.
 	if shown := w.server.shown(1); !reflect.DeepEqual(shown, []string{"image base64 image/png: " + string(pngBytes)}) {
 		t.Errorf("shown to the model: %q", shown)
 	}

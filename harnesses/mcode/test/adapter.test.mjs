@@ -338,7 +338,6 @@ test('an image that names its file of the session is that file, and one that nam
   for (const other of ['/workspace/photo.png', '/mnt/session/uploads/a/../photo.png', '/mnt/session/uploads//photo.png', '/mnt/session/uploads/a/', 'mnt/session/uploads/a.png', 7]) {
     assert.equal(named(other).filePath, '/mnt/session/uploads/sevt_7/image-1.png', String(other));
   }
-  // The attach is keyed by the path: the file already there is the one the model is pointed at.
   const attached = [];
   const drive = { ports: { files: { attach: async (mountPath) => attached.push(mountPath) } } };
   const r = await createAssetMaterializer(drive).materialize({ messageIndex: 1, attachmentIndex: 0, attachment: named('/mnt/session/uploads/om_1/photo.png') });

@@ -13,7 +13,6 @@ import { posix } from 'node:path';
 const DATA_URL = /^data:([^;]+);base64,(.*)$/s;
 const UPLOADS = '/mnt/session/uploads/';
 
-// A path the server takes for a file of the session, or ''.
 const sessionFile = (p) => (typeof p === 'string' && p.startsWith(UPLOADS) && posix.normalize(p) === p && !/[\\\0]|\/$/.test(p) ? p : '');
 
 export function createAssetMaterializer(drive) {
