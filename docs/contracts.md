@@ -412,6 +412,9 @@ harness it bundles:
 | `driver_digest` | SHA-256 of what `sha256sum` prints for every regular file under `dir`, sorted by path: one `<sha256>  <path>` line each. Links are not followed. |
 | `worker_sha256` | SHA-256 of the worker. |
 
+Beside `harnesses`, `retired` lists the ids of harnesses the installation runs no more, in
+any version. An id is listed or retired, not both.
+
 `oac-server -seal-harness-manifest <file>` writes both digests from the files. Only the
 manifest names files to run; an agent or a user names a harness by `id` and `version`.
 
@@ -504,7 +507,8 @@ With `-data-dir` (`OAC_DATA_DIR`), the server keeps a copy of each available bui
 manifest there, in `harnesses/<id>/<version>/<driver_digest>`. A copy of a build the
 manifest no longer lists runs the sessions bound to it and nothing else: no agent or
 default gets it. At start the server deletes such a copy when no session that is not
-archived is bound to it. So an upgrade leaves every session running with its build. A
+archived is bound to it, and the copies of a retired harness whatever is bound to them. So an
+upgrade leaves every session running with its build, unless the release retires it. A
 session from before bindings were stored, which ran what was installed at each turn, is
 bound at its next turn to its `version` if that is installed, else to the default version
 of its `id`, else, once the manifest no longer lists its `id`, to the highest version of it

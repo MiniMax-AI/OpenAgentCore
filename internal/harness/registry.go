@@ -36,6 +36,7 @@ type Registry struct {
 	problems []string
 	defID    string
 	defVer   string
+	retired  []string
 }
 
 func NewRegistry() *Registry {
@@ -65,6 +66,7 @@ func Load(path, nodeBin string) *Registry {
 		r.problem(fmt.Sprintf("the harness manifest %v", err))
 		return r
 	}
+	r.retired = m.Retired
 	var node string
 	var nodeErr error
 	for _, e := range m.Harnesses {

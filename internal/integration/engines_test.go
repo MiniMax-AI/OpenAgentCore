@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -152,6 +153,23 @@ func (in *installation) manifest(seal bool, entries ...harness.ManifestEntry) {
 		if out, err := exec.Command(in.bin, "-seal-harness-manifest", path).CombinedOutput(); err != nil {
 			in.t.Fatalf("seal: %v\n%s", err, out)
 		}
+	}
+}
+
+func (in *installation) retire(ids ...string) {
+	in.t.Helper()
+	path := filepath.Join(in.dir, "harnesses.json")
+	m, err := harness.ReadManifest(path)
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	m.Retired = ids
+	raw, _ := json.MarshalIndent(m, "", "  ")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		in.t.Fatal(err)
+	}
+	if out, err := exec.Command(in.bin, "-seal-harness-manifest", path).CombinedOutput(); err != nil {
+		in.t.Fatalf("seal: %v\n%s", err, out)
 	}
 }
 
@@ -309,6 +327,13 @@ func (in *installation) ranInSandbox(sid string) {
 
 func message(text string) map[string]any {
 	return map[string]any{"type": "user.message", "content": []map[string]any{{"type": "text", "text": text}}}
+}
+
+func fakeSessionFromBeforeBindings(t *testing.T, db *sql.DB, sid, version string) {
+	t.Helper()
+	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = ?, harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, version, sid); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // An installation whose only harness is the test harness runs sessions, cancels one, and
@@ -505,9 +530,7 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	// The next release lists only version 2, its default. The session early is as a server
 	// before bindings left it: no digests, and a version the release does not have.
 	in.stop()
-	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.5', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
-		t.Fatal(err)
-	}
+	fakeSessionFromBeforeBindings(t, db, early, "0.5")
 	for _, dir := range []string{"v0", "v1"} {
 		if err := os.RemoveAll(filepath.Join(in.dir, dir)); err != nil {
 			t.Fatal(err)
@@ -559,102 +582,87 @@ func TestAnUpgradeKeepsTheBuildsOfItsSessions(t *testing.T) {
 	}
 }
 
-// The release that renamed the bundled harness from minimax-code to builtin stops nothing.
-// A session bound to minimax-code@0.2.0-beta.8 runs, its sandbox too, from the copy the
-// installation kept, and so does a session from before bindings; a new session of the same
-// agent runs on builtin, the image's default. An agent that names minimax-code is refused
-// with what is installed.
-func TestTheRenamedBundledHarnessLeavesItsSessionsRunning(t *testing.T) {
+func TestAReleaseThatDropsOrRetiresAHarness(t *testing.T) {
 	in := newInstallation(t)
-	llm := newScriptedAnthropicServer(t)
-	// The release before: its bundled build under the former id, and the default naming it.
-	in.build("minimax-code", "minimax-code")
-	former := entry("minimax-code", "0.2.0-beta.8", "minimax-code")
-	former.ID = "minimax-code"
+	in.build("former", "former")
+	former := entry("former", "1", "former")
+	former.ID = "former"
 	in.manifest(true, former)
-	in.start("minimax-code")
+	in.start("former")
 	in.firstAccount()
-	in.call("POST", "/v1/model_configs", map[string]any{"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "claude-test", "base_url": llm.srv.URL, "api_key": "sk-test"}, 200)
 	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
 	agent := func(name string, harness any) string {
-		body := map[string]any{"name": name, "model": "scripted", "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}
+		body := map[string]any{"name": name, "model": "m", "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}
 		if harness != nil {
 			body["harness"] = harness
 		}
 		return in.call("POST", "/v1/agents", body, 200)["id"].(string)
 	}
-	plain, named := agent("plain", nil), agent("named", map[string]any{"id": "minimax-code"})
+	plain, named := agent("plain", nil), agent("named", map[string]any{"id": "former"})
 	session := func(agent, text string) string {
 		return in.call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env["id"], "initial_events": []any{message(text)}}, 200)["id"].(string)
 	}
 	harnessOf := func(sid string) any { return in.call("GET", "/v1/sessions/"+sid, nil, 200)["harness"] }
-	former8 := map[string]any{"id": "minimax-code", "version": "0.2.0-beta.8"}
+	former1 := map[string]any{"id": "former", "version": "1"}
 	bound := session(plain, "before")
-	in.waitFor(bound, "minimax-code reply: before")
-	if got := harnessOf(bound); !reflect.DeepEqual(got, former8) {
-		t.Fatalf("the session before the rename: %v", got)
-	}
+	in.waitFor(bound, "former reply: before")
 	early := session(plain, "early")
-	in.waitFor(early, "minimax-code reply: early")
+	in.waitFor(early, "former reply: early")
 
-	// This release: the image's manifest, which lists only builtin, and its default. The
-	// former build's files are gone. The session early is as a server before bindings left
-	// it: no digests, and the version that server had.
 	in.stop()
 	db, err := store.OpenMySQL(context.Background(), in.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`UPDATE session_metadata SET harness_version = '0.2.0-beta.7', harness_driver_digest = '', harness_worker_sha256 = '' WHERE session_id = ?`, early); err != nil {
+	fakeSessionFromBeforeBindings(t, db, early, "0.9")
+	if err := os.RemoveAll(filepath.Join(in.dir, "former")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(in.dir); err != nil {
-		t.Fatal(err)
-	}
-	in.dir = filepath.Dir(sealedManifest(t, "../../harnesses/harnesses.json", nil))
-	in.start("builtin")
-	listed := in.call("GET", "/v1/harnesses", nil, 200)
-	// The shipped manifest lists builtin (the default) and mcode; builtin must be available and
-	// the default. mcode is also listed (its availability depends on whether its core is built).
-	builtinAvailable := false
-	for _, h := range listed["data"].([]any) {
-		m := h.(map[string]any)
-		if m["id"] == "builtin" && m["status"] == "available" {
-			builtinAvailable = true
-		}
-	}
-	if !builtinAvailable || !reflect.DeepEqual(listed["default_harness"], map[string]any{"id": "builtin", "version": nil, "status": "available"}) {
-		t.Fatalf("the harnesses after the rename: %v", listed)
-	}
+	in.build("v1", "fake-harness")
+	in.manifest(true, entry("v1", "1", "fake-harness"))
+	in.start("fake-harness")
 	in.send(bound, message("after"))
-	in.waitFor(bound, "minimax-code reply: after")
+	in.waitFor(bound, "former reply: after")
 	in.send(bound, message("[directive:sandbox_ask]"))
 	in.ranInSandbox(bound)
-	if got := harnessOf(bound); !reflect.DeepEqual(got, former8) {
-		t.Errorf("the session after the rename: %v", got)
-	}
-	if files, _ := os.ReadDir(filepath.Join(in.data, "harnesses", "minimax-code", "0.2.0-beta.8")); len(files) == 0 {
-		t.Errorf("no copy of the former build is kept")
+	if got := harnessOf(bound); !reflect.DeepEqual(got, former1) {
+		t.Errorf("the session after the release dropped its harness: %v", got)
 	}
 	in.send(early, message("later"))
-	in.waitFor(early, "minimax-code reply: later")
+	in.waitFor(early, "former reply: later")
 	var digest string
-	if err := db.QueryRow(`SELECT harness_driver_digest FROM session_metadata WHERE session_id = ?`, early).Scan(&digest); err != nil || digest == "" || !reflect.DeepEqual(harnessOf(early), former8) {
-		t.Errorf("a session from before bindings after the rename: %v %q %v", harnessOf(early), digest, err)
+	if err := db.QueryRow(`SELECT harness_driver_digest FROM session_metadata WHERE session_id = ?`, early).Scan(&digest); err != nil || digest == "" || !reflect.DeepEqual(harnessOf(early), former1) {
+		t.Errorf("a session from before bindings after the release dropped its harness: %v %q %v", harnessOf(early), digest, err)
 	}
-
 	fresh := session(plain, "new")
-	in.waitFor(fresh, "plain text ok")
-	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "builtin", "version": "0.2.0-beta.9"}) {
+	in.waitFor(fresh, "fake-harness reply: new")
+	if got := harnessOf(fresh); !reflect.DeepEqual(got, map[string]any{"id": "fake-harness", "version": "1"}) {
 		t.Errorf("a new session of the same agent: %v", got)
 	}
-	refused := `the harness \"minimax-code\" is not installed.`
+	refused := `the harness \"former\" is not installed.`
 	if code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/sessions", in.adminKey, nil, map[string]any{"agent": named, "environment_id": env["id"]}); code != 400 || !strings.Contains(raw, refused) {
-		t.Errorf("a session of an agent that names minimax-code: %d %s", code, raw)
+		t.Errorf("a session of an agent that names former: %d %s", code, raw)
 	}
-	if code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/agents", in.adminKey, nil, map[string]any{"name": "again", "model": "scripted", "harness": map[string]any{"id": "minimax-code"}}); code != 400 || !strings.Contains(raw, refused) {
-		t.Errorf("an agent that names minimax-code: %d %s", code, raw)
+	if code, _, _, raw := httpJSON(t, "POST", in.url+"/v1/agents", in.adminKey, nil, map[string]any{"name": "again", "model": "m", "harness": map[string]any{"id": "former"}}); code != 400 || !strings.Contains(raw, refused) {
+		t.Errorf("an agent that names former: %d %s", code, raw)
+	}
+
+	in.stop()
+	in.retire("former")
+	in.start("fake-harness")
+	if _, err := os.Stat(filepath.Join(in.data, "harnesses", "former")); !os.IsNotExist(err) {
+		t.Errorf("the copy of the retired harness is still there: %v", err)
+	}
+	for _, sid := range []string{bound, early} {
+		in.send(sid, message("again"))
+		in.waitFor(sid, "the harness former@1 this session runs with is no longer installed")
+	}
+	time.Sleep(time.Second)
+	for _, sid := range []string{bound, early} {
+		if raw, _ := in.events(sid); strings.Contains(raw, "reply: again") {
+			t.Errorf("a session of the retired harness ran: %s", raw)
+		}
 	}
 }
 

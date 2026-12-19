@@ -23,6 +23,9 @@ import (
 // is relative to the directory of an entry, and that directory to the manifest's.
 type Manifest struct {
 	Harnesses []ManifestEntry `json:"harnesses"`
+	// Retired names harnesses the installation runs no more, in no version: the copies kept
+	// of them are deleted at start, and the sessions bound to them stop.
+	Retired []string `json:"retired,omitempty"`
 }
 
 // ManifestEntry is one harness build.
@@ -67,6 +70,11 @@ func ReadManifest(path string) (*Manifest, error) {
 	var m Manifest
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, id := range m.Retired {
+		if slices.ContainsFunc(m.Harnesses, func(e ManifestEntry) bool { return e.ID == id }) {
+			return nil, fmt.Errorf("%s: %s is both listed and retired", path, id)
+		}
 	}
 	return &m, nil
 }
