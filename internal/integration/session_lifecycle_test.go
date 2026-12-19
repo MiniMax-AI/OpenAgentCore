@@ -863,8 +863,6 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 	}
 }
 
-// A drive that fails and says another try would fail the same way ends the turn at once, with
-// its error. One that only fails is driven again, up to the runner's attempts.
 func TestAFinalDriveErrorEndsTheTurnWithoutARetry(t *testing.T) {
 	drives := filepath.Join(t.TempDir(), "drives")
 	st := newTestStack(t, []string{"FAKE_HARNESS_DRIVE_LOG=" + drives})

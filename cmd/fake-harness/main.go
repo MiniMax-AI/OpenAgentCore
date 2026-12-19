@@ -451,8 +451,6 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		}
 	}
 
-	// fail_always fails every drive; fail_final fails the first and says another would fail too.
-	// Each logs its drive to FAKE_HARNESS_DRIVE_LOG when that is set.
 	if final := strings.Contains(promptText, "[directive:fail_final]"); final || strings.Contains(promptText, "[directive:fail_always]") {
 		if path := os.Getenv("FAKE_HARNESS_DRIVE_LOG"); path != "" {
 			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
