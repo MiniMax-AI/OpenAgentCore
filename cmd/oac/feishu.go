@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,7 @@ type feishuBot struct {
 	Direct          bool   `json:"direct"`
 	Groups          bool   `json:"groups"`
 	CLI             bool   `json:"cli"`
+	Notify          bool   `json:"notify"`
 	VerificationURL string `json:"verification_url"`
 	ExpiresAt       string `json:"expires_at"`
 	Interval        int    `json:"interval"`
@@ -61,6 +63,7 @@ func feishuAdd(args []string) error {
 	appID := fs.String("app-id", "", "use an existing Feishu app instead of creating one by scanning; its secret is read from stdin")
 	lark := fs.Bool("lark", false, "with --app-id: the app is on Lark, not Feishu")
 	cli := fs.Bool("cli", false, "let the agent use the Feishu CLI (lark-cli) as this bot")
+	notify := fs.Bool("notify", false, "mention the requester in the topic after a group reply")
 	noWait := fs.Bool("no-wait", false, "print the link to open and return, without waiting for the scan")
 	asJSON := fs.Bool("json", false, "print the bot as JSON")
 	if _, err := words(fs, args, 0, 0); err != nil {
@@ -80,6 +83,11 @@ func feishuAdd(args []string) error {
 	if *cli {
 		body["cli"] = true
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "notify" {
+			body["notify"] = *notify
+		}
+	})
 	if *appID != "" {
 		secret, err := io.ReadAll(stdin)
 		if err != nil || strings.TrimSpace(string(secret)) == "" {
@@ -174,7 +182,7 @@ func feishuList(args []string) error {
 		return printJSON(out.Data)
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tAGENT\tCHATS\tCLI")
+	fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tAGENT\tCHATS\tCLI\tNOTIFY")
 	for _, b := range out.Data {
 		status := b.Status
 		switch {
@@ -205,7 +213,11 @@ func feishuList(args []string) error {
 		if b.CLI {
 			cli = "on"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, name, status, b.Agent, strings.Join(chats, ", "), cli)
+		notify := "off"
+		if b.Notify {
+			notify = "on"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.ID, name, status, b.Agent, strings.Join(chats, ", "), cli, notify)
 	}
 	return tw.Flush()
 }
@@ -231,6 +243,7 @@ func feishuSet(args []string) error {
 	onOff("groups", "answer in groups where it is mentioned")
 	onOff("enabled", "connected to Feishu at all")
 	onOff("cli", "let the agent use the Feishu CLI (lark-cli) as this bot")
+	onOff("notify", "mention the requester in the topic after a group reply")
 	arg, err := words(fs, args, 1, 1)
 	if err != nil {
 		return err

@@ -28,6 +28,9 @@ type fakeFeishu struct {
 	apps      map[string]string // app ID -> the secret Feishu knows
 	handlers  map[string]func(context.Context, Message) error
 	replies   []fakeReply
+	notices   []struct{ root, text string }
+	noticeErr error // simulated lost answer, after the reply reached the topic
+	dropAck   bool  // the next update reaches Feishu but its acknowledgement is lost
 	byUUID    map[string]string
 	cards     map[string][]string    // card message ID -> every version, oldest first
 	failSend  error                  // makes ReplyCard and UpdateCard fail
@@ -128,7 +131,21 @@ func (b *fakeBot) UpdateCard(_ context.Context, messageID, card string) error {
 		return fmt.Errorf("%w: code 230099", ErrRefused)
 	}
 	b.f.cards[messageID] = append(b.f.cards[messageID], card)
+	if b.f.dropAck {
+		b.f.dropAck = false
+		return errors.New("lost update acknowledgement")
+	}
 	return nil
+}
+
+func (b *fakeBot) ReplyText(_ context.Context, root, text, uuid string) (string, error) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	if b.f.byUUID[uuid] == "" {
+		b.f.byUUID[uuid] = fmt.Sprintf("om_notice_%d", len(b.f.notices)+1)
+		b.f.notices = append(b.f.notices, struct{ root, text string }{root, text})
+	}
+	return b.f.byUUID[uuid], b.f.noticeErr
 }
 
 func (b *fakeBot) Fetch(_ context.Context, messageID string) (Message, error) {
@@ -235,6 +252,7 @@ type fakeServer struct {
 	sandbox  bool   // whether the installation has a sandbox online
 	full     string // set: uploads are refused with this message
 	down     int    // not 0: user messages are not taken, the server answers 503 and counts here
+	reject   string // path on which to refuse a POST
 	slowStop bool   // an interrupt stops the turn when the test emits it, not at once
 }
 
@@ -465,6 +483,13 @@ func newFakeServer(t *testing.T) *fakeServer {
 		if r.Header.Get("X-OAC-Plugin-Token") != testToken || r.Header.Get("X-OAC-Group-Id") == "" {
 			t.Errorf("the plugin called %s %s without its token or a workspace", r.Method, r.URL.Path)
 			w.WriteHeader(401)
+			return
+		}
+		s.mu.Lock()
+		reject := r.Method == "POST" && s.reject == r.URL.Path
+		s.mu.Unlock()
+		if reject {
+			writeError(w, &apiError{Status: 400, Message: "request refused"})
 			return
 		}
 		mux.ServeHTTP(w, r)

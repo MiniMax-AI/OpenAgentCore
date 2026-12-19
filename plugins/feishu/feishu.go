@@ -31,6 +31,7 @@ type Message struct {
 	SenderType   string // "user" for a person
 	SenderTenant string
 	MessageID    string
+	SentAt       int64  // Feishu message creation time, in milliseconds
 	RootID       string // the first message of the topic this one replies in
 	ParentID     string // the message this one replies to
 	ThreadID     string // the Feishu thread ID, when present
@@ -62,6 +63,8 @@ type Operations interface {
 	// ReplyCard replies to a message with a card and returns its message and thread IDs. Calls
 	// with the same uuid send at most one card.
 	ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, string, error)
+	// ReplyText replies in the topic and returns the reply ID, with the same UUID guarantee.
+	ReplyText(ctx context.Context, root, text, uuid string) (string, error)
 	// UpdateCard replaces a card in place.
 	UpdateCard(ctx context.Context, messageID, card string) error
 	// Fetch returns a message of a chat the bot is in.
@@ -93,6 +96,8 @@ type Config struct {
 	PluginToken string // the secret shared with the server
 	MasterKey   []byte // 32 bytes; seals app secrets at rest
 	Connect     Connect
+
+	NotifyNewBots bool // default for registrations, never changes existing bots
 }
 
 type Service struct {
@@ -102,6 +107,8 @@ type Service struct {
 	connect Connect
 	oac     *oacClient
 	reg     registrar
+
+	notifyNewBots bool
 
 	// How often a running card is updated, unfinished work is looked at again, pending
 	// registrations are checked for being due, and the tenant tokens of the Feishu CLI are
@@ -167,6 +174,8 @@ func New(cfg Config) (*Service, error) {
 		following:  map[int64]context.CancelFunc{},
 		composed:   map[int64]*outbound{},
 		cliTokens:  map[string]string{},
+
+		notifyNewBots: cfg.NotifyNewBots,
 	}, nil
 }
 

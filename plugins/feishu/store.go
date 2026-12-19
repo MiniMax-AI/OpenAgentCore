@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_bots (
   next_poll_at     BIGINT NOT NULL DEFAULT 0,
   created_at       BIGINT NOT NULL,
   cli              TINYINT(1) NOT NULL DEFAULT 0,
+  notify           TINYINT(1) NOT NULL DEFAULT 0,
   cli_vault_id     VARCHAR(64) NOT NULL DEFAULT '',
   PRIMARY KEY (id),
   UNIQUE KEY uk_pfb_app (app_id),
@@ -71,10 +72,14 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_messages (
   session_id      VARCHAR(64) NOT NULL DEFAULT '',
   card_id         VARCHAR(64) NOT NULL DEFAULT '',
   thread_id       VARCHAR(64) NOT NULL DEFAULT '',
+  notice_id       VARCHAR(64) NOT NULL DEFAULT '',
+  question_at     BIGINT NOT NULL DEFAULT 0,
+  notice_at       BIGINT NOT NULL DEFAULT 0,
   start_seq       BIGINT NOT NULL DEFAULT 0,
   created_at      BIGINT NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_pfm_message (bot_id, message_id),
+  KEY idx_pfm_topic (conversation_id, session_id, id),
   KEY idx_pfm_thread (bot_id, thread_id),
   KEY idx_pfm_state (state, conversation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
@@ -83,6 +88,10 @@ CREATE TABLE IF NOT EXISTS plugin_feishu_messages (
 var addedColumns = []struct{ table, name, definition string }{
 	{"plugin_feishu_bots", "cli", "TINYINT(1) NOT NULL DEFAULT 0"},
 	{"plugin_feishu_bots", "cli_vault_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+	{"plugin_feishu_bots", "notify", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"plugin_feishu_messages", "notice_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+	{"plugin_feishu_messages", "question_at", "BIGINT NOT NULL DEFAULT 0"},
+	{"plugin_feishu_messages", "notice_at", "BIGINT NOT NULL DEFAULT 0, ADD KEY idx_pfm_topic (conversation_id, session_id, id)"},
 	{"plugin_feishu_messages", "thread_id", "VARCHAR(64) NOT NULL DEFAULT '', ADD KEY idx_pfm_thread (bot_id, thread_id)"},
 }
 
@@ -114,7 +123,7 @@ type bot struct {
 	ID, GroupID, Status, Error string
 	Name, AppID, Brand, OpenID string
 	AgentID, EnvironmentID     string
-	Direct, Groups             bool
+	Direct, Groups, Notify     bool
 	VerificationURL            string
 	ExpiresAt, NextPollAt      int64
 	Interval                   int
@@ -126,7 +135,7 @@ type bot struct {
 	CLIVaultID string
 }
 
-const botColumns = "id, group_id, status, error_code, name, COALESCE(app_id, ''), brand, COALESCE(secret, ''), open_id, agent_id, environment_id, direct_chat, group_chat, COALESCE(verification_url, ''), expires_at, poll_interval, next_poll_at, created_at, cli, cli_vault_id"
+const botColumns = "id, group_id, status, error_code, name, COALESCE(app_id, ''), brand, COALESCE(secret, ''), open_id, agent_id, environment_id, direct_chat, group_chat, COALESCE(verification_url, ''), expires_at, poll_interval, next_poll_at, created_at, cli, cli_vault_id, notify"
 
 func (s *Service) listBots(ctx context.Context, where string, args ...any) ([]bot, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+botColumns+" FROM plugin_feishu_bots WHERE "+where+" ORDER BY created_at, id", args...)
@@ -137,7 +146,7 @@ func (s *Service) listBots(ctx context.Context, where string, args ...any) ([]bo
 	var out []bot
 	for rows.Next() {
 		var b bot
-		if err := rows.Scan(&b.ID, &b.GroupID, &b.Status, &b.Error, &b.Name, &b.AppID, &b.Brand, &b.secret, &b.OpenID, &b.AgentID, &b.EnvironmentID, &b.Direct, &b.Groups, &b.VerificationURL, &b.ExpiresAt, &b.Interval, &b.NextPollAt, &b.CreatedAt, &b.CLI, &b.CLIVaultID); err != nil {
+		if err := rows.Scan(&b.ID, &b.GroupID, &b.Status, &b.Error, &b.Name, &b.AppID, &b.Brand, &b.secret, &b.OpenID, &b.AgentID, &b.EnvironmentID, &b.Direct, &b.Groups, &b.VerificationURL, &b.ExpiresAt, &b.Interval, &b.NextPollAt, &b.CreatedAt, &b.CLI, &b.CLIVaultID, &b.Notify); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -161,9 +170,9 @@ func (s *Service) insertBot(ctx context.Context, b *bot) error {
 		appID = b.AppID
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_feishu_bots
-		(id, group_id, status, name, app_id, brand, secret, open_id, agent_id, environment_id, direct_chat, group_chat, verification_url, expires_at, poll_interval, next_poll_at, created_at, cli)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		b.ID, b.GroupID, b.Status, b.Name, appID, b.Brand, b.secret, b.OpenID, b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.VerificationURL, b.ExpiresAt, b.Interval, b.NextPollAt, b.CreatedAt, b.CLI)
+		(id, group_id, status, name, app_id, brand, secret, open_id, agent_id, environment_id, direct_chat, group_chat, verification_url, expires_at, poll_interval, next_poll_at, created_at, cli, notify)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.GroupID, b.Status, b.Name, appID, b.Brand, b.secret, b.OpenID, b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.VerificationURL, b.ExpiresAt, b.Interval, b.NextPollAt, b.CreatedAt, b.CLI, b.Notify)
 	return err
 }
 
@@ -229,20 +238,26 @@ const (
 	kindCommand     = "command"     // body is the command
 	kindUnsupported = "unsupported" // too long: answered with a note
 
-	stateNew     = "new"     // stored, nothing sent yet
-	stateQueued  = "queued"  // has its card, is to be posted
-	statePosting = "posting" // being posted to the session
-	stateRunning = "running" // posted; its turn is being followed
+	stateNew     = "new"       // stored, nothing sent yet
+	stateQueued  = "queued"    // has its card, is to be posted
+	statePosting = "posting"   // being posted to the session
+	stateRunning = "running"   // posted; its turn is being followed
+	stateNotice  = "notifying" // card delivered; only the topic mention remains
 	stateDone    = "done"
 )
 
 // message is a row of plugin_feishu_messages: an inbound message and the turn it became.
 type message struct {
 	ID         int64
+	Notify     bool // this bot has topic mentions on and this is a group
 	MessageID  string
 	SenderID   string
 	Kind, Body string
 	State      string
+	Outcome    string
+	NoticeID   string // a reply to the mention also belongs to this topic
+	QuestionAt int64  // first attempt to show the question on the card
+	NoticeAt   int64  // start of the reply UUID window, independent of task duration
 	SessionID  string
 	CardID     string // the message ID of the card that answers it
 	ThreadID   string // the thread of the incoming message or the first reply
@@ -252,8 +267,8 @@ type message struct {
 
 // openMessages returns a conversation's unfinished messages in the order they arrived.
 func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, message_id, sender_id, kind, body, state, session_id, card_id, thread_id, start_seq, created_at
-		FROM plugin_feishu_messages WHERE conversation_id = ? AND state IN ('new', 'queued', 'posting', 'running') ORDER BY id`, conversationID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, message_id, sender_id, kind, body, state, outcome, question_at, notice_at, session_id, card_id, thread_id, start_seq, created_at
+		FROM plugin_feishu_messages WHERE conversation_id = ? AND state IN ('new', 'queued', 'posting', 'running', 'notifying') ORDER BY id`, conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +276,7 @@ func (s *Service) openMessages(ctx context.Context, conversationID int64) ([]mes
 	var out []message
 	for rows.Next() {
 		var m message
-		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.MessageID, &m.SenderID, &m.Kind, &m.Body, &m.State, &m.Outcome, &m.QuestionAt, &m.NoticeAt, &m.SessionID, &m.CardID, &m.ThreadID, &m.StartSeq, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -280,14 +295,14 @@ func (s *Service) lastStop(ctx context.Context, conversationID int64) (int64, er
 // setMessage writes the fields a turn changes, but only while the message is still in the
 // state the caller saw, and reports whether it wrote anything.
 func (s *Service) setMessage(ctx context.Context, m *message, state, outcome, fromState string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, session_id = ?, card_id = ?, thread_id = ?, start_seq = ?
-		WHERE id = ? AND state = ?`, state, outcome, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
+	res, err := s.db.ExecContext(ctx, `UPDATE plugin_feishu_messages SET state = ?, outcome = ?, notice_id = ?, question_at = ?, notice_at = ?, session_id = ?, card_id = ?, thread_id = ?, start_seq = ?
+		WHERE id = ? AND state = ?`, state, outcome, m.NoticeID, m.QuestionAt, m.NoticeAt, m.SessionID, m.CardID, m.ThreadID, m.StartSeq, m.ID, fromState)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		m.State = state
+		m.State, m.Outcome = state, outcome
 	}
 	return n > 0, nil
 }
