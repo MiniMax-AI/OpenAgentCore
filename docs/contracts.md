@@ -117,6 +117,7 @@ stopped, on the fallback model:
 ```json
 {"type": "session.model_switched", "id": "sevt_12", "processed_at": "...",
  "model": {"id": "main"}, "fallback_model": {"id": "backup"},
+ "thinking_level": "high",
  "error": {"message": "what the model's endpoint said"}}
 ```
 
@@ -223,10 +224,11 @@ A model whose `thinking_level` is `off` or `none`, or whose `info.reasoning` is 
 not asked to think.
 
 On `/v1`, consumed user messages and committed agent messages, thinking events
-and tool calls carry the upstream `model` and `thinking_level` OAC gave the driver.
-A drive without a thinking level reports `off`. These labels stay with the event,
-so an answer after a restart can show different settings from the input.
-Pending inputs, older records and the `/cma/v1` projection omit these fields.
+and tool calls carry `model.id` (the primary alias) and `thinking_level` (the
+level sent to the driver, or `off`). Only a drive using the fallback also reports
+`fallback_model.id`. In that case the level is the fallback's, just as on
+`session.model_switched`. Pending inputs, older message records and the
+`/cma/v1` projection omit these fields.
 
 ### Usage
 

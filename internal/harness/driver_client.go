@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +72,7 @@ type ScopeBinding struct {
 	Capabilities []string
 	refusal      *scopeRefusalTracker
 
-	model, thinkingLevel string
+	ModelFields map[string]any // Public model labels, separate from the driver's LLM credentials.
 }
 
 // SandboxOpStore is the runner's half of the sandbox_ops.v1 channel: enqueue or re-attach to an
@@ -545,8 +544,6 @@ func (d *DriverProcess) Close() error {
 // Drive executes one fenced drive turn on the child DriverProcess.
 // If a co-tenant scope killed the shared process (e.g. hang on cancel), innocent scopes receive ErrCoTenantProcessKilled.
 func (d *DriverProcess) Drive(ctx context.Context, binding ScopeBinding, params contracts.DriveParams) (contracts.DriveResult, error) {
-	binding.model = telemetry.ScrubSecrets(params.LLM.Model)
-	binding.thinkingLevel = telemetry.ScrubSecrets(cmp.Or(params.LLM.ThinkingLevel, "off"))
 	ent := &scopeEntry{binding: binding, doneCh: make(chan struct{})}
 	d.mu.Lock()
 	if d.peer.IsClosed() {
@@ -1660,7 +1657,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 // A resumed drive may switch models and make a tool call without any text.
 // Record the settings on inputs and outputs, outside the conversation record.
 func (s *ScopeBinding) recordModel(ev *contracts.NewEvent) {
-	if ev == nil || s.model == "" {
+	if ev == nil || len(s.ModelFields) == 0 {
 		return
 	}
 	message := ev.Affects == "context" && (ev.Type == "user.message" || ev.Type == "agent.message")
@@ -1671,10 +1668,14 @@ func (s *ScopeBinding) recordModel(ev *contracts.NewEvent) {
 	if err != nil || (message && body.Fields["record"] == nil) {
 		return
 	}
-	model, _ := json.Marshal(s.model)
-	level, _ := json.Marshal(s.thinkingLevel)
-	body.Set("model", model)
-	body.Set("thinking_level", level)
+	for _, key := range []string{"model", "fallback_model", "thinking_level"} {
+		if value, ok := s.ModelFields[key]; ok {
+			raw, _ := json.Marshal(value)
+			body.Set(key, raw)
+		} else {
+			body.Delete(key)
+		}
+	}
 	if raw, err := body.MarshalRaw(); err == nil {
 		ev.Body = raw
 	}

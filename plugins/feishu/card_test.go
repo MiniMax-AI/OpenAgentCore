@@ -53,6 +53,22 @@ func TestCardModelSettings(t *testing.T) {
 	if got := (view{Metrics: "TPS —"}).footer(false, cardCompleted); got != "TPS —" {
 		t.Fatal("invented settings on a legacy event:", got)
 	}
+	// A message may join a turn after the switch or replay an older switch
+	// that has the two model aliases but no effort.
+	v = viewOf(`{"type":"user.message","model":{"id":"main"},"fallback_model":{"id":"backup"},"thinking_level":"high"}`)
+	if got := plainCard(true, cardFailed, v, ""); !strings.Contains(got, "Model main (switched to fallback model backup) · Thinking high") {
+		t.Fatal(got)
+	}
+	v = viewOf(`{"type":"session.model_switched","model":{"id":"main"},"fallback_model":{"id":"backup"}}`)
+	if got := v.footer(false, cardRunning); got != "模型 main（已切换到备用模型 backup）" {
+		t.Fatal(got)
+	}
+	prefix := "task-instruct-v1  " + strings.Repeat("字", 109)
+	v.Model, v.FallbackModel = prefix+"A", prefix+"B"
+	if got := v.footer(false, cardCompleted); got != "模型 "+v.Model+"（已切换到备用模型 "+v.FallbackModel+"）" {
+		t.Fatal(got)
+	}
+	v.FallbackModel = "backup/sk-example-secret"
 	v.Model = "a\n<at id=all></at>" + strings.Repeat("字", cardBudget)
 	v.ThinkingLevel = "sk-example-secret"
 	card := turnCard(false, cardCompleted, v, "")

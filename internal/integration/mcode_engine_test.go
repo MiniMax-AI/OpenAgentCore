@@ -139,8 +139,8 @@ func TestMcodeApprovals(t *testing.T) {
 	in.waitFor(sid, "error=false: APPROVEDMARK")
 	_, events := in.events(sid)
 	for _, ev := range events {
-		if ev["type"] == "agent.tool_use" && (ev["model"] != "scripted" || ev["thinking_level"] != "medium") {
-			t.Errorf("tool approval settings = %v, %v", ev["model"], ev["thinking_level"])
+		if ev["type"] == "agent.tool_use" {
+			checkEventModel(t, ev, "scripted", "medium")
 		}
 	}
 
@@ -1077,13 +1077,13 @@ func TestMcodeThinking(t *testing.T) {
 	}
 	_, events := in.events(sid)
 	for _, ev := range events {
-		if ev["type"] == "agent.thinking" && (ev["model"] != "scripted" || ev["thinking_level"] != "high") {
-			t.Errorf("thinking settings = %v, %v", ev["model"], ev["thinking_level"])
+		if ev["type"] == "agent.thinking" {
+			checkEventModel(t, ev, "scripted", "high")
 		}
 	}
 	cma := in.call("GET", "/cma/v1/sessions/"+sid+"/events", nil, 200)
 	for _, raw := range cma["data"].([]any) {
-		if msg := raw.(map[string]any); msg["model"] != nil || msg["thinking_level"] != nil {
+		if msg := raw.(map[string]any); msg["model"] != nil || msg["fallback_model"] != nil || msg["thinking_level"] != nil {
 			t.Error("CMA messages must keep their original shape")
 		}
 	}
@@ -1133,6 +1133,14 @@ func TestMcodeThinking(t *testing.T) {
 	}
 	if !okRole {
 		t.Fatal("the OpenAI system-prompt role was not kept as system")
+	}
+}
+
+func checkEventModel(t *testing.T, ev map[string]any, alias, level string) {
+	t.Helper()
+	ref, _ := ev["model"].(map[string]any)
+	if ref["id"] != alias || ev["thinking_level"] != level || ev["fallback_model"] != nil {
+		t.Errorf("%s settings = %v, %v, %v, want %s, %s without fallback", ev["type"], ref, ev["thinking_level"], ev["fallback_model"], alias, level)
 	}
 }
 
@@ -1189,10 +1197,7 @@ func TestMcodeThinkingLevels(t *testing.T) {
 				t.Fatalf("got %d messages, want an input and an answer", len(messages))
 			}
 			for _, raw := range messages {
-				msg := raw.(map[string]any)
-				if msg["model"] != columns[i].model || msg["thinking_level"] != level {
-					t.Errorf("%s settings = %v, %v, want %s, %s", msg["type"], msg["model"], msg["thinking_level"], columns[i].model, level)
-				}
+				checkEventModel(t, raw.(map[string]any), fmt.Sprintf("%s-%d", level, i), level)
 			}
 		}
 	}

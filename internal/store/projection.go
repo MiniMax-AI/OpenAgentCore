@@ -613,13 +613,11 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 			})
 
 		case contracts.EventModelSwitched:
-			p.emit(map[string]any{
-				"type":           contracts.EventModelSwitched,
-				"id":             id,
-				"model":          body["model"],
-				"fallback_model": body["fallback_model"],
-				"error":          body["error"],
-			})
+			p.emit(withModel(map[string]any{
+				"type":  contracts.EventModelSwitched,
+				"id":    id,
+				"error": body["error"],
+			}, body))
 
 		case ThreadFeedType:
 			feedThread, _ := body["session_thread_id"].(string)
@@ -648,10 +646,14 @@ func (p *Projector) project(rows []contracts.StoredEvent) []positionedEvent {
 }
 
 func withModel(ev, body map[string]any) map[string]any {
-	for _, key := range []string{"model", "thinking_level"} {
-		if value, _ := body[key].(string); value != "" {
-			ev[key] = value
+	for _, key := range []string{"model", "fallback_model"} {
+		ref, _ := body[key].(map[string]any)
+		if id, _ := ref["id"].(string); id != "" {
+			ev[key] = map[string]any{"id": id}
 		}
+	}
+	if level, _ := body["thinking_level"].(string); level != "" {
+		ev["thinking_level"] = level
 	}
 	return ev
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
@@ -43,7 +44,7 @@ type view struct {
 	Steps     []step // thinking markers and tool calls, oldest first
 	Skipped   int    // older steps no longer in Steps
 
-	Model, ThinkingLevel string
+	Model, FallbackModel, ThinkingLevel string
 }
 
 type step struct {
@@ -53,8 +54,8 @@ type step struct {
 }
 
 func (v *view) apply(ev sessionEvent) {
-	if ev.Model != "" && ev.ThreadID == "" {
-		v.Model, v.ThinkingLevel = ev.Model, ev.ThinkingLevel
+	if ev.Model.ID != "" && ev.ThreadID == "" {
+		v.Model, v.FallbackModel, v.ThinkingLevel = ev.Model.ID, ev.FallbackModel.ID, ev.ThinkingLevel
 	}
 	switch ev.Type {
 	case "agent.message":
@@ -292,14 +293,22 @@ func (v view) footer(english bool, status string) string {
 		return ""
 	}
 	label := func(s string) string {
-		r := []rune(strings.Join(strings.Fields(telemetry.ScrubSecrets(s)), " "))
-		if len(r) > 96 {
-			return string(r[:95]) + "…"
+		r := []rune(strings.TrimSpace(telemetry.ScrubModelLabel(s)))
+		for i, c := range r {
+			if unicode.IsControl(c) || c == '\u2028' || c == '\u2029' {
+				r[i] = ' '
+			}
+		}
+		if len(r) > 128 {
+			return string(r[:127]) + "…"
 		}
 		return string(r)
 	}
 	var parts []string
 	if model := label(v.Model); model != "" {
+		if fallback := label(v.FallbackModel); fallback != "" {
+			model += fmt.Sprintf(pick(english, "（已切换到备用模型 %s）", " (switched to fallback model %s)"), fallback)
+		}
 		parts = append(parts, pick(english, "模型 ", "Model ")+model)
 	}
 	if level := label(v.ThinkingLevel); level != "" {
