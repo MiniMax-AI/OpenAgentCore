@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -211,7 +210,7 @@ func (in *installation) start(defaultHarness string) {
 	in.cmd = exec.Command(in.bin, "-role=all", "-sandbox-provider=fake", "-dsn", in.dsn, "-data-dir", in.data,
 		"-addr", ports[0], "-rpc-addr", ports[1], "-worker-addr", ports[2], "-worker-public-url", "http://"+ports[2]+"/rpc")
 	in.cmd.Env, in.cmd.Stdout, in.cmd.Stderr = env, in.log, in.log
-	if err := in.cmd.Start(); err != nil {
+	if err := startInGroup(in.cmd); err != nil {
 		in.t.Fatal(err)
 	}
 	in.url = "http://" + ports[0]
@@ -227,18 +226,8 @@ func (in *installation) start(defaultHarness string) {
 }
 
 func (in *installation) stop() {
-	if in.cmd != nil && in.cmd.Process != nil {
-		_ = in.cmd.Process.Signal(syscall.SIGTERM)
-		done := make(chan struct{})
-		go func() { _ = in.cmd.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(20 * time.Second):
-			_ = in.cmd.Process.Kill()
-			<-done
-		}
-		in.cmd = nil
-	}
+	stopGroup(in.cmd, 20*time.Second)
+	in.cmd = nil
 }
 
 // call sends a request with the administrator's key and expects the status.
