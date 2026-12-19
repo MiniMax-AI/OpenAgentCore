@@ -16,15 +16,10 @@ type requestSpan struct {
 	StartMs, EndMs     int64
 }
 
-// String is the request's model config, attempt and outcome, as "down:2 error".
 func (r requestSpan) String() string {
 	return fmt.Sprintf("%s:%s %s", r.Alias, r.ID[strings.LastIndex(r.ID, ":")+1:], r.Outcome)
 }
 
-// modelRequests pairs the start and end span of each model request of the main thread by the
-// request's id, in the order the requests were sent. It errs when a request has no start or no
-// end, more than one of either, an end stored before its start, or starts before the request
-// ahead of it ended. A compaction request has no start, and is left out.
 func modelRequests(in *installation, sid string) ([]requestSpan, error) {
 	db, err := store.OpenMySQL(context.Background(), in.dsn)
 	if err != nil {
@@ -98,8 +93,6 @@ func modelRequests(in *installation, sid string) ([]requestSpan, error) {
 	return out, nil
 }
 
-// waitModelRequests waits until the main thread has want model requests, each with its start and
-// end, and gives them.
 func waitModelRequests(t *testing.T, in *installation, sid string, want int) []requestSpan {
 	t.Helper()
 	var got []requestSpan
@@ -132,7 +125,6 @@ func TestMcodeModelRequestStartAndEnd(t *testing.T) {
 	}
 }
 
-// The time a model spent on a turn's requests leaves out the tools that ran between them.
 func TestMcodeModelTimeLeavesOutTools(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
@@ -159,7 +151,6 @@ func TestMcodeModelTimeLeavesOutTools(t *testing.T) {
 	for _, s := range spans {
 		if s.Name == "tool.bash" {
 			tool.start, tool.end = s.StartMs, s.EndMs
-			// The card reads a sandbox tool from its kind: without one it says the sandbox was not used.
 			if s.Kind != "sandbox_tool" {
 				t.Errorf("the bash call, which ran in the sandbox, is a %q span", s.Kind)
 			}

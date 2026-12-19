@@ -9,10 +9,7 @@
 // `settle`, once with every attempt.
 //
 // Each span is written with `postEvent` under a dedupe key made of the id (`mrs:` for the start,
-// `mr:` for the end), which returns the stored row on a repeat. An attempt delivered twice (both
-// callbacks, or a re-run in a new driver) is one event, a retried logical call writes one pair per
-// attempt, and a crash-and-rerun never doubles a request's tokens. Writes are best effort: a
-// failed one never fails the request.
+// `mr:` for the end), which returns the stored row on a repeat.
 
 import { maybeCrash } from './crash.mjs';
 
@@ -63,8 +60,6 @@ export function createTurnUsageRecorder(drive) {
   };
 }
 
-// Unlike the recorder, every method of a request lifecycle is a barrier on the request path, where
-// a throw fails the request: each one swallows its own.
 export function createRequestLifecycle(drive) {
   const guard = (write) => async (input) => {
     try {

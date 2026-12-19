@@ -831,7 +831,6 @@ test('each attempt of a request gets a start and an end under its own id, naming
   );
   assert.deepEqual(posted.at(-1).body.model_usage, { input_tokens: 5, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
 
-  // Every method is on the request path: a write that fails, or a drive without ports, fails no request.
   drive.ports.log.postEvent = async () => { throw new Error('the log is down'); };
   await lifecycle.beforeAttempt({ callId: 'c2', requestAttempt: 1 });
   await lifecycle.settle({ callId: 'c2', outcome: 'success', attempts: [answered] });
