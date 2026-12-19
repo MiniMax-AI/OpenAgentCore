@@ -842,9 +842,6 @@ func TestMcodeSkills(t *testing.T) {
 	}
 }
 
-
-// The model is sent the agent's own system prompt and nothing OAC made up: an agent without one
-// gets none from OAC.
 func TestMcodeSendsOnlyTheAgentsSystemPrompt(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)

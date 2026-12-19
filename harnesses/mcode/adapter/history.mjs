@@ -7,12 +7,6 @@
 // A user record consumes the input event it came from: its message_id is `msg-user-v1-<seq>`, the
 // adapter set it from the input at seq <seq>, so the record is written as that input's consumption
 // (dedupe `use:<thread>:sevt_<seq>`, body.input_event_id), recording and consuming in one write.
-//
-// A toolResult record writes `res:<id>` (the committed result OAC reuses on a re-run) and then the
-// context record. The committed result carries the core's own ToolResult in
-// `core`, stashed by the gate (calls.mjs), so a re-run returns the exact object the model saw. The
-// record of a custom tool's result that the caller posted is a user.custom_tool_result naming the
-// caller's event; any other result is an agent.tool_result.
 
 import { maybeCrash } from './crash.mjs';
 
