@@ -132,3 +132,26 @@ func TestSandboxTimeDescribesAttemptsEvenWhenCreationFails(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestFailedAttemptsLeaveTheThroughputOfTheRequestsThatAnswered(t *testing.T) {
+	spans := []timingSpan{
+		{Kind: "llm", Thread: "main", Start: 500, End: 4000, Status: "running"},
+		{Kind: "user_input", Thread: "main", Start: 1100},
+		{Kind: "llm", Thread: "main", Start: 1200, End: 1300, Status: "error"},
+		{Kind: "llm", Thread: "main", Start: 1800, End: 1900, Status: "error"},
+		{Kind: "llm", Thread: "main", Start: 2000, End: 3000, Tokens: 70, Status: "ok"},
+		{Kind: "llm", Thread: "main", Start: 3500, End: 4000, Status: "running"},
+		{Kind: "turn", Thread: "main", Start: 1100, End: 4000},
+	}
+	spans[2].Attributes.Stop = "aborted"
+	clock := cardTiming{received: 1000, taken: 1100, spans: spans, live: liveOutput{bytes: 400}}
+	if got := clock.footer(false, time.UnixMilli(4000), ""); got != "TPS ≈113 · 已用 3s" {
+		t.Error(got)
+	}
+	spans[0].End, spans[6].End = 5000, 5000
+	spans[5].Status, spans[5].End, spans[5].Tokens = "ok", 5000, 100
+	spans[6].Attributes.Stop = "end_turn"
+	if got := clock.footer(false, time.UnixMilli(5000), "end_turn"); !strings.HasPrefix(got, "TPS 68.0 · ") {
+		t.Error(got)
+	}
+}

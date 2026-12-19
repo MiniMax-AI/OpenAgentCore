@@ -58,6 +58,12 @@ func (c *oacClient) timingSpans(ctx context.Context, group, session string, time
 	return trace.Spans
 }
 
+// A model request that failed, or was aborted, answered nothing, so neither its time nor the
+// wait before the next attempt counts toward TPS.
+func failedAttempt(s timingSpan) bool {
+	return s.Kind == "llm" && s.Status == "error"
+}
+
 type cardTiming struct {
 	received, taken int64
 	idleID          string
@@ -103,11 +109,10 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 			mainEnd = s.End
 		}
 		// The chronological trace can leave interrupted requests open.
-		// A tool-only request may leave their last draft in the replay.
 		if s.Kind == "llm" {
 			if s.Status == "running" {
 				pending++
-			} else if s.Attributes.Stop == "end_turn" && s.Tokens > 0 {
+			} else if s.Status == "ok" && s.Tokens > 0 {
 				pending = 0
 			}
 		}
@@ -137,7 +142,7 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 				active = max(active, s.Start)
 				continue
 			}
-			if s.Start < taken || s.End > end || s.End <= s.Start {
+			if s.Start < taken || s.End > end || s.End <= s.Start || failedAttempt(s) {
 				continue
 			}
 			switch s.Kind {

@@ -101,7 +101,8 @@ and a reply of its own. Each conversation is a session in the Console under Sess
 - The final footer shows TPS for the main thread, sandbox creation time or reuse, and total
   time since the message reached the plugin. Sandbox creation time adds up the recorded
   attempts, including retries and failures. TPS divides reported output tokens by time
-  spent on model requests, excluding tools. A dash means the measurement is unavailable.
+  spent on the model requests that answered, excluding tools, failed attempts and the waits
+  between attempts. A dash means the measurement is unavailable.
 
 ## Mention people in a topic
 
