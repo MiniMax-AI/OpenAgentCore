@@ -154,13 +154,36 @@ func freePorts(t testing.TB, n int) []string {
 	return addrs
 }
 
+func startInGroup(cmd *exec.Cmd) error {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 10 * time.Second
+	return cmd.Start()
+}
+
+func stopGroup(cmd *exec.Cmd, grace time.Duration) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	group := -cmd.Process.Pid
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(grace):
+		_ = syscall.Kill(group, syscall.SIGKILL)
+		<-done
+	}
+	_ = syscall.Kill(group, syscall.SIGKILL)
+}
+
 func (s *splitInstallation) spawn(name string, env []string, args ...string) {
 	s.t.Helper()
 	cmd := exec.Command(s.bin, args...)
 	buf := &bytes.Buffer{}
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = buf, buf
-	if err := cmd.Start(); err != nil {
+	if err := startInGroup(cmd); err != nil {
 		s.t.Fatalf("start %s: %v", name, err)
 	}
 	s.procs = append(s.procs, cmd)
@@ -179,19 +202,7 @@ func (s *splitInstallation) waitLog(idx int, marker string) {
 
 func (s *splitInstallation) stop() {
 	for _, c := range s.procs {
-		if c.Process != nil {
-			_ = c.Process.Signal(syscall.SIGTERM)
-		}
-	}
-	for _, c := range s.procs {
-		done := make(chan struct{})
-		go func(cmd *exec.Cmd) { _ = cmd.Wait(); close(done) }(c)
-		select {
-		case <-done:
-		case <-time.After(15 * time.Second):
-			_ = c.Process.Kill()
-			<-done
-		}
+		stopGroup(c, 15*time.Second)
 	}
 	s.procs = nil
 }
