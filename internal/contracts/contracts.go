@@ -2195,6 +2195,9 @@ type DriveResult struct {
 	WakeAt         *int64  `json:"wakeAt"`
 	RetryAfterMs   *int64  `json:"retryAfterMs,omitempty"`
 	Error          string  `json:"error,omitempty"`
+	// Stop ends the turn with Error at once instead of driving it again: the driver knows
+	// another try would fail the same way.
+	Stop bool `json:"stop,omitempty"`
 }
 
 type CancelParams struct {

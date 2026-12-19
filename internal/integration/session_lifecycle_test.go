@@ -863,6 +863,33 @@ func TestPlainTextThinkingSSEAskUserAndGates(t *testing.T) {
 	}
 }
 
+// A drive that fails and says another try would fail the same way ends the turn at once, with
+// its error. One that only fails is driven again, up to the runner's attempts.
+func TestAFinalDriveErrorEndsTheTurnWithoutARetry(t *testing.T) {
+	drives := filepath.Join(t.TempDir(), "drives")
+	st := newTestStack(t, []string{"FAKE_HARNESS_DRIVE_LOG=" + drives})
+	key, envID, agentID := seedGroupAndEnvAgent(t, st, "grp_final", "final@example.com", "fake-model", "")
+	for _, tc := range []struct {
+		directive string
+		drives    int
+	}{{"[directive:fail_final]", 1}, {"[directive:fail_always]", 3}} {
+		_ = os.Remove(drives)
+		_, _, s, _ := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", key, nil, map[string]any{"agent": agentID, "environment_id": envID})
+		sid := s["id"].(string)
+		httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sid+"/events", key, nil, map[string]any{
+			"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": tc.directive}}}},
+		})
+		waitRetriesExhausted(t, st, key, sid)
+		raw, _ := os.ReadFile(drives)
+		if n := strings.Count(string(raw), "\n"); n != tc.drives {
+			t.Errorf("%s: driven %d times, want %d", tc.directive, n, tc.drives)
+		}
+		if _, _, _, evs := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sid+"/events?order=desc&limit=5", key, nil, nil); !strings.Contains(evs, "upstream 400 deterministic error") {
+			t.Errorf("%s: the turn ended without the drive's error: %s", tc.directive, evs)
+		}
+	}
+}
+
 func TestRetriesExhaustedArchiveDeleteAndCrashSettlement(t *testing.T) {
 	st := newTestStack(t, nil)
 	key, envID, agentID := seedGroupAndEnvAgent(t, st, "grp_r", "r@example.com", "fake-model", "")

@@ -346,7 +346,9 @@ sandbox to a dispatcher and its worker (`work.generation`). A lease is valid whi
   the same transaction, closes the tool calls that had been delivered to it and are not safe
   to repeat, with an `unknown_outcome` error result.
 - **Retries.** A turn that fails is retried. After three attempts the thread is closed with
-  stop reason `retries_exhausted`.
+  stop reason `retries_exhausted`. A driver whose `drive` result carries `error` and
+  `"stop": true`, because another try would fail the same way, has the thread closed so at
+  once, with that error.
 - **Shutdown.** A runner that is shutting down cancels the turns still running and releases
   their leases without counting an attempt. Another runner can claim them at once.
 

@@ -226,12 +226,8 @@ export async function mapOutcome(drive, outcome) {
     return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
   }
   const err = outcome?.error;
-  if (err?.retryable === false) {
-    const error = { type: 'server_error', message: String(err.message ?? err) };
-    await ports.writer.append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'retries_exhausted' }, error } }], {});
-    return done(null);
-  }
-  return { error: err ? String(err?.message ?? err) : 'the engine run failed' };
+  const message = err ? String(err?.message ?? err) : 'the engine run failed';
+  return err?.retryable === false ? { error: message, stop: true } : { error: message };
 }
 
 function stopReasonOf() {

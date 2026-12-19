@@ -682,7 +682,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 	if outcome.res.Error != "" {
 		recordTurnWait("error")
 		closeSegIfSessionIdle("error")
-		releaseWith(contracts.RunReleaseOptions{LastError: outcome.res.Error})
+		releaseWith(contracts.RunReleaseOptions{LastError: outcome.res.Error, Stop: outcome.res.Stop})
 		return
 	}
 	if outcome.res.Yielded {
