@@ -3,11 +3,11 @@ package integration_test
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1252,8 +1252,8 @@ func TestMcodeThinkingLevels(t *testing.T) {
 		"max":     {`effort "max"`, "budget 16384", `effort "max"`},
 		"default": {`effort "medium"`, "budget 8192", `effort "default"`},
 	}
-	sessions := map[string]string{}
 	for level := range want {
+		var row []string
 		for i, c := range columns {
 			alias := fmt.Sprintf("%s-%d", level, i)
 			in.call("POST", "/v1/model_configs", map[string]any{
@@ -1262,11 +1262,11 @@ func TestMcodeThinkingLevels(t *testing.T) {
 				"headers": map[string]any{"X-Thinking-Probe": alias}, "info": map[string]any{"limit": map[string]any{"output": 64000}},
 			}, 200)
 			agent := in.call("POST", "/v1/agents", map[string]any{"name": alias, "model": alias, "harness": map[string]any{"id": "mcode"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}}}, 200)
-			sessions[alias] = in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("hello")}}, 200)["id"].(string)
+			row = append(row, in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message("hello")}}, 200)["id"].(string))
 		}
-	}
-	for _, sid := range sessions {
-		in.waitFor(sid, `"end_turn"`)
+		for _, sid := range row {
+			in.waitFor(sid, `"end_turn"`)
+		}
 	}
 	got := map[string]string{}
 	for _, r := range readModelLog(t, logPath) {

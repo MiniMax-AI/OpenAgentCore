@@ -47,9 +47,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       alignAssistantMessageIds: true,
     },
     compaction: {
-      // The core's own trigger (about 95% of the window less an output reserve). A test may set an
-      // explicit token count with OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS to exercise compaction
-      // against a scripted model without a large window; unset (production) uses the built-in trigger.
+      // The core's own trigger (about 95% of the window less an output reserve).
       compactionTriggerAt: TEST_COMPACTION_TRIGGER_TOKENS > 0 ? () => TEST_COMPACTION_TRIGGER_TOKENS : () => undefined,
       toolResults: () => undefined,
       checkpointRequestMessages: (messages) => messages,
