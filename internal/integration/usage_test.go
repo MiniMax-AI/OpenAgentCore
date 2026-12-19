@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,8 +88,9 @@ func modelUsageReachesSessionBudgetCostAndSegments(t *testing.T, decl contracts.
 				t.Fatal(err)
 			}
 			if len(evs) >= n {
-				// The lease is released after the stop is written.
-				if h, _ := st.es.Head(ctx, contracts.ThreadRef{SessionID: session, ThreadID: "main"}); h != nil && h.Status == contracts.ThreadStatusIdle {
+				// The runner puts the turn's tokens on the usage segments before it lets the lease go.
+				var owner sql.NullString
+				if err := st.db.QueryRow(`SELECT owner FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, session).Scan(&owner); err == nil && !owner.Valid {
 					return string(evs[n-1].Body)
 				}
 			}
