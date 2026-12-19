@@ -683,11 +683,13 @@ func TestAReleaseThatDropsOrRetiresAHarness(t *testing.T) {
 
 // Sessions on two harnesses run at once, and each keeps its own events, replies and usage.
 func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
-	builtin, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range engineRows {
+		t.Run(row.id, func(t *testing.T) { sessionsOnTwoHarnessesRunAtOnce(t, row) })
 	}
-	st := newTestStack(t, nil, builtin)
+}
+
+func sessionsOnTwoHarnessesRunAtOnce(t *testing.T, row engineRow) {
+	st := newTestStack(t, nil, row.harness(t))
 	llm := newScriptedAnthropicServer(t)
 	key, envID, fakeAgent := seedGroupAndEnvAgent(t, st, "grp_two", "two@example.com", "scripted", "")
 	if _, err := st.models.Put(context.Background(), "grp_two", store.ModelConfigInput{
@@ -695,18 +697,18 @@ func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, builtinAgent, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
-		"name": "on-builtin", "model": "scripted", "harness": map[string]any{"id": "builtin"}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+	_, _, engineAgent, raw := httpJSON(t, "POST", st.srv.URL+"/v1/agents", key, nil, map[string]any{
+		"name": "on-" + row.id, "model": "scripted", "harness": map[string]any{"id": row.id}, "tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
 	})
-	if builtinAgent["id"] == nil {
-		t.Fatalf("an agent on builtin: %s", raw)
+	if engineAgent["id"] == nil {
+		t.Fatalf("an agent on %s: %s", row.id, raw)
 	}
 
 	type run struct{ sid, agent, prompt, harness string }
 	var runs []run
 	for i := range 3 {
 		runs = append(runs, run{agent: fakeAgent, prompt: fmt.Sprintf("fake turn %d", i), harness: "fake-harness"},
-			run{agent: builtinAgent["id"].(string), prompt: fmt.Sprintf("builtin turn %d", i), harness: "builtin"})
+			run{agent: engineAgent["id"].(string), prompt: fmt.Sprintf("engine turn %d", i), harness: row.id})
 	}
 	for i := range runs {
 		_, _, s, raw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", key, nil, map[string]any{"agent": runs[i].agent, "environment_id": envID})
@@ -756,7 +758,7 @@ func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
 			if !strings.Contains(raw, reply) || usage["input_tokens"] != float64(1) || usage["output_tokens"] != float64(len(reply)) {
 				t.Errorf("%s: usage %v, events %s", r.prompt, usage, raw)
 			}
-		case "builtin":
+		default:
 			// The scripted model reports 8 tokens in and 4 out for its one reply.
 			if !strings.Contains(raw, "plain text ok") || strings.Contains(raw, "fake-harness reply") || usage["input_tokens"] != float64(8) || usage["output_tokens"] != float64(4) {
 				t.Errorf("%s: usage %v, events %s", r.prompt, usage, raw)
