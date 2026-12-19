@@ -58,6 +58,12 @@ func (c *oacClient) timingSpans(ctx context.Context, group, session string, time
 	return trace.Spans
 }
 
+// A model request that failed, or was aborted, answered nothing, so neither its time nor the
+// wait before the next attempt counts toward TPS.
+func failedAttempt(s timingSpan) bool {
+	return s.Kind == "llm" && s.Status == "error"
+}
+
 type cardTiming struct {
 	received, taken int64
 	idleID          string
@@ -136,17 +142,15 @@ func (c *cardTiming) footer(english bool, at time.Time, stop string) string {
 				active = max(active, s.Start)
 				continue
 			}
-			if s.Start < taken || s.End > end || s.End <= s.Start {
+			if s.Start < taken || s.End > end || s.End <= s.Start || failedAttempt(s) {
 				continue
 			}
 			switch s.Kind {
 			case "llm":
-				switch {
-				case s.Status == "error":
-				case s.Status == "ok" && s.Tokens > 0:
+				if s.Status == "ok" && s.Tokens > 0 {
 					tokens += s.Tokens
 					ms += s.End - s.Start
-				default:
+				} else {
 					incomplete = true
 				}
 			case "work":
