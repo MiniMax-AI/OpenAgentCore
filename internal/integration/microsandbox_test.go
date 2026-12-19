@@ -173,8 +173,6 @@ func TestMicroSandboxLiveKVME2E(t *testing.T) {
 		<-dispDone
 	}()
 
-	// Gen 1 writes a file and probes the VM: no work token in reach and no route to the host's
-	// services. Gen 2 checks what a new VM on the same volume keeps and what it resets.
 	gen1Probe := fmt.Sprintf(`node -e '
 const fs = require("node:fs");
 const net = require("node:net");

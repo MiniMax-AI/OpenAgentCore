@@ -46,9 +46,6 @@ func fakeHarness(id, version string, caps ...string) contracts.HarnessDeclaratio
 	}
 }
 
-// sandboxedFakeHarness is a build of the test harness with its sandbox worker. It declares no
-// capability, so the runner waits for the results of the calls it sends to the sandbox, and
-// read, grep and glob are safe to run again after a lost sandbox.
 func sandboxedFakeHarness(t *testing.T, id string) contracts.HarnessDeclaration {
 	t.Helper()
 	worker, err := os.ReadFile(fakeHarnessWorker)

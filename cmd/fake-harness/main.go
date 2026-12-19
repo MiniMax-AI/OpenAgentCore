@@ -729,10 +729,6 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		return contracts.DriveResult{Closed: true}, nil
 	}
 
-	// [directive:sandbox_calls] followed by a JSON list of {"id", "name", "input"} runs those tool
-	// calls in the session's sandbox, allowed and one per drive: the drive requests the next call
-	// that has no result and yields until it has one. Once every call has a result, the reply lists
-	// them in order.
 	directive := ""
 	if strings.Contains(promptText, sandboxCallsMarker) {
 		directive = promptText
@@ -788,7 +784,6 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 			}, nil); err != nil {
 				return contracts.DriveResult{}, err
 			}
-			// Yield until the call's result or its deadline wakes the thread.
 			var nowMs int64
 			if err := callHost(ctx, "runner.log.events.now", map[string]any{"scope_id": p.ScopeID}, &nowMs); err != nil {
 				return contracts.DriveResult{}, err
@@ -1173,7 +1168,6 @@ type sandboxCall struct {
 	Input json.RawMessage `json:"input"`
 }
 
-// parseSandboxCalls reads the JSON list that follows the sandbox_calls marker in text.
 func parseSandboxCalls(text string) []sandboxCall {
 	_, rest, ok := strings.Cut(text, sandboxCallsMarker)
 	if !ok {
@@ -1186,8 +1180,6 @@ func parseSandboxCalls(text string) []sandboxCall {
 	return calls
 }
 
-// lastAssistantCallsTools is whether the newest assistant record of the context calls a tool:
-// the turn it belongs to is still running its calls.
 func lastAssistantCallsTools(recs []contracts.LocatedRecord) bool {
 	for i := len(recs) - 1; i >= 0; i-- {
 		var m struct {
@@ -1210,7 +1202,6 @@ func lastAssistantCallsTools(recs []contracts.LocatedRecord) bool {
 	return false
 }
 
-// newestUserText is the text of the newest user record of the context that holds marker.
 func newestUserText(recs []contracts.LocatedRecord, marker string) string {
 	for i := len(recs) - 1; i >= 0; i-- {
 		var m struct {
@@ -1233,7 +1224,6 @@ func newestUserText(recs []contracts.LocatedRecord, marker string) string {
 	return ""
 }
 
-// toolResultText is the text of the context's result of the call id, if it has one.
 func toolResultText(recs []contracts.LocatedRecord, id string) (string, bool) {
 	for _, lr := range recs {
 		var m struct {

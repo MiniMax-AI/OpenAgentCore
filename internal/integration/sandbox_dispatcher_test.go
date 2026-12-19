@@ -26,8 +26,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
-// sandboxCalls is a prompt that has the test harness run calls in the session's sandbox, one
-// after another, each an [id, name, input] triple.
 func sandboxCalls(t *testing.T, calls ...[3]any) string {
 	t.Helper()
 	list := make([]map[string]any, 0, len(calls))
@@ -252,7 +250,6 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 			t.Fatalf("post msg %d: %s", c, raw)
 		}
 	}
-	// requested waits until the test harness has asked for the call id.
 	requested := func(sid, id string) {
 		t.Helper()
 		for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
@@ -404,8 +401,6 @@ func TestSandboxWorkerDispatcherE2EMatrix(t *testing.T) {
 	// 3. Generation takeover + unknown_outcome + old worker fenced + L0 rebuild system.message + persistent /workspace.
 	t.Run("GenerationTakeoverUnknownOutcomeAndL0Rebuild", func(t *testing.T) {
 		sid := newSession("g3-takeover")
-		// Persist a file, then start a background child and sleep long enough for the test to
-		// kill worker gen1.
 		postMsg(sid, sandboxCalls(t, [3]any{"tu_g3_crash_bash", "bash", map[string]any{
 			"command": "echo FROM_GEN1 > gen1_persisted.txt && sleep 30 >/dev/null 2>&1 & echo $! > pg_child.pid && sleep 10",
 		}}))
