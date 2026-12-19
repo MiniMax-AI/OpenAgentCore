@@ -594,9 +594,13 @@ func TestCardsOfATurn(t *testing.T) {
 	if strings.Contains(failed, "fetch failed") {
 		t.Error("the card echoed the upstream error")
 	}
-	confirm := turn(3, evRunning, evTool("toolu_3", "bash", `{"command":"rm -rf build"}`),
+	// A resumed model can ask for approval without sending any text.
+	confirm := turn(3, evRunning,
+		`{"type":"agent.thinking","model":"first","thinking_level":"high"}`,
+		`{"id":"toolu_3","type":"agent.tool_use","name":"bash","input":{"command":"rm -rf build"},"model":"resumed","thinking_level":"low"}`,
+		`{"id":"child_1","type":"agent.tool_use","name":"read","session_thread_id":"child","model":"other","thinking_level":"max"}`,
 		`{"type":"session.status_idle","stop_reason":{"type":"requires_action","event_ids":["toolu_3"]}}`)
-	for _, want := range []string{`"template":"orange"`, "需要先确认", "飞书里暂时无法审批", "运行命令"} {
+	for _, want := range []string{`"template":"orange"`, "需要先确认", "飞书里暂时无法审批", "运行命令", "模型 resumed · 思考 low"} {
 		if !strings.Contains(confirm, want) {
 			t.Errorf("waiting card lacks %q: %s", want, confirm)
 		}
@@ -695,17 +699,27 @@ func TestLiveFooterTicksWhileAToolIsSilent(t *testing.T) {
 	w.addBot()
 	w.say("om_1", "ou_a", "look it up")
 	waitFor(t, "the first turn", func() bool { return len(w.server.posts(1)) == 1 })
+	// The server adds the resolved settings as it takes in the posted input.
+	w.server.edit(func() {
+		input := &w.server.sessions[w.server.order[0]].events[0]
+		var body map[string]any
+		_ = json.Unmarshal(input.json, &body)
+		body["model"], body["thinking_level"] = "example/model-1", "high"
+		input.json, _ = json.Marshal(body)
+	})
+	const settings = "模型 example/model-1 · 思考 high"
 	w.server.emit(1, evRunning, evTool("t1", "bash", `{"command":"echo private"}`))
 	waitFor(t, "a running tool", func() bool { return strings.Contains(w.feishu.card(1), "正在运行") })
 	first := w.feishu.card(1)
 	waitFor(t, "elapsed time to advance without new events", func() bool { return w.feishu.card(1) != first })
-	if got := w.feishu.card(1); !strings.Contains(got, "TPS — · 已用") || strings.Contains(got, "private") {
+	if got := w.feishu.card(1); !strings.Contains(got, settings) || !strings.Contains(got, "TPS — · 已用") || strings.Contains(got, "private") {
 		t.Fatal(got)
 	}
-	w.server.emit(1, evResult("t1", false), evSay("done"), evIdle("end_turn"))
+	// A later drive can finish the same turn on another model.
+	w.server.emit(1, evResult("t1", false), `{"type":"agent.message","model":"example/model-2","thinking_level":"low","content":[{"type":"text","text":"done"}]}`, evIdle("end_turn"))
 	waitFor(t, "one final card", func() bool { return strings.Contains(w.feishu.card(1), "已完成") })
-	if len(w.feishu.sent()) != 1 || !strings.Contains(w.feishu.card(1), "done") {
-		t.Fatal(w.feishu.sent())
+	if got := w.feishu.card(1); len(w.feishu.sent()) != 1 || !strings.Contains(got, "done") || strings.Contains(got, settings) || !strings.Contains(got, "模型 example/model-2 · 思考 low") {
+		t.Fatal(got)
 	}
 }
 

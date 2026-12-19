@@ -410,6 +410,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			case ev.Type == "user.message" && seqOf(ev.ID) == m.StartSeq:
 				taken, dirty = true, true
 				timing.taken = ev.At.UnixMilli()
+				v.apply(ev)
 				continue
 			case !taken:
 				continue
