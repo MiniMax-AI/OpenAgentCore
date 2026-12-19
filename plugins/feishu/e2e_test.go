@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -20,8 +21,8 @@ import (
 
 // TestAgainstARealServer runs the plugin against a real oac-server: the server is built from
 // this tree and started with -plugin, a scripted model and the fake sandbox; only Feishu is
-// faked. It needs MySQL (see internal/testmysql), node, and the harness of this tree built
-// (node harnesses/builtin/build.mjs):
+// faked. It needs MySQL (see internal/testmysql), node, and the mcode core of this tree built
+// in harnesses/mcode/core (see harnesses/mcode/README.md):
 //
 //	OAC_FEISHU_E2E=1 go test ./plugins/feishu -run RealServer -v
 //
@@ -31,8 +32,8 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Skip("set OAC_FEISHU_E2E=1 to run against a real oac-server")
 	}
 	root, _ := filepath.Abs("../..")
-	if _, err := os.Stat(filepath.Join(root, "harnesses", "builtin", "dist")); err != nil {
-		t.Fatalf("build the harness first: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "mcode", "core", "harness.mjs")); err != nil {
+		t.Fatalf("build the mcode core first: %v", err)
 	}
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -94,7 +95,7 @@ func TestAgainstARealServer(t *testing.T) {
 	run("model", []string{"HOST=127.0.0.1", "PORT=" + strconv.Itoa(port+3)}, node, "scripts/scripted-llm.mjs")
 	run("server", []string{"OAC_PLUGIN_TOKEN=" + testToken, "OAC_MASTER_KEY=e2e-master", "OAC_TOKEN_SECRET=e2e-token", "OAC_WORK_SECRET=e2e-work", "OAC_INTERNAL_RPC_KEY=e2e-rpc"},
 		serverBin, "-role=all", "-sandbox-provider=fake", "-addr="+addr(0), "-rpc-addr="+addr(1), "-worker-addr="+addr(2), "-worker-public-url=http://"+addr(2)+"/rpc",
-		"-dsn", dsn, "-harness-manifest", manifest, "-default-harness", "builtin", "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
+		"-dsn", dsn, "-harness-manifest", manifest, "-default-harness", "mcode", "-node-bin", node, "-plugin", "feishu=http://"+addr(4))
 	base := "http://" + addr(0)
 	waitFor(t, "the server to start", func() bool {
 		resp, err := http.Get(base + "/healthz")
@@ -310,15 +311,15 @@ func TestAgainstARealServer(t *testing.T) {
 	// shown the image, and a command of the Agent's reads both from the sandbox. The fake
 	// sandbox keeps a sandbox's root in a directory and names it in OAC_FAKE_ROOTFS.
 	current = fmt.Sprint(sessions()[0].(map[string]any)["id"])
-	feishu.has("om_image", "img_1", "image", pngBytes)
+	feishu.has("om_image", "img_1", "image", shownPNG)
 	feishu.deliver(t, testApp, private("om_image", "image", `{"image_key":"img_1"}`))
-	answered(11, fmt.Sprintf("I was shown image/png of %d bytes.", len(pngBytes)))
+	answered(11, fmt.Sprintf("I was shown image/png of %d bytes.", len(shownPNG)))
 	feishu.has("om_file", "file_1", "file", []byte("the report says forty-two\n"))
 	feishu.deliver(t, testApp, private("om_file", "file", `{"file_key":"file_1","file_name":"Q3 report.txt"}`))
 	answered(12, "The command printed: This message was sent to you in a Feishu private chat (message om_file")
 	say("om_read", "Run `cd \"$OAC_FAKE_ROOTFS/mnt/session/uploads\" && cat om_file/Q3_report.txt && wc -c < om_image/image-1.png | tr -d ' '`")
 	answered(13, "the report says forty-two")
-	if card := feishu.card(13); !strings.Contains(card, fmt.Sprintf("\\n%d", len(pngBytes))) {
+	if card := feishu.card(13); !strings.Contains(card, fmt.Sprintf("\\n%d", len(shownPNG))) {
 		t.Errorf("the image in the sandbox is not the image sent: %s", card)
 	}
 	if n := len(feishu.sent()); n != 13 {
@@ -449,3 +450,7 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Errorf("the deleted bot is still there: %d", code)
 	}
 }
+
+// shownPNG is a whole 12x12 PNG. An engine may decode an image and leave out one it cannot
+// decode, or one too small for the model, before it shows it to a model.
+var shownPNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAF0lEQVR4nGOsNjrBQAgwEVQxqmgAFAEAml8BjQmi/nsAAAAASUVORK5CYII=")

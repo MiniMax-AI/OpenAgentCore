@@ -25,7 +25,9 @@ func usageEndpoint(t *testing.T) string {
 			fmt.Fprint(w, sseAnthropicChunks([]map[string]any{
 				{"event": "message_start", "data": map[string]any{"type": "message_start", "message": map[string]any{"model": "m", "usage": map[string]any{"input_tokens": 20, "cache_creation_input_tokens": 7, "cache_read_input_tokens": 100, "output_tokens": 1}}}},
 				{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": "done"}}},
+				{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 0}},
 				{"event": "message_delta", "data": map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn"}, "usage": map[string]any{"output_tokens": 30}}},
+				{"event": "message_stop", "data": map[string]any{"type": "message_stop"}},
 			}))
 		case "/v1/chat/completions":
 			fmt.Fprint(w, `data: {"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`+"\n\n"+
@@ -42,10 +44,12 @@ func usageEndpoint(t *testing.T) string {
 // What the model's endpoint says a request used is what the session reports, what its
 // budget is held to, what its cost is priced from and what its usage segment carries.
 func TestModelUsageReachesSessionBudgetCostAndSegments(t *testing.T) {
-	decl, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range engineRows {
+		t.Run(row.id, func(t *testing.T) { modelUsageReachesSessionBudgetCostAndSegments(t, row.harness(t)) })
 	}
+}
+
+func modelUsageReachesSessionBudgetCostAndSegments(t *testing.T, decl contracts.HarnessDeclaration) {
 	st := newTestStack(t, nil, decl)
 	ctx := context.Background()
 	const grp = "usage-group"
@@ -105,8 +109,13 @@ func TestModelUsageReachesSessionBudgetCostAndSegments(t *testing.T) {
 		{"openai-completions", 0, [2]string{"0.000540", "0.001080"}},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
+			// A completions base URL ends in /v1, a messages one does not (docs/contracts.md).
+			base := endpoint
+			if tc.protocol == "openai-completions" {
+				base += "/v1"
+			}
 			if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
-				ModelAlias: tc.protocol, ProviderType: tc.protocol, UpstreamModel: "m", BaseURL: endpoint, APIKey: "none", Info: []byte(price),
+				ModelAlias: tc.protocol, ProviderType: tc.protocol, UpstreamModel: "m", BaseURL: base, APIKey: "none", Info: []byte(price),
 			}); err != nil {
 				t.Fatal(err)
 			}

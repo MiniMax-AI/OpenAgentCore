@@ -50,57 +50,44 @@ func repoManifest(t *testing.T, extra ...ManifestEntry) string {
 	return path
 }
 
-// The repository's manifest, sealed, loads its harness, whose driver answers the handshake.
-func TestRepoManifestLoadsAndItsDriverAnswersTheHandshake(t *testing.T) {
+// The repository's manifest, sealed, loads every harness it lists. Each one's declaration
+// carries what its capabilities decide, and its driver answers the handshake and serves many
+// sessions from one process. The mcode core is built apart from a checkout (CI builds it from
+// the locked tag); without it the test skips.
+func TestRepoManifestLoadsAndItsDriversAnswerTheHandshake(t *testing.T) {
+	if _, err := os.Stat("../../harnesses/mcode/core/harness.mjs"); err != nil {
+		t.Skip("the mcode core is not built (harnesses/mcode/core)")
+	}
 	reg := Load(repoManifest(t), "")
-	// The shipped manifest lists builtin and mcode. mcode's availability depends on whether its
-	// core bundle is built (the image builds it; a bare go-test checkout may not have it), so this
-	// test checks the always-available bundled engine, builtin.
-	var decl contracts.HarnessDeclaration
-	found := false
-	for _, b := range reg.Available() {
-		if b.ID == "builtin" {
-			decl, found = b, true
-		}
-	}
-	if !found {
-		entries, problems := reg.Entries()
-		t.Fatalf("builtin not available; entries %+v; problems %v", entries, problems)
-	}
-	if len(decl.WorkerArtifactSHA256) != 64 || len(decl.DriverDigest) != 64 {
-		t.Fatalf("digests %q %q", decl.WorkerArtifactSHA256, decl.DriverDigest)
-	}
-	if !decl.IsToolIdempotent("read", nil) || decl.IsToolIdempotent("bash", nil) {
-		t.Fatalf("unexpected idempotent tool defaults")
-	}
-	if !decl.SupportsResumeByCallID || !decl.HarnessHandledCustomToolResults {
-		t.Fatalf("the capabilities do not set what the runner and the API decide with: %+v", decl)
-	}
 	pool := NewDriverPool(reg, HostCallbacks{}, nil)
 	defer pool.CloseAll()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	pool.Warmup(ctx)
-	builtinUp := false
-	for _, b := range reg.Available() {
-		if b.ID == "builtin" {
-			builtinUp = true
+	entries, problems := reg.Entries()
+	if len(entries) == 0 || len(problems) > 0 {
+		t.Fatalf("the manifest's builds %+v, problems %v", entries, problems)
+	}
+	for _, e := range entries {
+		decl := e.Decl
+		if e.Failed != "" {
+			t.Errorf("%s@%s is not available: %s", decl.ID, decl.Version, e.Failed)
+			continue
 		}
-	}
-	if !builtinUp {
-		entries, _ := reg.Entries()
-		t.Fatalf("the builtin handshake failed: %+v", entries)
-	}
-	dp1, err := pool.Acquire(ctx, decl, "sess_a", false)
-	if err != nil {
-		t.Fatalf("Acquire 1: %v", err)
-	}
-	dp2, err := pool.Acquire(ctx, decl, "sess_b", false)
-	if err != nil {
-		t.Fatalf("Acquire 2: %v", err)
-	}
-	if dp1 != dp2 || !dp1.IsAlive() {
-		t.Fatalf("expected Warmup shared driver process reuse: dp1=%p dp2=%p alive=%v", dp1, dp2, dp1.IsAlive())
+		if len(decl.WorkerArtifactSHA256) != 64 || len(decl.DriverDigest) != 64 {
+			t.Errorf("%s digests %q %q", decl.ID, decl.WorkerArtifactSHA256, decl.DriverDigest)
+		}
+		if !decl.IsToolIdempotent("read", nil) || decl.IsToolIdempotent("bash", nil) {
+			t.Errorf("%s: unexpected idempotent tool defaults", decl.ID)
+		}
+		if decl.SupportsResumeByCallID != decl.Has(contracts.CapResumeByCallID) || decl.HarnessHandledCustomToolResults != decl.Has(contracts.CapSubmitCustomToolResult) {
+			t.Errorf("%s: the capabilities do not set what the runner and the API decide with: %+v", decl.ID, decl)
+		}
+		dp1, err1 := pool.Acquire(ctx, decl, "sess_a", false)
+		dp2, err2 := pool.Acquire(ctx, decl, "sess_b", false)
+		if err1 != nil || err2 != nil || dp1 != dp2 || !dp1.IsAlive() {
+			t.Errorf("%s: one shared driver process: %v %v %p %p", decl.ID, err1, err2, dp1, dp2)
+		}
 	}
 }
 
