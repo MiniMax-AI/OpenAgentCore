@@ -244,3 +244,42 @@ func TestAFallbackModelTheStoreCannotReadEndsTheTurn(t *testing.T) {
 		t.Errorf("driven %q", got)
 	}
 }
+
+func TestUsageCountsEachModelAtItsPrice(t *testing.T) {
+	fs := newFallbackStack(t)
+	for alias, info := range map[string]string{"primary": `{"cost":{"input":1,"output":2}}`, "backup": `{"cost":{"input":10,"output":40}}`} {
+		if _, err := fs.st.models.Put(context.Background(), "grp_fallback", store.ModelConfigInput{ModelAlias: alias, Info: json.RawMessage(info)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sid := fs.session(fs.agent, "[directive:model_fails:primary] hello")
+	fs.stopped(sid, 1)
+	fs.say(sid, "again")
+	fs.stopped(sid, 2)
+
+	evs, err := fs.st.es.Read(context.Background(), contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{Types: []string{"span.model_request_end"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]float64{}
+	for _, ev := range evs {
+		var b struct {
+			Model string
+			Usage store.TokenUsage `json:"model_usage"`
+		}
+		_ = json.Unmarshal(ev.Body, &b)
+		used[b.Model] += float64(b.Usage.OutputTokens)
+	}
+	usage := fs.call("GET", "/v1/sessions/"+sid, nil)["usage"].(map[string]any)
+	byModel, _ := usage["by_model"].(map[string]any)
+	for _, alias := range []string{"primary", "backup"} {
+		m, _ := byModel[alias].(map[string]any)
+		if m == nil || m["input_tokens"] != 1.0 || m["output_tokens"] != used[alias] || used[alias] == 0 {
+			t.Errorf("usage of %s %v, want 1 input and %v output tokens", alias, m, used[alias])
+		}
+	}
+	want := fmt.Sprintf("%.6f", (1*1+used["primary"]*2+1*10+used["backup"]*40)/1e6)
+	if got := usage["list_cost"].(map[string]any)["amount"]; got != want {
+		t.Errorf("list cost %v, want %s: each model's tokens at its price", got, want)
+	}
+}

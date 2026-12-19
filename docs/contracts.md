@@ -125,9 +125,9 @@ The rest of the turn stays on the fallback model, through yields, approvals and 
 next turn starts on `model` again. If the fallback model fails too, the turn ends with its
 error. A sub-agent's thread switches to its own fallback model, and the session's stream
 shows the event with `session_thread_id`. A fallback model that was switched off after the
-agent was saved, or is the model the session runs with, is not used. A session's usage and
-list cost still count all its tokens at the price of the session's model; each
-`span.model_request_end` names the model that served the request.
+agent was saved, or is the model the session runs with, is not used. A session's
+[usage](#usage) counts the tokens of each model request under the model that served it, and
+its list cost prices them at that model's price.
 
 ### Tools
 
@@ -237,22 +237,34 @@ four counts: `input_tokens` that were neither read from a cache nor written to o
 `cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`. Reasoning
 tokens are output tokens and are counted there, once. An `openai-completions` endpoint
 does not report cache writes, so that count stays 0 for its models. A thread's `usage` and
-the tokens of a usage segment are the same counts. `web_fetch_requests` counts the
+the tokens of a usage segment are the same counts. On `/v1`, a session's `usage.by_model`
+splits all four counts by the model config that served each request, keyed by its alias, so
+its parts add up to them. The alias is the `model_alias` a driver puts on the request's
+`span.model_request_end`, which is its drive's `llm.model_alias` (the fallback model's on a
+drive that runs it). A request whose span names none, such as one written before spans named
+it or an outcome grader's, is counted under the session's model. A sub-agent's requests are
+its own model's. `web_fetch_requests` counts the
 `web_fetch` calls that ran: an allowed call from its `agent.tool_use`, and an asked-then-allowed
 call from its `user.tool_confirmation` (which carries the confirmed call's `tool_name`), each once.
 
 ### Budgets
 
 A session's `budget.max_tokens` is held against the four counts of its `usage` together,
-and `budget.max_list_cost` is counted at its model's `info.cost`: input and output
-tokens at `input` and `output`, cache reads and writes at `cache_read` and `cache_write`,
-or at `input` where the model has no price for them. Other prices the catalog may list
-(per tier, per modality) are not used. A model without `cost` cannot have a cost budget:
-creating or updating a session with `max_list_cost` answers `400` and names the model.
-Token and time budgets do not need a price.
+and `budget.max_list_cost` is counted from `usage.by_model`, each model's tokens at that
+model's `info.cost`: input and output tokens at `input` and `output`, cache reads and writes
+at `cache_read` and `cache_write`, or at `input` where the model has no price for them. Other
+prices the catalog may list (per tier, per modality) are not used. A cost budget needs a
+price for each model the session can run on: its model, its agent's fallback model, and the
+model and fallback model of each agent its agent can call. Creating or updating a session
+with `max_list_cost` answers `400` and names a model without `cost`; a fallback model or a
+called agent's model that is not connected needs none. Token and time budgets do not need a
+price.
 
-On `/v1`, a session's `usage.list_cost` is what its tokens have cost,
-`{"amount": "0.004200", "currency": "USD"}`, or `null` when the model has no price.
+A model that serves the session without a price, such as one whose price was removed later,
+has its tokens counted at the price of the session's model, so the limit still holds. On
+`/v1`, `usage.unpriced_models` names such models, and `usage.list_cost` is what the tokens
+have cost, `{"amount": "0.004200", "currency": "USD"}`. It is `null` only when the session's
+own model has no price; a cost limit cannot be held then.
 
 ### Automations
 

@@ -2049,11 +2049,33 @@ func (u *TokenUsage) add(t TokenUsage) {
 	u.CacheReadInputTokens += t.CacheReadInputTokens
 }
 
+func (u *TokenUsage) sub(t TokenUsage) {
+	u.InputTokens -= t.InputTokens
+	u.OutputTokens -= t.OutputTokens
+	u.CacheCreationInputTokens -= t.CacheCreationInputTokens
+	u.CacheReadInputTokens -= t.CacheReadInputTokens
+}
+
 // SessionUsageSnapshot is the usage of a thread or of a session.
 type SessionUsageSnapshot struct {
 	TokenUsage
 	WebSearchRequests int64 `json:"web_search_requests"`
 	WebFetchRequests  int64 `json:"web_fetch_requests"`
+	// NamedModels is the part of TokenUsage of the requests whose span names the model config
+	// that served it, by alias. SessionCost.ByModel splits all of TokenUsage.
+	NamedModels map[string]TokenUsage `json:"named_models,omitempty"`
+}
+
+func addModel(by *map[string]TokenUsage, alias string, t TokenUsage) {
+	if alias == "" || t == (TokenUsage{}) {
+		return
+	}
+	if *by == nil {
+		*by = map[string]TokenUsage{}
+	}
+	m := (*by)[alias]
+	m.add(t)
+	(*by)[alias] = m
 }
 
 // SessionMetadataRecord mirrors session_metadata plus the main thread head snapshot.
@@ -2490,8 +2512,8 @@ func (s *SessionMetadataStore) CreateSession(ctx context.Context, in CreateSessi
 			if model == "" {
 				model = agentModelID(agentRaw)
 			}
-			if s.models.costOf(ctx, s.db, groupID, model) == nil {
-				return nil, noPrice(model)
+			if m := s.unpricedModel(ctx, s.db, groupID, model, agentRaw); m != "" {
+				return nil, noPrice(m)
 			}
 		}
 		budgetVal = string(in.BudgetJSON)
@@ -2817,6 +2839,10 @@ func (s *SessionMetadataStore) UpdateSessionWithBudget(
 					if newCfg.MaxListCost != nil {
 						if eval.ConsumedListCostUSD == nil {
 							return noPrice(eval.Model)
+						}
+						model, agentRaw := s.sessionModelAndAgent(ctx, tx, groupID, modelAlias, agentID, agentVersion)
+						if m := s.unpricedModel(ctx, tx, groupID, model, agentRaw); m != "" {
+							return noPrice(m)
 						}
 						if amt, ok := parseBudgetAmountFloat(newCfg.MaxListCost.Amount); ok && amt <= *eval.ConsumedListCostUSD {
 							return &BudgetLimitRejectError{
@@ -3522,6 +3548,7 @@ func (s *SessionMetadataStore) stopSession(ctx context.Context, groupID, session
 func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
 	var b struct {
 		ModelUsage          TokenUsage `json:"model_usage"`
+		ModelAlias          string     `json:"model_alias"`
 		Usage               TokenUsage `json:"usage"`
 		Name                string     `json:"name"`
 		ToolName            string     `json:"tool_name"`
@@ -3532,6 +3559,7 @@ func (u *SessionUsageSnapshot) addEvent(ev contracts.StoredEvent) {
 	case "span.model_request_end":
 		if json.Unmarshal(ev.Body, &b) == nil {
 			u.add(b.ModelUsage)
+			addModel(&u.NamedModels, b.ModelAlias, b.ModelUsage)
 		}
 	case "span.outcome_evaluation_end":
 		if json.Unmarshal(ev.Body, &b) == nil {
@@ -3623,6 +3651,9 @@ func aggregateSessionUsageWithQueryer(ctx context.Context, q queryRunner, sessio
 		total.add(snap.TokenUsage)
 		total.WebSearchRequests += snap.WebSearchRequests
 		total.WebFetchRequests += snap.WebFetchRequests
+		for alias, t := range snap.NamedModels {
+			addModel(&total.NamedModels, alias, t)
+		}
 	}
 	return total, nil
 }

@@ -503,23 +503,25 @@ func (s *ModelConfigStore) SearchCatalog(ctx context.Context, q string) []modeli
 	return s.info.Search(ctx, q, 20)
 }
 
-// costOf is the price of a model, nil when it has none or is not connected.
-func (s *ModelConfigStore) costOf(ctx context.Context, q queryRunner, groupID, modelAlias string) *modelinfo.Cost {
+func (s *ModelConfigStore) costOf(ctx context.Context, q queryRunner, groupID, modelAlias string) (cost *modelinfo.Cost, configured bool) {
 	if s == nil || modelAlias == "" {
-		return nil
+		return nil, false
 	}
 	groupID, err := s.installGroupIn(ctx, q, groupID)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var raw sql.NullString
 	var info modelinfo.Info
 	if err := q.QueryRowContext(ctx,
 		`SELECT info_json FROM model_configs WHERE group_id = ? AND model_alias = ?`, groupID, modelAlias,
-	).Scan(&raw); err != nil || json.Unmarshal([]byte(raw.String), &info) != nil {
-		return nil
+	).Scan(&raw); err != nil {
+		return nil, false
 	}
-	return info.Cost
+	if json.Unmarshal([]byte(raw.String), &info) != nil {
+		return nil, true
+	}
+	return info.Cost, true
 }
 
 func (s *ModelConfigStore) scanRow(row interface{ Scan(...any) error }) (ModelConfigView, string, string, error) {
