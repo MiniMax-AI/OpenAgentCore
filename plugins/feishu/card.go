@@ -7,7 +7,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 )
 
 // What a card says about its turn.
@@ -40,6 +43,8 @@ type view struct {
 	Before    string // its text before that, shown while nothing follows
 	Steps     []step // thinking markers and tool calls, oldest first
 	Skipped   int    // older steps no longer in Steps
+
+	Model, FallbackModel, ThinkingLevel string
 }
 
 type step struct {
@@ -49,6 +54,9 @@ type step struct {
 }
 
 func (v *view) apply(ev sessionEvent) {
+	if ev.Model.ID != "" && ev.ThreadID == "" {
+		v.Model, v.FallbackModel, v.ThinkingLevel = ev.Model.ID, ev.FallbackModel.ID, ev.ThinkingLevel
+	}
 	switch ev.Type {
 	case "agent.message":
 		if t := ev.text(); t != "" {
@@ -279,13 +287,43 @@ func omitted(english bool, n int) string {
 	return grey(fmt.Sprintf(pick(english, "更早的 %d 步已省略", "%d earlier steps left out"), n))
 }
 
+func (v view) footer(english bool, status string) string {
+	if status == cardMerged {
+		return ""
+	}
+	label := func(s string) string {
+		r := []rune(strings.TrimSpace(telemetry.ScrubModelLabel(s)))
+		for i, c := range r {
+			if unicode.IsControl(c) || c == '\u2028' || c == '\u2029' {
+				r[i] = ' '
+			}
+		}
+		if len(r) > 128 {
+			return string(r[:127]) + "…"
+		}
+		return string(r)
+	}
+	var parts []string
+	if model := label(v.Model); model != "" {
+		if fallback := label(v.FallbackModel); fallback != "" {
+			model += fmt.Sprintf(pick(english, "（已切换到备用模型 %s）", " (switched to fallback model %s)"), fallback)
+		}
+		parts = append(parts, pick(english, "模型 ", "Model ")+model)
+	}
+	if level := label(v.ThinkingLevel); level != "" {
+		parts = append(parts, pick(english, "思考 ", "Thinking ")+level)
+	}
+	return strings.TrimSpace(strings.Join(parts, " · ") + "\n" + v.Metrics)
+}
+
 // turnCard updates one card in place. Give the answer and footer priority
 // over older steps, leaving room for the header and both levels of panels.
 func turnCard(english bool, status string, v view, reason string) string {
 	title, color, body := cardText(english, status, v, reason)
+	footer := v.footer(english, status)
 	running := status == cardRunning
 	var rows []any
-	budget := cardBudget - jsonSize(body) - jsonSize(v.Metrics) - 2400
+	budget := cardBudget - jsonSize(body) - jsonSize(footer) - 2400
 	end := len(v.Steps)
 	for end > 0 && len(rows) < 40 {
 		i := end - 1
@@ -321,11 +359,11 @@ func turnCard(english bool, status string, v view, reason string) string {
 			rows = rows[n:]
 		}
 		elements = append(elements, rows...)
-		if v.Metrics != "" {
+		if footer != "" {
 			elements = append(elements, rule)
 		}
 	} else {
-		if body != "" && (len(rows) > 0 || v.Metrics != "") {
+		if body != "" && (len(rows) > 0 || footer != "") {
 			elements = append(elements, rule)
 		}
 		if status == cardFailed {
@@ -341,10 +379,11 @@ func turnCard(english bool, status string, v view, reason string) string {
 			elements = append(elements, panel(grey(label), rows, true))
 		}
 	}
-	if v.Metrics != "" {
-		footer := markdown(grey(v.Metrics))
-		footer["text_size"] = "notation"
-		elements = append(elements, footer)
+	if footer != "" {
+		// Model names and provider-defined levels are literal text, not card markup.
+		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{
+			"tag": "plain_text", "content": footer, "text_size": "notation", "text_color": "grey",
+		}})
 	}
 	return toJSON(map[string]any{
 		"schema": "2.0",
@@ -379,14 +418,15 @@ var fontTag = regexp.MustCompile(`</?font[^>]*>`)
 // It is what a person gets when Feishu does not take the full card.
 func plainCard(english bool, status string, v view, reason string) string {
 	title, color, body := cardText(english, status, v, reason)
-	if v.Metrics != "" {
-		body = strings.TrimSpace(body + "\n\n" + v.Metrics)
+	body = fontTag.ReplaceAllString(body, "")
+	if footer := v.footer(english, status); footer != "" {
+		body = strings.TrimSpace(body + "\n\n" + footer)
 	}
 	return toJSON(map[string]any{
 		"schema": "2.0",
 		"config": map[string]any{"update_multi": true},
 		"header": map[string]any{"title": map[string]string{"tag": "plain_text", "content": title}, "template": color},
-		"body":   map[string]any{"elements": []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": fontTag.ReplaceAllString(body, "")}}}},
+		"body":   map[string]any{"elements": []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": body}}}},
 	})
 }
 

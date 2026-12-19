@@ -117,6 +117,7 @@ stopped, on the fallback model:
 ```json
 {"type": "session.model_switched", "id": "sevt_12", "processed_at": "...",
  "model": {"id": "main"}, "fallback_model": {"id": "backup"},
+ "thinking_level": "high",
  "error": {"message": "what the model's endpoint said"}}
 ```
 
@@ -221,6 +222,13 @@ A turn's request carries `info.limit.output` as `max_tokens` (8192 without one).
 `info.reasoning_options` lists effort levels, `thinking_level` must be `off` or one of them.
 A model whose `thinking_level` is `off` or `none`, or whose `info.reasoning` is `false`, is
 not asked to think.
+
+On `/v1`, consumed user messages and committed agent messages, thinking events
+and tool calls carry `model.id` (the primary alias) and `thinking_level` (the
+level sent to the driver, or `off`). Only a drive using the fallback also reports
+`fallback_model.id`. In that case the level is the fallback's, just as on
+`session.model_switched`. Pending inputs, older message records and the
+`/cma/v1` projection omit these fields.
 
 ### Usage
 
@@ -425,7 +433,7 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "mcode",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "dir": "mcode",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
   "worker": "worker.mjs",
@@ -577,6 +585,13 @@ without the tools that ran before or after it or a wait between two attempts.
 A driver reads two optional fields the server fills for it: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),
 and a skill record's `mount_path` (where the dispatcher mounts that skill's files).
+
+### Images
+
+An image block of a `user.message` may name the file of the session that holds the same
+bytes, as `mount_path` beside `source`, once the client has attached that file. A driver
+that keeps a posted image as a file of the session keeps it at that path and attaches no
+copy; the file already there is taken as it is. A driver may ignore the field.
 
 ## Sandbox providers
 

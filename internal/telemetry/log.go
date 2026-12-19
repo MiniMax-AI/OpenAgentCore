@@ -17,6 +17,12 @@ func ScrubSecrets(s string) string {
 	return secretScrubPattern.ReplaceAllString(s, "[REDACTED]")
 }
 
+var secretAtWordStart = regexp.MustCompile(`(^|[^a-zA-Z0-9])` + secretScrubPattern.String())
+
+func ScrubModelLabel(s string) string {
+	return secretAtWordStart.ReplaceAllString(s, "${1}[REDACTED]")
+}
+
 // Logger emits structured stderr JSON lines carrying trace_id when available.
 type Logger struct {
 	mu  sync.Mutex

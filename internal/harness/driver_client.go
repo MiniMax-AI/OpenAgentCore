@@ -71,6 +71,8 @@ type ScopeBinding struct {
 	// capability guards (such as runner.sandbox.* for sandbox_ops.v1) to the builds that declare it.
 	Capabilities []string
 	refusal      *scopeRefusalTracker
+
+	ModelFields map[string]any
 }
 
 // SandboxOpStore is the runner's half of the sandbox_ops.v1 channel: enqueue or re-attach to an
@@ -1062,6 +1064,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if p.Request != nil && p.Request.DedupeKey != contracts.DedupeToolUse(p.Request.ToolUseID) {
 			return nil, &store.InvalidInputError{Message: "a request must carry its req: key"}
 		}
+		scope.stampModel(p.Request)
 		started, err := starter.StartChildThreadFenced(ctx, scope.Ref, scope.Ownership, p.ThreadID, p.Created, p.Input, p.Request)
 		if err != nil {
 			return nil, err
@@ -1382,6 +1385,9 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 		if scope != nil {
 			evs, rewroteIdle = rewriteRefusalStopReason(evs, sawFinalRecall || scope.hasThreadRefused(p.Ref.ThreadID))
 		}
+		for i := range evs {
+			scope.stampModel(&evs[i])
+		}
 		res, wErr := w.Append(ctx, evs, p.Opts)
 		if wErr == nil && scope != nil {
 			if rewroteIdle {
@@ -1414,6 +1420,9 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 			}
 			evs, sawFinalRecall = enrichRetractTurnContextEvents(ctx, cb.Log, p.Ref, evs)
 		}
+		for i := range evs {
+			scope.stampModel(&evs[i])
+		}
 		res, wErr := w.AppendContext(ctx, p.ExpectedRevision, evs)
 		if wErr == nil && scope != nil && sawFinalRecall {
 			scope.markThreadRefused(p.Ref.ThreadID)
@@ -1442,6 +1451,7 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 				ev = reviewed[0]
 			}
 		}
+		scope.stampModel(&ev)
 		return w.RequestTool(ctx, ev)
 
 	case "runner.writer.putToolResult":
@@ -1641,6 +1651,31 @@ func dispatchHostCallback(ctx context.Context, cb HostCallbacks, scope *ScopeBin
 
 	default:
 		return nil, fmt.Errorf("unknown harness callback method %q", method)
+	}
+}
+
+func (s *ScopeBinding) stampModel(ev *contracts.NewEvent) {
+	if ev == nil || len(s.ModelFields) == 0 {
+		return
+	}
+	message := ev.Affects == "context" && (ev.Type == "user.message" || ev.Type == "agent.message")
+	if !message && !store.IsToolUseType(ev.Type) {
+		return
+	}
+	body, err := store.ParseOrderedObject(ev.Body)
+	if err != nil || (message && body.Fields["record"] == nil) {
+		return
+	}
+	for _, key := range []string{"model", "fallback_model", "thinking_level"} {
+		if value, ok := s.ModelFields[key]; ok {
+			raw, _ := json.Marshal(value)
+			body.Set(key, raw)
+		} else {
+			body.Delete(key)
+		}
+	}
+	if raw, err := body.MarshalRaw(); err == nil {
+		ev.Body = raw
 	}
 }
 

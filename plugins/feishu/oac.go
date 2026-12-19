@@ -239,6 +239,11 @@ type sessionEvent struct {
 	Error *struct {
 		Type string `json:"type"`
 	} `json:"error"`
+
+	Model         named  `json:"model"`
+	FallbackModel named  `json:"fallback_model"`
+	ThinkingLevel string `json:"thinking_level"`
+	ThreadID      string `json:"session_thread_id"`
 }
 
 func (e *sessionEvent) text() string {

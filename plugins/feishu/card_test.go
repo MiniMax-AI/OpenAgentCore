@@ -37,6 +37,44 @@ func cardShape(t *testing.T, card string) (title string, tags []string) {
 	return c.Header.Title.Content, tags
 }
 
+func TestCardModelSettings(t *testing.T) {
+	v := view{Model: "vendor/model-v1", ThinkingLevel: "off", Metrics: "TPS 12.0"}
+	for _, render := range []func(bool, string, view, string) string{turnCard, plainCard} {
+		for _, status := range []string{cardRunning, cardWaiting, cardCompleted, cardStopped, cardFailed} {
+			card := render(true, status, v, "")
+			if !strings.Contains(card, `Model vendor/model-v1 · Thinking off\nTPS 12.0`) {
+				t.Errorf("%s: %s", status, card)
+			}
+		}
+		if strings.Contains(render(true, cardMerged, v, ""), v.Model) {
+			t.Error("a merged card should only point to the next reply")
+		}
+	}
+	if got := (view{Metrics: "TPS —"}).footer(false, cardCompleted); got != "TPS —" {
+		t.Fatal("invented settings on a legacy event:", got)
+	}
+	v = viewOf(`{"type":"user.message","model":{"id":"main"},"fallback_model":{"id":"backup"},"thinking_level":"high"}`)
+	if got := plainCard(true, cardFailed, v, ""); !strings.Contains(got, "Model main (switched to fallback model backup) · Thinking high") {
+		t.Fatal(got)
+	}
+	v = viewOf(`{"type":"session.model_switched","model":{"id":"main"},"fallback_model":{"id":"backup"}}`)
+	if got := v.footer(false, cardRunning); got != "模型 main（已切换到备用模型 backup）" {
+		t.Fatal(got)
+	}
+	prefix := "task-instruct-v1  " + strings.Repeat("字", 109)
+	v.Model, v.FallbackModel = prefix+"A", prefix+"B"
+	if got := v.footer(false, cardCompleted); got != "模型 "+v.Model+"（已切换到备用模型 "+v.FallbackModel+"）" {
+		t.Fatal(got)
+	}
+	v.FallbackModel = "backup/sk-example-secret"
+	v.Model = "a\n<at id=all></at>" + strings.Repeat("字", cardBudget)
+	v.ThinkingLevel = "sk-example-secret"
+	card := turnCard(false, cardCompleted, v, "")
+	if len(card) > cardBudget || strings.Contains(card, v.ThinkingLevel) || !strings.Contains(card, `"tag":"plain_text","text_color":"grey"`) {
+		t.Fatal("model label must be bounded plain text with secrets removed")
+	}
+}
+
 func TestARunningCardGroupsCallsAndFoldsEarlierSteps(t *testing.T) {
 	events := []string{evSay("Checking the build.")}
 	for i := range 3 {
