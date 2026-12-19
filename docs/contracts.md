@@ -37,10 +37,11 @@ URL. `/v1` adds this project's own fields and resources.
 | Events | Only the event types and fields in `cmaFields` (`internal/store/projection.go`); `agent.thinking` carries no text | As stored |
 | `model_configs`, `cluster`, `harnesses`, `automations`, `channels` | `404` | Served |
 
-`/v1` has one event type that Managed Agents does not: `system.message`, a notice about the
+`/v1` has two event types that Managed Agents does not: `system.message`, a notice about the
 session's sandbox, for example that it was restarted or that the session
-[moved to another sandbox host](./install.md#where-a-sessions-files-live). The agent is told
-the same text.
+[moved to another sandbox host](./install.md#where-a-sessions-files-live), whose text the
+agent is told too; and `session.model_switched`, when a turn goes on with the agent's
+[fallback model](#fallback-model).
 
 ### Routes
 
@@ -108,6 +109,24 @@ alone, beside `model`. It is kept with the agent's version, and a sub-agent has 
 must be connected and switched on, and be another model than `model`, when the agent is
 saved; `null` removes it. A session is refused when its harness does not speak the
 fallback model's protocol.
+
+When a drive reports that its model failed (`model_failed`, see [Retries](#leases)), the
+runner writes a `session.model_switched` event and drives the turn again, from where it
+stopped, on the fallback model:
+
+```json
+{"type": "session.model_switched", "id": "sevt_12", "processed_at": "...",
+ "model": {"id": "main"}, "fallback_model": {"id": "backup"},
+ "error": {"message": "what the model's endpoint said"}}
+```
+
+The rest of the turn stays on the fallback model, through yields, approvals and restarts; the
+next turn starts on `model` again. If the fallback model fails too, the turn ends with its
+error. A sub-agent's thread switches to its own fallback model, and the session's stream
+shows the event with `session_thread_id`. A fallback model that was switched off after the
+agent was saved, or is the model the session runs with, is not used. A session's usage and
+list cost still count all its tokens at the price of the session's model; each
+`span.model_request_end` names the model that served the request.
 
 ### Tools
 
@@ -323,6 +342,7 @@ builders are in `contracts.go`:
 | `dlv:<tool_use_id>` | Tool call delivered to a sandbox |
 | `cfm:<thread_id>:<tool_use_id>` | Tool confirmation |
 | `cst:<thread_id>:<tool_use_id>` | Custom tool result |
+| `mswitch:<thread_id>:<epoch>` | A turn's switch to its fallback model, in the claim of that epoch |
 | `use:<thread_id>:<event_id>` | Input event consumed by a turn |
 | `thr:<thread_id>`, `tarc:<thread_id>` | Thread created, thread archived |
 | `tmsg:<tool_use_id>`, `tstp:<tool_use_id>` | Input, interrupt a call put on a child thread |
@@ -362,7 +382,12 @@ sandbox to a dispatcher and its worker (`work.generation`). A lease is valid whi
 - **Retries.** A turn that fails is retried. After three attempts the thread is closed with
   stop reason `retries_exhausted`. A driver whose `drive` result carries `error` and
   `"stop": true`, because another try would fail the same way, has the thread closed so at
-  once, with that error.
+  once, with that error. A result with `"model_failed": true` says the model failed: its
+  endpoint was down or timed out, or refused the request for a rate limit, a quota, the
+  credentials or a model it does not have. The runner then goes on with the agent's
+  [fallback model](#fallback-model) if it has one. `drive` params carry
+  `"model_fallback": true` when the runner would, so a driver may end the drive at the
+  model's first failure instead of retrying it.
 - **Shutdown.** A runner that is shutting down cancels the turns still running and releases
   their leases without counting an attempt. Another runner can claim them at once.
 

@@ -75,6 +75,7 @@ var childPrimaryTypes = []string{
 	"user.custom_tool_result",
 	"user.interrupt",
 	"agent.thread_message_received",
+	contracts.EventModelSwitched,
 }
 
 const ThreadFeedType = "session.thread_event"

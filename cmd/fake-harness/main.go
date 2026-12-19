@@ -517,6 +517,50 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		}
 	}
 
+	// [directive:model_fails:<model>] fails each drive on that upstream model as a model
+	// failure, and logs each drive's model to FAKE_HARNESS_DRIVE_LOG.
+	if failing := directiveArgs(promptText, "model_fails"); len(failing) > 0 {
+		if path := os.Getenv("FAKE_HARNESS_DRIVE_LOG"); path != "" {
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				return contracts.DriveResult{}, err
+			}
+			_, _ = fmt.Fprintf(f, "%s model=%s model_fallback=%t\n", p.ScopeID, p.LLM.Model, p.ModelFallback)
+			_ = f.Close()
+		}
+		if slices.Contains(failing, p.LLM.Model) {
+			return contracts.DriveResult{Error: "the model " + p.LLM.Model + " is down", ModelFailed: true, Stop: true}, nil
+		}
+	}
+
+	// [directive:yield_once] yields the thread's first drive, and lets a later one answer.
+	if strings.Contains(promptText, "[directive:yield_once]") {
+		var yields []contracts.StoredEvent
+		if err := callHost(ctx, "runner.log.events.read", map[string]any{
+			"scope_id": p.ScopeID,
+			"ref":      ref,
+			"opts":     contracts.EventQuery{Types: []string{"session.status_yielded"}},
+		}, &yields); err != nil {
+			return contracts.DriveResult{}, err
+		}
+		if len(yields) == 0 {
+			var nowMs int64
+			if err := callHost(ctx, "runner.log.events.now", map[string]any{"scope_id": p.ScopeID}, &nowMs); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			yielded, _ := json.Marshal(map[string]any{"wake_at": nowMs})
+			if err := callHost(ctx, "runner.writer.append", map[string]any{
+				"scope_id": p.ScopeID,
+				"ref":      ref,
+				"events":   []contracts.NewEvent{{Type: "session.status_yielded", Body: contracts.RawJSON(yielded)}},
+				"opts":     contracts.AppendOptions{},
+			}, nil); err != nil {
+				return contracts.DriveResult{}, err
+			}
+			return contracts.DriveResult{Yielded: true, WakeAt: &nowMs}, nil
+		}
+	}
+
 	if strings.Contains(promptText, "[directive:slow_hold]") {
 		timer := time.NewTimer(15 * time.Second)
 		defer timer.Stop()
@@ -874,6 +918,25 @@ func finishWithText(ctx context.Context, p contracts.DriveParams, ref contracts.
 		return contracts.DriveResult{}, err
 	}
 	return contracts.DriveResult{Closed: true}, nil
+}
+
+// directiveArgs gives the argument of each [directive:<name>:<arg>] in text.
+func directiveArgs(text, name string) []string {
+	var args []string
+	marker := "[directive:" + name + ":"
+	for rest := text; ; {
+		i := strings.Index(rest, marker)
+		if i < 0 {
+			return args
+		}
+		rest = rest[i+len(marker):]
+		end := strings.Index(rest, "]")
+		if end < 0 {
+			return args
+		}
+		args = append(args, rest[:end])
+		rest = rest[end:]
+	}
 }
 
 func extractLatestPrompt(unconsumed []contracts.StoredEvent) string {

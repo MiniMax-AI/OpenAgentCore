@@ -492,6 +492,9 @@ export interface SessionEvent {
     message?: string;
     retry_status?: { type?: string };
   };
+  /** session.model_switched: the model that failed, and the one the turn goes on with. */
+  model?: { id?: string };
+  fallback_model?: { id?: string };
   [k: string]: unknown;
 }
 
