@@ -209,7 +209,7 @@ function wakeBell(drive) {
   }
 }
 
-async function mapOutcome(drive, outcome) {
+export async function mapOutcome(drive, outcome) {
   const ports = drive.ports;
   const status = outcome?.status;
   if (status === 'completed') {
@@ -226,7 +226,8 @@ async function mapOutcome(drive, outcome) {
     return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
   }
   const err = outcome?.error;
-  return { error: err ? String(err?.message ?? err) : 'the engine run failed' };
+  const message = err ? String(err?.message ?? err) : 'the engine run failed';
+  return err?.retryable === false ? { error: message, stop: true } : { error: message };
 }
 
 function stopReasonOf() {

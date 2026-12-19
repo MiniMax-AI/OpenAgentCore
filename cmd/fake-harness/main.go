@@ -451,8 +451,16 @@ func runDrive(p contracts.DriveParams) (contracts.DriveResult, error) {
 		}
 	}
 
-	if strings.Contains(promptText, "[directive:fail_always]") {
-		return contracts.DriveResult{Error: "upstream 400 deterministic error"}, nil
+	if final := strings.Contains(promptText, "[directive:fail_final]"); final || strings.Contains(promptText, "[directive:fail_always]") {
+		if path := os.Getenv("FAKE_HARNESS_DRIVE_LOG"); path != "" {
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				return contracts.DriveResult{}, err
+			}
+			_, _ = fmt.Fprintln(f, p.ScopeID)
+			_ = f.Close()
+		}
+		return contracts.DriveResult{Error: "upstream 400 deterministic error", Stop: final}, nil
 	}
 
 	if head.Status != contracts.ThreadStatusRunning {
