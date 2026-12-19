@@ -50,8 +50,7 @@ type HostCallbacks struct {
 	ReviewSafetyEvents      func(ctx context.Context, groupID, sessionID string, events []contracts.NewEvent) ([]contracts.NewEvent, error)
 	SafetyActive            func() bool
 	// SandboxOps serves runner.sandbox.op and runner.sandbox.cancelOp for a build that declares
-	// the sandbox_ops.v1 capability; Doorbell wakes a runner.sandbox.op wait. Both are nil when no
-	// such build is installed, which leaves the builtin engine unaffected.
+	// the sandbox_ops.v1 capability; Doorbell wakes a runner.sandbox.op wait.
 	SandboxOps SandboxOpStore
 	Doorbell   contracts.Doorbell
 }

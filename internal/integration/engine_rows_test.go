@@ -19,7 +19,6 @@ type engineRow struct {
 }
 
 var engineRows = []engineRow{
-	{id: "builtin"},
 	{id: "mcode", needs: filepath.Join(mcodeCoreDir, "harness.mjs"), ownTools: []string{"tool_search", "mcp_invoke"}, subagents: true, heldQuestions: true},
 }
 

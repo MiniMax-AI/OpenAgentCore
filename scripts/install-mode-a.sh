@@ -67,7 +67,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 1. Build Console SPA (apps/ma-console) first so esbuild is also available if needed.
 echo "[1/5] Building Console SPA (apps/ma-console)..."
 (
   cd apps/ma-console
@@ -77,32 +76,6 @@ echo "[1/5] Building Console SPA (apps/ma-console)..."
   "$PNPM_BIN" typecheck
   "$PNPM_BIN" build
 )
-
-# 2. Build the builtin harness's worker bundle if missing or any source is newer than dist/worker.bundle.mjs.
-WORKER_STALE=0
-BUNDLE_PATH="harnesses/builtin/dist/worker.bundle.mjs"
-if [ ! -f "$BUNDLE_PATH" ]; then
-  WORKER_STALE=1
-else
-  for wf in harnesses/builtin/worker.mjs harnesses/builtin/build.mjs harnesses/builtin/runtime/*.mjs; do
-    if [ "$wf" -nt "$BUNDLE_PATH" ]; then
-      WORKER_STALE=1
-      break
-    fi
-  done
-fi
-if [ "$WORKER_STALE" -eq 1 ]; then
-  if [ -z "${ESBUILD_PATH:-}" ] && [ -d "$REPO_ROOT/apps/ma-console/node_modules" ]; then
-    ESBUILD_CAND="$(find "$REPO_ROOT/apps/ma-console/node_modules" -maxdepth 4 -path '*/node_modules/esbuild/lib/main.js' 2>/dev/null | head -n 1 || true)"
-    if [ -n "$ESBUILD_CAND" ]; then
-      export ESBUILD_PATH="$(dirname "$(dirname "$ESBUILD_CAND")")"
-    fi
-  fi
-  echo "[2/5] Building the builtin harness's worker bundle..."
-  (cd harnesses/builtin && "$NODE_BIN" build.mjs)
-else
-  echo "[2/5] Using existing $BUNDLE_PATH"
-fi
 
 LOCK=harnesses/mcode/core.lock.json
 if ! "$NODE_BIN" -e '
@@ -119,7 +92,7 @@ else
 fi
 
 # 3. Build oac-server binary.
-mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/console" "$INSTALL_DIR/harnesses/builtin/dist"
+mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/console"
 chmod 700 "$INSTALL_DIR/data"
 
 echo "[3/5] Building oac-server (sandbox_provider=$SANDBOX_PROVIDER)..."
@@ -163,13 +136,8 @@ fi
 mv "$INSTALL_DIR/console.new" "$INSTALL_DIR/console"
 rm -rf "$INSTALL_DIR/console.old"
 
-cp "$REPO_ROOT/harnesses/builtin/driver.mjs" "$INSTALL_DIR/harnesses/builtin/driver.mjs"
-cp "$REPO_ROOT/harnesses/builtin/web-fetch.mjs" "$INSTALL_DIR/harnesses/builtin/web-fetch.mjs"
-cp "$REPO_ROOT/harnesses/builtin/package.json" "$INSTALL_DIR/harnesses/builtin/package.json"
-cp "$REPO_ROOT/harnesses/builtin/dist/worker.bundle.mjs" "$INSTALL_DIR/harnesses/builtin/dist/worker.bundle.mjs"
-rm -rf "$INSTALL_DIR/harnesses/builtin/runtime" "$INSTALL_DIR/harnesses/builtin/node_modules"
-cp -r "$REPO_ROOT/harnesses/builtin/runtime" "$INSTALL_DIR/harnesses/builtin/runtime"
-rm -rf "$INSTALL_DIR/harnesses/mcode"
+rm -rf "$INSTALL_DIR/harnesses"
+mkdir -p "$INSTALL_DIR/harnesses"
 cp -r "$REPO_ROOT/harnesses/mcode" "$INSTALL_DIR/harnesses/mcode"
 rm -rf "$INSTALL_DIR/harnesses/mcode/node_modules"
 cp "$REPO_ROOT/harnesses/harnesses.json" "$INSTALL_DIR/harnesses/harnesses.json"

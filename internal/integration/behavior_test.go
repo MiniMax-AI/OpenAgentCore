@@ -311,7 +311,7 @@ func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behavio
 		t.Fatal(err)
 	}
 	if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
-		ModelAlias:    "builtin-mock",
+		ModelAlias:    "scripted",
 		ProviderType:  "anthropic-messages",
 		UpstreamModel: "claude-test",
 		BaseURL:       llm.srv.URL,
@@ -335,7 +335,7 @@ func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behavio
 		body := map[string]any{
 			"name":    name,
 			"harness": map[string]any{"id": decl.ID, "version": decl.Version},
-			"model":   map[string]any{"id": "builtin-mock"},
+			"model":   map[string]any{"id": "scripted"},
 			"tools": []map[string]any{
 				{"type": "agent_toolset_20260401"},
 				{
@@ -359,8 +359,8 @@ func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behavio
 		}
 		return resp["id"].(string)
 	}
-	agID := createAgent("builtin-agent", nil)
-	askConfirmAgID := createAgent("builtin-ask-agent", map[string]any{
+	agID := createAgent("toolset-agent", nil)
+	askConfirmAgID := createAgent("ask-agent", map[string]any{
 		"tools": []map[string]any{{
 			"type":           "agent_toolset_20260401",
 			"default_config": map[string]any{"enabled": true, "permission_policy": map[string]any{"type": "always_ask"}},
@@ -818,7 +818,7 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 
 			t.Run("OpenAICompletionsProtocol", func(t *testing.T) {
 				if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
-					ModelAlias:    "builtin-openai",
+					ModelAlias:    "scripted-openai",
 					ProviderType:  "openai-completions",
 					UpstreamModel: "gpt-test",
 					BaseURL:       llm.srv.URL,
@@ -826,8 +826,8 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				oaiAgID := createAgent("builtin-openai-agent", map[string]any{
-					"model": map[string]any{"id": "builtin-openai"},
+				oaiAgID := createAgent("openai-agent", map[string]any{
+					"model": map[string]any{"id": "scripted-openai"},
 				})
 				sidOAI := createSession(oaiAgID, "openai-protocol")
 				oSeq := headSeq(sidOAI)

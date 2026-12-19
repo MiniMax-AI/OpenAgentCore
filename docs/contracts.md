@@ -388,20 +388,19 @@ harness it bundles:
 
 ```json
 {"harnesses": [{
-  "id": "builtin",
-  "version": "0.2.0-beta.9",
-  "default": true,
-  "dir": "builtin",
+  "id": "mcode",
+  "version": "0.6.1",
+  "dir": "mcode",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
-  "worker": "dist/worker.bundle.mjs",
+  "worker": "worker.mjs",
   "protocol": 1,
-  "capabilities": ["custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
+  "capabilities": ["custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "sandbox_ops.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
   "model_protocols": ["anthropic-messages", "openai-completions"],
   "thinking": true,
   "idempotent_tools": ["read", "grep", "glob"],
   "driver_digest": "<sha256>",
   "worker_sha256": "<sha256>"
-}]}
+}], "retired": ["builtin", "minimax-code"]}
 ```
 
 | Field | Holds |
@@ -532,7 +531,7 @@ A driver reports each model request with a `span.model_request_end` event whose
 the only place the server reads tokens from. A driver that meters each physical attempt keys the
 event `mr:<call_id>:<attempt>`, so a retried or re-run request counts once.
 
-A driver reads two optional fields the server fills for it, both ignored by `builtin`: a
+A driver reads two optional fields the server fills for it: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),
 and a skill record's `mount_path` (where the dispatcher mounts that skill's files).
 

@@ -98,11 +98,9 @@ jobs:
         run: |
           harnesses/mcode/build/build-core.sh /tmp/mcode-checkout harnesses/mcode/core
           (cd harnesses/mcode && node --test)
-      # The end-to-end suites drive the real harness, so its worker bundle is built first.
       - name: Go tests of the remaining packages
         run: |
           sudo apt-get install -y --no-install-recommends ripgrep >/dev/null
-          node harnesses/builtin/build.mjs
           go test -count=1 \
             ./internal/automation \
             ./internal/config \
