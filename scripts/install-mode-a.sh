@@ -24,7 +24,14 @@ if [ -z "$OAC_MYSQL_DSN" ] && [ ! -f "$INSTALL_DIR/config.env" ]; then
   : "${OAC_MYSQL_ROOT_PASSWORD:?set OAC_MYSQL_DSN, or OAC_MYSQL_ROOT_PASSWORD in deploy/mode-a/.env for the MySQL of deploy/mode-a/docker-compose.mysql.yml}"
   OAC_MYSQL_DSN="root:${OAC_MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${OAC_MYSQL_PORT:-33306})/${OAC_MYSQL_DATABASE:-oac}"
 fi
-OAC_MSB_IMAGE="${OAC_MSB_IMAGE:-node:22-bookworm-slim}"
+# A microVM starts from the core image of this checkout's release, which has what an agent's
+# tools need (bash and rg for the mcode engine's grep and glob, Node.js, Python, git).
+RELEASE_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+OAC_MSB_IMAGE="${OAC_MSB_IMAGE:-${RELEASE_TAG:+ghcr.io/minimax-ai/openagentcore/core:$RELEASE_TAG}}"
+if [ "$SANDBOX_PROVIDER" = "microsandbox" ] && [ -z "$OAC_MSB_IMAGE" ]; then
+  echo "no release tag in this checkout to name the sandbox image by (git fetch --tags, or set OAC_MSB_IMAGE)" >&2
+  exit 1
+fi
 OAC_CACHE_DIR="${OAC_CACHE_DIR:-$HOME/.oac/cache}"
 MSB_OCI_IMAGE_DIR="${MSB_OCI_IMAGE_DIR:-}"
 
@@ -97,6 +104,20 @@ else
   echo "[2/5] Using existing $BUNDLE_PATH"
 fi
 
+LOCK=harnesses/mcode/core.lock.json
+if ! "$NODE_BIN" -e '
+  const fs = require("fs"), crypto = require("crypto");
+  const lock = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  for (const [f, sha] of Object.entries(lock.files)) {
+    const p = "harnesses/mcode/core/" + f;
+    if (!fs.existsSync(p) || crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex") !== sha) process.exit(1);
+  }' "$LOCK"; then
+  echo "[2/5] Building the mcode engine core..."
+  PATH="$(dirname "$NODE_BIN"):$PATH" harnesses/mcode/build/build-core.sh "$OAC_CACHE_DIR/minimax-code-$("$NODE_BIN" -p "require('./$LOCK').commit")" harnesses/mcode/core
+else
+  echo "[2/5] Using the mcode engine core in harnesses/mcode/core"
+fi
+
 # 3. Build oac-server binary.
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/console" "$INSTALL_DIR/harnesses/builtin/dist"
 chmod 700 "$INSTALL_DIR/data"
@@ -148,6 +169,9 @@ cp "$REPO_ROOT/harnesses/builtin/package.json" "$INSTALL_DIR/harnesses/builtin/p
 cp "$REPO_ROOT/harnesses/builtin/dist/worker.bundle.mjs" "$INSTALL_DIR/harnesses/builtin/dist/worker.bundle.mjs"
 rm -rf "$INSTALL_DIR/harnesses/builtin/runtime" "$INSTALL_DIR/harnesses/builtin/node_modules"
 cp -r "$REPO_ROOT/harnesses/builtin/runtime" "$INSTALL_DIR/harnesses/builtin/runtime"
+rm -rf "$INSTALL_DIR/harnesses/mcode"
+cp -r "$REPO_ROOT/harnesses/mcode" "$INSTALL_DIR/harnesses/mcode"
+rm -rf "$INSTALL_DIR/harnesses/mcode/node_modules"
 cp "$REPO_ROOT/harnesses/harnesses.json" "$INSTALL_DIR/harnesses/harnesses.json"
 "$INSTALL_DIR/bin/oac-server" -seal-harness-manifest "$INSTALL_DIR/harnesses/harnesses.json"
 
@@ -206,6 +230,10 @@ fi
 # oac-ctl sets the harness that agents naming none run with, unless config.env does. The
 # line this script wrote there before named that harness by its former id.
 sed -i '/^OAC_DEFAULT_HARNESS=minimax-code$/d' "$INSTALL_DIR/config.env"
+# The sandbox image this script wrote before has no rg. One left at that default moves on.
+if [ -n "$OAC_MSB_IMAGE" ]; then
+  sed -i "s|^OAC_MSB_IMAGE=node:22-bookworm-slim\$|OAC_MSB_IMAGE=$OAC_MSB_IMAGE|" "$INSTALL_DIR/config.env"
+fi
 
 echo "Mode-A installation complete at: $INSTALL_DIR"
 echo "  Control CLI : $INSTALL_DIR/bin/oac-ctl {start|stop|restart|status|health|logs}"
