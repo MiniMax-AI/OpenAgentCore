@@ -782,7 +782,7 @@ test('the core retries a model less when the runner has a fallback, and the last
   assert.deepEqual(drive.lastModelCall, { outcome: 'error', errorKind: 'auth' });
 });
 
-test('each model config is a provider of its own', () => {
-  assert.equal(providerOf({ model_alias: 'main', model: 'm' }), 'oac-model:main');
-  assert.notEqual(providerOf({ model_alias: 'main', model: 'm' }), providerOf({ model_alias: 'backup', model: 'm' }));
+test('the fallback model of a thread is a provider of its own, and its model keeps the one earlier histories name', () => {
+  assert.equal(providerOf({ model_alias: 'main', model: 'm' }, false), 'oac-model');
+  assert.equal(providerOf({ model_alias: 'backup', model: 'm' }, true), 'oac-model:backup');
 });

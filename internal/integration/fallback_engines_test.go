@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
 // modelGate is one model's endpoint in front of the scripted model: it fails a request with
@@ -307,36 +311,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 
 			t.Run("the same upstream model behind another endpoint is not sent the primary's signed thinking", func(t *testing.T) {
 				w.on(t)
-				var primaryPosts int
-				var mu sync.Mutex
-				primary := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-					if r.Method != http.MethodPost {
-						http.NotFound(rw, r)
-						return
-					}
-					mu.Lock()
-					primaryPosts++
-					n := primaryPosts
-					mu.Unlock()
-					if n > 1 {
-						fail500(rw)
-						return
-					}
-					rw.Header().Set("Content-Type", "text/event-stream")
-					fmt.Fprint(rw, sseAnthropicChunks([]map[string]any{
-						{"event": "message_start", "data": map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_p", "type": "message", "role": "assistant", "content": []any{}, "model": "same", "stop_reason": nil, "usage": map[string]any{"input_tokens": 8, "output_tokens": 2}}}},
-						{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "thinking", "thinking": ""}}},
-						{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "thinking_delta", "thinking": "PRIMARY-THOUGHT"}}},
-						{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "signature_delta", "signature": "PRIMARY-SIGNATURE"}}},
-						{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 0}},
-						{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "tool_use", "id": "toolu_same1", "name": "bash", "input": map[string]any{}}}},
-						{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": `{"command":"printf SAMEOK"}`}}},
-						{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 1}},
-						{"event": "message_delta", "data": map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use"}, "usage": map[string]any{"output_tokens": 9}}},
-						{"event": "message_stop", "data": map[string]any{"type": "message_stop"}},
-					}))
-				}))
-				t.Cleanup(primary.Close)
+				primary := newSignedPrimary(t, "toolu_same1", "printf SAMEOK", func(rw http.ResponseWriter, _ string) { fail500(rw) })
 				backup := newModelGate(t, w.scripted, always(0))
 				w.in.call("POST", "/v1/model_configs", map[string]any{"model_alias": "same-a", "provider_type": "anthropic-messages", "upstream_model": "same", "base_url": primary.URL, "api_key": "sk-a", "thinking_level": "low"}, 200)
 				w.model("same-b", "same", backup, map[string]any{"thinking_level": "low"})
@@ -346,24 +321,35 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				if len(sent) == 0 {
 					t.Fatal("the fallback was never asked")
 				}
-				var req struct {
-					Messages []struct {
-						Content json.RawMessage `json:"content"`
-					} `json:"messages"`
-				}
-				_ = json.Unmarshal([]byte(sent[0]), &req)
-				var thoughtAs []string
-				for _, m := range req.Messages {
-					var blocks []map[string]any
-					_ = json.Unmarshal(m.Content, &blocks)
-					for _, b := range blocks {
-						if raw, _ := json.Marshal(b); strings.Contains(string(raw), "PRIMARY-THOUGHT") {
-							thoughtAs = append(thoughtAs, fmt.Sprint(b["type"]))
-						}
-					}
-				}
+				thoughtAs := blockTypesHolding(sent[0], "PRIMARY-THOUGHT")
 				if strings.Contains(sent[0], "PRIMARY-SIGNATURE") || !reflect.DeepEqual(thoughtAs, []string{"text"}) {
 					t.Errorf("the fallback was sent the primary's thinking as %q:\n%s", thoughtAs, sent[0])
+				}
+			})
+
+			t.Run("a history whose records name the provider of earlier versions goes on with the model's thinking intact", func(t *testing.T) {
+				w.on(t)
+				var mu sync.Mutex
+				var second string
+				primary := newSignedPrimary(t, "toolu_kept1", "printf KEPTOK", func(rw http.ResponseWriter, body string) {
+					mu.Lock()
+					second = body
+					mu.Unlock()
+					rw.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(rw, sseAnthropicText("KEPT-DONE"))
+				})
+				backup := newModelGate(t, w.scripted, always(0))
+				w.in.call("POST", "/v1/model_configs", map[string]any{"model_alias": "kept-a", "provider_type": "anthropic-messages", "upstream_model": "kept", "base_url": primary.URL, "api_key": "sk-a", "thinking_level": "low"}, 200)
+				w.model("kept-b", "kept", backup, map[string]any{"thinking_level": "low"})
+				sid := w.session(w.agent("kept", "kept-a", "kept-b", nil), "run it")
+				in.waitFor(sid, "KEPT-DONE")
+				if got := w.recordProviders(sid); !reflect.DeepEqual(got, []string{"oac-model", "oac-model"}) {
+					t.Errorf("the model's records name the providers %q, want the one of earlier versions", got)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if got := blockTypesHolding(second, "PRIMARY-THOUGHT"); !reflect.DeepEqual(got, []string{"thinking"}) || !strings.Contains(second, "PRIMARY-SIGNATURE") || backup.posts() != 0 {
+					t.Errorf("the model was sent its own thinking as %q, and the fallback %d requests:\n%s", got, backup.posts(), second)
 				}
 			})
 
@@ -397,4 +383,93 @@ func fail500(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusInternalServerError)
 	fmt.Fprint(w, `{"type":"error","error":{"type":"api_error","message":"the endpoint answered 500"}}`)
+}
+
+// newSignedPrimary is a model's endpoint on the Messages protocol that answers its first request
+// with signed thinking and one bash call, and each later one with then.
+func newSignedPrimary(t *testing.T, callID, command string, then func(rw http.ResponseWriter, body string)) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.NotFound(rw, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		posts++
+		n := posts
+		mu.Unlock()
+		if n > 1 {
+			then(rw, string(body))
+			return
+		}
+		input, _ := json.Marshal(map[string]string{"command": command})
+		rw.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(rw, sseAnthropicChunks([]map[string]any{
+			{"event": "message_start", "data": map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_p", "type": "message", "role": "assistant", "content": []any{}, "model": "p", "stop_reason": nil, "usage": map[string]any{"input_tokens": 8, "output_tokens": 2}}}},
+			{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "thinking", "thinking": ""}}},
+			{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "thinking_delta", "thinking": "PRIMARY-THOUGHT"}}},
+			{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "signature_delta", "signature": "PRIMARY-SIGNATURE"}}},
+			{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 0}},
+			{"event": "content_block_start", "data": map[string]any{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "tool_use", "id": callID, "name": "bash", "input": map[string]any{}}}},
+			{"event": "content_block_delta", "data": map[string]any{"type": "content_block_delta", "index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(input)}}},
+			{"event": "content_block_stop", "data": map[string]any{"type": "content_block_stop", "index": 1}},
+			{"event": "message_delta", "data": map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use"}, "usage": map[string]any{"output_tokens": 9}}},
+			{"event": "message_stop", "data": map[string]any{"type": "message_stop"}},
+		}))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// blockTypesHolding gives the type of each content block of a Messages request that holds text.
+func blockTypesHolding(request, text string) []string {
+	var req struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	_ = json.Unmarshal([]byte(request), &req)
+	var types []string
+	for _, m := range req.Messages {
+		var blocks []map[string]any
+		_ = json.Unmarshal(m.Content, &blocks)
+		for _, b := range blocks {
+			if raw, _ := json.Marshal(b); strings.Contains(string(raw), text) {
+				types = append(types, fmt.Sprint(b["type"]))
+			}
+		}
+	}
+	return types
+}
+
+// recordProviders gives the provider each assistant record of the session's main thread names.
+func (w *fallbackWorld) recordProviders(sid string) []string {
+	w.in.t.Helper()
+	db, err := store.OpenMySQL(context.Background(), w.in.dsn)
+	if err != nil {
+		w.in.t.Fatal(err)
+	}
+	defer db.Close()
+	evs, err := store.NewEventStore(db, nil).Read(context.Background(), contracts.ThreadRef{SessionID: sid, ThreadID: "main"}, contracts.EventQuery{Types: []string{"agent.message"}})
+	if err != nil {
+		w.in.t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		var b struct {
+			Record struct {
+				Message struct {
+					Role     string `json:"role"`
+					Provider string `json:"provider"`
+				} `json:"message"`
+			} `json:"record"`
+		}
+		if json.Unmarshal(ev.Body, &b) == nil && b.Record.Message.Role == "assistant" {
+			out = append(out, b.Record.Message.Provider)
+		}
+	}
+	return out
 }

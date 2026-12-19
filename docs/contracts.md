@@ -387,7 +387,8 @@ sandbox to a dispatcher and its worker (`work.generation`). A lease is valid whi
   credentials or a model it does not have. The runner then goes on with the agent's
   [fallback model](#fallback-model) if it has one. `drive` params carry
   `"model_fallback": true` when the runner would, so a driver may end the drive at the
-  model's first failure instead of retrying it.
+  model's first failure instead of retrying it, and `"on_fallback_model": true` when `llm`
+  is the fallback model.
 - **Shutdown.** A runner that is shutting down cancels the turns still running and releases
   their leases without counting an attempt. Another runner can claim them at once.
 

@@ -34,10 +34,11 @@ function resolveThinking(llm, api) {
 }
 
 // The core sends signed thinking back as it is to a model of the same provider and protocol,
-// and as text to any other. Each model config is a provider of its own, since another endpoint
-// of the same upstream model cannot verify the signature.
-export function providerOf(llm) {
-  return llm.model_alias ? `oac-model:${llm.model_alias}` : 'oac-model';
+// and as text to any other. A thread's fallback model is a provider of its own, since another
+// endpoint of the same upstream model cannot verify the primary's signatures, nor the primary
+// the fallback's. The primary keeps the id every earlier history was written with.
+export function providerOf(llm, onFallback) {
+  return onFallback ? `oac-model:${llm.model_alias}` : 'oac-model';
 }
 
 const RETRIES_BEFORE_FALLBACK = { maxRetries: 1, maxRetryElapsedMs: 20_000 };
@@ -91,7 +92,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
     id: llm.model,
     name: llm.model,
     api,
-    provider: providerOf(llm),
+    provider: providerOf(llm, drive.onFallbackModel),
     baseUrl: llm.base_url,
     reasoning: thinking.reasoning,
     input: takesImages ? ['text', 'image'] : ['text'],

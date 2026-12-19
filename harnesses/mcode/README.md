@@ -50,9 +50,9 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
   `tpm_rate_limited`, `usage_limit`, `credits_exhausted`, `auth` or `not_found`. When the
   runner has a fallback to go on with, the core tries a request that may pass once more,
   within 20 seconds, instead of its usual ten times over five minutes. Without one, its
-  retries are as before. Each model config is a provider of its own to the core,
-  so a model's signed thinking is sent back only to the config that made it, and reaches any
-  other, the same upstream model behind another endpoint included, as text.
+  retries are as before. The fallback model is a provider of its own to the core, so signed
+  thinking goes back only to whichever of the two made it, and reaches the other, the same
+  upstream model behind another endpoint included, as text.
 - Thinking as the model config asks. A level the core knows, `xhigh` and `max`
   included, reaches the model as that level. Any other word reaches an OpenAI-protocol
   model as it is and an Anthropic-protocol model as `medium`.

@@ -543,7 +543,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		}
 	}()
 
-	runOnce := func(isolate bool, suffix string, isRetryAttempt bool, llmCfg contracts.DriverLLMConfig, modelFallback bool) driveAttemptOutcome {
+	runOnce := func(isolate bool, suffix string, isRetryAttempt bool, llmCfg contracts.DriverLLMConfig, modelFallback, onFallback bool) driveAttemptOutcome {
 		if !decl.SupportsResumeByCallID {
 			skip, pErr := PrepareNonResumableDrive(ctx, r.events, r.doorbell, ref, ownership)
 			if pErr != nil {
@@ -601,6 +601,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 			LLM:             llmCfg,
 			Sandbox:         &contracts.DriveSandbox{Workspace: contracts.SandboxWorkspace, Home: contracts.SandboxHome},
 			ModelFallback:   modelFallback,
+			OnFallbackModel: onFallback,
 		})
 		if tel != nil && tel.Metrics != nil {
 			modelLabel := telemetry.NormalizeModelLabel(llmCfg.Model)
@@ -638,19 +639,19 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 			!r.isShuttingDown() &&
 			(errors.Is(o.err, harness.ErrDriverProcessExited) || errors.Is(o.err, harness.ErrCoTenantProcessKilled))
 	}
-	driveOn := func(cfg contracts.DriverLLMConfig, modelFallback bool, attempt, isolatedRetry string) driveAttemptOutcome {
-		outcome := runOnce(isolated, attempt, false, cfg, modelFallback)
+	driveOn := func(cfg contracts.DriverLLMConfig, modelFallback, onFallback bool, attempt, isolatedRetry string) driveAttemptOutcome {
+		outcome := runOnce(isolated, attempt, false, cfg, modelFallback, onFallback)
 		if needsIsolatedRetry(outcome) {
 			isolated = true
-			outcome = runOnce(true, isolatedRetry, true, cfg, modelFallback)
+			outcome = runOnce(true, isolatedRetry, true, cfg, modelFallback, onFallback)
 		}
 		return outcome
 	}
 	var outcome driveAttemptOutcome
 	if onFallback {
-		outcome = driveOn(fallbackCfg, false, FirstAttempt, IsolatedRetry)
+		outcome = driveOn(fallbackCfg, false, true, FirstAttempt, IsolatedRetry)
 	} else {
-		outcome = driveOn(llmCfg, hasFallback, FirstAttempt, IsolatedRetry)
+		outcome = driveOn(llmCfg, hasFallback, false, FirstAttempt, IsolatedRetry)
 	}
 
 	if hasFallback && !onFallback &&
@@ -669,7 +670,7 @@ func (r *Runner) executeClaim(claim *contracts.RunClaim) {
 		})
 		switch {
 		case wErr == nil:
-			outcome = driveOn(fallbackCfg, false, FallbackAttempt, FallbackIsolatedRetry)
+			outcome = driveOn(fallbackCfg, false, true, FallbackAttempt, FallbackIsolatedRetry)
 		case errors.As(wErr, new(*store.OwnershipLostError)):
 			outcome = driveAttemptOutcome{err: wErr}
 		}

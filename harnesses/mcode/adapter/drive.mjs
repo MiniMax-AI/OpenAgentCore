@@ -23,6 +23,7 @@ export function newDrive(params, peer) {
     coreSessionId: ref.threadId === 'main' ? ref.sessionId : `${ref.sessionId}/${ref.threadId}`,
     llm: params.llm || {},
     modelFallback: params.model_fallback === true,
+    onFallbackModel: params.on_fallback_model === true,
     lastModelCall: null,
     holdMs: Number(params.hold_ms) > 0 ? Number(params.hold_ms) : 30_000,
     resultTimeoutMs: Number(params.result_timeout_ms) > 0 ? Number(params.result_timeout_ms) : 120_000,
