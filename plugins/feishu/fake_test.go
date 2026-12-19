@@ -29,8 +29,8 @@ type fakeFeishu struct {
 	handlers  map[string]func(context.Context, Message) error
 	replies   []fakeReply
 	notices   []struct{ root, text string }
-	noticeErr error // simulated lost answer, after the reply reached the topic
-	dropAck   bool  // the next update reaches Feishu but its acknowledgement is lost
+	noticeErr error
+	dropAck   bool
 	byUUID    map[string]string
 	cards     map[string][]string    // card message ID -> every version, oldest first
 	failSend  error                  // makes ReplyCard and UpdateCard fail
@@ -252,8 +252,8 @@ type fakeServer struct {
 	sandbox  bool   // whether the installation has a sandbox online
 	full     string // set: uploads are refused with this message
 	down     int    // not 0: user messages are not taken, the server answers 503 and counts here
-	reject   string // path on which to refuse a POST
-	slowStop bool   // an interrupt stops the turn when the test emits it, not at once
+	reject   string
+	slowStop bool // an interrupt stops the turn when the test emits it, not at once
 }
 
 type fakeFile struct {

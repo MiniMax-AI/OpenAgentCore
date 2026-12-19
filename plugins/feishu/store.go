@@ -238,26 +238,26 @@ const (
 	kindCommand     = "command"     // body is the command
 	kindUnsupported = "unsupported" // too long: answered with a note
 
-	stateNew     = "new"       // stored, nothing sent yet
-	stateQueued  = "queued"    // has its card, is to be posted
-	statePosting = "posting"   // being posted to the session
-	stateRunning = "running"   // posted; its turn is being followed
-	stateNotice  = "notifying" // card delivered; only the topic mention remains
+	stateNew     = "new"     // stored, nothing sent yet
+	stateQueued  = "queued"  // has its card, is to be posted
+	statePosting = "posting" // being posted to the session
+	stateRunning = "running" // posted; its turn is being followed
+	stateNotice  = "notifying"
 	stateDone    = "done"
 )
 
 // message is a row of plugin_feishu_messages: an inbound message and the turn it became.
 type message struct {
 	ID         int64
-	Notify     bool // this bot has topic mentions on and this is a group
+	Notify     bool
 	MessageID  string
 	SenderID   string
 	Kind, Body string
 	State      string
 	Outcome    string
-	NoticeID   string // a reply to the mention also belongs to this topic
-	QuestionAt int64  // first attempt to show the question on the card
-	NoticeAt   int64  // start of the reply UUID window, independent of task duration
+	NoticeID   string
+	QuestionAt int64
+	NoticeAt   int64
 	SessionID  string
 	CardID     string // the message ID of the card that answers it
 	ThreadID   string // the thread of the incoming message or the first reply

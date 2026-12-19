@@ -134,8 +134,6 @@ func (v view) answer() string {
 	return v.Text
 }
 
-// Use the same signal for the orange question card and the next reply in its topic.
-// A question is a normal answer. It grants no tool permissions.
 func questionBody(text string) (string, bool) {
 	head, rest, _ := strings.Cut(text, "\n")
 	switch strings.Trim(head, " #*：:「」\r") {

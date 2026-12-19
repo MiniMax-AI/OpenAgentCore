@@ -228,7 +228,6 @@ func (c *composer) quote(conv *conversation, parentID string, fresh bool) (lines
 	if parentID == "" {
 		return nil, nil
 	}
-	// A reply to a mention refers to the same answer as a reply to its card.
 	var of, session string
 	err = c.s.db.QueryRowContext(c.ctx, `SELECT message_id, session_id FROM plugin_feishu_messages
 		WHERE bot_id = ? AND ? IN (message_id, card_id, notice_id) AND start_seq > 0 LIMIT 1`, conv.BotID, parentID).Scan(&of, &session)

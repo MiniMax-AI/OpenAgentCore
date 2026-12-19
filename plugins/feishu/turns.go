@@ -102,7 +102,6 @@ func (s *Service) advance(convID int64, wait bool) {
 			s.follow(rt, conv, *m)
 			running = m.ID
 		}
-		// A previous card may still be settling its outcome, e.g. a merged turn.
 		if m.State == stateNotice && (running == 0 || m.StartSeq == 0) {
 			if err := s.notifyTopic(rt.ctx, rt, conv, m); err != nil {
 				s.retryLater(rt, m, "notified", err)
