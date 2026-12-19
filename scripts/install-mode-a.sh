@@ -104,8 +104,6 @@ else
   echo "[2/5] Using existing $BUNDLE_PATH"
 fi
 
-# 2b. Build the mcode engine's core from the MiniMax Code tag core.lock.json pins, as the image
-# and CI build it, unless the core in the checkout already matches the lock.
 LOCK=harnesses/mcode/core.lock.json
 if ! "$NODE_BIN" -e '
   const fs = require("fs"), crypto = require("crypto");
