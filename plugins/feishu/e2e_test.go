@@ -22,7 +22,7 @@ import (
 // TestAgainstARealServer runs the plugin against a real oac-server: the server is built from
 // this tree and started with -plugin, a scripted model and the fake sandbox; only Feishu is
 // faked. It needs MySQL (see internal/testmysql), node, and the mcode core of this tree built
-// in harnesses/mcode/core (see harnesses/mcode/README.md):
+// in harnesses/mcode/core (harnesses/mcode/build builds it):
 //
 //	OAC_FEISHU_E2E=1 go test ./plugins/feishu -run RealServer -v
 //

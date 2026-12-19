@@ -50,10 +50,8 @@ func repoManifest(t *testing.T, extra ...ManifestEntry) string {
 	return path
 }
 
-// The repository's manifest, sealed, loads every harness it lists. Each one's declaration
-// carries what its capabilities decide, and its driver answers the handshake and serves many
-// sessions from one process. The mcode core is built apart from a checkout (CI builds it from
-// the locked tag); without it the test skips.
+// The repository's manifest, sealed, loads every harness it lists, and each driver answers the
+// handshake and serves many sessions from one process. Without the mcode core built, it skips.
 func TestRepoManifestLoadsAndItsDriversAnswerTheHandshake(t *testing.T) {
 	if _, err := os.Stat("../../harnesses/mcode/core/harness.mjs"); err != nil {
 		t.Skip("the mcode core is not built (harnesses/mcode/core)")

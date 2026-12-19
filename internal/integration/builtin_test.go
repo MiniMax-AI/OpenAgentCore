@@ -671,7 +671,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				llm.mu.Lock()
 				last := llm.requests["toolless"]
 				llm.mu.Unlock()
-				// Offered no tool but the ones the engine always offers.
 				tools, _ := last["tools"].([]any)
 				var offered []string
 				for _, tool := range tools {
@@ -682,7 +681,6 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				if len(offered) > 0 {
 					t.Errorf("the model was offered %v", offered)
 				}
-				// The model's call to bash came back as an error, and nothing allowed it.
 				refused := false
 				for _, msg := range last["messages"].([]any) {
 					content, _ := msg.(map[string]any)["content"].([]any)

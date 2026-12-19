@@ -673,7 +673,6 @@ func TestSessionsOnTwoHarnessesRunAtOnce(t *testing.T) {
 	}
 }
 
-// sessionsOnTwoHarnessesRunAtOnce runs sessions on the test harness and on the row's engine.
 func sessionsOnTwoHarnessesRunAtOnce(t *testing.T, row engineRow) {
 	st := newTestStack(t, nil, row.harness(t))
 	llm := newScriptedAnthropicServer(t)
