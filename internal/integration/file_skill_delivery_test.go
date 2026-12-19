@@ -96,7 +96,6 @@ func TestEndToEndDispatcherFileMountAndMiniMaxSkillDelivery(t *testing.T) {
 	}
 	agentID := agBody["id"].(string)
 
-	// The skill registry gives a driver's runner.skills.getSkills the SKILL.md.
 	recs, err := st.skills.GetSkills(ctx, "grp_g6", []contracts.SkillRef{{Name: "my-check", Version: "1"}})
 	if err != nil || len(recs) != 1 || !strings.Contains(recs[0].SkillMd, "Verify all steps carefully.") {
 		t.Fatalf("SkillRegistry resolution failed: %+v err=%v", recs, err)

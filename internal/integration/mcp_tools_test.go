@@ -246,8 +246,7 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		}
 	})
 
-	// An mcp_toolset that states no policy asks. (The built-in toolset that states none
-	// allows: TestBehaviorMatrixOnEachEngine runs its tools with such an agent.)
+	// An mcp_toolset that states no policy asks.
 	t.Run("with no policy stated, a call waits for the user", func(t *testing.T) {
 		sid := session("unstated", []map[string]any{{
 			"type": "mcp_toolset", "mcp_server_name": "docs",

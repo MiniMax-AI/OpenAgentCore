@@ -11,8 +11,6 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
 
-// repoManifest gives a sealed copy of the repository's manifest, next to links to the
-// harnesses it lists, with the given entries added.
 func repoManifest(t *testing.T, extra ...ManifestEntry) string {
 	t.Helper()
 	repo, err := filepath.Abs("../../harnesses")
@@ -81,8 +79,6 @@ func TestRepoManifestLoadsAndItsDriversAnswerTheHandshake(t *testing.T) {
 	}
 }
 
-// node comes from the flag, the environment or PATH, never from a version manager's
-// directory under the home of whoever runs the server.
 func TestNodeIsNotLookedUpUnderHome(t *testing.T) {
 	home := t.TempDir()
 	full := filepath.Join(home, ".local/share/fnm/node-versions/v24.0.0/installation/bin/node")

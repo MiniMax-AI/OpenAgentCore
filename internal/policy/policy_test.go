@@ -312,7 +312,6 @@ func TestHTTPGuard3xxActiveSessionAndReviewOutputRecordEnvelope(t *testing.T) {
 		t.Fatalf("expected waking idle session at cap to hit 429, got %+v", err)
 	}
 
-	// ReviewOutputEvents handles a driver's record.message.content envelope + agent.mcp_tool_use/custom_tool_use
 	rev := SafetyReviewerFunc(func(_ context.Context, req SafetyReviewRequest) (*SafetyReviewDecision, error) {
 		if req.Stage == "stream_output" && req.Content == "bad_text" {
 			return &SafetyReviewDecision{Verdict: VerdictBlock, Reason: "blocked"}, nil

@@ -1879,7 +1879,6 @@ type SkillRecord struct {
 	Description string `json:"description"`
 	SkillMd     string `json:"skillMd"`
 	// MountPath is where the dispatcher mounts this skill's files, "/mnt/session/skills/<slug>".
-	// A driver may tell the model where a skill's files are.
 	MountPath string `json:"mount_path,omitempty"`
 }
 
@@ -2141,8 +2140,7 @@ type DriverLLMConfig struct {
 	MaxTokens     int               `json:"max_tokens,omitempty"`
 	Reasoning     *bool             `json:"reasoning,omitempty"`
 	// InputModalities are the model's input modalities (from Info.Modalities.Input), e.g.
-	// ["text","image"]; absent when the model info does not state them. A driver reads it to decide
-	// whether to pass a user's image to the model.
+	// ["text","image"]; absent when the model info does not state them.
 	InputModalities []string `json:"input_modalities,omitempty"`
 }
 

@@ -398,7 +398,6 @@ func newFakeServer(t *testing.T) *fakeServer {
 		if ev.Type == "user.message" {
 			sess.posted(req.Events[0])
 		}
-		// An engine stops a running turn on an interrupt, taking in what waits first.
 		if ev.Type == "user.interrupt" && running && !s.slowStop {
 			sess.take()
 			s.append(sess, json.RawMessage(`{"type":"session.status_idle","stop_reason":{"type":"interrupted"}}`))

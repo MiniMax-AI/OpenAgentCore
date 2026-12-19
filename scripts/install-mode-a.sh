@@ -67,7 +67,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 1. Build Console SPA (apps/ma-console).
 echo "[1/5] Building Console SPA (apps/ma-console)..."
 (
   cd apps/ma-console
