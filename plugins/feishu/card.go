@@ -127,15 +127,29 @@ func pick(english bool, zh, en string) string {
 
 func grey(s string) string { return "<font color='grey'>" + s + "</font>" }
 
+func (v view) answer() string {
+	if v.Text == "" {
+		return v.Before
+	}
+	return v.Text
+}
+
+func questionBody(text string) (string, bool) {
+	head, rest, _ := strings.Cut(text, "\n")
+	switch strings.Trim(head, " #*：:「」\r") {
+	case "需要你补充信息", "Input needed":
+		rest = strings.TrimSpace(rest)
+		return rest, rest != ""
+	}
+	return "", false
+}
+
 // cardText is a turn's status line, its colour, and what it has to say. reason is the cause
 // of a failure in plain words, or for a waiting card what the turn waits for.
 func cardText(english bool, status string, v view, reason string) (title, color, body string) {
 	total := v.Skipped + len(v.Steps)
 	var notice string
-	text := v.Text
-	if text == "" {
-		text = v.Before
-	}
+	text := v.answer()
 	text = markdownImage.ReplaceAllStringFunc(text, func(m string) string {
 		alt := markdownImage.FindStringSubmatch(m)[1]
 		return pick(english, "（图片："+alt+"）", "(image: "+alt+")")
@@ -167,13 +181,9 @@ func cardText(english bool, status string, v view, reason string) (title, color,
 	case cardCompleted:
 		title, color = pick(english, "已完成", "Done"), "green"
 		body = text
-		// A question is a normal answer. It grants no tool permissions.
-		if head, rest, ok := strings.Cut(text, "\n"); ok && strings.TrimSpace(rest) != "" {
-			switch strings.Trim(head, " #*：:「」\r") {
-			case "需要你补充信息", "Input needed":
-				title, color = pick(english, "需要你补充信息", "Input needed"), "orange"
-				body, notice = strings.TrimSpace(rest), grey(pick(english, "直接回复这条消息即可继续。", "Reply here to continue."))
-			}
+		if question, ok := questionBody(text); ok {
+			title, color = pick(english, "需要你补充信息", "Input needed"), "orange"
+			body, notice = question, grey(pick(english, "直接回复这条消息即可继续。", "Reply here to continue."))
 		}
 		if body == "" {
 			body = pick(english, "已完成处理。", "Finished.")

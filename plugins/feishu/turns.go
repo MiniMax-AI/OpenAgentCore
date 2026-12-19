@@ -3,7 +3,6 @@ package feishu
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,7 +21,7 @@ const cardSendWindow = time.Hour
 // sweep looks again at every conversation with unfinished messages. It is what resumes work
 // after a restart and retries what failed for a while: Feishu or the server not answering.
 func (s *Service) sweep() {
-	rows, err := s.db.QueryContext(s.ctx, "SELECT DISTINCT conversation_id FROM plugin_feishu_messages WHERE state IN ('new', 'queued', 'posting', 'running')")
+	rows, err := s.db.QueryContext(s.ctx, "SELECT DISTINCT conversation_id FROM plugin_feishu_messages WHERE state IN ('new', 'queued', 'posting', 'running', 'notifying')")
 	if err != nil {
 		return
 	}
@@ -76,6 +75,7 @@ func (s *Service) advance(convID int64, wait bool) {
 		return
 	}
 	var running int64 // the latest message that is running
+	notify := b.notifiesIn(conv)
 	for i := range open {
 		m := &open[i]
 		if m.State == stateNew {
@@ -99,8 +99,14 @@ func (s *Service) advance(convID int64, wait bool) {
 				return
 			}
 		case stateRunning:
-			s.follow(rt, conv, *m)
+			s.follow(rt, conv, *m, notify)
 			running = m.ID
+		}
+		earlierMayStillMerge := running != 0 && !m.rejected()
+		if m.State == stateNotice && !earlierMayStillMerge {
+			if err := s.notifyTopic(rt.ctx, rt, conv, m, notify); err != nil {
+				s.retryLater(rt, m, "notified", err)
+			}
 		}
 	}
 }
@@ -183,7 +189,7 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 	}
 	stopped := map[string]bool{}
 	for _, prev := range open {
-		if prev.ID < m.ID && prev.SessionID != "" && !stopped[prev.SessionID] {
+		if prev.ID < m.ID && prev.State != stateNotice && prev.SessionID != "" && !stopped[prev.SessionID] {
 			if err := s.oac.interrupt(ctx, rt.group, prev.SessionID); err != nil && refused(err) == nil {
 				return "", err
 			}
@@ -212,12 +218,16 @@ func (s *Service) runCommand(ctx context.Context, rt *runtime, conv *conversatio
 //
 // It is a plain sentence on purpose. A bracketed line of key=value pairs reads to a model
 // like the context some other product injects, and one model then answered as that product.
-func sourceLine(conv *conversation, m *message) string {
+func sourceLine(conv *conversation, m *message, notify bool) string {
 	where := "a Feishu private chat"
 	if conv.ChatType != "p2p" {
 		where = "a topic of a Feishu group"
 	}
-	return fmt.Sprintf(sourceHead+"%s %s from %s). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	line := fmt.Sprintf(sourceHead+"%s %s from %s). Ask follow-up questions in plain text with 'Input needed' on its own first line. Do not call ask_user. Your final reply is delivered there automatically.", where, postedMarker(m), m.SenderID)
+	if notify {
+		line += " The plugin mentions people for you. Do not tag anyone or send a separate reminder. Use 'Input needed' for confirmation requests too."
+	}
+	return line
 }
 
 const sourceHead = "This message was sent to you in "
@@ -228,14 +238,16 @@ func postedMarker(m *message) string { return "(message " + m.MessageID + "," }
 // the conversation has none, and starts following it. An error means: try again later.
 // A refusal by the server is final and goes on the card.
 func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conversation, m *message) error {
+	notify := b.notifiesIn(conv)
 	fail := func(ae *apiError) error {
 		s.posted(m)
 		reason := pick(rt.english,
 			"OAC 无法处理这条消息（HTTP %d），请检查 Agent 和环境配置。",
 			"OAC could not accept the message (HTTP %d). Check the agent and environment.")
-		_ = rt.ops.UpdateCard(ctx, m.CardID, turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status)))
-		_, err := s.setMessage(ctx, m, stateDone, cardFailed, m.State)
-		return err
+		m.SessionID = conv.SessionID
+		card := turnCard(rt.english, cardFailed, view{}, fmt.Sprintf(reason, ae.Status))
+		err := s.thrice(ctx, func() error { return rt.ops.UpdateCard(ctx, m.CardID, card) })
+		return s.finishCard(ctx, m, cardFailed, err == nil, notify)
 	}
 	// A message found in "posting" was being posted when the plugin stopped: it may be in
 	// the session already.
@@ -246,10 +258,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		}
 		m.StartSeq = seq
 	}
-	in := stored{Kind: "text", Content: toJSON(map[string]string{"text": m.Body})}
-	if m.Kind == kindMessage {
-		_ = json.Unmarshal([]byte(m.Body), &in)
-	}
+	in := m.input()
 	for attempt := 0; m.StartSeq == 0; attempt++ {
 		fresh := conv.SessionID == ""
 		if fresh {
@@ -273,7 +282,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 		// What the message carries is fetched and attached before the message is posted. All
 		// of it can be done again, as after a restart: a file the session has is not
 		// attached twice, and the note has one uuid.
-		out, err := s.compose(ctx, rt, conv, m, in, fresh)
+		out, err := s.compose(ctx, rt, conv, m, in, fresh, notify)
 		if err == nil && out.note != "" {
 			target, inThread := replyTo(conv, m)
 			if _, _, err = rt.ops.ReplyCard(ctx, target, inThread, plainNote(out.note), cardUUID(m.MessageID+" note")); errors.Is(err, ErrRefused) {
@@ -307,7 +316,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 	if _, err := s.setMessage(ctx, m, stateRunning, "", statePosting); err != nil {
 		return err
 	}
-	s.follow(rt, conv, *m)
+	s.follow(rt, conv, *m, notify)
 	return nil
 }
 
@@ -316,7 +325,7 @@ func (s *Service) startTurn(ctx context.Context, rt *runtime, b *bot, conv *conv
 // so a turn's answer is on one card. One goroutine per message; calling it again for the same
 // message does nothing. All it needs is in the message's row, so a message found running
 // after a restart is followed the same way.
-func (s *Service) follow(rt *runtime, conv *conversation, m message) {
+func (s *Service) follow(rt *runtime, conv *conversation, m message, notify bool) {
 	s.mu.Lock()
 	if s.following[m.ID] != nil {
 		s.mu.Unlock()
@@ -327,7 +336,7 @@ func (s *Service) follow(rt *runtime, conv *conversation, m message) {
 	s.mu.Unlock()
 
 	s.spawn(func() {
-		finished := s.followTurn(ctx, rt, &m)
+		finished := s.followTurn(ctx, rt, &m, notify)
 		cancel()
 		s.mu.Lock()
 		delete(s.following, m.ID)
@@ -338,7 +347,7 @@ func (s *Service) follow(rt *runtime, conv *conversation, m message) {
 	})
 }
 
-func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (finished bool) {
+func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message, notify bool) (finished bool) {
 	events := make(chan sessionEvent, 64)
 	gone := make(chan error, 1)
 	go func() {
@@ -359,6 +368,17 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 	engineRemoved := false
 	finish := func(status, reason string) bool {
 		card, plain := turnCard(rt.english, status, v, reason), plainCard(rt.english, status, v, reason)
+		// Feishu can display a question before acknowledging the update. Remember
+		// the first attempt across restarts so a reply in between still counts.
+		if _, question := questionBody(v.answer()); notify && status == cardCompleted && question {
+			status = outcomeQuestion
+			if m.QuestionFirstAttemptAt == 0 {
+				m.QuestionFirstAttemptAt = now()
+				if ok, err := s.setMessage(ctx, m, stateRunning, "", stateRunning); err != nil || !ok {
+					return false
+				}
+			}
+		}
 		// The final card matters most. Feishu not answering is waited out: the turn stays
 		// open and the sweep comes back to it. A card Feishu refuses is sent once more as
 		// plain text, so that what it cannot draw does not leave the person with "working";
@@ -371,7 +391,7 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			if err == nil || errors.Is(err, ErrRefused) {
-				break
+				return s.finishCard(ctx, m, status, err == nil, notify) == nil
 			}
 			if attempt == 4 {
 				log.Printf("feishu: bot %s: the final card of message %s is not updated yet, will try again: %v", rt.id, m.MessageID, err)
@@ -383,8 +403,6 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 			case <-time.After(s.cardEvery):
 			}
 		}
-		_, err := s.setMessage(ctx, m, stateDone, status, stateRunning)
-		return err == nil
 	}
 	for {
 		select {
@@ -427,6 +445,9 @@ func (s *Service) followTurn(ctx context.Context, rt *runtime, m *message) (fini
 				continue
 			}
 			v.apply(ev)
+			if notify && ev.Type == "agent.message" {
+				v.Text = withoutMentions(v.Text)
+			}
 			dirty = true
 			if ev.Type == "session.error" && ev.Error != nil && ev.Error.Type == contracts.SessionErrorHarnessNotInstalled {
 				engineRemoved = true

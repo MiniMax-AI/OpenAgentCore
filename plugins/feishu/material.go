@@ -234,10 +234,9 @@ func (c *composer) quote(conv *conversation, parentID string, fresh bool) (lines
 	if parentID == "" {
 		return nil, nil
 	}
-	// The parent as the plugin knows it: a message it passed on, or the card of one.
-	var of, card, session string
-	err = c.s.db.QueryRowContext(c.ctx, `SELECT message_id, card_id, session_id FROM plugin_feishu_messages
-		WHERE bot_id = ? AND (message_id = ? OR card_id = ?) AND start_seq > 0 LIMIT 1`, conv.BotID, parentID, parentID).Scan(&of, &card, &session)
+	var of, session string
+	err = c.s.db.QueryRowContext(c.ctx, `SELECT message_id, session_id FROM plugin_feishu_messages
+		WHERE bot_id = ? AND ? IN (message_id, card_id, notice_id) AND start_seq > 0 LIMIT 1`, conv.BotID, parentID).Scan(&of, &session)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -246,7 +245,7 @@ func (c *composer) quote(conv *conversation, parentID string, fresh bool) (lines
 	// message. When the first one is someone else's, the session is told it once, at its start.
 	case conv.ChatType != "p2p" && parentID == conv.Topic && (known || !fresh):
 		return nil, nil
-	case known && session == c.session && card == parentID:
+	case known && session == c.session && of != parentID:
 		return []string{"It replies to your answer to message " + of + "."}, nil
 	case known && session == c.session:
 		return []string{"It replies to message " + parentID + ", which is above in this conversation."}, nil
@@ -311,7 +310,7 @@ type outbound struct {
 //
 // The result is kept until the message is posted (see posted): posting may have to be
 // tried many times, and composing again would download everything from Feishu again.
-func (s *Service) compose(ctx context.Context, rt *runtime, conv *conversation, m *message, in stored, fresh bool) (*outbound, error) {
+func (s *Service) compose(ctx context.Context, rt *runtime, conv *conversation, m *message, in stored, fresh, notify bool) (*outbound, error) {
 	s.mu.Lock()
 	out := s.composed[m.ID]
 	s.mu.Unlock()
@@ -319,7 +318,7 @@ func (s *Service) compose(ctx context.Context, rt *runtime, conv *conversation, 
 		return out, nil
 	}
 	c := &composer{s: s, ctx: ctx, rt: rt, session: conv.SessionID}
-	text := []string{sourceLine(conv, m)}
+	text := []string{sourceLine(conv, m, notify)}
 	quoted, err := c.quote(conv, in.ParentID, fresh)
 	if err != nil {
 		return nil, err

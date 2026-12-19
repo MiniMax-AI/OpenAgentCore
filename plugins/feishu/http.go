@@ -122,6 +122,7 @@ type botView struct {
 	Direct          bool        `json:"direct"`
 	Groups          bool        `json:"groups"`
 	CLI             bool        `json:"cli"`
+	Notify          bool        `json:"notify"`
 	Connection      *connection `json:"connection,omitempty"`
 	VerificationURL string      `json:"verification_url,omitempty"`
 	ExpiresAt       string      `json:"expires_at,omitempty"`
@@ -138,7 +139,7 @@ func iso(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02T1
 
 func (s *Service) present(b *bot) botView {
 	v := botView{ID: b.ID, Status: b.Status, Error: b.Error, Name: b.Name, AppID: b.AppID, Brand: b.Brand, Agent: b.AgentID,
-		EnvironmentID: b.EnvironmentID, Direct: b.Direct, Groups: b.Groups, CLI: b.CLI, CreatedAt: iso(b.CreatedAt)}
+		EnvironmentID: b.EnvironmentID, Direct: b.Direct, Groups: b.Groups, CLI: b.CLI, Notify: b.Notify, CreatedAt: iso(b.CreatedAt)}
 	if b.Status == botPending {
 		v.VerificationURL, v.ExpiresAt, v.Interval = b.VerificationURL, iso(b.ExpiresAt), b.Interval
 	}
@@ -172,6 +173,7 @@ type botRequest struct {
 	Groups        *bool   `json:"groups"`
 	Enabled       *bool   `json:"enabled"`
 	CLI           *bool   `json:"cli"`
+	Notify        *bool   `json:"notify"`
 	AppID         string  `json:"app_id"`
 	AppSecret     string  `json:"app_secret"`
 	Brand         string  `json:"brand"`
@@ -189,7 +191,7 @@ func readRequest(r *http.Request) (botRequest, error) {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		return req, invalid("The request body is not valid: %v. Fields: agent, environment_id, direct, groups, enabled, cli, app_id, app_secret, brand.", err)
+		return req, invalid("The request body is not valid: %v. Fields: agent, environment_id, direct, groups, enabled, cli, notify, app_id, app_secret, brand.", err)
 	}
 	return req, nil
 }
@@ -213,6 +215,10 @@ func (s *Service) createBot(r *http.Request, group string) (any, error) {
 		b.Groups = *req.Groups
 	}
 	b.CLI = req.CLI != nil && *req.CLI
+	b.Notify = s.notifyNewBots
+	if req.Notify != nil {
+		b.Notify = *req.Notify
+	}
 	// Both are checked in the caller's workspace before anyone is asked to scan.
 	if b.AgentID, err = s.resolveAgent(ctx, group, req.Agent); err != nil {
 		return nil, err
@@ -325,10 +331,13 @@ func (s *Service) updateBot(r *http.Request, group string) (any, error) {
 	if req.Groups != nil {
 		b.Groups = *req.Groups
 	}
+	if req.Notify != nil {
+		b.Notify = *req.Notify
+	}
 	// The session of a conversation keeps the Agent it was created with: a new Agent or
 	// environment is used from the next new conversation on.
-	if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_bots SET agent_id = ?, environment_id = ?, direct_chat = ?, group_chat = ?, cli = ? WHERE id = ?",
-		b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.CLI, b.ID); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE plugin_feishu_bots SET agent_id = ?, environment_id = ?, direct_chat = ?, group_chat = ?, cli = ?, notify = ? WHERE id = ?",
+		b.AgentID, b.EnvironmentID, b.Direct, b.Groups, b.CLI, b.Notify, b.ID); err != nil {
 		return nil, err
 	}
 	if req.Enabled != nil {

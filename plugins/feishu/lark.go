@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -74,13 +75,22 @@ func (o larkOps) BotInfo(ctx context.Context) (string, string, error) {
 }
 
 func (o larkOps) ReplyCard(ctx context.Context, messageID string, inThread bool, card, uuid string) (string, string, error) {
+	return o.reply(ctx, messageID, inThread, "interactive", card, uuid)
+}
+
+func (o larkOps) ReplyText(ctx context.Context, root, text, uuid string) (string, error) {
+	id, _, err := o.reply(ctx, root, true, "text", toJSON(map[string]string{"text": text}), uuid)
+	return id, err
+}
+
+func (o larkOps) reply(ctx context.Context, messageID string, inThread bool, kind, content, uuid string) (string, string, error) {
 	resp, err := o.client.Im.V1.Message.Reply(ctx, larkim.NewReplyMessageReqBuilder().MessageId(messageID).
-		Body(larkim.NewReplyMessageReqBodyBuilder().MsgType("interactive").Content(card).ReplyInThread(inThread).Uuid(uuid).Build()).Build())
+		Body(larkim.NewReplyMessageReqBodyBuilder().MsgType(kind).Content(content).ReplyInThread(inThread).Uuid(uuid).Build()).Build())
 	if err != nil {
 		return "", "", err
 	}
 	if !resp.Success() || resp.Data == nil || resp.Data.MessageId == nil {
-		return "", "", larkError("send the card", resp.ApiResp, resp.CodeError)
+		return "", "", larkError("send the reply", resp.ApiResp, resp.CodeError)
 	}
 	return *resp.Data.MessageId, deref(resp.Data.ThreadId), nil
 }
@@ -165,11 +175,13 @@ func (t larkTransport) Run(ctx context.Context, handle func(context.Context, Mes
 			return nil
 		}
 		msg, sender := e.Event.Message, e.Event.Sender
+		sentAt, _ := strconv.ParseInt(deref(msg.CreateTime), 10, 64)
 		m := Message{
 			TenantKey:    e.TenantKey(),
 			SenderType:   deref(sender.SenderType),
 			SenderTenant: deref(sender.TenantKey),
 			MessageID:    deref(msg.MessageId),
+			SentAt:       sentAt,
 			RootID:       deref(msg.RootId),
 			ThreadID:     deref(msg.ThreadId),
 			ParentID:     deref(msg.ParentId),

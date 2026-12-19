@@ -130,6 +130,7 @@ services:
 {{- end}}
       OAC_MASTER_KEY: "${OAC_MASTER_KEY}"
       OAC_PLUGIN_TOKEN: "${OAC_PLUGIN_TOKEN}"
+      OAC_FEISHU_NOTIFY_NEW_BOTS: "${OAC_FEISHU_NOTIFY_NEW_BOTS:-0}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
