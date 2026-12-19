@@ -109,13 +109,8 @@ func modelUsageReachesSessionBudgetCostAndSegments(t *testing.T, decl contracts.
 		{"openai-completions", 0, [2]string{"0.000540", "0.001080"}},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
-			// A completions base URL ends in /v1, a messages one does not (docs/contracts.md).
-			base := endpoint
-			if tc.protocol == "openai-completions" {
-				base += "/v1"
-			}
 			if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{
-				ModelAlias: tc.protocol, ProviderType: tc.protocol, UpstreamModel: "m", BaseURL: base, APIKey: "none", Info: []byte(price),
+				ModelAlias: tc.protocol, ProviderType: tc.protocol, UpstreamModel: "m", BaseURL: endpoint, APIKey: "none", Info: []byte(price),
 			}); err != nil {
 				t.Fatal(err)
 			}
