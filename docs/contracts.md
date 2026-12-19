@@ -33,6 +33,7 @@ URL. `/v1` adds this project's own fields and resources.
 | Updating a resource | `POST` only; other methods get `405` | `POST`, `PATCH` or `PUT` |
 | Updating a webhook endpoint | `PATCH` only | `PATCH`, `POST` or `PUT` |
 | `harness` on an agent | `400` on write, left out on read | `{"id": "...", "version": "..."}`, version optional |
+| `fallback_model` on an agent | `400` on write, left out on read | `{"id": "..."}` |
 | Events | Only the event types and fields in `cmaFields` (`internal/store/projection.go`); `agent.thinking` carries no text | As stored |
 | `model_configs`, `cluster`, `harnesses`, `automations`, `channels` | `404` | Served |
 
@@ -99,6 +100,14 @@ Every update of an agent makes a new version, and the earlier ones stay.
 `GET /agents/{id}/versions` lists them, newest first, with `limit` and `page`;
 `GET /agents/{id}?version=N` reads one. A version carries its own `version`, and its
 `updated_at` is when it was made.
+
+### Fallback model
+
+An agent may name a second model as `fallback_model`, `{"id": "<model alias>"}` or the alias
+alone, beside `model`. It is kept with the agent's version, and a sub-agent has its own. It
+must be connected and switched on, and be another model than `model`, when the agent is
+saved; `null` removes it. A session is refused when its harness does not speak the
+fallback model's protocol.
 
 ### Tools
 

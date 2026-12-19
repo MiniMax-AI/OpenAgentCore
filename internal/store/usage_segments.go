@@ -626,6 +626,18 @@ func agentModelID(rawAgent []byte) string {
 	return am.Model.ID
 }
 
+func agentFallbackModelID(rawAgent []byte) string {
+	var am struct {
+		FallbackModel *struct {
+			ID string `json:"id"`
+		} `json:"fallback_model"`
+	}
+	if json.Unmarshal(rawAgent, &am) != nil || am.FallbackModel == nil {
+		return ""
+	}
+	return am.FallbackModel.ID
+}
+
 // noPrice refuses a cost budget on a model whose cost nobody has stated.
 func noPrice(model string) error {
 	return &InvalidInputError{Message: fmt.Sprintf("budget.max_list_cost needs a price, and the model %q has none. Its administrator can set one in the model config.", model)}

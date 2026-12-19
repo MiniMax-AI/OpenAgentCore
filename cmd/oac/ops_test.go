@@ -245,7 +245,7 @@ func TestHelpAtEveryLevel(t *testing.T) {
 		t.Errorf("help of a command:\n%s\nwant:\n%s", out, want)
 	}
 	out, _, _ = output(t, "agents", "create", "-h")
-	if !strings.Contains(out, "-d, --data <json|@file|@->") || !strings.Contains(out, "--idempotency-key <value>") || !strings.Contains(out, "oac agents create -f name=helper -f model=fast") || strings.Contains(out, "--json") {
+	if !strings.Contains(out, "-d, --data <json|@file|@->") || !strings.Contains(out, "--idempotency-key <value>") || !strings.Contains(out, "oac agents create -f name=helper --model fast --fallback-model backup") || strings.Contains(out, "--json") {
 		t.Errorf("help of a write:\n%s", out)
 	}
 	for _, c := range []struct{ args, want string }{

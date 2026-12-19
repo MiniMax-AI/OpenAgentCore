@@ -352,6 +352,16 @@ func ValidateAgentSnapshot(raw contracts.RawJSON) (ParsedAgentSummary, error) {
 		}
 	}
 
+	if fb, exists := agent["fallback_model"]; exists && fb != nil {
+		fbObj, err := requireObject(fb, "fallback_model")
+		if err != nil {
+			return summary, err
+		}
+		if _, err := requireText(fbObj["id"], "fallback_model.id"); err != nil {
+			return summary, err
+		}
+	}
+
 	for _, field := range []string{"system", "description"} {
 		if v, exists := agent[field]; exists && v != nil {
 			if _, ok := v.(string); !ok {
@@ -2366,15 +2376,23 @@ func (s *SessionMetadataStore) checkHarnessFits(ctx context.Context, groupID str
 	if modelAlias == "" {
 		modelAlias = agentModelID(agent)
 	}
-	if s.models == nil || modelAlias == "" {
+	if s.models == nil {
 		return nil
 	}
-	m, err := s.models.Get(ctx, groupID, modelAlias)
-	if err != nil {
-		return nil // The turn says what is wrong with the model.
-	}
-	if !slices.Contains(build.SupportedProtocols, contracts.ModelProtocol(m.ProviderType)) {
-		return &InvalidInputError{Message: fmt.Sprintf("the harness %s@%s does not speak %s, the protocol of the model %q", build.ID, build.Version, m.ProviderType, modelAlias)}
+	for _, alias := range []string{modelAlias, agentFallbackModelID(agent)} {
+		if alias == "" {
+			continue
+		}
+		m, err := s.models.Get(ctx, groupID, alias)
+		if isNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(build.SupportedProtocols, contracts.ModelProtocol(m.ProviderType)) {
+			return &InvalidInputError{Message: fmt.Sprintf("the harness %s@%s does not speak %s, the protocol of the model %q", build.ID, build.Version, m.ProviderType, alias)}
+		}
 	}
 	return nil
 }

@@ -313,6 +313,7 @@ export interface Agent {
   name: string;
   description?: string;
   model: string | { id: string; speed?: string; effort?: string };
+  fallback_model?: { id: string };
   harness?: { id: string; version?: string };
   system?: string;
   mcp_servers?: AgentMCPServerDef[];
