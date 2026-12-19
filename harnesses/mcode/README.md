@@ -44,6 +44,15 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
 - Context compaction by the core, committed to OAC so a later drive in any process
   resumes from the events alone.
 - One `span.model_request_end` per model request, compaction included, counted once.
+- The agent's [fallback model](../../docs/contracts.md#fallback-model). A drive ends with
+  `model_failed` when its last model request failed for a reason the core classifies as the
+  model's: `server_error`, `overloaded`, `timeout`, `network`, `rate_limited`,
+  `tpm_rate_limited`, `usage_limit`, `credits_exhausted`, `auth` or `not_found`. When the
+  runner has a fallback to go on with, the core tries a request that may pass once more,
+  within 20 seconds, instead of its usual ten times over five minutes. Without one, its
+  retries are as before. The fallback model is a provider of its own to the core, so signed
+  thinking goes back only to whichever of the two made it, and reaches the other, the same
+  upstream model behind another endpoint included, as text.
 - Thinking as the model config asks. A level the core knows, `xhigh` and `max`
   included, reaches the model as that level. Any other word reaches an OpenAI-protocol
   model as it is and an Anthropic-protocol model as `medium`.

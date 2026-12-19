@@ -4,7 +4,7 @@
 // driver's reply. Nothing here survives the process; recovery reads only OAC events.
 
 import { randomUUID } from 'node:crypto';
-import { buildRunScope } from './scope.mjs';
+import { buildRunScope, modelFailed } from './scope.mjs';
 import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
 import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from './pending.mjs';
@@ -22,6 +22,9 @@ export function newDrive(params, peer) {
     ref,
     coreSessionId: ref.threadId === 'main' ? ref.sessionId : `${ref.sessionId}/${ref.threadId}`,
     llm: params.llm || {},
+    modelFallback: params.model_fallback === true,
+    onFallbackModel: params.on_fallback_model === true,
+    lastModelCall: null,
     holdMs: Number(params.hold_ms) > 0 ? Number(params.hold_ms) : 30_000,
     resultTimeoutMs: Number(params.result_timeout_ms) > 0 ? Number(params.result_timeout_ms) : 120_000,
     layout: {
@@ -131,7 +134,7 @@ export async function runDrive(engine, drive, facade) {
     if (drive.interrupted) return settleInterrupted(drive);
     if (drive.cancelled || drive.fence.state === 'fenced') return drive.heldResult ?? lost(drive);
     if (err?.name === 'OwnershipLostError') return lost(drive);
-    return { error: String(err?.message ?? err) };
+    return { error: String(err?.message ?? err), ...(modelFailed(drive) ? { model_failed: true } : {}) };
   }
   supervisor.stop();
 
@@ -227,7 +230,7 @@ export async function mapOutcome(drive, outcome) {
   }
   const err = outcome?.error;
   const message = err ? String(err?.message ?? err) : 'the engine run failed';
-  return err?.retryable === false ? { error: message, stop: true } : { error: message };
+  return { error: message, ...(err?.retryable === false ? { stop: true } : {}), ...(modelFailed(drive) ? { model_failed: true } : {}) };
 }
 
 function newTurnRequest(drive, inputEvent) {

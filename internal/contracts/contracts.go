@@ -2138,6 +2138,8 @@ type OwnershipLostErrorData struct {
 }
 
 type DriverLLMConfig struct {
+	// ModelAlias names the model config.
+	ModelAlias    string            `json:"model_alias,omitempty"`
 	BaseURL       string            `json:"base_url"`
 	APIKey        string            `json:"api_key"`
 	Model         string            `json:"model"`
@@ -2167,6 +2169,8 @@ type DriveParams struct {
 	// fails, so the driver may end the drive with ModelFailed at the model's first failure
 	// instead of retrying it.
 	ModelFallback bool `json:"model_fallback,omitempty"`
+	// OnFallbackModel says LLM is the agent's fallback model: the turn's model failed.
+	OnFallbackModel bool `json:"on_fallback_model,omitempty"`
 }
 
 // DriveSandbox carries the workspace and home paths of the session's sandbox to the driver.
