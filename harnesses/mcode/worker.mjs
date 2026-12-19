@@ -578,15 +578,18 @@ async function main() {
   process.on('SIGTERM', onSig);
   process.on('SIGINT', onSig);
 
-  // Heartbeat so the work lease stays live; a lost lease ends the worker.
-  const hb = setInterval(async () => {
+  const heartbeat = async () => {
     try {
       const r = await client.call('work.heartbeat', [], {});
       if (r && r.lease_extended === false) stop.abort(new Error('lease lost'));
     } catch {
       // a transient heartbeat error is retried next tick
     }
-  }, Math.max(1_000, heartbeatMs));
+  };
+  // The first heartbeat moves the work lease from 'starting' to 'active'.
+  const activateLease = heartbeat;
+  void activateLease();
+  const hb = setInterval(heartbeat, Math.max(1_000, heartbeatMs));
 
   const scrub = (v) => scrubValue(v, secretPlaceholders);
   const baseEnv = { ...process.env };
