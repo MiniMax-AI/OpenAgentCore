@@ -184,6 +184,11 @@ leaves its values empty and the write succeeds. `POST /model_configs/discover` w
 saved, as `{"data": [{"id", "catalog_model", "info"}]}`; an endpoint that gives no list
 answers an empty `data` and a `reason`. These three routes are the administrator's.
 
+A driver is given `base_url` in its protocol's form: for `openai-completions` it ends in the
+API version, `/v1` when the path names none (`/api/v3` stays as it is); for
+`anthropic-messages` it does not end in `/v1`. A trailing slash is dropped. The config keeps
+what was saved.
+
 A turn's request carries `info.limit.output` as `max_tokens` (8192 without one). When
 `info.reasoning_options` lists effort levels, `thinking_level` must be `off` or one of them.
 A model whose `thinking_level` is `off` or `none`, or whose `info.reasoning` is `false`, is

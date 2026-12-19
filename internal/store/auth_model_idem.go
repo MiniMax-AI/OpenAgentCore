@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -659,7 +660,7 @@ func (s *ModelConfigStore) driverConfig(ctx context.Context, groupID, modelAlias
 		}
 	}
 	cfg := contracts.DriverLLMConfig{
-		BaseURL:       v.BaseURL,
+		BaseURL:       driverBaseURL(contracts.ModelProtocol(v.ProviderType), v.BaseURL),
 		APIKey:        string(plainKey),
 		Model:         v.UpstreamModel,
 		API:           contracts.ModelProtocol(v.ProviderType),
@@ -684,6 +685,25 @@ func (s *ModelConfigStore) driverConfig(ctx context.Context, groupID, modelAlias
 	}
 	return cfg, nil
 }
+
+func driverBaseURL(protocol contracts.ModelProtocol, baseURL string) string {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Host == "" {
+		return baseURL
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	if protocol == contracts.ModelProtocolOpenAICompletions {
+		if !slices.ContainsFunc(strings.Split(u.Path, "/"), apiVersion.MatchString) {
+			u.Path += "/v1"
+		}
+	} else {
+		u.Path = strings.TrimSuffix(u.Path, "/v1")
+	}
+	u.RawPath = ""
+	return u.String()
+}
+
+var apiVersion = regexp.MustCompile(`^v[0-9]+[a-z0-9]*$`)
 
 // -----------------------------------------------------------------------------
 // IdempotencyStore (24h TTL per group + method + path + key)
