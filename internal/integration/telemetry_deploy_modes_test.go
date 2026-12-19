@@ -2,7 +2,6 @@ package integration_test
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -159,47 +158,8 @@ func TestOTelMetricsReadyzTraceCtxAndOTLPExport(t *testing.T) {
 }
 
 func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
-	decl, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx := context.Background()
-
-	// Mock Anthropic SSE upstream executing one bash command inside FakeSandbox.
-	var llmMu sync.Mutex
-	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rawBody, _ := io.ReadAll(r.Body)
-		llmMu.Lock()
-		defer llmMu.Unlock()
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(rawBody, &req)
-		hasToolResult := false
-		var outText string
-		for _, m := range req.Messages {
-			arr, _ := m.Content.([]any)
-			for _, b := range arr {
-				bm, _ := b.(map[string]any)
-				if bm["type"] == "tool_result" {
-					hasToolResult = true
-					outText = strings.TrimSpace(strings.ReplaceAll(strings.Join([]string{bm["content"].(string)}, ""), "\n", " "))
-				}
-			}
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		if !hasToolResult {
-			_, _ = io.WriteString(w, sseAnthropicToolUse("tu_mode_c_1", "bash", map[string]any{
-				"command": "echo MODE_C_SANDBOX_OK",
-			}))
-			return
-		}
-		_, _ = io.WriteString(w, sseAnthropicText("FINAL_MODE_C: "+outText))
-	}))
-	defer llmSrv.Close()
 
 	st := newTestStack(t, nil, decl)
 	st.cancelRun()
@@ -297,7 +257,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 		ModelAlias:    "mock-c",
 		ProviderType:  "anthropic-messages",
 		UpstreamModel: "mock-c",
-		BaseURL:       llmSrv.URL,
+		BaseURL:       "http://127.0.0.1:1",
 		APIKey:        "sk-modec",
 	}); err != nil {
 		t.Fatal(err)
@@ -343,7 +303,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 	code, _, _, raw = httpJSON(t, "POST", pubSrv.URL+"/v1/sessions/"+sid+"/events", ak.PlainKey, nil, map[string]any{
 		"events": []map[string]any{{
 			"type":    "user.message",
-			"content": []map[string]any{{"type": "text", "text": "run mode c bash"}},
+			"content": []map[string]any{{"type": "text", "text": sandboxCalls(t, sandboxCall{"tu_mode_c_1", "bash", map[string]any{"command": "echo MODE_C_SANDBOX_OK"}})}},
 		}},
 	})
 	if code != 200 {
@@ -354,7 +314,7 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 	var eventsBody string
 	for time.Now().Before(deadline) {
 		c, _, _, body := httpJSON(t, "GET", pubSrv.URL+"/v1/sessions/"+sid+"/events", ak.PlainKey, nil, nil)
-		if c == 200 && strings.Contains(body, "FINAL_MODE_C") && strings.Contains(body, "MODE_C_SANDBOX_OK") {
+		if c == 200 && strings.Contains(body, "sandbox calls completed: MODE_C_SANDBOX_OK") {
 			eventsBody = body
 			break
 		}
@@ -372,40 +332,8 @@ func TestModeBAndModeCRemoteDispatcherZeroMySQL(t *testing.T) {
 }
 
 func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
-	decl, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx := context.Background()
-
-	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rawBody, _ := io.ReadAll(r.Body)
-		var req struct {
-			Messages []struct {
-				Content any `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(rawBody, &req)
-		hasToolResult := false
-		for _, m := range req.Messages {
-			arr, _ := m.Content.([]any)
-			for _, b := range arr {
-				bm, _ := b.(map[string]any)
-				if bm["type"] == "tool_result" {
-					hasToolResult = true
-				}
-			}
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		if !hasToolResult {
-			_, _ = io.WriteString(w, sseAnthropicToolUse("tu_mode_d_1", "bash", map[string]any{
-				"command": "echo MODE_D_VPC_OK",
-			}))
-			return
-		}
-		_, _ = io.WriteString(w, sseAnthropicText("MODE_D_EDGE_DONE"))
-	}))
-	defer llmSrv.Close()
 
 	st := newTestStack(t, nil, decl)
 	st.cancelRun()
@@ -475,7 +403,7 @@ func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
 			ModelAlias:    "mock-d",
 			ProviderType:  "anthropic-messages",
 			UpstreamModel: "mock-d",
-			BaseURL:       llmSrv.URL,
+			BaseURL:       "http://127.0.0.1:1",
 			APIKey:        "sk-moded",
 		}); err != nil {
 			t.Fatal(err)
@@ -576,7 +504,7 @@ func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
 	c, _, _, raw = httpJSON(t, "POST", pubSrv.URL+"/v1/sessions/"+sessASelf+"/events", keyA, nil, map[string]any{
 		"events": []map[string]any{{
 			"type":    "user.message",
-			"content": []map[string]any{{"type": "text", "text": "run inside tenant vpc"}},
+			"content": []map[string]any{{"type": "text", "text": sandboxCalls(t, sandboxCall{"tu_mode_d_1", "bash", map[string]any{"command": "echo MODE_D_VPC_OK"}})}},
 		}},
 	})
 	if c != 200 {
@@ -587,7 +515,7 @@ func TestModeDSelfHostedEdgeTenantIsolation(t *testing.T) {
 	done := false
 	for time.Now().Before(deadline) {
 		gc, _, _, body := httpJSON(t, "GET", pubSrv.URL+"/v1/sessions/"+sessASelf+"/events", keyA, nil, nil)
-		if gc == 200 && strings.Contains(body, "MODE_D_EDGE_DONE") {
+		if gc == 200 && strings.Contains(body, "sandbox calls completed: MODE_D_VPC_OK") {
 			done = true
 			break
 		}

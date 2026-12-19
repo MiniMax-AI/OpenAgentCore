@@ -3,7 +3,9 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -42,6 +44,19 @@ func fakeHarness(id, version string, caps ...string) contracts.HarnessDeclaratio
 		Protocol:                        contracts.HarnessProtocolVersion,
 		Capabilities:                    caps,
 	}
+}
+
+func sandboxedHarnessThatCannotResume(t *testing.T, id string) contracts.HarnessDeclaration {
+	t.Helper()
+	worker, err := os.ReadFile(fakeHarnessWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(worker)
+	decl := fakeHarness(id, "1")
+	decl.WorkerArtifactPath, decl.WorkerArtifactSHA256 = fakeHarnessWorker, hex.EncodeToString(sum[:])
+	decl.IdempotentSandboxTools = map[string]struct{}{"read": {}, "grep": {}, "glob": {}}
+	return decl
 }
 
 // repoHarness gives a build of the repository's manifest, sealed in a copy next to links

@@ -4,10 +4,8 @@ package integration_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,10 +26,7 @@ import (
 )
 
 func TestMicroSandboxLiveKVME2E(t *testing.T) {
-	decl, err := repoHarness(t, "builtin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	decl := sandboxedHarnessThatCannotResume(t, "sandboxed")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -178,76 +173,7 @@ func TestMicroSandboxLiveKVME2E(t *testing.T) {
 		<-dispDone
 	}()
 
-	// Mock Anthropic SSE driving gen1 (write, bash zero-leak + net isolation checks) and gen2 (persistence & /tmp reset checks).
-	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bodyBytes, _ := io.ReadAll(r.Body)
-		bodyStr := string(bodyBytes)
-		var req struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(bodyBytes, &req)
-		var ids []string
-		var txts []string
-		for _, m := range req.Messages {
-			if m.Role != "user" {
-				continue
-			}
-			arr, _ := m.Content.([]any)
-			for _, blk := range arr {
-				bm, _ := blk.(map[string]any)
-				if bm["type"] == "tool_result" {
-					ids = append(ids, fmt.Sprint(bm["tool_use_id"]))
-					txts = append(txts, fmt.Sprint(bm["content"]))
-				}
-			}
-		}
-		has := func(id string) bool {
-			for _, x := range ids {
-				if x == id {
-					return true
-				}
-			}
-			return false
-		}
-		writeSSE := func(payload string) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, payload)
-		}
-
-		switch {
-		case strings.Contains(bodyStr, "[msb:gen2]"):
-			if !has("tu_msb_gen2_verify") {
-				cmd := `node -e '
-const fs = require("node:fs");
-const out = {
-  gen1_file: fs.readFileSync("/workspace/gen1_data.txt", "utf8").trim(),
-  home_marker: fs.readFileSync("/root/.home_marker", "utf8").trim(),
-  events_exists: fs.existsSync("/mnt/session/events/main.jsonl"),
-  cursor: fs.existsSync("/mnt/session/events/main.cursor") ? fs.readFileSync("/mnt/session/events/main.cursor", "utf8").trim() : "",
-  tmp_exists: fs.existsSync("/tmp/ephemeral_marker"),
-  root_link: fs.readlinkSync("/root"),
-};
-console.log("GEN2_KVM_VERIFY=" + JSON.stringify(out));
-'`
-				writeSSE(sseAnthropicToolUse("tu_msb_gen2_verify", "bash", map[string]any{"command": cmd}))
-				return
-			}
-			writeSSE(sseAnthropicText("MSB_GEN2_DONE: " + strings.Join(txts, " | ")))
-
-		case strings.Contains(bodyStr, "[msb:gen1]"):
-			if !has("tu_msb_gen1_write") {
-				writeSSE(sseAnthropicToolUse("tu_msb_gen1_write", "write", map[string]any{
-					"path":    "/workspace/gen1_data.txt",
-					"content": "kvm-persisted-v1\n",
-				}))
-				return
-			}
-			if !has("tu_msb_gen1_probe") {
-				cmd := fmt.Sprintf(`node -e '
+	gen1Probe := fmt.Sprintf(`node -e '
 const fs = require("node:fs");
 const net = require("node:net");
 const http = require("node:http");
@@ -294,15 +220,18 @@ function httpGet(url) {
   console.log("GEN1_KVM_PROBE=" + JSON.stringify({leaked, adminOpen, mysqlOpen, metaOpen, pubRes}));
 })();
 '`, adminPort)
-				writeSSE(sseAnthropicToolUse("tu_msb_gen1_probe", "bash", map[string]any{"command": cmd}))
-				return
-			}
-			writeSSE(sseAnthropicText("MSB_GEN1_DONE: " + strings.Join(txts, " | ")))
-		default:
-			writeSSE(sseAnthropicText("msb default"))
-		}
-	}))
-	defer llmSrv.Close()
+	gen2Verify := `node -e '
+const fs = require("node:fs");
+const out = {
+  gen1_file: fs.readFileSync("/workspace/gen1_data.txt", "utf8").trim(),
+  home_marker: fs.readFileSync("/root/.home_marker", "utf8").trim(),
+  events_exists: fs.existsSync("/mnt/session/events/main.jsonl"),
+  cursor: fs.existsSync("/mnt/session/events/main.cursor") ? fs.readFileSync("/mnt/session/events/main.cursor", "utf8").trim() : "",
+  tmp_exists: fs.existsSync("/tmp/ephemeral_marker"),
+  root_link: fs.readlinkSync("/root"),
+};
+console.log("GEN2_KVM_VERIFY=" + JSON.stringify(out));
+'`
 
 	const grp = "g3-kvm"
 	u, _, err := st.builtin.CreateUser(ctx, "kvm@test.local", "pass123456", grp)
@@ -318,7 +247,7 @@ function httpGet(url) {
 		ModelAlias:    "kvm-mock",
 		ProviderType:  "anthropic-messages",
 		UpstreamModel: "claude-test",
-		BaseURL:       llmSrv.URL,
+		BaseURL:       "http://127.0.0.1:1",
 		APIKey:        "sk-kvm",
 	}); err != nil {
 		t.Fatal(err)
@@ -377,8 +306,11 @@ function httpGet(url) {
 	}
 
 	// Gen 1 inside live MicroSandbox KVM VM.
-	ev1 := postAndWait("[msb:gen1]", 0)
-	if !strings.Contains(ev1, "MSB_GEN1_DONE") ||
+	ev1 := postAndWait(sandboxCalls(t,
+		sandboxCall{"tu_msb_gen1_write", "write", map[string]any{"path": "/workspace/gen1_data.txt", "content": "kvm-persisted-v1\n"}},
+		sandboxCall{"tu_msb_gen1_probe", "bash", map[string]any{"command": gen1Probe}},
+	), 0)
+	if !strings.Contains(ev1, "sandbox calls completed") ||
 		!strings.Contains(ev1, `\"leaked\":false`) ||
 		!strings.Contains(ev1, `\"adminOpen\":false`) ||
 		!strings.Contains(ev1, `\"mysqlOpen\":false`) ||
@@ -407,8 +339,8 @@ function httpGet(url) {
 
 	// Gen 2 inside fresh KVM VM on same persistent volume.
 	h1, _ := es.Head(ctx, contracts.ThreadRef{SessionID: sid, ThreadID: "main"})
-	ev2 := postAndWait("[msb:gen2]", h1.LastSeq)
-	if !strings.Contains(ev2, "MSB_GEN2_DONE") ||
+	ev2 := postAndWait(sandboxCalls(t, sandboxCall{"tu_msb_gen2_verify", "bash", map[string]any{"command": gen2Verify}}), h1.LastSeq)
+	if !strings.Contains(ev2, "sandbox calls completed") ||
 		!strings.Contains(ev2, `\"gen1_file\":\"kvm-persisted-v1\"`) ||
 		!strings.Contains(ev2, `\"home_marker\":\"home-ok\"`) ||
 		!strings.Contains(ev2, `\"events_exists\":true`) ||
