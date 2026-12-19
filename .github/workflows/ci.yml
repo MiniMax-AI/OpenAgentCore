@@ -99,6 +99,9 @@ jobs:
         run: |
           harnesses/mcode/build/build-core.sh /tmp/mcode-checkout harnesses/mcode/core
           (cd harnesses/mcode && node --test)
+      # A real oac-server with the mcode engine and a scripted model; only Feishu is faked.
+      - name: Feishu plugin against a real server
+        run: OAC_FEISHU_E2E=1 go test -race -count=1 -run TestAgainstARealServer ./plugins/feishu
       - name: Go tests of the remaining packages
         run: |
           sudo apt-get install -y --no-install-recommends ripgrep >/dev/null
