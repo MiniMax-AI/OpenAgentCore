@@ -15,7 +15,10 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
   return {
     message_id: `msg-tr-${toolUseId}-${randomUUID().slice(0, 6)}`,
     turn_id: `turn-${randomUUID().slice(0, 8)}`,
-    message: { role: 'toolResult', toolCallId: toolUseId, toolName: name, content, isError: Boolean(result?.is_error || result?.isError), timestamp: nowMs },
+    message: {
+      role: 'toolResult', toolCallId: toolUseId, toolName: name, content, isError: Boolean(result?.is_error || result?.isError), timestamp: nowMs,
+      ...(result?.core?.details ? { details: result.core.details } : {}),
+    },
   };
 }
 
@@ -31,7 +34,7 @@ export async function recoverCatalogResults(drive, head, sink) {
     if (mcp) {
       if (name !== 'mcp_invoke' && name !== use.body.tool_name) continue;
       drive.mcpCalls.add(id);
-    } else if (name !== 'tool_search' || use.body.tool_name !== name) continue;
+    } else if (use.type !== 'agent.tool_use' || !['tool_search', 'todowrite'].includes(name) || use.body.tool_name !== name) continue;
     let result = (await ports.log.getToolResult(ref.sessionId, id))?.result;
     if (!result) {
       if (!mcp) continue;

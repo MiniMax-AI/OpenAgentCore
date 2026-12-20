@@ -47,6 +47,10 @@ test('the standard main thread has the native todo list with its configured poli
   for (const tools of [[], [{ ...set, configs: [{ name: 'todowrite', enabled: false }] }]]) {
     assert.ok(!(await offeredTools(H, 'main', { tools })).names.includes('todowrite'));
   }
+  const only = { name: 'todowrite', permission_policy: { type: 'always_allow' } };
+  const limited = { ...set, default_config: { enabled: false }, configs: [only] };
+  assert.ok(!(await offeredTools(H, 'main', { tools: [limited] })).names.includes('todowrite'));
+  assert.ok((await offeredTools(H, 'main', { tools: [{ ...limited, configs: [{ ...only, enabled: true }] }] })).names.includes('todowrite'));
   const custom = { tools: [set, { type: 'custom', name: 'todowrite' }] };
   const { drive, names } = await offeredTools(H, 'main', custom);
   assert.equal(names.filter((n) => n === 'todowrite').length, 1);

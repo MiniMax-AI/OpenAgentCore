@@ -27,13 +27,13 @@ export function evaluateToolPermission(agent, name) {
   const set = tools.find((t) => t?.type === 'agent_toolset_20260401');
   // A multiagent declaration is itself a grant, including on a coordinator with
   // no compute tools. Keep per-tool exclusions and approval policies in force.
-  if (TASK_TOOL_NAMES.has(name)) {
-    if (agent?.multiagent || tools.some((t) => t?.type === 'multiagent_20261001')) {
-      return toolsetPermission({ ...set, default_config: { ...set?.default_config, enabled: true } }, name, 'allow');
-    }
-    if (set?.default_config?.enabled === false && !set.configs?.some((c) => c.name === name && c.enabled)) {
-      return { enabled: false, perm: 'deny' };
-    }
+  const task = TASK_TOOL_NAMES.has(name);
+  if (task && (agent?.multiagent || tools.some((t) => t?.type === 'multiagent_20261001'))) {
+    return toolsetPermission({ ...set, default_config: { ...set?.default_config, enabled: true } }, name, 'allow');
+  }
+  if ((task || name === 'todowrite') && set?.default_config?.enabled === false &&
+      !set.configs?.some((c) => c.name === name && c.enabled === true)) {
+    return { enabled: false, perm: 'deny' };
   }
   return toolsetPermission(set, name, 'allow');
 }
