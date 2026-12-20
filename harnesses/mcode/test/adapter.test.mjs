@@ -5,7 +5,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
-import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
@@ -14,7 +13,7 @@ import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
 import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
-import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
+import { mcpTools, mcpAllowed } from '../adapter/mcp-tools.mjs';
 import { credentialOf, llmRetry, providerOf } from '../adapter/scope.mjs';
 import { createRequestLifecycle } from '../adapter/accounting.mjs';
 
@@ -255,19 +254,6 @@ test('rewind staging fails loudly rather than dropping history', async () => {
   const { drive } = recordingDrive();
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   await assert.rejects(sink.saveRewindStage('sess_1', {}), /rewind/);
-});
-
-test('the disclosure guard blocks the core-injected tools and lets gated tools run', async () => {
-  const guard = disclosureToolGuard();
-  for (const name of DISCLOSURE_TOOLS) {
-    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
-    assert.equal(decision?.block, true, `${name} is blocked`);
-    assert.match(decision.reason, new RegExp(name));
-  }
-  for (const name of ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'skill', 'web_fetch']) {
-    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
-    assert.equal(decision, undefined, `${name} is allowed through to its gate`);
-  }
 });
 
 function contH(verdict) {
@@ -655,10 +641,17 @@ async function withMcpServer(fn) {
 }
 
 function mcpDrive(url, headers) {
+  const events = new Map();
   return {
     lease: new AbortController(),
     traceparent: '',
-    ports: { credentials: { resolveMCP: async (u) => (u === url ? { headers } : { headers: null }) } },
+    ports: {
+      credentials: { resolveMCP: async (u) => (u === url ? { headers } : { headers: null }) },
+      log: { postEvent: async (event) => {
+        if (!events.has(event.dedupeKey)) events.set(event.dedupeKey, event);
+        return events.get(event.dedupeKey);
+      } },
+    },
   };
 }
 
@@ -671,7 +664,6 @@ test('an MCP server gives the agent its tools only through an mcp_toolset, less 
     const agent = { mcp_servers: servers, tools: [{ type: 'mcp_toolset', mcp_server_name: 'docs', configs: [{ name: 'wipe', enabled: false }] }] };
     const got = await mcpTools({ drive: mcpDrive(url, { Authorization: 'Bearer s3' }), agent, networking: { type: 'unrestricted' } });
     assert.deepEqual(got.tools.map((t) => t.def.name), ['lookup']);
-    assert.equal(got.tools[0].replaySafe, true, 'readOnlyHint makes a call safe to send again');
     assert.deepEqual([...got.serverOf], [['lookup', 'docs']]);
     const res = await got.tools[0].impl.execute({ toolCallId: 'tu_1' }, { q: 'x' }, undefined, undefined);
     assert.equal(res.text, 'lookup ran');
@@ -731,18 +723,16 @@ test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
 });
 
 test('an allowed MCP call a stopped run sent is sent again only when its tool is safe to repeat', async () => {
-  let sent = 0;
-  const gated = { def: { name: 'wipe' }, impl: { execute: async () => { sent += 1; return { text: 'wiped' }; } } };
-  const ledgerOf = (facts) => ({ facts: async () => ({ requested: false, permission: undefined, result: undefined, ...facts }) });
-  const ctx = { toolCallId: 'tu_1' };
-  const lost = await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), false).impl.execute(ctx, {});
-  assert.equal(lost.isError, true);
-  assert.match(lost.text, /unknown/);
-  assert.equal(sent, 0);
-  assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), true).impl.execute(ctx, {})).text, 'wiped');
-  assert.equal((await guardReplay(gated, ledgerOf({}), false).impl.execute(ctx, {})).text, 'wiped');
-  assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'ask', confirmation: 'allow' }), false).impl.execute(ctx, {})).text, 'wiped');
-  assert.equal(sent, 3);
+  await withMcpServer(async (url, seen) => {
+    const agent = { mcp_servers: [{ type: 'url', name: 'docs', url }], tools: [{ type: 'mcp_toolset', mcp_server_name: 'docs' }] };
+    const { tools: [lookup, wipe] } = await mcpTools({ drive: mcpDrive(url), agent, networking: { type: 'unrestricted' } });
+    const run = (tool) => tool.impl.execute({ toolCallId: tool.def.name }, {});
+    assert.equal((await run(wipe)).text, 'wipe ran');
+    assert.match((await run(wipe)).text, /unknown/);
+    assert.equal((await run(lookup)).text, 'lookup ran');
+    assert.equal((await run(lookup)).text, 'lookup ran');
+    assert.deepEqual(seen.filter((r) => r.method === 'tools/call').map((r) => r.params.name), ['wipe', 'lookup', 'lookup']);
+  });
 });
 
 test('a model saved without a key is called with no credential, and one with a key sends it', async () => {

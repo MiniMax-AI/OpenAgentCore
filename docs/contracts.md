@@ -138,6 +138,9 @@ An agent has the tools its definition lists, and no others:
   a host. On `mcode` it also gives the main thread the [task tools](#child-threads).
 - `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
   entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
+  MiniMax Code can defer large catalogs. `tool_search` finds deferred tools and
+  `mcp_invoke` calls one with the same policy as a direct call. The approval and
+  MCP events refer to the target tool and its arguments.
 - Each `custom` entry in `tools` is a tool the caller runs.
 
 An agent that lists none of these can only answer in text. When the model calls a tool the

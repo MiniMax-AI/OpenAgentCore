@@ -6,14 +6,14 @@
 // the six core tools behind the gate in U7, approvals in U8), so the scope shape is fixed here.
 
 import { gate } from './calls.mjs';
-import { createPermissions, evaluateToolPermission, TASK_TOOL_NAMES } from './permissions.mjs';
+import { createPermissions, evaluateToolPermission } from './permissions.mjs';
 import { createTurnUsageRecorder, createRequestLifecycle } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
 import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
-import { mcpTools, guardReplay } from './mcp-tools.mjs';
+import { mcpTools } from './mcp-tools.mjs';
 import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild, resolveCallables } from './subagents.mjs';
 import { createQuestions } from './questions.mjs';
 
@@ -194,24 +194,23 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
           ...taskTools,
         ]);
         const mcp = await mcpTools({ drive, agent, networking });
-        const taken = new Set(own.map((tool) => tool.def?.name));
-        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name) && !(taskTools.length && TASK_TOOL_NAMES.has(name))));
+        const taken = new Set(['tool_search', 'mcp_invoke', ...own.map((tool) => tool.def?.name)]);
+        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name) && !drive.answeredBy.has(name)));
         return {
           tools: {
-            nativeTools: [
-              ...own,
-              ...withoutChildBlockedTools(
-                drive,
-                mcp.tools
-                  .filter((tool) => drive.mcpServerOf.has(tool.def.name))
-                  .map(({ replaySafe, ...tool }) => guardReplay(gate(tool, drive, ledger), ledger, replaySafe)),
-              ),
-            ],
-            mcpEntries: [],
+            nativeTools: own,
+            // The core may defer these entries. Both routes bind the same gated tool.
+            mcpEntries: withoutChildBlockedTools(drive, mcp.tools)
+              .filter((tool) => drive.mcpServerOf.has(tool.def.name))
+              .map((tool) => ({
+                tool: gate(tool, drive, ledger),
+                source: tool.source,
+                serverName: drive.mcpServerOf.get(tool.def.name),
+              })),
             threadGoalTools: [],
             cuRuntimeAvailable: false,
             // The core's own task authority for a host without its desktop profile.
-            catalog: { delegationAuthority: !isChild(drive) && (drive.answeredBy.has('task') || taskTools.length > 0) },
+            catalog: { delegationAuthority: !isChild(drive) },
             ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
             ...(asks ? { questions: createQuestions(drive, ledger) } : {}),
           },

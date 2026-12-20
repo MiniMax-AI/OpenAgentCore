@@ -22,6 +22,7 @@ export function createCallLedger(drive) {
       return {
         id: toolUseId,
         name: body.tool_name || body.name,
+        mcpServer: body.mcp_server_name,
         requested: Boolean(use),
         permission: body.evaluated_permission,
         confirmation: conf?.body?.result,
@@ -70,6 +71,9 @@ export function gate(tool, drive, ledger) {
         if (!X) return tool.impl.execute(ctx, input, signal, onUpdate);
         const f = await ledger.facts(X);
         if (f.result !== undefined) return toToolResult(f.result, name, X);
+        if (f.requested && f.mcpServer !== drive.mcpServerOf?.get(name)) {
+          return denyResult(name);
+        }
         if (f.permission === 'deny' || f.confirmation === 'deny') {
           return denyResult(name);
         }

@@ -147,7 +147,12 @@ async function toolResultEvent(ports, drive, record) {
       return { type: 'user.custom_tool_result', body: { input_event_id: `sevt_${res.seq}`, record } };
     }
   }
-  if (drive.mcpServerOf?.has(record.message.toolName)) return { type: 'agent.mcp_tool_result', body: { record } };
+  // A gateway result keeps the original model call name. Only resolved calls
+  // have an MCP request, including ones denied by the user.
+  const mcp = record.message.toolName === 'mcp_invoke'
+    ? (await ports.log.toolUse(drive.ref.sessionId, toolUseId))?.type === 'agent.mcp_tool_use'
+    : drive.mcpServerOf?.has(record.message.toolName);
+  if (mcp) return { type: 'agent.mcp_tool_result', body: { record } };
   return { type: 'agent.tool_result', body: { record } };
 }
 
