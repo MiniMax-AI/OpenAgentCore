@@ -2,25 +2,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, resolveCallables, taskAgent, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
+import { callableRefs, resolveCallables, taskAgent, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
 import { buildRunScope } from '../adapter/scope.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { newDrive } from '../adapter/drive.mjs';
 import { createOpsCompute } from '../adapter/compute.mjs';
 
 const coreEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
-const tool = (name) => ({ def: { name }, impl: { execute: async () => ({}) } });
 
-test('a child thread never gets task, task_append, todowrite or ask_user, whatever offers them', () => {
-  const offered = ['read', 'bash', 'task', 'task_append', 'task_output', 'todowrite', 'ask_user', 'web_fetch'].map(tool);
-  const child = { ref: { sessionId: 's', threadId: 'sthr_x' } };
-  const main = { ref: { sessionId: 's', threadId: 'main' } };
-  assert.deepEqual(
-    withoutChildBlockedTools(child, offered).map((t) => t.def.name),
-    ['read', 'bash', 'task_output', 'web_fetch'],
-  );
-  assert.deepEqual(withoutChildBlockedTools(main, offered).map((t) => t.def.name), offered.map((t) => t.def.name));
-  assert.deepEqual([...CHILD_BLOCKED_TOOLS].sort(), ['ask_user', 'task', 'task_append', 'todowrite']);
+test('a child thread never gets task, task_append, todowrite or ask_user, whatever offers them', async () => {
+  const H = await import(coreEntry);
+  const offered = ['read', 'bash', 'task', 'task_append', 'task_output', 'todowrite', 'ask_user', 'web_fetch'];
+  const agent = { tools: offered.map((name) => ({ type: 'custom', name })) };
+  const child = await offeredTools(H, 'sthr_x', agent);
+  assert.deepEqual(child.names.filter((n) => offered.includes(n)), ['read', 'bash', 'task_output', 'web_fetch']);
+  const main = await offeredTools(H, 'main', agent);
+  assert.deepEqual(main.names.filter((n) => offered.includes(n)), offered);
 });
 
 async function offeredTools(H, threadId, agent) {
@@ -50,6 +47,25 @@ test("a child thread never gets the core's ask_user, which the main thread gets 
   assert.ok(child.names.includes('bash') && !child.names.includes('ask_user'), `child offers ${child.names}`);
   const off = await offeredTools(H, 'main', { name: 'lead', tools: [{ type: 'agent_toolset_20260401', configs: [{ name: 'ask_user', enabled: false }] }] });
   assert.ok(!off.names.includes('ask_user'), 'the toolset turns it off');
+});
+
+test('custom names cannot change the approval policy of an active built-in or replace a gateway', async () => {
+  const H = await import(coreEntry);
+  const type = 'agent_toolset_20260401';
+  const set = { type, default_config: { permission_policy: { type: 'always_ask' } } };
+  const custom = (name) => ({ type: 'custom', name });
+  const agent = { tools: [set, custom('bash'), custom('WRITE')] };
+  const { drive } = await offeredTools(H, 'main', agent);
+  for (const name of ['bash', 'write']) {
+    assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: name })).behavior, 'ask');
+  }
+  const gateways = await offeredTools(H, 'main', { tools: [set, custom('tool_search'), custom('mcp_invoke')] });
+  for (const name of ['tool_search', 'mcp_invoke']) {
+    assert.equal(gateways.names.filter((n) => n === name).length, 1);
+    assert.ok(!gateways.drive.answeredBy.has(name));
+  }
+  const standalone = await offeredTools(H, 'main', { tools: [custom('bash')] });
+  assert.equal(standalone.drive.answeredBy.get('bash'), 'caller');
 });
 
 test('the callable agents are the ones the multiagent block lists, or the agent itself', () => {

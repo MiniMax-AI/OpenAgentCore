@@ -14,7 +14,7 @@ import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.m
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
 import { mcpTools } from './mcp-tools.mjs';
-import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild, resolveCallables } from './subagents.mjs';
+import { createTaskTools, createBackgroundReminders, CHILD_BLOCKED_TOOLS, isChild, resolveCallables } from './subagents.mjs';
 import { createQuestions } from './questions.mjs';
 
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
@@ -175,34 +175,47 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         const webFetchTool = offer && H.LocalWebFetchTool
           ? [gate(H.toRuntimeTool(new H.LocalWebFetchTool(createWebFetchAdapter({ domainPolicy: offer.domainPolicy, allowedDomains: webFetchAllowedDomains(agent) }))), drive, ledger)]
           : [];
-        const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
-        // Match the core's catalog deduplication, keeping exact names for policy and execution.
-        const clientNames = new Set(clientTools.map((tool) => tool.def.name.trim().normalize('NFKC').toLocaleLowerCase('en-US')));
-        const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientNames.has('ask_user');
-        drive.answeredBy = new Map([...clientTools.map((tool) => [tool.def.name, 'caller']), ...(asks ? [['ask_user', 'user']] : [])]);
-        const callables = isChild(drive) || clientNames.has('task') ? [] : await resolveCallables(drive, agent);
-        // The core checks native output support for task. Append always runs in the background.
-        const taskEnabled = (name) => !clientNames.has(name) && evaluateToolPermission(agent, name).enabled;
-        const taskTools = callables.length ? createTaskTools(H, drive, agent, callables)
-          .filter(({ def }) => taskEnabled(def.name) && (def.name !== 'task_append' || taskEnabled('task_output')))
-          .map((tool) => gate(tool, drive, ledger)) : [];
-        const own = withoutChildBlockedTools(drive, [
+        // Select each name once, in catalog order, before assigning permissions.
+        // The core matches normalized names. Policy and execution keep the winner's spelling.
+        const taken = new Set(['tool_search', 'mcp_invoke', ...(isChild(drive) ? CHILD_BLOCKED_TOOLS : [])]);
+        const reserve = (name) => {
+          const key = typeof name === 'string' && name.trim().normalize('NFKC').toLocaleLowerCase('en-US');
+          if (!key || taken.has(key)) return false;
+          taken.add(key);
+          return true;
+        };
+        const own = [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
             .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
             .map((tool) => gate(tool, drive, ledger)),
           ...skillTool,
           ...webFetchTool,
-          ...clientTools,
-          ...taskTools,
-        ]);
+        ].filter((tool) => reserve(tool.def.name));
+        drive.answeredBy = new Map();
+        for (const entry of customToolEntries(agent)) {
+          if (!reserve(entry.name)) continue;
+          own.push(createClientTool(entry, drive, ledger));
+          drive.answeredBy.set(entry.name, 'caller');
+        }
+        const asks = evaluateToolPermission(agent, 'ask_user').enabled && reserve('ask_user');
+        if (asks) drive.answeredBy.set('ask_user', 'user');
+        const callables = taken.has('task') ? [] : await resolveCallables(drive, agent);
+        if (callables.length) {
+          // Append is always asynchronous and needs the native output reader.
+          const output = !taken.has('task_output') && evaluateToolPermission(agent, 'task_output').enabled;
+          for (const tool of createTaskTools(H, drive, agent, callables)) {
+            const name = tool.def.name;
+            if (name === 'task_append' && !output) continue;
+            if (evaluateToolPermission(agent, name).enabled && reserve(name)) own.push(gate(tool, drive, ledger));
+          }
+        }
         const mcp = await mcpTools({ drive, agent, networking });
-        const taken = new Set(['tool_search', 'mcp_invoke', ...own.map((tool) => tool.def?.name)]);
-        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name) && !drive.answeredBy.has(name)));
+        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => reserve(name)));
         return {
           tools: {
             nativeTools: own,
             // The core may defer these entries. Both routes bind the same gated tool.
-            mcpEntries: withoutChildBlockedTools(drive, mcp.tools)
+            mcpEntries: mcp.tools
               .filter((tool) => drive.mcpServerOf.has(tool.def.name))
               .map((tool) => ({
                 tool: gate(tool, drive, ledger),

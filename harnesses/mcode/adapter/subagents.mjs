@@ -12,11 +12,6 @@ const REMINDER_TASKS = 10;
 
 export const isChild = (drive) => drive.ref.threadId !== 'main';
 
-export function withoutChildBlockedTools(drive, tools) {
-  if (!isChild(drive)) return tools;
-  return tools.filter((tool) => !CHILD_BLOCKED_TOOLS.has(tool?.def?.name));
-}
-
 export function callableRefs(agent) {
   const ma = agent?.multiagent;
   if (ma && typeof ma === 'object') {

@@ -751,8 +751,16 @@ func TestMcodeToolSearchWithoutMCP(t *testing.T) {
 	}
 
 	_, evs := in.events(sid)
+	var searchID string
 	for _, e := range evs {
-		if e["type"] == "agent.tool_result" && e["is_error"] != true {
+		if e["type"] == "agent.tool_use" && e["name"] == "tool_search" {
+			input, _ := e["input"].(map[string]any)
+			if searchID != "" || input["query"] != "anything" || e["evaluated_permission"] != "allow" {
+				t.Fatalf("unexpected search request: %v", e)
+			}
+			searchID, _ = e["id"].(string)
+		}
+		if e["type"] == "agent.tool_result" && searchID != "" && e["tool_use_id"] == searchID && e["is_error"] != true {
 			for _, b := range e["content"].([]any) {
 				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "No deferred tool matched") || strings.Contains(txt, `"total":0`) {
 					return
@@ -760,7 +768,7 @@ func TestMcodeToolSearchWithoutMCP(t *testing.T) {
 			}
 		}
 	}
-	t.Fatalf("expected a successful empty search:\n%s", mustEvents(in, sid))
+	t.Fatalf("expected a search request and its empty result:\n%s", mustEvents(in, sid))
 }
 
 func TestMcodeSkills(t *testing.T) {

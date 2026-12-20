@@ -529,7 +529,8 @@ agent, including its model, fallback, instructions and skills. The role can narr
 tool access. The toolset's exclusions and approval policies still apply. Disable
 `task` to turn off delegation, or use `multiagent.subagents.type: "disabled"`.
 Without `task_output`, tasks run in the foreground and `task_append` is unavailable.
-Custom tools keep their names. A custom `task` takes the place of the native task
+M Code reserves `tool_search` and `mcp_invoke`. Enabled compute, skill and web
+tools take precedence over a custom tool with the same name. A custom `task` takes the place of the native task
 family. Other custom controls replace only the matching tool. A custom `task_output`
 cannot read native background results, so delegation stays in the foreground.
 
