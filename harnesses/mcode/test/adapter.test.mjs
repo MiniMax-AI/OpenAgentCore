@@ -158,7 +158,7 @@ function recordingDrive(threadId = 'main') {
     inputTypes: new Map(),
     answeredBy: new Map(),
     ports: {
-      log: { toolUse: async () => null, context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
+      log: { toolUse: async () => ({ threadId }), context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
       writer: {
         appendContext: async (expectedRevision, events) => calls.appendContext.push({ expectedRevision, events }),
         putToolResult: async (toolUseId, result) => calls.putToolResult.push({ toolUseId, result }),
@@ -749,6 +749,23 @@ test('a child reusing a model call ID cannot consume the parent’s result', asy
   }] });
   assert.equal(calls.putToolResult.length, 0, 'the child error cannot settle the parent call');
   assert.equal(calls.appendContext.length, 1);
+});
+
+test('an unrequested error stays in context and a later call cannot claim a previous turn', async () => {
+  const { drive, calls } = recordingDrive();
+  drive.ports.log.toolUse = async () => null;
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  await sink.append('sess_1', { expectedRevision: '0', records: [{
+    message_id: 'tr', turn_id: 't', message: { role: 'toolResult', toolCallId: 'tu', toolName: 'mcp_invoke', content: [], isError: true },
+  }] });
+  assert.equal(calls.putToolResult.length, 0);
+  assert.equal(calls.appendContext.length, 1);
+  drive.ports.log.toolUse = async () => ({ type: 'agent.mcp_tool_use', threadId: 'main', seq: 3, body: { tool_name: 'lookup' } });
+  drive.ports.log.getToolResult = async () => ({ result: { content: [{ type: 'text', text: 'old' }] } });
+  const message = { role: 'assistant', content: [{ type: 'toolCall', name: 'mcp_invoke', id: 'tu', arguments: { tool_name: 'wipe' } }] };
+  const head = { records: [{ seq: 8, record: { message } }] };
+  assert.equal(await recoverMcpResults(drive, head, sink), head);
+  await assert.rejects(createCallLedger(drive).facts('tu'), /earlier turn/);
 });
 
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {

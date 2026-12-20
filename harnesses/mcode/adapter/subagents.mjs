@@ -32,10 +32,13 @@ function nativeRoles(H) {
     : role);
 }
 
-export async function resolveCallables(drive, agent) {
+export async function resolveCallables(drive, agent, builtins) {
   if (!evaluateToolPermission(agent, 'task').enabled) return [];
   const refs = callableRefs(agent);
-  if (!refs) return nativeRoles(drive.H);
+  if (!refs) return nativeRoles(drive.H).map((role) => {
+    const tools = role.tools.filter((name) => builtins.includes(name));
+    return { ...role, description: `${role.description} Available tools — ${tools.join(', ') || 'none'}.` };
+  });
   const out = [];
   for (const ref of refs) {
     let snapshot;

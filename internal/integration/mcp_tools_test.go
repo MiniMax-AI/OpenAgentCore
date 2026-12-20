@@ -177,8 +177,10 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			t.Fatal(err)
 		}
 		url := mcp.URL
-		if name == "catalog" || name == "controls" {
-			url += "/" + name
+		if strings.HasPrefix(name, "catalog") {
+			url += "/catalog"
+		} else if name == "controls" {
+			url += "/controls"
 		}
 		agent := call("POST", "/v1/agents", map[string]any{
 			"name": name, "model": name, "harness": map[string]any{"id": decl.ID},
@@ -355,6 +357,19 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			tools := wasOffered("controls")
 			if len(results) != 1 || !strings.Contains(text(results[0]), "task_stop found x") || !slices.Contains(tools, "task_output") || !slices.Contains(tools, "task") || slices.Contains(tools, "task_append") {
 				t.Fatalf("offered %v, MCP results %v", tools, results)
+			}
+		})
+
+		t.Run("disabling search keeps an authorized catalog inline", func(t *testing.T) {
+			sid := session("catalog-inline", []map[string]any{
+				{"type": "agent_toolset_20260401", "configs": []map[string]any{{"name": "tool_search", "enabled": false}}},
+				{"type": "mcp_toolset", "mcp_server_name": "docs", "configs": []map[string]any{{"name": "wipe", "enabled": false}}},
+			})
+			say(sid, "search lookup")
+			results := ofType(stopped(sid, 1), "agent.tool_result")
+			tools := wasOffered("catalog-inline")
+			if !slices.Contains(tools, "lookup") || slices.Contains(tools, "wipe") || len(results) != 1 || results[0]["is_error"] != true {
+				t.Fatalf("offered %v, search %v", tools, results)
 			}
 		})
 

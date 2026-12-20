@@ -41,6 +41,9 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
   For large catalogs the core can offer `tool_search` and `mcp_invoke` in place of
   inline tool definitions. The same server, tool policy, arguments and replay rules
   apply to a resolved call. Search only reads the authorized catalog.
+  If either gateway is disabled, authorized tools stay inline. For servers
+  with plain tool names, search by keyword. Server-wide lookup requires the
+  core's `mcp__server__tool` naming convention.
   An allowed call that a run sent before its driver died is sent again only when
   the tool's annotations say `readOnlyHint` or `idempotentHint`; otherwise its
   result says the outcome is unknown, so the model checks before calling again.

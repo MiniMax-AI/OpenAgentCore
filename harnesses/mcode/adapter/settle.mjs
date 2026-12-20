@@ -4,7 +4,7 @@
 // interrupt input, and idles the thread with stop_reason interrupted. Ports are live here: an
 // interrupt aborts the core run, not the adapter's writes.
 import { randomUUID } from 'node:crypto';
-import { recordToolResult } from './calls.mjs';
+import { ownsRequest, recordToolResult } from './calls.mjs';
 import { unknownMcpResult } from './mcp-tools.mjs';
 import { pendingToolCalls, pendingInterrupt } from './pending.mjs';
 
@@ -23,10 +23,11 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
 // any committed result before the core tries to resolve a pending call again.
 export async function recoverMcpResults(drive, head, sink) {
   const { ports, ref } = drive;
+  drive.assistantSeq = head?.records?.findLast((r) => r.record?.message?.role === 'assistant')?.seq;
   const records = [];
   for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
     const use = await ports.log.toolUse(ref.sessionId, id);
-    if (use?.type !== 'agent.mcp_tool_use' || use.threadId !== ref.threadId) continue;
+    if (use?.type !== 'agent.mcp_tool_use' || !ownsRequest(drive, use)) continue;
     if (name !== 'mcp_invoke' && name !== use.body.tool_name) continue;
     drive.mcpCalls.add(id);
     let result = (await ports.log.getToolResult(ref.sessionId, id))?.result;

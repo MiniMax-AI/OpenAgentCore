@@ -9,13 +9,18 @@ import { callContext } from './compute.mjs';
 import { maybeCrash } from './crash.mjs';
 import { TASK_TOOL_NAMES } from './permissions.mjs';
 
+// A session deduplicates calls by ID. Only the issuing thread, after the
+// assistant message containing the call, may use the corresponding facts.
+export function ownsRequest(drive, use) {
+  return Boolean(use && use.threadId === drive.ref.threadId && (!drive.assistantSeq || use.seq > drive.assistantSeq));
+}
+
 export function createCallLedger(drive) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
-  // OAC keys calls by session, while independent models may reuse an ID.
   const readUse = async (id) => {
     const use = await ports.log.toolUse(sid, id);
-    if (use && use.threadId !== drive.ref.threadId) throw new Error('Tool call ID belongs to another thread. Use a new ID.');
+    if (use && !ownsRequest(drive, use)) throw new Error('Tool call ID belongs to another thread or earlier turn. Use a new ID.');
     return use;
   };
   return {
@@ -34,7 +39,7 @@ export function createCallLedger(drive) {
         requested: Boolean(use),
         permission: body.evaluated_permission,
         confirmation: conf?.body?.result,
-        result: res?.result,
+        result: use ? res?.result : undefined,
       };
     },
     async request(toolUseId, name, input, permission) {
@@ -67,7 +72,7 @@ export function createCallLedger(drive) {
 export async function recordToolResult(drive, id, result) {
   if (!drive.pendingResults?.has(id)) {
     const use = await drive.ports.log.toolUse(drive.ref.sessionId, id);
-    if (use && use.threadId !== drive.ref.threadId) return;
+    if (!ownsRequest(drive, use)) return;
   }
   return drive.ports.writer.putToolResult(id, result);
 }

@@ -135,11 +135,13 @@ test('native roles use the pinned agent without granting new tools or duplicatin
   };
   const { drive, started } = stubDrive({});
   drive.H = H;
-  const roles = await resolveCallables(drive, agent);
+  const roles = await resolveCallables(drive, agent, ['bash', 'read']);
   assert.deepEqual(roles.map((c) => c.name), ['explore', 'worker', 'verifier']);
   const [task] = createTaskTools(H, drive, { ...agent, system: 'PARENT SUFFIX' }, roles);
   assert.deepEqual(Object.keys(task.def.schema.properties).sort(), ['agent_name', 'description', 'prompt', 'run_in_background']);
   assert.match(task.def.description, /- explore — .*without a shell/);
+  assert.match(task.def.description, /- explore — .*Available tools — read\./);
+  assert.match(task.def.description, /- worker — .*Available tools — read, bash\./);
   const missing = await task.impl.execute({ toolCallId: 'custom', sessionId: 's', canConsumeBackgroundTaskOutput: true },
     { agent_name: 'agent:worker', description: 'd', prompt: 'p', run_in_background: true });
   assert.match(missing.text, /Unknown agent: agent:worker/);

@@ -191,6 +191,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
           ...skillTool,
           ...webFetchTool,
         ].filter((tool) => reserve(tool.def.name));
+        const builtins = own.map((tool) => tool.def.name);
         drive.answeredBy = new Map();
         for (const entry of customToolEntries(agent)) {
           if (!reserve(entry.name)) continue;
@@ -199,7 +200,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         }
         const asks = evaluateToolPermission(agent, 'ask_user').enabled && reserve('ask_user');
         if (asks) drive.answeredBy.set('ask_user', 'user');
-        const callables = taken.has('task') ? [] : await resolveCallables(drive, agent);
+        const callables = taken.has('task') ? [] : await resolveCallables(drive, agent, builtins);
         if (callables.length) {
           // Append is always asynchronous and needs the native output reader.
           const output = !taken.has('task_output') && evaluateToolPermission(agent, 'task_output').enabled;
@@ -214,6 +215,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         const search = evaluateToolPermission(agent, 'tool_search');
         const mcpOnly = drive.mcpServerOf.size > 0 && !agent.tools.some((t) => t.type === 'agent_toolset_20260401');
         drive.searchPermission = mcpOnly ? 'allow' : search.enabled ? search.perm : 'deny';
+        if (drive.searchPermission === 'deny' || (!mcpOnly && !evaluateToolPermission(agent, 'mcp_invoke').enabled)) {
+          for (const tool of mcp.tools) tool.def.loading = 'default';
+        }
         return {
           tools: {
             nativeTools: own,
