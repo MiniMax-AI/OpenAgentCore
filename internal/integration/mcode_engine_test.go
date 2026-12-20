@@ -42,7 +42,7 @@ func mcodeDriverEngine(in *installation) {
 	e := harness.ManifestEntry{
 		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
 		Protocol:        contracts.HarnessProtocolVersion,
-		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
+		Capabilities:    []string{contracts.CapBypassPermissions, contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
 		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
 		Thinking:        true,
 		IdempotentTools: []string{"read", "grep", "glob"},

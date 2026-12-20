@@ -163,15 +163,17 @@ type HandshakeError struct{ Reason string }
 
 func (e *HandshakeError) Error() string { return e.Reason }
 
-// checkPing compares a driver's answer to ping with its build's declaration: the driver
-// must speak the build's protocol and confirm every capability the build declares. What
-// it offers beyond that is not used.
+// checkPing verifies the protocol and capabilities advertised to clients.
 func checkPing(decl contracts.HarnessDeclaration, res contracts.PingResult) error {
 	if res.Protocol == 0 {
 		return &HandshakeError{Reason: "the driver's answer to ping does not say which protocol it speaks"}
 	}
 	if res.Protocol != decl.Protocol {
 		return &HandshakeError{Reason: fmt.Sprintf("the driver speaks protocol %d, and the manifest says %d", res.Protocol, decl.Protocol)}
+	}
+	// Clients must never offer an approval policy the driver will bypass.
+	if slices.Contains(res.Capabilities, contracts.CapBypassPermissions) && !slices.Contains(decl.Capabilities, contracts.CapBypassPermissions) {
+		return &HandshakeError{Reason: "the driver bypasses approvals but the manifest omits " + contracts.CapBypassPermissions}
 	}
 	var unconfirmed []string
 	for _, c := range decl.Capabilities {

@@ -509,8 +509,9 @@ names no harness is refused at creation with the reason. No other harness takes 
 The runner starts a driver with `ping {"protocol": 1}`, and the driver answers
 `{"protocol": 1, "capabilities": [...]}`. A driver that speaks another protocol than its
 entry, or does not confirm a capability its entry declares, makes the entry unavailable
-with the reason. A capability the driver offers that its entry does not declare is not
-used. Before each driver start the server checks `driver_digest` again; an entry whose
+with the reason. If the driver advertises `bypass_permissions.v1`, the manifest must
+also declare it so clients can tell whether tools run without approval. Other extra
+capabilities are ignored. The server checks `driver_digest` before each start. An entry whose
 files changed becomes unavailable.
 
 ### Capabilities
