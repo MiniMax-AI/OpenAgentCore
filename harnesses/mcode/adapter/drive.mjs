@@ -9,7 +9,7 @@ import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
 import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from './pending.mjs';
 import { imageAttachments } from './media.mjs';
-import { recoverMcpResults, settleInterrupted } from './settle.mjs';
+import { recoverCatalogResults, settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
 import { isChild, recordChildCompletions, taskAgent } from './subagents.mjs';
 
@@ -67,10 +67,11 @@ export async function runDrive(engine, drive, facade) {
 
   let ctxHead = await ports.log.context();
   drive.assistantSeq = ctxHead?.records?.findLast((r) => r.record?.message?.role === 'assistant')?.seq;
-  if (agent?.mcp_servers?.length) ctxHead = await recoverMcpResults(drive, ctxHead, engine.history.sink);
+  ctxHead = await recoverCatalogResults(drive, ctxHead, engine.history?.sink);
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
-  const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
+  const pending = pendingToolCalls(records);
+  const openCalls = new Set(pending.map((c) => c.id));
   // Only this main drive can add a child. Avoid polling tasks on every tool
   // call just because the agent has the standard toolset.
   drive.hasChildren = !isChild(drive) && ((await ports.log.events.threadIds()) ?? []).some((id) => id !== 'main');
@@ -79,7 +80,6 @@ export async function runDrive(engine, drive, facade) {
   const inputs = await ports.log.unconsumedInputs();
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
-  const pending = pendingToolCalls(records);
   const firstMessage = inputs.find((e) => startsTurn(e));
 
   // DECIDE.

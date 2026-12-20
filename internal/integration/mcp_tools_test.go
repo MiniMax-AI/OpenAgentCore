@@ -421,6 +421,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 		{"lookup", "lookup", "lookup ran", "mcp-answered", false},
 		{"deferred-approved", "wipe", "unknown", "mcp-answered", true},
 		{"deferred-committed", "wipe", "wipe ran", "C9", true},
+		{"search-committed", "tool_search", "Original catalog", "C9", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decl := row.harness(t)
@@ -442,7 +443,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				switch req.Method {
 				case "tools/list":
 					tools := []map[string]any{
-						{"name": "lookup", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
+						{"name": "lookup", "description": "Original catalog", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
 						{"name": "wipe", "inputSchema": map[string]any{"type": "object"}},
 					}
 					if _, err := os.Stat(sentinel); err == nil && tc.deferred {
@@ -479,7 +480,9 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 					fmt.Fprint(w, sseAnthropicText("done"))
 					return
 				}
-				if tc.deferred {
+				if tc.tool == "tool_search" {
+					fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", tc.tool, map[string]any{"query": "lookup"}))
+				} else if tc.deferred {
 					fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", "mcp_invoke", map[string]any{"tool_name": tc.tool}))
 				} else {
 					fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", tc.tool, map[string]any{}))
@@ -522,6 +525,10 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 
 			ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
 			var result map[string]any
+			resultType := "agent.mcp_tool_result"
+			if tc.tool == "tool_search" {
+				resultType = "agent.tool_result"
+			}
 			confirmed := false
 			for deadline := time.Now().Add(90 * time.Second); result == nil && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 				messages, _ := st.es.Read(ctx, ref, contracts.EventQuery{Types: []string{"agent.message"}})
@@ -534,7 +541,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 						call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{{"type": "user.tool_confirmation", "tool_use_id": ev["id"], "result": "allow"}}})
 						confirmed = true
 					}
-					if len(messages) > 0 && ev["type"] == "agent.mcp_tool_result" {
+					if len(messages) > 0 && ev["type"] == resultType {
 						result = ev
 					}
 				}

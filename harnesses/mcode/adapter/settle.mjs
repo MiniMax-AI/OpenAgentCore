@@ -21,16 +21,20 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
 
 // The catalog can change across a restart. Recover the request identity and
 // any committed result before the core tries to resolve a pending call again.
-export async function recoverMcpResults(drive, head, sink) {
+export async function recoverCatalogResults(drive, head, sink) {
   const { ports, ref } = drive;
   const records = [];
   for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
     const use = await ports.log.toolUse(ref.sessionId, id);
-    if (use?.type !== 'agent.mcp_tool_use' || !ownsRequest(drive, use)) continue;
-    if (name !== 'mcp_invoke' && name !== use.body.tool_name) continue;
-    drive.mcpCalls.add(id);
+    if (!ownsRequest(drive, use)) continue;
+    const mcp = use.type === 'agent.mcp_tool_use';
+    if (mcp) {
+      if (name !== 'mcp_invoke' && name !== use.body.tool_name) continue;
+      drive.mcpCalls.add(id);
+    } else if (name !== 'tool_search' || use.body.tool_name !== name) continue;
     let result = (await ports.log.getToolResult(ref.sessionId, id))?.result;
     if (!result) {
+      if (!mcp) continue;
       const sent = await ports.log.events.byDedupe(ref.sessionId, `mcp:${id}`);
       if (!sent || sent.body.replaySafe) continue;
       result = unknownMcpResult(use.body.tool_name);

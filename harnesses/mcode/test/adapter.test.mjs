@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
-import { recoverMcpResults } from '../adapter/settle.mjs';
+import { recoverCatalogResults } from '../adapter/settle.mjs';
 import { createApproval } from '../adapter/approvals.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
@@ -608,6 +608,30 @@ test('a standard agent cannot use an earlier turn’s approval or result for a r
   assert.equal(await again(), 'deny');
 });
 
+test('a confirmation must follow the request, both while waiting and after a restart', async () => {
+  const drive = newDrive({ session_id: 's' });
+  const body = { tool_name: 'task', input: { prompt: 'test' }, evaluated_permission: 'ask' };
+  let use;
+  let seq = 3;
+  drive.ports = {
+    log: {
+      toolUse: async () => use, getToolResult: async () => null, unconsumedInputs: async () => [],
+      events: { byDedupe: async () => ({ seq, body: { result: 'allow' } }) },
+    },
+    writer: {
+      requestTool: async () => { use = { threadId: 'main', seq: 11, body }; },
+      append: async () => {},
+    },
+  };
+  const request = () => createApproval(drive, createCallLedger(drive)).request({
+    toolCallId: 'tu', toolName: 'task', toolInput: body.input,
+  });
+  assert.equal(await request(), 'deny');
+  assert.equal(await request(), 'deny');
+  seq = 12;
+  assert.equal(await request(), 'allowOnce');
+});
+
 test('the result the caller posted for a custom tool is a user.custom_tool_result naming its event', async () => {
   const { drive, calls } = recordingDrive();
   drive.answeredBy.set('lookup_weather', 'caller');
@@ -738,8 +762,8 @@ test('an MCP approval covers the same server, target and typed arguments after r
   const drive = {
     ref: { sessionId: 's', threadId: 'main' }, pendingResults: new Map(),
     ports: { log: {
-      toolUse: async () => ({ threadId: 'main', body }), getToolResult: async () => null,
-      events: { byDedupe: async () => ({ body: { result: 'allow' } }) },
+      toolUse: async () => ({ threadId: 'main', seq: 1, body }), getToolResult: async () => null,
+      events: { byDedupe: async () => ({ seq: 2, body: { result: 'allow' } }) },
     } },
   };
   let sent = 0;
@@ -763,7 +787,7 @@ test('a child reusing a model call ID cannot consume the parent’s result', asy
   } };
   const message = { role: 'assistant', content: [{ type: 'toolCall', id: 'tu', name: 'read' }] };
   const head = { records: [{ record: { message } }] };
-  assert.equal(await recoverMcpResults(drive, head, { append: () => assert.fail('cross-thread result') }), head);
+  assert.equal(await recoverCatalogResults(drive, head, { append: () => assert.fail('cross-thread result') }), head);
   assert.equal(drive.mcpCalls.size, 0);
   await assert.rejects(createCallLedger(drive).facts('tu'), /another thread/);
   const { drive: child, calls } = recordingDrive('sthr_1');
@@ -790,7 +814,7 @@ test('an unrequested error stays in context and a later call cannot claim a prev
   const message = { role: 'assistant', content: [{ type: 'toolCall', name: 'mcp_invoke', id: 'tu', arguments: { tool_name: 'wipe' } }] };
   const head = { records: [{ seq: 8, record: { message } }] };
   drive.assistantSeq = 8;
-  assert.equal(await recoverMcpResults(drive, head, sink), head);
+  assert.equal(await recoverCatalogResults(drive, head, sink), head);
   await assert.rejects(createCallLedger(drive).facts('tu'), /earlier turn/);
 });
 

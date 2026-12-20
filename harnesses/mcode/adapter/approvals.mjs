@@ -5,13 +5,6 @@
 // with the ask recorded and a later drive resumes it.
 export function createApproval(drive, ledger) {
   const ports = drive.ports;
-  const sid = drive.ref.sessionId;
-  const threadId = drive.ref.threadId;
-
-  const confirmationOf = async (toolUseId) => {
-    const ev = await ports.log.events.byDedupe(sid, `cfm:${threadId}:${toolUseId}`).catch(() => null);
-    return ev?.body?.result;
-  };
 
   return {
     request: async (input) => {
@@ -28,7 +21,7 @@ export function createApproval(drive, ledger) {
       if (!f.requested) await ledger.request(X, name, input.toolInput, 'ask');
 
       const answer = await waitForUser(drive, X, async () => {
-        const c = await confirmationOf(X);
+        const c = await ledger.confirmation(X);
         if (c === 'allow') return 'allowOnce';
         if (c === 'deny') return 'deny';
         return undefined;

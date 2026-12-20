@@ -23,12 +23,19 @@ export function createCallLedger(drive) {
     if (use && !ownsRequest(drive, use)) throw new Error('Tool call ID belongs to another thread or earlier turn. Use a new ID.');
     return use;
   };
+  const confirmation = async (id, use) => {
+    const ev = await ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${id}`);
+    if (!ev) return;
+    // Only an answer recorded after this request can authorize it.
+    const request = use ?? await readUse(id);
+    return ev.seq > request?.seq ? ev.body.result : 'deny';
+  };
   return {
+    confirmation,
     async facts(toolUseId, name, input) {
-      const [use, res, conf] = await Promise.all([
+      const [use, res] = await Promise.all([
         readUse(toolUseId),
         ports.log.getToolResult(sid, toolUseId),
-        ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${toolUseId}`).catch(() => null),
       ]);
       const body = use?.body || {};
       // Approval and execution must resolve to the same request, even when
@@ -42,7 +49,7 @@ export function createCallLedger(drive) {
         name: body.tool_name || body.name,
         requested: Boolean(use),
         permission: body.evaluated_permission,
-        confirmation: use ? conf?.body?.result : undefined,
+        confirmation: use ? await confirmation(toolUseId, use) : undefined,
         result: use ? res?.result : undefined,
       };
     },
