@@ -9,6 +9,7 @@
 // (dedupe `use:<thread>:sevt_<seq>`, body.input_event_id), recording and consuming in one write.
 
 import { maybeCrash } from './crash.mjs';
+import { recordToolResult } from './calls.mjs';
 
 const USER_MSG_ID = /^msg-user-v1-(\d+)$/;
 
@@ -40,7 +41,7 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
             body: { ...(seq ? { input_event_id: `sevt_${seq}` } : {}), record },
           });
         } else if (role === 'toolResult') {
-          await commitToolResultFact(ports, drive, record);
+          await commitToolResultFact(drive, record);
           events.push({ ...(await toolResultEvent(ports, drive, record)), affects: 'context', toolUseId: record.message.toolCallId });
         } else {
           // assistant, custom, compactionSummary: a plain context record.
@@ -125,7 +126,7 @@ export function createHistorySink(H, resolve, logEvent = () => {}) {
 // Writes res:<id> with the committed result. The gate stashes the core ToolResult in
 // drive.pendingResults so a later drive returns the same object; on a re-run where res:<id> already
 // exists, putToolResult is a dedupe no-op and the stash is not needed.
-async function commitToolResultFact(ports, drive, record) {
+async function commitToolResultFact(drive, record) {
   const toolUseId = record.message.toolCallId;
   if (!toolUseId) return;
   const core = drive.pendingResults?.get(toolUseId);
@@ -134,7 +135,7 @@ async function commitToolResultFact(ports, drive, record) {
     is_error: Boolean(record.message.isError),
     ...(core !== undefined ? { core } : {}),
   };
-  await ports.writer.putToolResult(toolUseId, raw);
+  await recordToolResult(drive, toolUseId, raw);
   // C9: res:<id> is written; the driver dies before the toolResult context record is appended.
   maybeCrash('C9');
 }

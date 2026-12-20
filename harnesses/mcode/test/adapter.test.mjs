@@ -158,7 +158,7 @@ function recordingDrive(threadId = 'main') {
     inputTypes: new Map(),
     answeredBy: new Map(),
     ports: {
-      log: { context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
+      log: { toolUse: async () => null, context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
       writer: {
         appendContext: async (expectedRevision, events) => calls.appendContext.push({ expectedRevision, events }),
         putToolResult: async (toolUseId, result) => calls.putToolResult.push({ toolUseId, result }),
@@ -741,6 +741,14 @@ test('a child reusing a model call ID cannot consume the parent’s result', asy
   assert.equal(await recoverMcpResults(drive, head, { append: () => assert.fail('cross-thread result') }), head);
   assert.equal(drive.mcpCalls.size, 0);
   await assert.rejects(createCallLedger(drive).facts('tu'), /another thread/);
+  const { drive: child, calls } = recordingDrive('sthr_1');
+  child.ports.log.toolUse = drive.ports.log.toolUse;
+  const { sink } = createHistorySink(stubH(), () => ({ ports: child.ports, drive: child }));
+  await sink.append('s', { expectedRevision: '0', records: [{
+    message_id: 'tr', turn_id: 't', message: { role: 'toolResult', toolCallId: 'tu', toolName: 'read', content: [], isError: true },
+  }] });
+  assert.equal(calls.putToolResult.length, 0, 'the child error cannot settle the parent call');
+  assert.equal(calls.appendContext.length, 1);
 });
 
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {

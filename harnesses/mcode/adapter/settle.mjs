@@ -4,6 +4,7 @@
 // interrupt input, and idles the thread with stop_reason interrupted. Ports are live here: an
 // interrupt aborts the core run, not the adapter's writes.
 import { randomUUID } from 'node:crypto';
+import { recordToolResult } from './calls.mjs';
 import { unknownMcpResult } from './mcp-tools.mjs';
 import { pendingToolCalls, pendingInterrupt } from './pending.mjs';
 
@@ -68,7 +69,7 @@ export async function settleInterrupted(drive) {
   for (const call of open) {
     const type = drive.mcpCalls?.has(call.id) ? 'agent.mcp_tool_result' : 'agent.tool_result';
     const result = { content: [{ type: 'text', text: INTERRUPT_TEXT }], isError: true, is_error: true };
-    await ports.writer.putToolResult(call.id, result).catch(() => {});
+    await recordToolResult(drive, call.id, result).catch(() => {});
     await ports.writer
       .appendContext(await currentRevision(ports), [{ type, affects: 'context', toolUseId: call.id, body: { record: toolResultRecord(call.id, call.name, result, nowMs) } }])
       .catch(() => {});

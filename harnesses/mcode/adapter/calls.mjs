@@ -62,6 +62,16 @@ export function createCallLedger(drive) {
   };
 }
 
+// Ungated results include errors for duplicate IDs. Keep the error in this
+// thread's history without closing another thread's outstanding call.
+export async function recordToolResult(drive, id, result) {
+  if (!drive.pendingResults?.has(id)) {
+    const use = await drive.ports.log.toolUse(drive.ref.sessionId, id);
+    if (use && use.threadId !== drive.ref.threadId) return;
+  }
+  return drive.ports.writer.putToolResult(id, result);
+}
+
 // Reconstructs the core ToolResult from a committed res:<id>. The gate stashed the core's own
 // result in `core`, so a reused call returns the exact object the model saw the first time.
 export function toToolResult(stored, name, toolUseId) {
