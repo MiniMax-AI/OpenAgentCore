@@ -690,6 +690,7 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
   const drive = {
     ref: { sessionId: 's', threadId: 'main' },
     mcpServerOf: new Map([['lookup', 'docs'], ['wipe', 'docs']]),
+    mcpCalls: new Set(),
     resultTimeoutMs: 1000,
     ports: { writer: { requestTool: async (ev) => written.push(ev) } },
   };
@@ -706,9 +707,30 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
   assert.equal(written[1].body.dispatch.kind, 'sandbox_ops');
 });
 
+test('an MCP approval covers the same server, target and typed arguments after resume', async () => {
+  const body = { tool_name: 'submit', mcp_server_name: 'docs', input: { code: '123', active: true }, evaluated_permission: 'ask' };
+  const drive = {
+    ref: { sessionId: 's', threadId: 'main' }, pendingResults: new Map(),
+    ports: { log: {
+      toolUse: async () => ({ body }), getToolResult: async () => null,
+      events: { byDedupe: async () => ({ body: { result: 'allow' } }) },
+    } },
+  };
+  let sent = 0;
+  const run = (server, name, code) => {
+    drive.mcpServerOf = new Map([[name, server]]);
+    const tool = { def: { name }, impl: { execute: async () => ({ text: String(++sent) }) } };
+    return gate(tool, drive, createCallLedger(drive)).impl.execute({ toolCallId: 'tu' }, { active: true, code });
+  };
+  assert.equal((await run('docs', 'submit', 123)).isError, true);
+  assert.equal((await run('docs', 'remove', '123')).isError, true);
+  assert.equal((await run('other', 'submit', '123')).isError, true);
+  assert.equal((await run('docs', 'submit', '123')).text, '1');
+});
+
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
   const { drive, calls } = recordingDrive();
-  drive.mcpServerOf = new Map([['lookup', 'docs']]);
+  drive.mcpCalls = new Set(['tu_1']);
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   await sink.append('sess_1', {
     expectedRevision: '1',

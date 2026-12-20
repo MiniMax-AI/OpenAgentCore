@@ -4,6 +4,7 @@
 // operation context (so every sandbox operation carries this call's id and seq), and on a closed
 // call returns the committed result instead of running again. seq restarts at 0 each execution, so
 // a re-run issues the same operation keys and the worker's journal re-attaches it.
+import { isDeepStrictEqual } from 'node:util';
 import { callContext } from './compute.mjs';
 import { maybeCrash } from './crash.mjs';
 import { TASK_TOOL_NAMES } from './permissions.mjs';
@@ -23,6 +24,7 @@ export function createCallLedger(drive) {
         id: toolUseId,
         name: body.tool_name || body.name,
         mcpServer: body.mcp_server_name,
+        input: body.input,
         requested: Boolean(use),
         permission: body.evaluated_permission,
         confirmation: conf?.body?.result,
@@ -48,6 +50,7 @@ export function createCallLedger(drive) {
           ...(inProcess ? {} : { dispatch: { kind: 'sandbox_ops', result_timeout_ms: drive.resultTimeoutMs } }),
         },
       });
+      if (server !== undefined) drive.mcpCalls.add(toolUseId);
     },
   };
 }
@@ -71,8 +74,12 @@ export function gate(tool, drive, ledger) {
         if (!X) return tool.impl.execute(ctx, input, signal, onUpdate);
         const f = await ledger.facts(X);
         if (f.result !== undefined) return toToolResult(f.result, name, X);
-        if (f.requested && f.mcpServer !== drive.mcpServerOf?.get(name)) {
-          return denyResult(name);
+        // Resolving a deferred call again after a restart can use a changed schema.
+        if (f.requested) {
+          const server = drive.mcpServerOf?.get(name);
+          if (server !== f.mcpServer || (server !== undefined && (name !== f.name || !isDeepStrictEqual(input, f.input)))) {
+            return denyResult(name, 'The MCP target or arguments changed. Submit a new call.');
+          }
         }
         if (f.permission === 'deny' || f.confirmation === 'deny') {
           return denyResult(name);
@@ -108,7 +115,6 @@ export function gate(tool, drive, ledger) {
   };
 }
 
-function denyResult(name) {
-  const text = 'Permission to run this tool was denied.';
+function denyResult(name, text = 'Permission to run this tool was denied.') {
   return { tool_name: name, content: [{ type: 'text', text }], isError: true, text };
 }

@@ -9,7 +9,7 @@ import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
 import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from './pending.mjs';
 import { imageAttachments } from './media.mjs';
-import { settleInterrupted } from './settle.mjs';
+import { recoverMcpResults, settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
 import { isChild, recordChildCompletions, taskAgent } from './subagents.mjs';
 
@@ -43,6 +43,7 @@ export function newDrive(params, peer) {
     inputTypes: new Map(),
     answeredBy: new Map(),
     mcpServerOf: new Map(),
+    mcpCalls: new Set(),
     traceparent: params.traceparent || '',
     bell: new Set(),
     cancelled: false,
@@ -64,7 +65,8 @@ export async function runDrive(engine, drive, facade) {
   const boundAgent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
   const agent = await taskAgent(drive, boundAgent);
 
-  const ctxHead = await ports.log.context();
+  let ctxHead = await ports.log.context();
+  if (agent?.mcp_servers?.length) ctxHead = await recoverMcpResults(drive, ctxHead);
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
   const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));

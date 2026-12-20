@@ -17,6 +17,25 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
   };
 }
 
+// The catalog can change across a restart. Recover the request identity and
+// any committed result before the core tries to resolve a pending call again.
+export async function recoverMcpResults(drive, head) {
+  const { ports, ref } = drive;
+  const events = [];
+  for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
+    const use = await ports.log.toolUse(ref.sessionId, id);
+    if (use?.type !== 'agent.mcp_tool_use') continue;
+    drive.mcpCalls.add(id);
+    const stored = await ports.log.getToolResult(ref.sessionId, id);
+    if (!stored) continue;
+    const record = toolResultRecord(id, name, stored.result, await ports.log.events.now());
+    events.push({ type: 'agent.mcp_tool_result', affects: 'context', toolUseId: id, body: { record } });
+  }
+  if (!events.length) return head;
+  await ports.writer.appendContext(Number(head.revision), events);
+  return ports.log.context();
+}
+
 function interruptConsume(threadId, seq) {
   return {
     type: 'user.interrupt',
@@ -42,10 +61,11 @@ export async function settleInterrupted(drive) {
   const open = [...byId.values()];
   const nowMs = await ports.log.events.now().catch(() => Date.now());
   for (const call of open) {
+    const type = drive.mcpCalls?.has(call.id) ? 'agent.mcp_tool_result' : 'agent.tool_result';
     const result = { content: [{ type: 'text', text: INTERRUPT_TEXT }], isError: true, is_error: true };
     await ports.writer.putToolResult(call.id, result).catch(() => {});
     await ports.writer
-      .appendContext(await currentRevision(ports), [{ type: 'agent.tool_result', affects: 'context', toolUseId: call.id, body: { record: toolResultRecord(call.id, call.name, result, nowMs) } }])
+      .appendContext(await currentRevision(ports), [{ type, affects: 'context', toolUseId: call.id, body: { record: toolResultRecord(call.id, call.name, result, nowMs) } }])
       .catch(() => {});
   }
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));

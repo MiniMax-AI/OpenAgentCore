@@ -292,7 +292,8 @@ async function readTaskIds(drive) {
     const b = use.body || {};
     if ((b.tool_name || b.name) !== 'task_output' || !b.input?.task_id) continue;
     const res = await drive.ports.log.getToolResult(drive.ref.sessionId, b.tool_use_id).catch(() => null);
-    if (res?.result && !res.result.is_error) read.add(b.input.task_id);
+    // A successful poll may have returned just the child's work so far.
+    if (res?.result && !res.result.is_error && res.result.core?.details?.status !== 'running') read.add(b.input.task_id);
   }
   return read;
 }

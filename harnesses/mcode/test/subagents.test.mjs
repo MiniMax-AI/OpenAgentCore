@@ -219,6 +219,24 @@ test('the background reminder lists finished background tasks whose output was n
   assert.deepEqual(facts, { tasks: [{ taskId: 't2', status: 'canceled', endedAtMs: 1000 }], undeliveredTotal: 1, terminalTotal: 2 });
 });
 
+test('reading a running task does not acknowledge its eventual result', async () => {
+  const H = await import(coreEntry);
+  const output = H.toRuntimeTool(new H.LocalTaskOutputTool({
+    get: async () => ({ taskId: 't1', status: 'running', kind: 'subagent' }),
+    readOutput: async () => ({ content: 'partial', status: 'running' }),
+  }));
+  const core = await output.impl.execute({ sessionId: 's', toolCallId: 'u1' }, { task_id: 't1' });
+  assert.equal(core.details.status, 'running');
+  const { drive } = stubDrive({
+    completions: [end()], uses: [{ body: { tool_use_id: 'u1', tool_name: 'task_output', input: { task_id: 't1' } } }],
+    results: { u1: { result: { is_error: false, core } } },
+  });
+  drive.hasChildren = true;
+  const reminders = createBackgroundReminders(drive);
+  assert.deepEqual(await reminders.confirmBackgroundTaskReads({ taskIds: ['t1'] }), []);
+  assert.equal((await reminders.buildBackground()).undeliveredTotal, 1);
+});
+
 test('a task read is confirmed only for an ended background task whose task_output succeeded', async () => {
   const use = (id, taskId) => ({ body: { tool_use_id: id, tool_name: 'task_output', input: { task_id: taskId } } });
   const { drive } = stubDrive({

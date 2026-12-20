@@ -399,17 +399,18 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 func TestMcodeMCPCallAfterCrash(t *testing.T) {
 	row := engineRows[slices.IndexFunc(engineRows, func(r engineRow) bool { return r.id == "mcode" })]
 	for _, tc := range []struct {
-		tool, result string
-		deferred     bool
-	}{{"wipe", "unknown", false}, {"lookup", "lookup ran", false}, {"wipe", "unknown", true}} {
-		name, policy := tc.tool, "always_allow"
-		if tc.deferred {
-			name, policy = "deferred-approved", "always_ask"
-		}
-		t.Run(name, func(t *testing.T) {
+		name, tool, result, crash string
+		deferred                  bool
+	}{
+		{"wipe", "wipe", "unknown", "mcp-answered", false},
+		{"lookup", "lookup", "lookup ran", "mcp-answered", false},
+		{"deferred-approved", "wipe", "unknown", "mcp-answered", true},
+		{"deferred-committed", "wipe", "wipe ran", "C9", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			decl := row.harness(t)
 			sentinel := filepath.Join(t.TempDir(), "crash")
-			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=mcp-answered", "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
+			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=" + tc.crash, "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
 			ctx := context.Background()
 			var mu sync.Mutex
 			var called, prefixes []string
@@ -429,7 +430,9 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 						{"name": "lookup", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
 						{"name": "wipe", "inputSchema": map[string]any{"type": "object"}},
 					}
-					if tc.deferred {
+					if _, err := os.Stat(sentinel); err == nil && tc.crash == "C9" {
+						tools = nil // The server no longer lists this tool on resume.
+					} else if tc.deferred {
 						tools = largeMCPList(tools)
 					}
 					result = map[string]any{"tools": tools}
@@ -455,6 +458,9 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				mu.Unlock()
 				w.Header().Set("Content-Type", "text/event-stream")
 				if strings.Contains(string(raw), `"tool_result"`) {
+					if !strings.Contains(string(raw), tc.result) {
+						t.Errorf("model did not receive %q", tc.result)
+					}
 					fmt.Fprint(w, sseAnthropicText("done"))
 					return
 				}
@@ -487,6 +493,10 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}})["id"]
+			policy := "always_allow"
+			if tc.deferred {
+				policy = "always_ask"
+			}
 			agent := call("POST", "/v1/agents", map[string]any{
 				"name": "a", "model": "m", "harness": map[string]any{"id": decl.ID},
 				"mcp_servers": []map[string]any{{"type": "url", "name": "docs", "url": mcp.URL}},
@@ -526,7 +536,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 			if want := map[string][]string{"wipe": {"wipe"}, "lookup": {"lookup", "lookup"}}[tc.tool]; !slices.Equal(called, want) {
 				t.Errorf("the MCP server was called with %v, want %v", called, want)
 			}
-			if len(prefixes) != 2 || prefixes[0] != prefixes[1] {
+			if len(prefixes) != 2 || (tc.crash != "C9" && prefixes[0] != prefixes[1]) {
 				t.Errorf("the run after the restart was offered something else: %d requests", len(prefixes))
 			}
 		})
