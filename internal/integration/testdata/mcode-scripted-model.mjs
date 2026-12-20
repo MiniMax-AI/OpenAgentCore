@@ -166,6 +166,10 @@ function choose(req) {
     if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { url: m[1] } }];
     return [{ type: 'text', text: 'NO_WEB_FETCH' }];
   }
+  if (/\[todos\]/.test(userText) && findTool(tools, [/^todowrite$/])) {
+    const todos = [{ content: 'Review draft', status: 'in_progress', priority: 'high' }];
+    return [{ type: 'tool_use', id: id(), name: 'todowrite', input: { todos } }];
+  }
   if (/\[toolsearch\]/.test(userText)) {
     const t = findTool(tools, [/^tool_search$/i]);
     if (t) return [{ type: 'tool_use', id: id(), name: t.name, input: { query: 'anything' } }];

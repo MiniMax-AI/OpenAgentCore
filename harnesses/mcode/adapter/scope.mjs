@@ -79,6 +79,19 @@ function withoutStandIn(given) {
   return headers;
 }
 
+// M Code derives task reminders from the result in canonical history. Release
+// its desktop-only copy so a shared driver does not retain every session's list.
+function todoTool(H) {
+  const { def, impl } = H.toRuntimeTool(new H.LocalTodoWriteTool());
+  return { def, impl: {
+    async execute(ctx, input, signal) {
+      const result = await impl.execute(ctx, input, signal);
+      if (input.todos.length) await impl.execute(ctx, { todos: [] });
+      return result;
+    },
+  } };
+}
+
 export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
   if (!agent) throw new Error(`the agent of ${drive.ref.sessionId}/${drive.ref.threadId} could not be read`);
   const llm = drive.llm;
@@ -212,6 +225,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         }
         const mcp = await mcpTools({ drive, agent, networking });
         drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => reserve(name)));
+        if (evaluateToolPermission(agent, 'todowrite').enabled && reserve('todowrite')) {
+          own.push(gate(todoTool(H), drive, ledger));
+        }
         const search = evaluateToolPermission(agent, 'tool_search');
         const mcpOnly = drive.mcpServerOf.size > 0 && !agent.tools.some((t) => t.type === 'agent_toolset_20260401');
         drive.searchPermission = mcpOnly ? 'allow' : search.enabled ? search.perm : 'deny';
