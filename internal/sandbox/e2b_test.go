@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
@@ -27,6 +28,66 @@ import (
 )
 
 const fakeE2BKey = "test-key"
+
+func TestE2BRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "no capacity", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	_, err := NewE2BProvider(E2BConfig{APIKey: fakeE2BKey, APIURL: srv.URL})
+	var hint interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &hint) || hint.RetryAfter() <= 0 || hint.RetryAfter() > 30*time.Second {
+		t.Fatalf("missing cooldown on wrapped capacity error: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := &e2bError{retryAt: e2bRetryTime("50")}
+		time.Sleep(10 * time.Second) // cleanup after failed initialisation
+		if !WaitForRetry(t.Context(), err, start.Add(58*time.Second)) || time.Since(start) != 50*time.Second {
+			t.Fatal("retry did not account for cleanup time")
+		}
+	})
+	when := time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)
+	if got := (&e2bError{retryAt: e2bRetryTime(when)}).RetryAfter(); got < 58*time.Second || got > time.Minute {
+		t.Fatalf("HTTP date: got %v", got)
+	}
+	for _, raw := range []string{"", "-2", "invalid", "9999999999ms", time.Unix(0, 0).UTC().Format(http.TimeFormat)} {
+		if got := (&e2bError{retryAt: e2bRetryTime(raw)}).RetryAfter(); got != 0 {
+			t.Fatalf("Retry-After %q: got %v", raw, got)
+		}
+	}
+}
+
+func TestE2BResumeRespectsCooldownBeforeDiskFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Memory *bool }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Memory != nil && !*body.Memory {
+			fmt.Fprint(w, `{"sandboxID":"resumed"}`)
+			return
+		}
+		if r.URL.Path == "/sandboxes/busy/connect" {
+			w.Header().Set("Retry-After", "1")
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"message":"try later","error_code":"sandbox_snapshot_guest_agent_unresponsive"}`)
+	}))
+	defer srv.Close()
+	p := &E2BProvider{cfg: E2BConfig{APIURL: srv.URL}, http: srv.Client()}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := p.connect(ctx, "busy"); e2bStatus(err) != http.StatusTooManyRequests {
+		t.Fatalf("expected the capacity error, got %v", err)
+	}
+	start := time.Now()
+	if sb, err := p.connect(t.Context(), "busy"); err != nil || sb.ID != "resumed" || time.Since(start) < time.Second {
+		t.Fatalf("disk resume after %v: %v, %v", time.Since(start), sb, err)
+	}
+	if sb, err := p.connect(t.Context(), "ready"); err != nil || sb.ID != "resumed" {
+		t.Fatalf("resume without a cooldown: %v, %v", sb, err)
+	}
+}
 
 type fakeE2BBox struct {
 	id    string

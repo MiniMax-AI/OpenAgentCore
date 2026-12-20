@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
@@ -433,6 +434,30 @@ type countingRefuser struct {
 	calls atomic.Int32
 }
 
+type startCooldown time.Duration
+
+func (startCooldown) Error() string               { return "no capacity" }
+func (e startCooldown) RetryAfter() time.Duration { return time.Duration(e) }
+
+func TestStartRetryWaitsWithinBudgetAndCanBeCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		latest := start.Add(sandboxStartBudget - minStartAttempt)
+		err := fmt.Errorf("sandbox lookup: %w", startCooldown(30*time.Second))
+		if !sandbox.WaitForRetry(t.Context(), err, latest) || time.Since(start) != 30*time.Second {
+			t.Fatal("did not honor the provider's requested delay")
+		}
+		if sandbox.WaitForRetry(t.Context(), startCooldown(time.Minute), latest) || time.Since(start) != 30*time.Second {
+			t.Fatal("waited when the remaining budget could not fit the delay and an attempt")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if sandbox.WaitForRetry(ctx, err, latest) || time.Since(start) != 31*time.Second {
+			t.Fatal("cancellation did not interrupt the wait")
+		}
+	})
+}
+
 func (p *countingRefuser) Create(context.Context, contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
 	p.calls.Add(1)
 	return nil, p.err
@@ -470,6 +495,10 @@ func TestDispatcherRetriesRetryableStartsThenReports(t *testing.T) {
 	}
 	if tries != maxCreateAttempts {
 		t.Fatalf("retryable: tried %d times, want %d in-claim attempts before reporting", tries, maxCreateAttempts)
+	}
+	calls, tries = run(startCooldown(2 * time.Minute))
+	if len(calls) != 1 || tries != 1 || !strings.Contains(calls[0][2], "no capacity") {
+		t.Fatalf("cooldown beyond the start budget: Fail=%q tries=%d", calls, tries)
 	}
 }
 

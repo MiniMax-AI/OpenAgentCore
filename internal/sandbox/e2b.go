@@ -178,6 +178,24 @@ type e2bError struct {
 	Status  int
 	Code    string
 	Message string
+	retryAt time.Time
+}
+
+func (e *e2bError) RetryAfter() time.Duration { return max(0, time.Until(e.retryAt)) }
+
+// Resolve both forms when headers arrive. Cleanup before a retry counts toward the delay.
+func e2bRetryTime(header string) time.Time {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return time.Time{}
+	}
+	if strings.Trim(raw, "0123456789") == "" {
+		// ParseUint saturates at 32 bits. Even that is well past the start budget.
+		seconds, _ := strconv.ParseUint(raw, 10, 32)
+		return time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	at, _ := http.ParseTime(raw)
+	return at
 }
 
 func (e *e2bError) Error() string {
@@ -203,13 +221,17 @@ func (p *E2BProvider) do(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	defer resp.Body.Close()
+	e := &e2bError{Status: resp.StatusCode}
+	if e.Status == http.StatusServiceUnavailable || e.Status == http.StatusTooManyRequests {
+		e.retryAt = e2bRetryTime(resp.Header.Get("Retry-After"))
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var doc struct {
 		Message   string          `json:"message"`
 		ErrorCode string          `json:"error_code"`
 		Code      json.RawMessage `json:"code"`
 	}
-	e := &e2bError{Status: resp.StatusCode, Message: strings.TrimSpace(string(raw))}
+	e.Message = strings.TrimSpace(string(raw))
 	if json.Unmarshal(raw, &doc) == nil && doc.Message != "" {
 		e.Message, e.Code = doc.Message, doc.ErrorCode
 		if e.Code == "" {
@@ -531,6 +553,13 @@ func (p *E2BProvider) connect(ctx context.Context, id string) (e2bSandbox, error
 	_, err := p.api(ctx, http.MethodPost, apiPath, p.timeoutBody(), &sb)
 	var ee *e2bError
 	if errors.As(err, &ee) && ee.Code == "sandbox_snapshot_guest_agent_unresponsive" {
+		latest, ok := ctx.Deadline()
+		if !ok {
+			latest = time.Now().Add(time.Duration(contracts.DefaultSandboxStartMs) * time.Millisecond)
+		}
+		if !WaitForRetry(ctx, err, latest) {
+			return sb, err
+		}
 		// E2B refuses to restore the memory of a sandbox whose daemon hung before the
 		// pause. Booting it from disk loses its processes and keeps the files.
 		_, err = p.api(ctx, http.MethodPost, apiPath, map[string]any{"timeout": p.timeoutBody().Timeout, "memory": false}, &sb)

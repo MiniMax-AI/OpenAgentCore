@@ -632,8 +632,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			break
 		}
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, cErr))
-		final := errors.Is(cErr, sandbox.ErrUnsupported)
-		if final || attempt+1 >= maxCreateAttempts || sandboxStartBudget-time.Since(createStart) < minStartAttempt {
+		if attempt+1 >= maxCreateAttempts || !sandbox.WaitForRetry(handoffCtx, cErr, createStart.Add(sandboxStartBudget-minStartAttempt)) {
 			handoffCancel()
 			d.startFailed(work, cErr, true)
 			cleanupVM(sbName, "failed", cErr.Error())

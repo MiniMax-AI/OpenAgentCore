@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 )
@@ -22,6 +23,31 @@ var (
 	// so retrying Create cannot help.
 	ErrUnsupported = errors.New("sandbox not supported by this provider")
 )
+
+// WaitForRetry waits out a provider's Retry-After within the caller's budget.
+// False means the caller should return the original error without retrying.
+func WaitForRetry(ctx context.Context, err error, latest time.Time) bool {
+	if ctx.Err() != nil || time.Now().After(latest) || errors.Is(err, ErrUnsupported) {
+		return false
+	}
+	var hint interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &hint) {
+		return true
+	}
+	delay := hint.RetryAfter()
+	if delay <= 0 {
+		return true
+	}
+	if delay > time.Until(latest) {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return ctx.Err() == nil && !time.Now().After(latest)
+	}
+}
 
 // unsupportedError reads as its own message and unwraps to ErrUnsupported.
 type unsupportedError string
