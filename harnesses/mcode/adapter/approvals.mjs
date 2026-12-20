@@ -18,13 +18,12 @@ export function createApproval(drive, ledger) {
       const X = input.toolCallId;
       const name = input.toolName;
 
-      const existing = await confirmationOf(X);
-      if (existing === 'allow') return 'allowOnce';
-      if (existing === 'deny') return 'deny';
+      const f = await ledger.facts(X, name, input.toolInput);
+      if (f.permission === 'deny' || f.confirmation === 'deny') return 'deny';
+      if (f.confirmation === 'allow') return 'allowOnce';
 
       if (await supersededByUser(ports)) return 'deny';
 
-      const f = await ledger.facts(X);
       if (f.result !== undefined) return 'deny';
       if (!f.requested) await ledger.request(X, name, input.toolInput, 'ask');
 

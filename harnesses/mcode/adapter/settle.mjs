@@ -23,7 +23,6 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
 // any committed result before the core tries to resolve a pending call again.
 export async function recoverMcpResults(drive, head, sink) {
   const { ports, ref } = drive;
-  drive.assistantSeq = head?.records?.findLast((r) => r.record?.message?.role === 'assistant')?.seq;
   const records = [];
   for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
     const use = await ports.log.toolUse(ref.sessionId, id);

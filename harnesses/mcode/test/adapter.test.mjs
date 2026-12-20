@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { recoverMcpResults } from '../adapter/settle.mjs';
+import { createApproval } from '../adapter/approvals.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
@@ -583,6 +584,30 @@ test('a newer user message supersedes a custom tool call', async () => {
   assert.deepEqual(appended.map((e) => e.type), ['agent.custom_tool_use']);
 });
 
+test('a standard agent cannot use an earlier turn’s approval or result for a reused ID', async () => {
+  const drive = newDrive({ session_id: 's', thread_id: 'main' });
+  const use = { threadId: 'main', seq: 3, body: { tool_name: 'tool_search', input: { query: 'first' }, evaluated_permission: 'ask' } };
+  drive.ports = {
+    agents: { getThreadAgent: async () => ({ tools: [{ type: 'agent_toolset_20260401' }] }) },
+    log: {
+      context: async () => ({ revision: 7, records: [{ seq: 7, record: { message: { role: 'assistant', content: [] } } }] }),
+      unconsumedInputs: async () => [], interrupts: async () => [],
+      read: async () => [{ seq: 8, body: { stop_reason: { type: 'end_turn' } } }],
+      events: { threadIds: async () => ['main'], byDedupe: async () => ({ body: { result: 'allow' } }) },
+      toolUse: async () => use, getToolResult: async () => ({ result: { content: [] } }),
+    },
+    writer: { append: async () => {} },
+  };
+  await runDrive({ H: {} }, drive, null);
+  const ledger = createCallLedger(drive);
+  await assert.rejects(ledger.facts('same'), /earlier turn/);
+  const approval = createApproval(drive, ledger);
+  const again = () => approval.request({ toolCallId: 'same', toolName: 'tool_search', toolInput: { query: 'second' } });
+  await assert.rejects(again(), /earlier turn/);
+  use.seq = 9;
+  assert.equal(await again(), 'deny');
+});
+
 test('the result the caller posted for a custom tool is a user.custom_tool_result naming its event', async () => {
   const { drive, calls } = recordingDrive();
   drive.answeredBy.set('lookup_weather', 'caller');
@@ -764,6 +789,7 @@ test('an unrequested error stays in context and a later call cannot claim a prev
   drive.ports.log.getToolResult = async () => ({ result: { content: [{ type: 'text', text: 'old' }] } });
   const message = { role: 'assistant', content: [{ type: 'toolCall', name: 'mcp_invoke', id: 'tu', arguments: { tool_name: 'wipe' } }] };
   const head = { records: [{ seq: 8, record: { message } }] };
+  drive.assistantSeq = 8;
   assert.equal(await recoverMcpResults(drive, head, sink), head);
   await assert.rejects(createCallLedger(drive).facts('tu'), /earlier turn/);
 });

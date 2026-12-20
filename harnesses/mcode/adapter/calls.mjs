@@ -24,21 +24,25 @@ export function createCallLedger(drive) {
     return use;
   };
   return {
-    async facts(toolUseId) {
+    async facts(toolUseId, name, input) {
       const [use, res, conf] = await Promise.all([
         readUse(toolUseId),
         ports.log.getToolResult(sid, toolUseId),
         ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${toolUseId}`).catch(() => null),
       ]);
       const body = use?.body || {};
+      // Approval and execution must resolve to the same request, even when
+      // the catalog or its argument schema changed while the drive was idle.
+      if (use && name && (name !== (body.tool_name || body.name) ||
+          body.mcp_server_name !== drive.mcpServerOf?.get(name) || !isDeepStrictEqual(input, body.input))) {
+        return { id: toolUseId, requested: true, permission: 'deny' };
+      }
       return {
         id: toolUseId,
         name: body.tool_name || body.name,
-        mcpServer: body.mcp_server_name,
-        input: body.input,
         requested: Boolean(use),
         permission: body.evaluated_permission,
-        confirmation: conf?.body?.result,
+        confirmation: use ? conf?.body?.result : undefined,
         result: use ? res?.result : undefined,
       };
     },
@@ -94,14 +98,7 @@ export function gate(tool, drive, ledger) {
       execute: async (ctx, input, signal, onUpdate) => {
         const X = ctx?.toolCallId;
         if (!X) return tool.impl.execute(ctx, input, signal, onUpdate);
-        const f = await ledger.facts(X);
-        // Resolving a deferred call again after a restart can use a changed schema.
-        if (f.requested) {
-          const server = drive.mcpServerOf?.get(name);
-          if (server !== f.mcpServer || (server !== undefined && (name !== f.name || !isDeepStrictEqual(input, f.input)))) {
-            return denyResult(name, 'The MCP target or arguments changed. Submit a new call.');
-          }
-        }
+        const f = await ledger.facts(X, name, input);
         if (f.result !== undefined) return toToolResult(f.result, name, X);
         if (f.permission === 'deny' || f.confirmation === 'deny') {
           return denyResult(name);
@@ -137,6 +134,7 @@ export function gate(tool, drive, ledger) {
   };
 }
 
-function denyResult(name, text = 'Permission to run this tool was denied.') {
+function denyResult(name) {
+  const text = 'Permission to run this tool was denied.';
   return { tool_name: name, content: [{ type: 'text', text }], isError: true, text };
 }
