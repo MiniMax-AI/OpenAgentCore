@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type HarnessList, type ModelName, type SkillHead } from '../../core/types';
 import { t } from '../../core/i18n';
-import { mcpEnabled, supportsToolPolicy } from './toolPolicy';
+import { hasSelectedTools, supportsToolPolicy } from './toolPolicy';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
 import { AddButton, FormCard, FormEmpty, FormPage, FormPart, FormRow } from '../ui/forms';
@@ -54,12 +54,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
     setPermPolicy(toolset?.default_config?.permission_policy?.type === 'always_ask' ? 'always_ask' : 'always_allow');
     const wfCfg = toolset?.configs?.find((c) => c.name === 'web_fetch');
     const toolsetDefaultEnabled = toolset?.default_config?.enabled ?? true;
-    setEnableWebFetch(wfCfg?.enabled ?? toolsetDefaultEnabled);
-    const mcpToolsets = new Map(
-      (a.tools || [])
-        .filter((t) => t.type === 'mcp_toolset' && !!t.mcp_server_name)
-        .map((t) => [t.mcp_server_name as string, t])
-    );
+    setEnableWebFetch(wfCfg?.enabled ?? (toolsetDefaultEnabled || !!wfCfg?.permission_policy?.type));
     setMcpRows(
       (a.mcp_servers || []).map((srv) => {
         const mts = mcpToolsets.get(srv.name);
@@ -69,7 +64,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
           type: srv.type === 'sse' ? 'sse' : 'url',
           name: srv.name,
           url: srv.url,
-          enabled: mcpEnabled(mts),
+          enabled: !!mts && mts.default_config?.enabled !== false,
           policy: mts?.default_config?.permission_policy?.type ?? 'always_ask',
         };
       })
@@ -97,6 +92,12 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const models = loaded?.models || [];
   const skillsList = loaded?.skills || [];
   const editing = loaded?.agent || null;
+  const mcpToolsets = new Map(
+    (editing?.tools || [])
+      .filter((t) => t.type === 'mcp_toolset' && !!t.mcp_server_name)
+      .map((t) => [t.mcp_server_name as string, t])
+  );
+  const toolsetOf = (row: MCPRowState) => mcpToolsets.get(row.origName ?? row.name.trim());
   // What the harness list offers: the default, each harness at its default version, and
   // each version; and what the agent names now, should it be gone.
   const builds = (loaded?.harnesses.data || []).filter((h) => h.status === 'available');
@@ -130,11 +131,6 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
     setFormError('');
     try {
       const existingToolset = editing?.tools?.find((t) => t.type === 'agent_toolset_20260401');
-      const existingMCPToolsets = new Map(
-        (editing?.tools || [])
-          .filter((t) => t.type === 'mcp_toolset' && !!t.mcp_server_name)
-          .map((t) => [t.mcp_server_name as string, t])
-      );
       const existingMCPServers = new Map(
         (editing?.mcp_servers || []).map((s) => [s.name, s])
       );
@@ -175,20 +171,18 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
           name: srvName,
           url: srvUrl,
         });
-        const prevMts = existingMCPToolsets.get(row.origName ?? srvName);
-        // Preserve a server that only exposes selected tools. Turning it off
-        // must also turn off its explicit per-tool grants.
-        const enableAll = row.enabled && (!mcpEnabled(prevMts) || prevMts?.default_config?.enabled !== false);
+        const prevMts = toolsetOf(row);
+        if (!showPolicy && prevMts && hasSelectedTools(prevMts)) {
+          tools.push({ ...prevMts, mcp_server_name: srvName });
+          continue;
+        }
         tools.push({
           ...(prevMts || {}),
           type: 'mcp_toolset',
           mcp_server_name: srvName,
-          ...(!row.enabled && prevMts?.configs ? {
-            configs: prevMts.configs.map((c) => c.enabled ? { ...c, enabled: false } : c),
-          } : {}),
           default_config: {
             ...(prevMts?.default_config || {}),
-            enabled: enableAll,
+            enabled: row.enabled,
             ...(showPolicy && row.enabled ? { permission_policy: { type: row.policy } } : {}),
           },
         });
@@ -407,7 +401,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
                       <option value="always_allow">{t('always_allow')}</option>
                       <option value="off">{t('disabled')}</option>
                     </select>
-                  ) : (
+                  ) : !hasSelectedTools(toolsetOf(row)) && (
                     <input
                       type="checkbox"
                       role="switch"

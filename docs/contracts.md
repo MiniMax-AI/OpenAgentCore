@@ -148,6 +148,9 @@ agent does not have, the call gets an error result and nothing runs.
 
 Both toolsets take a `default_config` for all their tools and `configs` for one tool each,
 by `name`. `"enabled": false` removes a tool. A per-tool `enabled` overrides the default.
+For compatibility, a per-tool policy with no `enabled` flag still selects the tool
+on M Code. With the default off, `todowrite` and the native task tools still
+need `enabled: true`. A separate delegation declaration also enables the task tools.
 
 **M Code 0.10.0 runs enabled tools without approval.** This includes commands, file writes,
 sub-agents and MCP calls, even for agents saved with `always_ask` or no MCP policy. Before

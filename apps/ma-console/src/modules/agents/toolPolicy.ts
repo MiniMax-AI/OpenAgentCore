@@ -7,6 +7,7 @@ export function supportsToolPolicy(list: HarnessList | undefined, selection: str
   return !!build && !build.capabilities.includes('bypass_permissions.v1');
 }
 
-export function mcpEnabled(set?: AgentToolDef): boolean {
-  return !!set && (set.default_config?.enabled !== false || !!set.configs?.some((c) => c.enabled));
+// Explicit tool selections cannot be represented by a single server switch.
+export function hasSelectedTools(set?: AgentToolDef): boolean {
+  return !!set?.configs?.some((c) => c.enabled ?? c.permission_policy?.type);
 }

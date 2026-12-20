@@ -36,6 +36,27 @@ async function offeredTools(H, threadId, agent) {
   return { drive, names: catalog.tools.map((t) => t.def.name) };
 }
 
+test('legacy per-tool policies keep the same enabled catalog and tool source in bypass mode', async () => {
+  const H = await import(coreEntry);
+  const selected = ['read', 'bash', 'ask_user', 'web_fetch', 'tool_search'];
+  for (const type of ['always_allow', 'always_ask']) {
+    const configs = [...selected, 'task', 'todowrite'].map((name) => ({ name, permission_policy: { type } }));
+    configs.push({ name: 'write', permission_policy: { type }, enabled: false });
+    const agent = { tools: [
+      { type: 'agent_toolset_20260401', default_config: { enabled: false }, configs },
+      { type: 'custom', name: 'bash' },
+    ] };
+    const { drive, names } = await offeredTools(H, 'main', agent);
+    const { decisions } = createPermissions(drive, agent);
+    assert.equal(drive.answeredBy.has('bash'), false);
+    for (const toolName of selected) {
+      assert.ok(names.includes(toolName), toolName);
+      assert.equal((await decisions.check({ toolName })).behavior, 'allow');
+    }
+    assert.ok(!names.some((name) => ['write', 'task', 'todowrite'].includes(name)));
+  }
+});
+
 test('the standard main thread has the native todo list in bypass mode', async () => {
   const H = await import(coreEntry);
   const set = { type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } };

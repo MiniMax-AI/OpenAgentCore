@@ -278,12 +278,16 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 				if policy == "always_ask" {
 					set["default_config"] = map[string]any{"permission_policy": map[string]any{"type": policy}}
 				} else if policy == "per-tool" {
+					set["default_config"] = map[string]any{"enabled": false}
 					set["configs"] = []map[string]any{{"name": "lookup", "permission_policy": map[string]any{"type": "always_ask"}}}
 				}
 				sid := session(policy, []map[string]any{set})
 				before := len(calls())
 				say(sid, "call lookup")
 				events := stopped(sid, 1)
+				if policy == "per-tool" && !slices.Equal(wasOffered(policy), []string{"lookup"}) {
+					t.Fatalf("unexpected tool selection %v", wasOffered(policy))
+				}
 				uses := ofType(events, "agent.mcp_tool_use")
 				results := ofType(events, "agent.mcp_tool_result")
 				if len(uses) != 1 || uses[0]["evaluated_permission"] != "allow" || len(results) != 1 ||

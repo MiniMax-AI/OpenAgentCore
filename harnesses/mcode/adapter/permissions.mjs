@@ -3,7 +3,12 @@ export const TASK_TOOL_NAMES = new Set(['task', 'task_append', 'task_query', 'ta
 export function enabledIn(set, name, declared = false) {
   if (!set) return declared;
   const config = set.configs?.find((c) => c?.name === name);
-  return config?.enabled ?? (declared || set.default_config?.enabled !== false);
+  if (config?.enabled != null) return config.enabled;
+  if (declared || set.default_config?.enabled !== false) return true;
+  // Older agents could select a tool just by setting its policy. Native
+  // delegation and todos always required an explicit opt-in on a closed set.
+  if (set.type !== 'mcp_toolset' && (TASK_TOOL_NAMES.has(name) || name === 'todowrite')) return false;
+  return Boolean(config?.permission_policy?.type);
 }
 
 export function toolEnabled(agent, name) {

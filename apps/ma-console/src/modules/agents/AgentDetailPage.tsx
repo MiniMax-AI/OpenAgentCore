@@ -6,7 +6,7 @@ import { SaveTemplateDialog } from '../templates/SaveTemplateDialog';
 import { IdChip, PageHead, Pair, Pairs, Panel, Tabs } from '../ui/controls';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
-import { mcpEnabled, supportsToolPolicy } from './toolPolicy';
+import { hasSelectedTools, supportsToolPolicy } from './toolPolicy';
 import { AgentCredentials } from './AgentCredentials';
 
 const POLICY_LABEL: Record<string, string> = { always_allow: t('always_allow'), always_ask: t('always_ask') };
@@ -173,7 +173,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
                 {servers.map((srv) => {
                   // A server's tools are the agent's through its mcp_toolset entry.
                   const set = mcpToolsets.get(srv.name);
-                  const disabled = !mcpEnabled(set);
+                  const disabled = !set || (set.default_config?.enabled === false && !hasSelectedTools(set));
                   return (
                     <li key={srv.name}>
                       <span className="fact-main">
