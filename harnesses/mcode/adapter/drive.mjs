@@ -66,7 +66,7 @@ export async function runDrive(engine, drive, facade) {
   const agent = await taskAgent(drive, boundAgent);
 
   let ctxHead = await ports.log.context();
-  if (agent?.mcp_servers?.length) ctxHead = await recoverMcpResults(drive, ctxHead);
+  if (agent?.mcp_servers?.length) ctxHead = await recoverMcpResults(drive, ctxHead, engine.history.sink);
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
   const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));

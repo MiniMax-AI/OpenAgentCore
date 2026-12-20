@@ -77,11 +77,13 @@ test('the standard toolset delegates by default and keeps exclusions and approva
     const off = await offeredTools(H, 'main', agent);
     assert.ok(!off.names.some((name) => name.startsWith('task')), JSON.stringify(agent));
   }
-  const custom = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name: 'task' }] });
-  assert.deepEqual(custom.names.filter((n) => n.startsWith('task')), ['task']);
-  const output = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name: 'task_output' }] });
-  assert.ok(output.names.includes('task') && !output.names.includes('task_append'));
-  assert.equal(output.names.filter((n) => n === 'task_output').length, 1);
+  for (const name of ['task', 'TASK']) {
+    const custom = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name }] });
+    assert.deepEqual(custom.names.filter((n) => /^task/i.test(n)), [name]);
+    const output = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name: name + '_output' }] });
+    assert.ok(output.names.includes('task') && !output.names.includes('task_append'));
+    assert.deepEqual(output.names.filter((n) => /^task_output$/i.test(n)), [name + '_output']);
+  }
   const coordinator = await offeredTools(H, 'main', {
     multiagent: { type: 'coordinator', agents: [{ type: 'agent', id: 'helper' }] },
     tools: [{ type: 'custom', name: 'task_stop' }],

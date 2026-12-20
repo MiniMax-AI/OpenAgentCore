@@ -4,6 +4,10 @@ import { safeMcpFetch } from './web-fetch.mjs';
 import { evaluateMcpToolPermission } from './permissions.mjs';
 import { maybeCrash } from './crash.mjs';
 
+export function unknownMcpResult(name) {
+  return result(name, [{ type: 'text', text: `The outcome of ${name} is unknown after a restart. Check before calling it again.` }], true);
+}
+
 export function mcpAllowed(networking) {
   if (!networking) return false;
   return networking.allow_mcp_servers !== false && (networking.type !== 'limited' || networking.allow_mcp_servers === true);
@@ -53,7 +57,7 @@ export async function mcpTools({ drive, agent, networking }) {
               type: 'mcode.mcp_dispatch', dedupeKey: `mcp:${ctx.toolCallId}`, body: { attempt, replaySafe },
             });
             if (body.attempt !== attempt && !(body.replaySafe && replaySafe)) {
-              return result(tool.name, [{ type: 'text', text: `The outcome of ${tool.name} is unknown after a restart. Check before calling it again.` }], true);
+              return unknownMcpResult(tool.name);
             }
             let raw;
             try {

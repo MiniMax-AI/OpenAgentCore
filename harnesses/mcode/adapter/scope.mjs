@@ -176,11 +176,13 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
           ? [gate(H.toRuntimeTool(new H.LocalWebFetchTool(createWebFetchAdapter({ domainPolicy: offer.domainPolicy, allowedDomains: webFetchAllowedDomains(agent) }))), drive, ledger)]
           : [];
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
-        const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientTools.some((tool) => tool.def.name === 'ask_user');
+        // Match the core's catalog deduplication, keeping exact names for policy and execution.
+        const clientNames = new Set(clientTools.map((tool) => tool.def.name.trim().normalize('NFKC').toLocaleLowerCase('en-US')));
+        const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientNames.has('ask_user');
         drive.answeredBy = new Map([...clientTools.map((tool) => [tool.def.name, 'caller']), ...(asks ? [['ask_user', 'user']] : [])]);
-        const callables = isChild(drive) || drive.answeredBy.has('task') ? [] : await resolveCallables(drive, agent);
+        const callables = isChild(drive) || clientNames.has('task') ? [] : await resolveCallables(drive, agent);
         // The core checks native output support for task. Append always runs in the background.
-        const taskEnabled = (name) => !drive.answeredBy.has(name) && evaluateToolPermission(agent, name).enabled;
+        const taskEnabled = (name) => !clientNames.has(name) && evaluateToolPermission(agent, name).enabled;
         const taskTools = callables.length ? createTaskTools(H, drive, agent, callables)
           .filter(({ def }) => taskEnabled(def.name) && (def.name !== 'task_append' || taskEnabled('task_output')))
           .map((tool) => gate(tool, drive, ledger)) : [];

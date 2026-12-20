@@ -4,6 +4,7 @@
 // interrupt input, and idles the thread with stop_reason interrupted. Ports are live here: an
 // interrupt aborts the core run, not the adapter's writes.
 import { randomUUID } from 'node:crypto';
+import { unknownMcpResult } from './mcp-tools.mjs';
 import { pendingToolCalls, pendingInterrupt } from './pending.mjs';
 
 const INTERRUPT_TEXT = 'Tool call interrupted by user.';
@@ -19,20 +20,23 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
 
 // The catalog can change across a restart. Recover the request identity and
 // any committed result before the core tries to resolve a pending call again.
-export async function recoverMcpResults(drive, head) {
+export async function recoverMcpResults(drive, head, sink) {
   const { ports, ref } = drive;
-  const events = [];
+  const records = [];
   for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
     const use = await ports.log.toolUse(ref.sessionId, id);
     if (use?.type !== 'agent.mcp_tool_use') continue;
     drive.mcpCalls.add(id);
-    const stored = await ports.log.getToolResult(ref.sessionId, id);
-    if (!stored) continue;
-    const record = toolResultRecord(id, name, stored.result, await ports.log.events.now());
-    events.push({ type: 'agent.mcp_tool_result', affects: 'context', toolUseId: id, body: { record } });
+    let result = (await ports.log.getToolResult(ref.sessionId, id))?.result;
+    if (!result) {
+      const sent = await ports.log.events.byDedupe(ref.sessionId, `mcp:${id}`);
+      if (!sent || sent.body.replaySafe) continue;
+      result = unknownMcpResult(use.body.tool_name);
+    }
+    records.push(toolResultRecord(id, name, result, await ports.log.events.now()));
   }
-  if (!events.length) return head;
-  await ports.writer.appendContext(Number(head.revision), events);
+  if (!records.length) return head;
+  await sink.append(drive.coreSessionId, { expectedRevision: String(head.revision), records });
   return ports.log.context();
 }
 

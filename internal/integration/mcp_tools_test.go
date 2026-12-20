@@ -430,7 +430,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 						{"name": "lookup", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
 						{"name": "wipe", "inputSchema": map[string]any{"type": "object"}},
 					}
-					if _, err := os.Stat(sentinel); err == nil && tc.crash == "C9" {
+					if _, err := os.Stat(sentinel); err == nil && tc.deferred {
 						tools = nil // The server no longer lists this tool on resume.
 					} else if tc.deferred {
 						tools = largeMCPList(tools)
@@ -536,7 +536,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 			if want := map[string][]string{"wipe": {"wipe"}, "lookup": {"lookup", "lookup"}}[tc.tool]; !slices.Equal(called, want) {
 				t.Errorf("the MCP server was called with %v, want %v", called, want)
 			}
-			if len(prefixes) != 2 || (tc.crash != "C9" && prefixes[0] != prefixes[1]) {
+			if len(prefixes) != 2 || (!tc.deferred && prefixes[0] != prefixes[1]) {
 				t.Errorf("the run after the restart was offered something else: %d requests", len(prefixes))
 			}
 		})
