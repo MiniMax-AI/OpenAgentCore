@@ -3,7 +3,7 @@ import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Automation, type WebhookEndpoint } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { Choice, FormAlert, FormCard, FormPage, FormRow } from '../ui/forms';
+import { Choice, FormCard, FormPage, FormRow } from '../ui/forms';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 import { WEBHOOK_STATUS_LABEL, holdSecrets, type OnceSecrets } from './labels';
 
@@ -259,12 +259,6 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
               <option key={a.id} value={a.id}>{a.name} ({a.id})</option>
             ))}
           </select>
-          <FormAlert>
-            {tn("Scheduled runs stall on manual approvals: set the Agent's tool permission to {alwaysAllow} or {auto}.", {
-              alwaysAllow: <code className="mono">always_allow</code>,
-              auto: <code className="mono">auto</code>,
-            })}
-          </FormAlert>
         </FormRow>
         <FormRow label={t('Environment')} htmlFor="auto-env" required>
           <select id="auto-env" data-testid="auto-env" className="select" required value={envId} onChange={(e) => setEnvId(e.target.value)}>
