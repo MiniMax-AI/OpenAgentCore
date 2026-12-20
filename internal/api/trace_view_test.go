@@ -365,7 +365,7 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 		}
 	}
 	const sw = `{"model":{"id":"p"},"fallback_model":{"id":"b"},"error":{"message":"HTTP 401 x-api-key: privateValue123 ?api_key=privateValue123"}}`
-	for _, call := range []string{"gap", "missing", "resume"} {
+	for _, call := range []string{"gap", "missing", "resume", "partial", "second"} {
 		post("session.status_running", "{}")
 		post("span.model_request_start", `{"model_request_id":"`+call+`:1","model_alias":"p"}`)
 		post("span.model_request_end", `{"model_request_id":"`+call+`:1","stop_reason":"error"}`)
@@ -387,6 +387,15 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 			post("span.model_request_end", `{"model_request_id":"compact:1","scope":"compaction"}`)
 			post("span.model_request_start", `{"model_request_id":"resumed:1","model_alias":"b"}`)
 			post("span.model_request_end", `{"model_request_id":"resumed:1"}`)
+		case "partial":
+			post(contracts.EventModelSwitched, sw)
+			post("span.model_request_start", `{"model_request_id":"b:1","model_alias":"b"}`)
+			post("span.model_request_end", `{"model_request_id":"b:1","stop_reason":"error"}`)
+			post("span.model_request_end", `{"model_request_id":"b:2","model_alias":"b","outcome":"success"}`)
+		case "second":
+			post(contracts.EventModelSwitched, sw)
+			post("span.model_request_start", `{"model_request_id":"retry:2","model_alias":"b"}`)
+			post("span.model_request_end", `{"model_request_id":"retry:2"}`)
 		}
 		post("session.status_idle", `{"stop_reason":{"type":"end_turn"}}`)
 	}
@@ -405,5 +414,11 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 	}
 	if resumed := llm["resume:1"]; resumed.Attributes["fallback_result"] != "ok" || !strings.Contains(resumed.OutputPreview, "401") {
 		t.Errorf("switch did not survive a pause: %+v", resumed)
+	}
+	if a := llm["partial:1"].Attributes; a["fallback_result"] != "ok" || a["fallback_request_id"] != "b:2" {
+		t.Errorf("lost the retry receipt: %v", a)
+	}
+	if a := llm["second:1"].Attributes; a["switch_delay_ms"] != "" || a["fallback_result"] != "ok" {
+		t.Errorf("retry supplied the first request's timing: %v", a)
 	}
 }

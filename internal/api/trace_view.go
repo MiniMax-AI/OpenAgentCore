@@ -228,11 +228,37 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 	// Attach a switch to the failed primary request. Follow just the first
 	// fallback call, including its retries, without creating extra LLM spans.
 	type switchTrace struct {
-		at    int64
-		attrs map[string]string
-		call  string
+		at      int64
+		attrs   map[string]string
+		call    string
+		attempt int
 	}
 	switches := make(map[string]*switchTrace)
+	// Starts and receipts can be missing independently. A later receipt can
+	// supply a result but only attempt one's start can supply the delay.
+	observeFallback := func(thread, id, alias string, at int64, result string) {
+		sw := switches[thread]
+		if sw == nil {
+			return
+		}
+		call, attempt := modelAttempt(id)
+		if id == "" || sw.attrs["fallback_model"] != alias || (sw.call != "" && sw.call != call) {
+			delete(switches, thread)
+			return
+		}
+		if attempt < sw.attempt {
+			return
+		}
+		if sw.call == "" && result == "" && attempt == 1 {
+			sw.attrs["switch_delay_ms"] = strconv.FormatInt(at-sw.at, 10)
+		}
+		sw.call, sw.attempt = call, attempt
+		sw.attrs["fallback_request_id"] = id
+		sw.attrs["fallback_result"] = firstNonEmpty(result, "unknown")
+		if result == "ok" {
+			delete(switches, thread)
+		}
+	}
 	toolSpanByUseID := make(map[string]int)
 	spawnTaskByThread := make(map[string]string) // childThreadId -> task span_id
 
@@ -441,19 +467,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			}
 			if b.Scope != "compaction" {
 				latestLLM[threadID] = idx
-				if sw := switches[threadID]; sw != nil {
-					call, _ := modelAttempt(reqID)
-					if sw.attrs["fallback_model"] != spans[idx].Attributes["model_alias"] || (sw.call != "" && sw.call != call) {
-						delete(switches, threadID)
-					} else {
-						if sw.call == "" {
-							sw.call = call
-							sw.attrs["switch_delay_ms"] = strconv.FormatInt(ev.CreatedAt-sw.at, 10)
-						}
-						sw.attrs["fallback_request_id"] = reqID
-						sw.attrs["fallback_result"] = "unknown"
-					}
-				}
+				observeFallback(threadID, reqID, spans[idx].Attributes["model_alias"], ev.CreatedAt, "")
 			}
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
 
@@ -461,6 +475,8 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			var b struct {
 				ModelRequestID string           `json:"model_request_id"`
 				Scope          string           `json:"scope"`
+				ModelAlias     string           `json:"model_alias"`
+				Outcome        string           `json:"outcome"`
 				Model          string           `json:"model"`
 				StopReason     string           `json:"stop_reason"`
 				ModelUsage     store.TokenUsage `json:"model_usage"`
@@ -468,10 +484,14 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			_ = json.Unmarshal(ev.Body, &b)
 			idx, ok := llmSpanByReqID[b.ModelRequestID]
 			if !ok && b.Scope != "compaction" {
-				// Without the start, neither the previous request nor the next
-				// one can supply this call's timing or retry count.
 				delete(latestLLM, threadID)
-				delete(switches, threadID)
+				status := "unknown"
+				if b.Outcome == "success" {
+					status = "ok"
+				} else if b.Outcome == "error" || b.StopReason == "error" {
+					status = "error"
+				}
+				observeFallback(threadID, b.ModelRequestID, telemetry.ScrubModelLabel(b.ModelAlias), ev.CreatedAt, status)
 			}
 			if ok {
 				spans[idx].EndMs = maxInt64(ev.CreatedAt, spans[idx].StartMs+1)
@@ -491,10 +511,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 					spans[idx].Attributes["stop_reason"] = b.StopReason
 				}
 				if sw := switches[threadID]; sw != nil && sw.attrs["fallback_request_id"] == b.ModelRequestID {
-					sw.attrs["fallback_result"] = spans[idx].Status
-					if spans[idx].Status == "ok" {
-						delete(switches, threadID)
-					}
+					observeFallback(threadID, b.ModelRequestID, spans[idx].Attributes["model_alias"], ev.CreatedAt, spans[idx].Status)
 				}
 				if open, isOpen := activeLLMByThread[threadID]; isOpen && open == idx {
 					delete(activeLLMByThread, threadID)
