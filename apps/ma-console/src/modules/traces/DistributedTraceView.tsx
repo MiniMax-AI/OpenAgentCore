@@ -60,6 +60,17 @@ const SESSION_STATUS_LABEL: Record<string, string> = {
 };
 
 const SPAN_STATUS_LABEL: Record<string, string> = { ok: t('ok'), running: t('running'), error: t('error') };
+const MODEL_FIELDS: Record<string, string> = {
+  model_alias: t('Model alias'),
+  primary_retries: t('Primary retries'),
+  switch_delay_ms: t('Switch delay'),
+  fallback_model: t('Fallback model'),
+  fallback_result: t('Fallback result'),
+  model_request_id: t('Model request ID'),
+  fallback_request_id: t('Fallback request ID'),
+  stop_reason: t('Stop reason'),
+};
+const MODEL_KEYS = Object.keys(MODEL_FIELDS);
 
 function serviceColor(svc: string): string {
   return SERVICE_COLORS[svc] || 'var(--series-1)';
@@ -70,7 +81,10 @@ function friendlySpanLabel(span: TraceSpan): string {
   if (n === 'turn.main') return t('Main Turn');
   if (n.startsWith('turn.')) return t('Turn ({name})', { name: n.slice(5) });
   if (n === 'user.message') return t('User prompt');
-  if (n.startsWith('llm.')) return n.slice(4);
+  if (n.startsWith('llm.')) {
+    const a = span.attributes;
+    return a?.fallback_model ? `${a.model_alias || n.slice(4)} → ${a.fallback_model}` : n.slice(4);
+  }
   if (n.startsWith('tool.')) return n.slice(5);
   if (n.startsWith('work.')) return t('Sandbox {name}', { name: n.slice(5).replace('_', ' ') });
   if (n.startsWith('worker.rpc.')) return t('RPC: {name}', { name: n.slice(11) });
@@ -910,7 +924,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                   </span>
                 </div>
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--ink)' }}>
-                  {selectedSpan.name}
+                  {selectedSpan.attributes?.fallback_model ? friendlySpanLabel(selectedSpan) : selectedSpan.name}
                 </h3>
               </div>
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedSpan(null)}>
@@ -1025,13 +1039,22 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                 </div>
                 <div className="trace-kv-grid">
                   {Object.entries(selectedSpan.attributes)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([k, v]) => (
-                      <React.Fragment key={k}>
-                        <div className="trace-kv-key">{k}</div>
-                        <div className="trace-kv-val">{v}</div>
-                      </React.Fragment>
-                    ))}
+                    .sort(([a], [b]) => selectedSpan.kind === 'llm'
+                      ? MODEL_KEYS.indexOf(a) - MODEL_KEYS.indexOf(b)
+                      : a.localeCompare(b))
+                    .map(([k, v]) => {
+                      const model = selectedSpan.kind === 'llm';
+                      let value = v;
+                      if (model && k === 'switch_delay_ms') value = formatMs(Number(v));
+                      if (model && k === 'fallback_result') value = SPAN_STATUS_LABEL[v] ?? t('No recorded result');
+                      if (model && k === 'stop_reason' && v === 'error') value = t('error');
+                      return (
+                        <React.Fragment key={k}>
+                          <div className="trace-kv-key">{model ? MODEL_FIELDS[k] ?? k : k}</div>
+                          <div className="trace-kv-val">{value}</div>
+                        </React.Fragment>
+                      );
+                    })}
                 </div>
               </div>
             )}

@@ -464,6 +464,7 @@
 }
 
 .trace-drawer-error-box {
+  overflow-wrap: anywhere;
   margin-top: 14px;
   padding: 10px 12px;
   border-radius: 10px;

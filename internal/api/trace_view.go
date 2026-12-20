@@ -125,6 +125,17 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// Request IDs are <call>:<attempt>. Keep opaque IDs distinct and leave their
+// retry count unknown.
+func modelAttempt(id string) (string, int) {
+	if i := strings.LastIndexByte(id, ':'); i > 0 {
+		if n, err := strconv.Atoi(id[i+1:]); err == nil && n > 0 {
+			return id[:i], n
+		}
+	}
+	return id, 0
+}
+
 func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Request, dialect contracts.Dialect, groupID, sessionID string) {
 	if err := checkQueryParams(r, dialect, "limit"); err != nil {
 		writeStoreError(w, err)
@@ -190,6 +201,15 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 	activeTurnByThread := make(map[string]int) // threadId -> index in spans
 	llmSpanByReqID := make(map[string]int)
 	activeLLMByThread := make(map[string]int)
+	latestLLM := make(map[string]int)
+	// Attach a switch to the failed primary request. Follow just the first
+	// fallback call, including its retries, without creating extra LLM spans.
+	type switchTrace struct {
+		at    int64
+		attrs map[string]string
+		call  string
+	}
+	switches := make(map[string]*switchTrace)
 	toolSpanByUseID := make(map[string]int)
 	spawnTaskByThread := make(map[string]string) // childThreadId -> task span_id
 
@@ -312,6 +332,8 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 
 		case "session.status_idle", "session.status_yielded", "session.thread_status_terminated":
 			threadMovedOn(threadID, ev.CreatedAt)
+			delete(latestLLM, threadID)
+			delete(switches, threadID)
 			statusVal := "ok"
 			stopReasonType := ""
 			var b struct {
@@ -337,10 +359,34 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				updateBounds(spans[idx].StartMs, spans[idx].EndMs)
 			}
 
+		case contracts.EventModelSwitched:
+			idx, ok := latestLLM[threadID]
+			if !ok || spans[idx].Status != "error" {
+				continue
+			}
+			var b struct {
+				Model         struct{ ID string }      `json:"model"`
+				FallbackModel struct{ ID string }      `json:"fallback_model"`
+				Error         struct{ Message string } `json:"error"`
+			}
+			_ = json.Unmarshal(ev.Body, &b)
+			a := spans[idx].Attributes
+			if b.Model.ID == "" || b.FallbackModel.ID == "" || a["model_alias"] != b.Model.ID {
+				continue
+			}
+			spans[idx].OutputPreview = truncatePreview(b.Error.Message, 360)
+			a["fallback_model"] = telemetry.ScrubModelLabel(b.FallbackModel.ID)
+			if _, attempt := modelAttempt(a["model_request_id"]); attempt > 0 {
+				a["primary_retries"] = strconv.Itoa(attempt - 1)
+			}
+			a["fallback_result"] = "unknown"
+			switches[threadID] = &switchTrace{at: ev.CreatedAt, attrs: a}
+
 		case "span.model_request_start":
 			var b struct {
 				ModelRequestID string `json:"model_request_id"`
-				TurnID         string `json:"turn_id"`
+				ModelAlias     string `json:"model_alias"`
+				Scope          string `json:"scope"`
 			}
 			_ = json.Unmarshal(ev.Body, &b)
 			reqID := firstNonEmpty(b.ModelRequestID, ev.EventID)
@@ -365,6 +411,25 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			})
 			llmSpanByReqID[reqID] = idx
 			activeLLMByThread[threadID] = idx
+			if b.ModelAlias != "" {
+				spans[idx].Attributes["model_alias"] = telemetry.ScrubModelLabel(b.ModelAlias)
+			}
+			if b.Scope != "compaction" {
+				latestLLM[threadID] = idx
+				if sw := switches[threadID]; sw != nil {
+					call, _ := modelAttempt(reqID)
+					if sw.attrs["fallback_model"] != spans[idx].Attributes["model_alias"] || (sw.call != "" && sw.call != call) {
+						delete(switches, threadID)
+					} else {
+						if sw.call == "" {
+							sw.call = call
+							sw.attrs["switch_delay_ms"] = strconv.FormatInt(ev.CreatedAt-sw.at, 10)
+						}
+						sw.attrs["fallback_request_id"] = reqID
+						sw.attrs["fallback_result"] = "unknown"
+					}
+				}
+			}
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
 
 		case "span.model_request_end":
@@ -392,6 +457,12 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				spans[idx].OutputTokens = b.ModelUsage.OutputTokens
 				if b.StopReason != "" {
 					spans[idx].Attributes["stop_reason"] = b.StopReason
+				}
+				if sw := switches[threadID]; sw != nil && sw.attrs["fallback_request_id"] == b.ModelRequestID {
+					sw.attrs["fallback_result"] = spans[idx].Status
+					if spans[idx].Status == "ok" {
+						delete(switches, threadID)
+					}
 				}
 				if open, isOpen := activeLLMByThread[threadID]; isOpen && open == idx {
 					delete(activeLLMByThread, threadID)

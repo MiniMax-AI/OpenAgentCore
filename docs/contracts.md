@@ -597,6 +597,13 @@ end pair by `model_request_id` alone: an end without a start, such as a compacti
 draws nothing. A start whose end never comes (its driver died) is drawn as an aborted request
 with no tokens, ending when its thread starts its next drive or request, or ends its turn.
 
+When a thread switches models, the trace annotates its failed primary request
+with the error, the number of retries when the attempt is known, and the
+fallback alias. `switch_delay_ms` measures the time from the switch event to
+the first fallback request. `fallback_result` follows that call through its
+retries and stays `unknown` without a recorded outcome. The switch adds no
+model request or tokens to the trace.
+
 A driver reads two optional fields the server fills for it: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),
 and a skill record's `mount_path` (where the dispatcher mounts that skill's files).
