@@ -39,11 +39,13 @@ export async function mcpTools({ drive, agent, networking }) {
     for (const tool of listed) {
       if (!tool?.name || serverOf.has(tool.name) || !evaluateMcpToolPermission(agent, server.name, tool.name).enabled) continue;
       serverOf.set(tool.name, server.name);
+      const pending = drive.pendingMcp?.get(tool.name);
       const replaySafe = tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true;
       tools.push({
         source: 'configured',
         def: {
           name: tool.name,
+          ...(pending?.server === server.name ? { loading: pending.loading } : {}),
           description: tool.description || `MCP tool ${tool.name}`,
           schema: tool.inputSchema || { type: 'object', properties: {} },
         },

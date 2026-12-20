@@ -36,7 +36,14 @@ export async function recoverCatalogResults(drive, head, sink) {
     if (!result) {
       if (!mcp) continue;
       const sent = await ports.log.events.byDedupe(ref.sessionId, `mcp:${id}`);
-      if (!sent || sent.body.replaySafe) continue;
+      if (!sent || sent.body.replaySafe) {
+        // Catalog size may change across a restart. The core must still
+        // resolve this pending call in its original form.
+        drive.pendingMcp.set(use.body.tool_name, {
+          server: use.body.mcp_server_name, loading: name === 'mcp_invoke' ? 'on_demand' : 'default',
+        });
+        continue;
+      }
       result = unknownMcpResult(use.body.tool_name);
     }
     records.push(toolResultRecord(id, name, result, await ports.log.events.now()));

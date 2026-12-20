@@ -67,7 +67,8 @@ export async function taskAgent(drive, parent) {
   const role = nativeRoles(drive.H).find((r) => r.name === body.agent_name);
   if (!role) throw new Error('Unknown native task role');
   const set = parent.tools.find((t) => t.type === 'agent_toolset_20260401');
-  const configs = role.tools
+  // The core also offers catalog search to children, even for an empty catalog.
+  const configs = [...role.tools, 'tool_search']
     .filter((name) => evaluateToolPermission(parent, name).enabled)
     .map((name) => ({ ...set.configs?.find((c) => c.name === name), name, enabled: true }));
   // Only the role's built-ins. An external tool can share a name with a tool

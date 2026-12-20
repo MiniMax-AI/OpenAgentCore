@@ -160,12 +160,17 @@ test('native roles use the pinned agent without granting new tools or duplicatin
     assert.equal(child.fallback_model.id, 'm2');
     assert.deepEqual(child.tools.map((t) => t.type), ['agent_toolset_20260401']);
     assert.deepEqual(child.tools[0].configs.find((c) => c.name === 'web_fetch').allowed_domains, ['example.com']);
-    const { names } = await offeredTools(H, 'sthr_x', child);
+    const { names, drive: childDrive } = await offeredTools(H, 'sthr_x', child);
+    assert.equal((await createPermissions(childDrive, child, {}).decisions.check({ toolName: 'tool_search' })).behavior, 'allow');
     assert.equal(names.includes('write'), role.name === 'worker');
     assert.equal(names.includes('bash'), role.name !== 'explore');
     assert.ok(!names.some((n) => n.startsWith('task') || n === 'edit' || n === 'ask_user'));
     assert.equal((await createPermissions(drive, child, {}).decisions.check({ toolName: 'read' })).behavior, 'ask');
   }
+  agent.tools[0].configs.push({ name: 'tool_search', enabled: false });
+  const restricted = await taskAgent({ ...drive, ref: { sessionId: 's', threadId: 'sthr_verifier' } }, agent);
+  const offered = await offeredTools(H, 'sthr_verifier', restricted);
+  assert.equal((await createPermissions(offered.drive, restricted, {}).decisions.check({ toolName: 'tool_search' })).behavior, 'deny');
 });
 
 test("the task tool's role directory lists the callable agents and the rest of the core's text is kept", async () => {

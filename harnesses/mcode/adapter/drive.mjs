@@ -44,6 +44,7 @@ export function newDrive(params, peer) {
     answeredBy: new Map(),
     mcpServerOf: new Map(),
     mcpCalls: new Set(),
+    pendingMcp: new Map(),
     traceparent: params.traceparent || '',
     bell: new Set(),
     cancelled: false,

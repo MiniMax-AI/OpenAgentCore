@@ -416,12 +416,15 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, result, crash string
 		deferred                  bool
+		onResume                  string
 	}{
-		{"wipe", "wipe", "unknown", "mcp-answered", false},
-		{"lookup", "lookup", "lookup ran", "mcp-answered", false},
-		{"deferred-approved", "wipe", "unknown", "mcp-answered", true},
-		{"deferred-committed", "wipe", "wipe ran", "C9", true},
-		{"search-committed", "tool_search", "Original catalog", "C9", true},
+		{"wipe", "wipe", "unknown", "mcp-answered", false, ""},
+		{"lookup", "lookup", "lookup ran", "mcp-answered", false, ""},
+		{"deferred-approved", "wipe", "unknown", "mcp-answered", true, "missing"},
+		{"deferred-committed", "wipe", "wipe ran", "C9", true, "missing"},
+		{"search-committed", "tool_search", "Original catalog", "C9", true, "missing"},
+		{"smaller-catalog", "wipe", "wipe ran", "C4", true, "small"},
+		{"larger-catalog", "lookup", "lookup ran", "mcp-answered", false, "large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decl := row.harness(t)
@@ -446,8 +449,13 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 						{"name": "lookup", "description": "Original catalog", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
 						{"name": "wipe", "inputSchema": map[string]any{"type": "object"}},
 					}
-					if _, err := os.Stat(sentinel); err == nil && tc.deferred {
-						tools = nil // The server no longer lists this tool on resume.
+					if _, err := os.Stat(sentinel); err == nil {
+						switch tc.onResume {
+						case "missing":
+							tools = nil
+						case "large":
+							tools = largeMCPList(tools)
+						}
 					} else if tc.deferred {
 						tools = largeMCPList(tools)
 					}
@@ -558,7 +566,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 			if want := map[string][]string{"wipe": {"wipe"}, "lookup": {"lookup", "lookup"}}[tc.tool]; !slices.Equal(called, want) {
 				t.Errorf("the MCP server was called with %v, want %v", called, want)
 			}
-			if len(prefixes) != 2 || (!tc.deferred && prefixes[0] != prefixes[1]) {
+			if len(prefixes) != 2 || (tc.onResume == "" && prefixes[0] != prefixes[1]) {
 				t.Errorf("the run after the restart was offered something else: %d requests", len(prefixes))
 			}
 		})
