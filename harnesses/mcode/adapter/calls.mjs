@@ -6,7 +6,7 @@
 // a re-run issues the same operation keys and the worker's journal re-attaches it.
 import { callContext } from './compute.mjs';
 import { maybeCrash } from './crash.mjs';
-import { TASK_TOOL_NAMES } from './subagents.mjs';
+import { TASK_TOOL_NAMES } from './permissions.mjs';
 
 export function createCallLedger(drive) {
   const ports = drive.ports;

@@ -739,7 +739,10 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	if !offered["tool_search"] || !offered["mcp_invoke"] {
 		t.Fatalf("the core did not offer tool_search/mcp_invoke: %v", offered)
 	}
-	gated := map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true}
+	gated := map[string]bool{
+		"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true,
+		"task": true, "task_append": true, "task_query": true, "task_output": true, "task_stop": true,
+	}
 	builtFromHostPorts := map[string]bool{"ask_user": true}
 	for name := range offered {
 		if name != "tool_search" && name != "mcp_invoke" && !gated[name] && !builtFromHostPorts[name] {

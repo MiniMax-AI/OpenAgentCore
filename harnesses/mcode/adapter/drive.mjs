@@ -11,7 +11,7 @@ import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from
 import { imageAttachments } from './media.mjs';
 import { settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
-import { isChild, resolveCallables, recordChildCompletions } from './subagents.mjs';
+import { isChild, recordChildCompletions, taskAgent } from './subagents.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
@@ -61,15 +61,17 @@ export async function runDrive(engine, drive, facade) {
   const ports = drive.ports;
   drive.H = H;
 
-  const agent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
-  drive.callables = !isChild(drive) && agent ? await resolveCallables(drive, agent) : [];
-  drive.subagents = drive.callables.length > 0;
+  const boundAgent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
+  const agent = await taskAgent(drive, boundAgent);
 
   const ctxHead = await ports.log.context();
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
   const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
-  await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
+  // Only this main drive can add a child. Avoid polling tasks on every tool
+  // call just because the agent has the standard toolset.
+  drive.hasChildren = !isChild(drive) && ((await ports.log.events.threadIds()) ?? []).some((id) => id !== 'main');
+  if (drive.hasChildren) await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
   const contextRevision = Number(ctxHead?.revision) || 0;
   const inputs = await ports.log.unconsumedInputs();
 

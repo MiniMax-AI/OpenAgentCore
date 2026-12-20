@@ -65,9 +65,13 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
   stays that one file.
 - A user message that arrives while a turn runs joins that turn.
 - Sub-agents, through the core's own `task`, `task_append`, `task_query`, `task_output`
-  and `task_stop` (`adapter/subagents.mjs`). An agent whose `multiagent` block lists
-  agents gets the five tools, with those agents in place of the core's role directory;
-  `agent_name` names one of them. A task's child is a [child thread](../../docs/contracts.md#child-threads)
+  and `task_stop` (`adapter/subagents.mjs`). The standard toolset offers `explore`,
+  `worker` and `verifier`. The build reads the role prompts and tool lists from the
+  locked checkout. A role gets only built-in tools the parent also has. To delegate
+  to an agent with custom or MCP tools, name that agent in `multiagent`. Explore has
+  no shell because the shared sandbox cannot enforce read-only execution per call.
+  To supply a different directory, list agents in `multiagent`. The target determines
+  the model and effort. A task's child is a [child thread](../../docs/contracts.md#child-threads)
   of the session, `sthr_<task call id>`, running that agent's config. A background task
   answers with its task id at once, and its end reaches the parent as the core's
   `<background-task-finished>` delivery: it starts a turn on an idle parent and joins a

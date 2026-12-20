@@ -6,7 +6,7 @@
 // the six core tools behind the gate in U7, approvals in U8), so the scope shape is fixed here.
 
 import { gate } from './calls.mjs';
-import { createPermissions, evaluateToolPermission } from './permissions.mjs';
+import { createPermissions, evaluateToolPermission, TASK_TOOL_NAMES } from './permissions.mjs';
 import { createTurnUsageRecorder, createRequestLifecycle } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
@@ -14,7 +14,7 @@ import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.m
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
 import { mcpTools, guardReplay } from './mcp-tools.mjs';
-import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild } from './subagents.mjs';
+import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild, resolveCallables } from './subagents.mjs';
 import { createQuestions } from './questions.mjs';
 
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
@@ -178,7 +178,12 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
         const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientTools.some((tool) => tool.def.name === 'ask_user');
         drive.answeredBy = new Map([...clientTools.map((tool) => [tool.def.name, 'caller']), ...(asks ? [['ask_user', 'user']] : [])]);
-        const taskTools = drive.subagents ? createTaskTools(H, drive, agent, drive.callables).map((tool) => gate(tool, drive, ledger)) : [];
+        const callables = isChild(drive) || drive.answeredBy.has('task') ? [] : await resolveCallables(drive, agent);
+        // The core checks native output support for task. Append always runs in the background.
+        const taskEnabled = (name) => !drive.answeredBy.has(name) && evaluateToolPermission(agent, name).enabled;
+        const taskTools = callables.length ? createTaskTools(H, drive, agent, callables)
+          .filter(({ def }) => taskEnabled(def.name) && (def.name !== 'task_append' || taskEnabled('task_output')))
+          .map((tool) => gate(tool, drive, ledger)) : [];
         const own = withoutChildBlockedTools(drive, [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
             .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
@@ -190,7 +195,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         ]);
         const mcp = await mcpTools({ drive, agent, networking });
         const taken = new Set(own.map((tool) => tool.def?.name));
-        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name)));
+        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name) && !(taskTools.length && TASK_TOOL_NAMES.has(name))));
         return {
           tools: {
             nativeTools: [
@@ -206,7 +211,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
             threadGoalTools: [],
             cuRuntimeAvailable: false,
             // The core's own task authority for a host without its desktop profile.
-            catalog: { delegationAuthority: Boolean(drive.subagents) && !isChild(drive) },
+            catalog: { delegationAuthority: !isChild(drive) && (drive.answeredBy.has('task') || taskTools.length > 0) },
             ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
             ...(asks ? { questions: createQuestions(drive, ledger) } : {}),
           },

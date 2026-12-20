@@ -12,8 +12,11 @@ export function customToolEntries(agent) {
 export function createClientTool(entry, drive, ledger) {
   const name = entry.name;
   return {
+    // A caller tool (even one named task_output) is never a native runtime tool.
+    source: 'configured',
     def: {
       name,
+      loading: 'default',
       description: entry.description || '',
       schema: entry.input_schema || { type: 'object', properties: {} },
       executionMode: 'parallel',

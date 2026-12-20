@@ -37,7 +37,7 @@ export function createSteering(drive) {
   const state = drive.steering;
 
   const pending = async () => {
-    if (drive.subagents || drive.hasChildren) {
+    if (drive.hasChildren) {
       // A running turn's foreground task calls record their children's ends themselves. A failed
       // record is retried on the next call, and after the turn the store wakes the thread for it.
       await recordChildCompletions(drive.H, drive, { foregroundCallOpen: () => true }).catch((err) =>

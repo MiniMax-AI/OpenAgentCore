@@ -417,14 +417,14 @@ test('a failed record of sub-agent ends is logged while a turn runs, and fails a
     throw new Error('the log is down');
   };
   const drive = steerDrive([{ seq: 7, type: 'user.message', body: { content: [{ type: 'text', text: 'more' }] } }]);
-  drive.subagents = true;
+  drive.hasChildren = true;
   drive.ports.log.childCompletions = failing;
   const logged = t.mock.method(console, 'error', () => {});
   assert.equal((await createSteering(drive).drainSteering()).length, 1);
   assert.match(logged.mock.calls[0].arguments.join(' '), /recording sub-agent ends failed: the log is down/);
 
   const fresh = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
-  fresh.ports = { log: { context: async () => ({ revision: 0, records: [] }), childCompletions: failing } };
+  fresh.ports = { log: { context: async () => ({ revision: 0, records: [] }), events: { threadIds: async () => ['main', 'sthr_x'] }, childCompletions: failing } };
   await assert.rejects(runDrive({ H: {} }, fresh, null), /the log is down/);
 });
 
@@ -483,7 +483,7 @@ test('a bare wake on a turn that closed interrupted re-idles interrupted and doe
       unconsumedInputs: async () => [{ type: 'system.message', seq: 6, body: { text: 'the sandbox was restarted' } }],
       interrupts: async () => [],
       read: async () => [{ seq: 5, body: { stop_reason: { type: 'interrupted' } } }],
-      childCompletions: async () => [],
+      events: { threadIds: async () => ['main'] },
     },
     writer: { append: async (evs) => { appended.push(...evs); } },
   };
@@ -541,7 +541,8 @@ test('a custom tool is offered as the agent defines it, and runs without asking 
   const entries = customToolEntries(agent);
   assert.deepEqual(entries, [weather]);
   const tool = createClientTool(entries[0], {}, {});
-  assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, executionMode: 'parallel' });
+  assert.equal(tool.source, 'configured');
+  assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, loading: 'default', executionMode: 'parallel' });
   const drive = { ref: { sessionId: 's', threadId: 'main' }, answeredBy: new Map([['lookup_weather', 'caller']]) };
   assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
   assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');

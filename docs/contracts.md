@@ -135,7 +135,7 @@ An agent has the tools its definition lists, and no others:
 
 - `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
   `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
-  a host.
+  a host. On `mcode` it also gives the main thread the [task tools](#child-threads).
 - `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
   entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
 - Each `custom` entry in `tools` is a tool the caller runs.
@@ -519,8 +519,19 @@ session is created. An agent that needs none runs on any harness.
 
 ### Child threads
 
-An agent with sub-agents hands work to the agents its `multiagent` block lists (a bare
-`multiagent_20261001` tool lists the agent itself). Each piece of work runs in a child thread
+On `mcode`, the standard agent toolset includes `task`, `task_append`, `task_query`,
+`task_output` and `task_stop`. The model can choose MiniMax Code's `explore`, `worker`
+or `verifier` without a separate agent definition. Each role uses the session's pinned
+agent, including its model, fallback, instructions and skills. The role can narrow
+tool access. The toolset's exclusions and approval policies still apply. Disable
+`task` to turn off delegation, or use `multiagent.subagents.type: "disabled"`.
+Without `task_output`, tasks run in the foreground and `task_append` is unavailable.
+Custom tools keep their names. A custom `task` takes the place of the native task
+family. Other custom controls replace only the matching tool. A custom `task_output`
+cannot read native background results, so delegation stays in the foreground.
+
+An explicit `multiagent` block supplies its own directory in place of those roles.
+A bare `multiagent_20261001` tool lists the agent itself. Each piece of work runs in a child thread
 of the same session: it shares the session's event log and sandbox and has its own context,
 run lease and runner slot. Only `main` starts children, and a child starts none. A session
 has at most 25 children; one more is refused with `ThreadLimitError`.
@@ -531,7 +542,8 @@ has at most 25 children; one more is refused with `ThreadLimitError`.
   set; its first input (an `agent.thread_message_received` keyed `tmsg:<tool_use_id>`); and
   `request` on the caller's thread when its `req:` key is not there yet. The id derives from
   the call that starts the child, so a call run again after a crash reaches the same thread
-  and writes nothing. `created.agent` is the agent snapshot the child runs: the runner
+  and writes nothing. A native role sets only `agent_name` and inherits the session's
+  agent and model selection. When set, `created.agent` is the snapshot the child runs. The runner
   resolves the child's model from it, and `runner.agents.getThreadAgent {ref}` gives it
   (any other thread gets the session's agent).
 - **More input.** The parent posts another `agent.thread_message_received` onto the child

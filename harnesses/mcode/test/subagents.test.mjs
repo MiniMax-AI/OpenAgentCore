@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
+import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, resolveCallables, taskAgent, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
 import { buildRunScope } from '../adapter/scope.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { newDrive } from '../adapter/drive.mjs';
@@ -25,11 +25,18 @@ test('a child thread never gets task, task_append, todowrite or ask_user, whatev
 
 async function offeredTools(H, threadId, agent) {
   const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: threadId });
-  drive.ports = { session: { getNetworking: async () => ({ type: 'unrestricted' }) } };
-  drive.callables = [];
+  drive.ports = {
+    session: { getNetworking: async () => ({ type: 'unrestricted' }) },
+    agents: { getAgent: async ({ id }) => ({ name: id, model: { id: 'm1' } }) },
+  };
+  drive.H = H;
   const scope = buildRunScope({ H, drive, agent, historyProvider: {}, facade: {}, compute: createOpsCompute(drive, 'unrestricted'), ledger: {}, approval: {} });
   const { tools } = await scope.host.tools.contribute({});
-  return { drive, names: H.withUserQuestionTools(tools).nativeTools.map((t) => t.def.name) };
+  const catalog = H.buildLocalTurnToolCatalog({
+    sessionId: 'sess', sources: H.withUserQuestionTools(tools), skillReceipts: H.createSkillReceiptStore(),
+    llmModel: { provider: 'anthropic', id: 'm', contextWindow: 200000 },
+  });
+  return { drive, names: catalog.tools.map((t) => t.def.name) };
 }
 
 test("a child thread never gets the core's ask_user, which the main thread gets from the toolset without being asked", async () => {
@@ -52,7 +59,79 @@ test('the callable agents are the ones the multiagent block lists, or the agent 
   assert.deepEqual(callableRefs({ multiagent: { type: 'multiagent_20261001', subagents: { type: 'disabled', predefined_agents: pinned } } }), []);
   assert.deepEqual(callableRefs({ multiagent: { type: 'multiagent_20261001' } }), [{ type: 'self' }]);
   assert.deepEqual(callableRefs({ tools: [{ type: 'multiagent_20261001' }] }), [{ type: 'self' }]);
-  assert.deepEqual(callableRefs({ tools: [{ type: 'agent_toolset_20260401' }] }), []);
+});
+
+test('the standard toolset delegates by default and keeps exclusions and approvals', async () => {
+  const H = await import(coreEntry);
+  const type = 'agent_toolset_20260401';
+  const tools = [{ type, default_config: { permission_policy: { type: 'always_ask' } }, configs: [{ name: 'task_stop', enabled: false }] }];
+  const { drive, names } = await offeredTools(H, 'main', { tools });
+  assert.ok(names.includes('task') && !names.includes('task_stop'));
+  assert.equal((await createPermissions(drive, { tools }, {}).decisions.check({ toolName: 'task' })).behavior, 'ask');
+  for (const agent of [
+    {}, { tools: [] }, { tools: [{ type, default_config: { enabled: false } }] },
+    { tools: [{ type, default_config: { enabled: false }, configs: [{ name: 'task', permission_policy: { type: 'always_allow' } }] }] },
+    { tools: [{ type, configs: [{ name: 'task', enabled: false }] }] },
+    { tools, multiagent: { type: 'multiagent_20261001', subagents: { type: 'disabled' } } },
+  ]) {
+    const off = await offeredTools(H, 'main', agent);
+    assert.ok(!off.names.some((name) => name.startsWith('task')), JSON.stringify(agent));
+  }
+  const custom = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name: 'task' }] });
+  assert.deepEqual(custom.names.filter((n) => n.startsWith('task')), ['task']);
+  const output = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name: 'task_output' }] });
+  assert.ok(output.names.includes('task') && !output.names.includes('task_append'));
+  assert.equal(output.names.filter((n) => n === 'task_output').length, 1);
+  const coordinator = await offeredTools(H, 'main', {
+    multiagent: { type: 'coordinator', agents: [{ type: 'agent', id: 'helper' }] },
+    tools: [{ type: 'custom', name: 'task_stop' }],
+  });
+  assert.ok(coordinator.names.includes('task') && coordinator.names.includes('task_output'));
+  assert.equal(coordinator.names.filter((n) => n === 'task_stop').length, 1);
+  const fg = await offeredTools(H, 'main', { tools: [{ type, configs: [{ name: 'task_output', enabled: false }] }] });
+  assert.ok(fg.names.includes('task') && !fg.names.includes('task_append') && !fg.names.includes('task_output'));
+});
+
+test('native roles use the pinned agent without granting new tools or duplicating the session suffix', async () => {
+  const H = await import(coreEntry);
+  const agent = {
+    name: 'lead', id: 'agent_a', version: 3, system: 'PARENT', model: { id: 'm1' }, fallback_model: { id: 'm2' },
+    tools: [{ type: 'agent_toolset_20260401', configs: [
+      { name: 'edit', enabled: false }, { name: 'read', permission_policy: { type: 'always_ask' } },
+      { name: 'web_fetch', allowed_domains: ['example.com'] },
+    ] }, { type: 'custom', name: 'publish' }, { type: 'mcp_toolset', mcp_server_name: 'external' }],
+  };
+  const { drive, started } = stubDrive({});
+  drive.H = H;
+  const roles = await resolveCallables(drive, agent);
+  assert.deepEqual(roles.map((c) => c.name), ['explore', 'worker', 'verifier']);
+  const [task] = createTaskTools(H, drive, { ...agent, system: 'PARENT SUFFIX' }, roles);
+  assert.deepEqual(Object.keys(task.def.schema.properties).sort(), ['agent_name', 'description', 'prompt', 'run_in_background']);
+  assert.match(task.def.description, /- explore — .*without a shell/);
+  const missing = await task.impl.execute({ toolCallId: 'custom', sessionId: 's', canConsumeBackgroundTaskOutput: true },
+    { agent_name: 'agent:worker', description: 'd', prompt: 'p', run_in_background: true });
+  assert.match(missing.text, /Unknown agent: agent:worker/);
+  assert.equal(started.length, 0);
+  for (const role of roles) {
+    const ctx = { toolCallId: role.name, sessionId: 's', canConsumeBackgroundTaskOutput: true };
+    await task.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: role.name, run_in_background: true });
+    const [threadId, body] = started.at(-1);
+    assert.equal(body.agent, undefined);
+    drive.ports.log.events = { byDedupe: async () => ({ body }) };
+    const child = await taskAgent({ ...drive, ref: { sessionId: 's', threadId } }, { ...agent, system: 'PARENT SUFFIX' });
+    assert.equal(drive.hasChildren, true);
+    assert.equal(child.name, role.name);
+    assert.equal(child.system, 'PARENT SUFFIX\n\n' + role.system);
+    assert.equal(child.model.id, 'm1');
+    assert.equal(child.fallback_model.id, 'm2');
+    assert.deepEqual(child.tools.map((t) => t.type), ['agent_toolset_20260401']);
+    assert.deepEqual(child.tools[0].configs.find((c) => c.name === 'web_fetch').allowed_domains, ['example.com']);
+    const { names } = await offeredTools(H, 'sthr_x', child);
+    assert.equal(names.includes('write'), role.name === 'worker');
+    assert.equal(names.includes('bash'), role.name !== 'explore');
+    assert.ok(!names.some((n) => n.startsWith('task') || n === 'edit' || n === 'ask_user'));
+    assert.equal((await createPermissions(drive, child, {}).decisions.check({ toolName: 'read' })).behavior, 'ask');
+  }
 });
 
 test("the task tool's role directory lists the callable agents and the rest of the core's text is kept", async () => {
@@ -135,7 +214,7 @@ test('the background reminder lists finished background tasks whose output was n
     uses: [{ body: { tool_use_id: 'u1', tool_name: 'task_output', input: { task_id: 't1' } } }, { body: { tool_use_id: 'u2', tool_name: 'task_output', input: { task_id: 't2' } } }],
     results: { u1: { result: { is_error: false } }, u2: { result: { is_error: true } } },
   });
-  drive.subagents = true;
+  drive.hasChildren = true;
   const facts = await createBackgroundReminders(drive).buildBackground({});
   assert.deepEqual(facts, { tasks: [{ taskId: 't2', status: 'canceled', endedAtMs: 1000 }], undeliveredTotal: 1, terminalTotal: 2 });
 });
@@ -147,7 +226,7 @@ test('a task read is confirmed only for an ended background task whose task_outp
     uses: [use('u1', 't1'), use('u2', 't2'), use('u3', 't3'), use('u4', 't4')],
     results: { u1: { result: { is_error: false } }, u2: { result: { is_error: true } }, u3: { result: { is_error: false } }, u4: { result: { is_error: false } } },
   });
-  drive.subagents = true;
+  drive.hasChildren = true;
   const confirmed = await createBackgroundReminders(drive).confirmBackgroundTaskReads({ sessionId: 's', taskIds: ['t1', 't2', 't3', 't4', 't5'] });
   assert.deepEqual([...confirmed], ['t1']);
 });
