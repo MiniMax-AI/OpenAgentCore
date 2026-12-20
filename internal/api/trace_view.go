@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,6 +124,28 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// A provider error can echo arbitrary headers and URLs. Only return a known
+// status or category to the inspector, never text copied from the response.
+var modelHTTPStatus = regexp.MustCompile(`(?i)(?:^|\b(?:http(?:/\d(?:\.\d)?)?|status(?:[_ ]code)?|answered)[:= ]+)([45][0-9]{2})\b`)
+
+func modelFailurePreview(message string) string {
+	message = strings.ToLower(strings.TrimSpace(message))
+	if match := modelHTTPStatus.FindStringSubmatch(message); match != nil {
+		code, _ := strconv.Atoi(match[1])
+		return strings.TrimSpace("HTTP " + match[1] + " " + http.StatusText(code))
+	}
+	switch {
+	case strings.Contains(message, "timeout"), strings.Contains(message, "timed out"), strings.Contains(message, "deadline exceeded"):
+		return "Request timed out"
+	case strings.Contains(message, "rate limit"):
+		return "Rate limited"
+	case strings.Contains(message, "network"), strings.Contains(message, "connection"):
+		return "Network error"
+	default:
+		return "Model request failed"
+	}
 }
 
 // Request IDs are <call>:<attempt>. Keep opaque IDs distinct and leave their
@@ -332,8 +355,10 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 
 		case "session.status_idle", "session.status_yielded", "session.thread_status_terminated":
 			threadMovedOn(threadID, ev.CreatedAt)
-			delete(latestLLM, threadID)
-			delete(switches, threadID)
+			if ev.Type == "session.thread_status_terminated" || store.EndsTurn(contracts.StoredEvent{Type: ev.Type, Body: ev.Body}) {
+				delete(latestLLM, threadID)
+				delete(switches, threadID)
+			}
 			statusVal := "ok"
 			stopReasonType := ""
 			var b struct {
@@ -374,7 +399,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			if b.Model.ID == "" || b.FallbackModel.ID == "" || a["model_alias"] != b.Model.ID {
 				continue
 			}
-			spans[idx].OutputPreview = truncatePreview(b.Error.Message, 360)
+			spans[idx].OutputPreview = modelFailurePreview(b.Error.Message)
 			a["fallback_model"] = telemetry.ScrubModelLabel(b.FallbackModel.ID)
 			if _, attempt := modelAttempt(a["model_request_id"]); attempt > 0 {
 				a["primary_retries"] = strconv.Itoa(attempt - 1)
@@ -435,12 +460,19 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 		case "span.model_request_end":
 			var b struct {
 				ModelRequestID string           `json:"model_request_id"`
+				Scope          string           `json:"scope"`
 				Model          string           `json:"model"`
 				StopReason     string           `json:"stop_reason"`
 				ModelUsage     store.TokenUsage `json:"model_usage"`
 			}
 			_ = json.Unmarshal(ev.Body, &b)
 			idx, ok := llmSpanByReqID[b.ModelRequestID]
+			if !ok && b.Scope != "compaction" {
+				// Without the start, neither the previous request nor the next
+				// one can supply this call's timing or retry count.
+				delete(latestLLM, threadID)
+				delete(switches, threadID)
+			}
 			if ok {
 				spans[idx].EndMs = maxInt64(ev.CreatedAt, spans[idx].StartMs+1)
 				spans[idx].DurationMs = maxInt64(1, spans[idx].EndMs-spans[idx].StartMs)

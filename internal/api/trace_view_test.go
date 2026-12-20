@@ -357,4 +357,53 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 	if trace.Summary.OutputTokens != 60 || tokens != 60 || ms != answered {
 		t.Errorf("output tokens %d in the summary and %d over %d ms for TPS, want 60 over the %d ms of the requests that answered", trace.Summary.OutputTokens, tokens, ms, answered)
 	}
+
+	post := func(typ, body string) {
+		t.Helper()
+		if _, err := sl.PostEvent(ctx, ref, contracts.NewEvent{Type: typ, Body: contracts.RawJSON(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const sw = `{"model":{"id":"p"},"fallback_model":{"id":"b"},"error":{"message":"HTTP 401 x-api-key: privateValue123 ?api_key=privateValue123"}}`
+	for _, call := range []string{"gap", "missing", "resume"} {
+		post("session.status_running", "{}")
+		post("span.model_request_start", `{"model_request_id":"`+call+`:1","model_alias":"p"}`)
+		post("span.model_request_end", `{"model_request_id":"`+call+`:1","stop_reason":"error"}`)
+		switch call {
+		case "gap": // A failed retry without a start is not the first attempt.
+			post("span.model_request_end", `{"model_request_id":"gap:2","stop_reason":"error"}`)
+			post(contracts.EventModelSwitched, sw)
+		case "missing": // A later model call cannot stand in for the first.
+			post(contracts.EventModelSwitched, sw)
+			post("span.model_request_end", `{"model_request_id":"orphan:1","model_alias":"b"}`)
+			post("span.model_request_start", `{"model_request_id":"later:1","model_alias":"b"}`)
+			post("span.model_request_end", `{"model_request_id":"later:1"}`)
+		case "resume":
+			post(contracts.EventModelSwitched, sw)
+			post("session.status_yielded", "{}")
+			post("session.status_running", "{}")
+			post("session.status_idle", `{"stop_reason":{"type":"requires_action"}}`)
+			post("session.status_running", "{}")
+			post("span.model_request_end", `{"model_request_id":"compact:1","scope":"compaction"}`)
+			post("span.model_request_start", `{"model_request_id":"resumed:1","model_alias":"b"}`)
+			post("span.model_request_end", `{"model_request_id":"resumed:1"}`)
+		}
+		post("session.status_idle", `{"stop_reason":{"type":"end_turn"}}`)
+	}
+	_, _, trRaw = doReq(t, cl, "GET", srv.URL+"/v1/sessions/"+sid+"/trace", "", "", cookies, nil)
+	if strings.Contains(trRaw, "privateValue123") {
+		t.Error("trace exposed upstream credentials")
+	}
+	if err := json.Unmarshal([]byte(trRaw), &trace); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range trace.Spans {
+		llm[s.Attributes["model_request_id"]] = s
+	}
+	if llm["gap:1"].Attributes["fallback_model"] != "" || llm["missing:1"].Attributes["switch_delay_ms"] != "" {
+		t.Error("an unmatched end borrowed another request")
+	}
+	if resumed := llm["resume:1"]; resumed.Attributes["fallback_result"] != "ok" || !strings.Contains(resumed.OutputPreview, "401") {
+		t.Errorf("switch did not survive a pause: %+v", resumed)
+	}
 }
