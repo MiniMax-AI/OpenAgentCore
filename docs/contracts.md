@@ -152,7 +152,7 @@ For compatibility, a per-tool policy with no `enabled` flag still selects the to
 on M Code. With the default off, `todowrite` and the native task tools still
 need `enabled: true`. A separate delegation declaration also enables the task tools.
 
-**M Code 0.10.0 runs enabled tools without approval.** This includes commands, file writes,
+**The `mcode@0.10.0` adapter runs enabled tools without approval.** This includes commands, file writes,
 sub-agents and MCP calls, even for agents saved with `always_ask` or no MCP policy. Before
 upgrading, disable tools that should not run automatically. Existing sessions keep their
 pinned builds. `ask_user` questions and caller-run tools still wait for answers or results.

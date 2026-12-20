@@ -173,15 +173,15 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
                 {servers.map((srv) => {
                   // A server's tools are the agent's through its mcp_toolset entry.
                   const set = mcpToolsets.get(srv.name);
-                  const disabled = !set || (set.default_config?.enabled === false && !hasSelectedTools(set));
+                  const defaultOff = !set || set.default_config?.enabled === false;
                   return (
                     <li key={srv.name}>
                       <span className="fact-main">
                         {srv.name}
                         <span className="mono cell-sub">{srv.url}</span>
                       </span>
-                      {(disabled || showPolicy) && (
-                        <span className="badge">{disabled ? t('disabled') : POLICY_LABEL[set?.default_config?.permission_policy?.type || 'always_ask']}</span>
+                      {(defaultOff ? !hasSelectedTools(set) : showPolicy) && (
+                        <span className="badge">{defaultOff ? t('disabled') : POLICY_LABEL[set?.default_config?.permission_policy?.type || 'always_ask']}</span>
                       )}
                     </li>
                   );

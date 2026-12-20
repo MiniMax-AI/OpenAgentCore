@@ -88,7 +88,7 @@ and a reply of its own. Each conversation is a session in the Console under Sess
 - A green card puts the answer above the folded steps. A red card shows a failure. When the
   engine a conversation ran on is no longer installed, the card says to send `/clear`.
   An orange **Input needed** card asks a question you can answer in the chat. The plugin
-  suggests this heading to the agent. M Code 0.10.0 runs enabled tools without approval.
+  suggests this heading to the agent. The `mcode@0.10.0` adapter runs enabled tools without approval.
 - Once the agent takes the message, the footer shows the model alias and the
   thinking level OAC sent to the engine, for example `Model main · Thinking high`.
   When the main agent switches, it shows `Model main (switched to fallback model backup) · Thinking medium`
