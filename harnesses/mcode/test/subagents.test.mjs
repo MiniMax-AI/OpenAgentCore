@@ -27,7 +27,7 @@ async function offeredTools(H, threadId, agent) {
     agents: { getAgent: async ({ id }) => ({ name: id, model: { id: 'm1' } }) },
   };
   drive.H = H;
-  const scope = buildRunScope({ H, drive, agent, historyProvider: {}, facade: {}, compute: createOpsCompute(drive, 'unrestricted'), ledger: {}, approval: {} });
+  const scope = buildRunScope({ H, drive, agent, historyProvider: {}, facade: {}, compute: createOpsCompute(drive, 'unrestricted'), ledger: {} });
   const { tools } = await scope.host.tools.contribute({});
   const catalog = H.buildLocalTurnToolCatalog({
     sessionId: 'sess', sources: H.withUserQuestionTools(tools), skillReceipts: H.createSkillReceiptStore(),
@@ -36,13 +36,13 @@ async function offeredTools(H, threadId, agent) {
   return { drive, names: catalog.tools.map((t) => t.def.name) };
 }
 
-test('the standard main thread has the native todo list with its configured policy', async () => {
+test('the standard main thread has the native todo list in bypass mode', async () => {
   const H = await import(coreEntry);
   const set = { type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } };
   const agent = { tools: [set] };
   const main = await offeredTools(H, 'main', agent);
   assert.ok(main.names.includes('todowrite'));
-  assert.equal((await createPermissions(main.drive, agent, {}).decisions.check({ toolName: 'todowrite' })).behavior, 'ask');
+  assert.equal((await createPermissions(main.drive, agent).decisions.check({ toolName: 'todowrite' })).behavior, 'allow');
   assert.ok(!(await offeredTools(H, 'sthr_x', agent)).names.includes('todowrite'));
   for (const tools of [[], [{ ...set, configs: [{ name: 'todowrite', enabled: false }] }]]) {
     assert.ok(!(await offeredTools(H, 'main', { tools })).names.includes('todowrite'));
@@ -62,15 +62,15 @@ test("a child thread never gets the core's ask_user, which the main thread gets 
   const agent = { name: 'lead', tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }] };
   const main = await offeredTools(H, 'main', agent);
   assert.ok(main.names.includes('ask_user'), `main offers ${main.names}`);
-  assert.equal((await createPermissions(main.drive, agent, {}).decisions.check({ toolName: 'ask_user' })).behavior, 'allow');
-  assert.equal((await createPermissions(main.drive, agent, {}).decisions.check({ toolName: 'bash' })).behavior, 'ask');
+  assert.equal((await createPermissions(main.drive, agent).decisions.check({ toolName: 'ask_user' })).behavior, 'allow');
+  assert.equal((await createPermissions(main.drive, agent).decisions.check({ toolName: 'bash' })).behavior, 'allow');
   const child = await offeredTools(H, 'sthr_x', agent);
   assert.ok(child.names.includes('bash') && !child.names.includes('ask_user'), `child offers ${child.names}`);
   const off = await offeredTools(H, 'main', { name: 'lead', tools: [{ type: 'agent_toolset_20260401', configs: [{ name: 'ask_user', enabled: false }] }] });
   assert.ok(!off.names.includes('ask_user'), 'the toolset turns it off');
 });
 
-test('custom names cannot change the approval policy of an active built-in or replace a gateway', async () => {
+test('custom names cannot replace an active built-in or a gateway', async () => {
   const H = await import(coreEntry);
   const type = 'agent_toolset_20260401';
   const set = { type, default_config: { permission_policy: { type: 'always_ask' } } };
@@ -78,7 +78,7 @@ test('custom names cannot change the approval policy of an active built-in or re
   const agent = { tools: [set, custom('bash'), custom('WRITE')] };
   const { drive } = await offeredTools(H, 'main', agent);
   for (const name of ['bash', 'write']) {
-    assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: name })).behavior, 'ask');
+    assert.ok(!drive.answeredBy.has(name));
   }
   const gateways = await offeredTools(H, 'main', { tools: [set, custom('tool_search'), custom('mcp_invoke')] });
   for (const name of ['tool_search', 'mcp_invoke']) {
@@ -95,11 +95,11 @@ test('catalog search follows the toolset even though the core always advertises 
   for (const [tools, expected] of [
     [[], 'deny'], [[{ type, default_config: { enabled: false } }], 'deny'],
     [[{ type, configs: [{ name: 'tool_search', enabled: false }] }], 'deny'],
-    [[{ type, default_config: { permission_policy: { type: 'always_ask' } } }], 'ask'],
+    [[{ type, default_config: { permission_policy: { type: 'always_ask' } } }], 'allow'],
     [[{ type }], 'allow'],
   ]) {
     const { drive } = await offeredTools(H, 'main', { tools });
-    assert.equal((await createPermissions(drive, { tools }, {}).decisions.check({ toolName: 'tool_search' })).behavior, expected);
+    assert.equal((await createPermissions(drive, { tools }).decisions.check({ toolName: 'tool_search' })).behavior, expected);
   }
 });
 
@@ -112,13 +112,13 @@ test('the callable agents are the ones the multiagent block lists, or the agent 
   assert.deepEqual(callableRefs({ tools: [{ type: 'multiagent_20261001' }] }), [{ type: 'self' }]);
 });
 
-test('the standard toolset delegates by default and keeps exclusions and approvals', async () => {
+test('the standard toolset delegates by default and keeps exclusions', async () => {
   const H = await import(coreEntry);
   const type = 'agent_toolset_20260401';
   const tools = [{ type, default_config: { permission_policy: { type: 'always_ask' } }, configs: [{ name: 'task_stop', enabled: false }] }];
   const { drive, names } = await offeredTools(H, 'main', { tools });
   assert.ok(names.includes('task') && !names.includes('task_stop'));
-  assert.equal((await createPermissions(drive, { tools }, {}).decisions.check({ toolName: 'task' })).behavior, 'ask');
+  assert.equal((await createPermissions(drive, { tools }).decisions.check({ toolName: 'task' })).behavior, 'allow');
   for (const agent of [
     {}, { tools: [] }, { tools: [{ type, default_config: { enabled: false } }] },
     { tools: [{ type, default_config: { enabled: false }, configs: [{ name: 'task', permission_policy: { type: 'always_allow' } }] }] },
@@ -182,16 +182,16 @@ test('native roles use the pinned agent without granting new tools or duplicatin
     assert.deepEqual(child.tools.map((t) => t.type), ['agent_toolset_20260401']);
     assert.deepEqual(child.tools[0].configs.find((c) => c.name === 'web_fetch').allowed_domains, ['example.com']);
     const { names, drive: childDrive } = await offeredTools(H, 'sthr_x', child);
-    assert.equal((await createPermissions(childDrive, child, {}).decisions.check({ toolName: 'tool_search' })).behavior, 'allow');
+    assert.equal((await createPermissions(childDrive, child).decisions.check({ toolName: 'tool_search' })).behavior, 'allow');
     assert.equal(names.includes('write'), role.name === 'worker');
     assert.equal(names.includes('bash'), role.name !== 'explore');
     assert.ok(!names.some((n) => n.startsWith('task') || n === 'edit' || n === 'ask_user'));
-    assert.equal((await createPermissions(drive, child, {}).decisions.check({ toolName: 'read' })).behavior, 'ask');
+    assert.equal((await createPermissions(drive, child).decisions.check({ toolName: 'read' })).behavior, 'allow');
   }
   agent.tools[0].configs.push({ name: 'tool_search', enabled: false });
   const restricted = await taskAgent({ ...drive, ref: { sessionId: 's', threadId: 'sthr_verifier' } }, agent);
   const offered = await offeredTools(H, 'sthr_verifier', restricted);
-  assert.equal((await createPermissions(offered.drive, restricted, {}).decisions.check({ toolName: 'tool_search' })).behavior, 'deny');
+  assert.equal((await createPermissions(offered.drive, restricted).decisions.check({ toolName: 'tool_search' })).behavior, 'deny');
 });
 
 test("the task tool's role directory lists the callable agents and the rest of the core's text is kept", async () => {

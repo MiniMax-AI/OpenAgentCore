@@ -1,4 +1,4 @@
-import { waitForUser, supersededByUser } from './approvals.mjs';
+import { waitForUser, supersededByUser } from './wait-for-user.mjs';
 
 const STOPPED = 'The turn stopped before the question was answered.';
 

@@ -5,7 +5,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
 import { recoverCatalogResults } from '../adapter/settle.mjs';
-import { createApproval } from '../adapter/approvals.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
@@ -440,11 +439,14 @@ test('tryBeginClose holds for a pending message and closes when final', async ()
   assert.deepEqual(await empty.tryBeginClose({}), { closed: true });
 });
 
-test('the skill tool is allowed even when the toolset default asks, and bash still asks', async () => {
+test('enabled built-ins bypass the legacy ask policy without an approval port', async () => {
   const agent = { tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }] };
-  const perms = createPermissions({ ref: { sessionId: 's', threadId: 'main' } }, agent, { request: async () => 'allowOnce' });
+  const perms = createPermissions({ ref: { sessionId: 's', threadId: 'main' } }, agent);
   assert.equal((await perms.decisions.check({ toolName: 'skill' })).behavior, 'allow');
-  assert.equal((await perms.decisions.check({ toolName: 'bash' })).behavior, 'ask');
+  const bash = await perms.decisions.check({ toolName: 'bash' });
+  assert.equal(bash.behavior, 'allow');
+  assert.equal(bash.permissionMode, 'bypassPermissions');
+  assert.equal(perms.approval, undefined);
 });
 
 test('the skill reader returns a skill body and its mount location by name', async () => {
@@ -532,9 +534,9 @@ test('a custom tool is offered as the agent defines it, and runs without asking 
   assert.equal(tool.source, 'configured');
   assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, loading: 'default', executionMode: 'parallel' });
   const drive = { ref: { sessionId: 's', threadId: 'main' }, answeredBy: new Map([['lookup_weather', 'caller']]) };
-  assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
-  assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
-  assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'bash' })).behavior, 'deny');
+  assert.equal((await createPermissions(drive, agent).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
+  assert.equal((await createPermissions(drive, { tools: [weather] }).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
+  assert.equal((await createPermissions(drive, { tools: [weather] }).decisions.check({ toolName: 'bash' })).behavior, 'deny');
 });
 
 function clientCallDrive() {
@@ -557,12 +559,12 @@ test('a custom tool call records its use, waits on the user listing it, and retu
   assert.equal(appended[0].dedupeKey, 'req:tu_1');
   assert.deepEqual(appended[0].body, { tool_use_id: 'tu_1', name: 'lookup_weather', tool_name: 'lookup_weather', input: { city: 'Hangzhou' }, executor: 'client' });
   assert.deepEqual(appended[1].body.stop_reason, { type: 'requires_action', event_ids: ['tu_1'] });
-  assert.equal(drive.waits.approvals.size, 1, 'the hold watchdog counts the wait');
+  assert.equal(drive.waits.inputs.size, 1, 'the hold watchdog counts the wait');
   facts.result = { content: [{ type: 'text', text: 'sunny' }], is_error: false };
   const result = await run;
   assert.equal(result.text, 'sunny');
   assert.equal(result.isError, false);
-  assert.equal(drive.waits.approvals.size, 0);
+  assert.equal(drive.waits.inputs.size, 0);
   assert.equal(appended[2].type, 'session.status_running', 'the turn runs on once the user answered');
 });
 
@@ -584,9 +586,9 @@ test('a newer user message supersedes a custom tool call', async () => {
   assert.deepEqual(appended.map((e) => e.type), ['agent.custom_tool_use']);
 });
 
-test('a standard agent cannot use an earlier turn’s approval or result for a reused ID', async () => {
+test('a standard agent cannot use an earlier turn’s request or result for a reused ID', async () => {
   const drive = newDrive({ session_id: 's', thread_id: 'main' });
-  const use = { threadId: 'main', seq: 3, body: { tool_name: 'tool_search', input: { query: 'first' }, evaluated_permission: 'ask' } };
+  const use = { threadId: 'main', seq: 3, body: { tool_name: 'tool_search', input: { query: 'first' }, evaluated_permission: 'allow' } };
   drive.ports = {
     agents: { getThreadAgent: async () => ({ tools: [{ type: 'agent_toolset_20260401' }] }) },
     log: {
@@ -601,35 +603,10 @@ test('a standard agent cannot use an earlier turn’s approval or result for a r
   await runDrive({ H: {} }, drive, null);
   const ledger = createCallLedger(drive);
   await assert.rejects(ledger.facts('same'), /earlier turn/);
-  const approval = createApproval(drive, ledger);
-  const again = () => approval.request({ toolCallId: 'same', toolName: 'tool_search', toolInput: { query: 'second' } });
-  await assert.rejects(again(), /earlier turn/);
   use.seq = 9;
-  assert.equal(await again(), 'deny');
-});
-
-test('a confirmation must follow the request, both while waiting and after a restart', async () => {
-  const drive = newDrive({ session_id: 's' });
-  const body = { tool_name: 'task', input: { prompt: 'test' }, evaluated_permission: 'ask' };
-  let use;
-  let seq = 3;
-  drive.ports = {
-    log: {
-      toolUse: async () => use, getToolResult: async () => null, unconsumedInputs: async () => [],
-      events: { byDedupe: async () => ({ seq, body: { result: 'allow' } }) },
-    },
-    writer: {
-      requestTool: async () => { use = { threadId: 'main', seq: 11, body }; },
-      append: async () => {},
-    },
-  };
-  const request = () => createApproval(drive, createCallLedger(drive)).request({
-    toolCallId: 'tu', toolName: 'task', toolInput: body.input,
-  });
-  assert.equal(await request(), 'deny');
-  assert.equal(await request(), 'deny');
-  seq = 12;
-  assert.equal(await request(), 'allowOnce');
+  const mismatch = await ledger.facts('same', 'tool_search', { query: 'second' });
+  assert.equal(mismatch.permission, 'deny');
+  assert.equal(mismatch.result, undefined);
 });
 
 test('the result the caller posted for a custom tool is a user.custom_tool_result naming its event', async () => {
@@ -731,7 +708,7 @@ test('the networking decides whether MCP servers are reached', () => {
   assert.equal(mcpAllowed(null), false);
 });
 
-test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agent.mcp_tool_use with no dispatch', async () => {
+test('MCP and sandbox calls record allow without a confirmation', async () => {
   const agent = { tools: [
     { type: 'agent_toolset_20260401' },
     { type: 'mcp_toolset', mcp_server_name: 'docs', configs: [{ name: 'wipe', permission_policy: { type: 'always_allow' } }] },
@@ -744,12 +721,13 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
     resultTimeoutMs: 1000,
     ports: { writer: { requestTool: async (ev) => written.push(ev) } },
   };
-  const perms = createPermissions(drive, agent, { request: async () => 'allowOnce' });
-  assert.equal((await perms.decisions.check({ toolName: 'lookup' })).behavior, 'ask');
+  const perms = createPermissions(drive, agent);
+  assert.equal((await perms.decisions.check({ toolName: 'lookup' })).behavior, 'allow');
   assert.equal((await perms.decisions.check({ toolName: 'wipe' })).behavior, 'allow');
   assert.equal((await perms.decisions.check({ toolName: 'bash' })).behavior, 'allow');
-  await createCallLedger(drive).request('tu_1', 'lookup', { q: 'x' }, 'ask');
-  await createCallLedger(drive).request('tu_2', 'bash', { command: 'ls' }, 'allow');
+  await createCallLedger(drive).request('tu_1', 'lookup', { q: 'x' });
+  await createCallLedger(drive).request('tu_2', 'bash', { command: 'ls' });
+  assert.deepEqual(written.map((ev) => ev.body.evaluated_permission), ['allow', 'allow']);
   assert.equal(written[0].type, 'agent.mcp_tool_use');
   assert.equal(written[0].body.mcp_server_name, 'docs');
   assert.equal(written[0].body.dispatch, undefined);
@@ -757,13 +735,12 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
   assert.equal(written[1].body.dispatch.kind, 'sandbox_ops');
 });
 
-test('an MCP approval covers the same server, target and typed arguments after resume', async () => {
-  const body = { tool_name: 'submit', mcp_server_name: 'docs', input: { code: '123', active: true }, evaluated_permission: 'ask' };
+test('MCP resume requires the same server, target and typed arguments', async () => {
+  const body = { tool_name: 'submit', mcp_server_name: 'docs', input: { code: '123', active: true }, evaluated_permission: 'allow' };
   const drive = {
     ref: { sessionId: 's', threadId: 'main' }, pendingResults: new Map(),
     ports: { log: {
       toolUse: async () => ({ threadId: 'main', seq: 1, body }), getToolResult: async () => null,
-      events: { byDedupe: async () => ({ seq: 2, body: { result: 'allow' } }) },
     } },
   };
   let sent = 0;

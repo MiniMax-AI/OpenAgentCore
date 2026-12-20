@@ -140,21 +140,26 @@ An agent has the tools its definition lists, and no others:
 - `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
   entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
   MiniMax Code can defer large catalogs. `tool_search` finds deferred tools and
-  `mcp_invoke` calls one with the same policy as a direct call. The approval and
-  MCP events refer to the target tool and its arguments.
+  `mcp_invoke` runs one as a direct call. The MCP events name the target tool and its arguments.
 - Each `custom` entry in `tools` is a tool the caller runs.
 
 An agent that lists none of these can only answer in text. When the model calls a tool the
 agent does not have, the call gets an error result and nothing runs.
 
 Both toolsets take a `default_config` for all their tools and `configs` for one tool each,
-by `name`. `"enabled": false` takes a tool away from the agent. `"permission_policy":
-{"type": "..."}` is `always_allow` or `always_ask`; any other type is a `400`. With
-`always_allow` a call runs at once. `always_ask` holds each call: the session goes idle
-with the stop reason `requires_action`, and the call runs, or gets an error result, once a
-`user.tool_confirmation` event with that `tool_use_id` answers `allow` or `deny`. Where no
-policy is stated, the built-in tools are `always_allow` and an MCP server's tools are
-`always_ask`.
+by `name`. `"enabled": false` removes a tool. A per-tool `enabled` overrides the default.
+
+**M Code 0.10.0 runs enabled tools without approval.** This includes commands, file writes,
+sub-agents and MCP calls, even for agents saved with `always_ask` or no MCP policy. Before
+upgrading, disable tools that should not run automatically. Existing sessions keep their
+pinned builds. `ask_user` questions and caller-run tools still wait for answers or results.
+
+The API accepts `permission_policy.type` of `always_allow` or `always_ask` and rejects
+other values with `400`. Builds advertising `bypass_permissions.v1` ignore that field
+and record `evaluated_permission: allow` for enabled tools. On builds that honor it,
+`always_allow` runs the tool immediately and `always_ask` pauses with `requires_action`
+until `user.tool_confirmation` answers `allow` or `deny` for that `tool_use_id`.
+Earlier M Code builds default to `always_allow` for built-ins and `always_ask` for MCP.
 
 ### Models
 
@@ -449,12 +454,12 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "mcode",
-  "version": "0.7.1",
+  "version": "0.10.0",
   "dir": "mcode",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
   "worker": "worker.mjs",
   "protocol": 1,
-  "capabilities": ["custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "sandbox_ops.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
+  "capabilities": ["bypass_permissions.v1", "custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "sandbox_ops.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
   "model_protocols": ["anthropic-messages", "openai-completions"],
   "thinking": true,
   "idempotent_tools": ["read", "grep", "glob"],
@@ -509,6 +514,7 @@ files changed becomes unavailable.
 
 | Capability | An agent needs it when it has | What it decides |
 |---|---|---|
+| `bypass_permissions.v1` | | Enabled tools run immediately, regardless of `permission_policy`. |
 | `subagents.v1` | a `multiagent` block or a `multiagent_20261001` tool | The driver runs the agent's [child threads](#child-threads). |
 | `mcp.v1` | an `mcp_toolset` tool | |
 | `custom_tools.v1` | a `custom` tool | |
@@ -527,7 +533,7 @@ On `mcode`, the standard agent toolset includes `task`, `task_append`, `task_que
 `task_output` and `task_stop`. The model can choose MiniMax Code's `explore`, `worker`
 or `verifier` without a separate agent definition. Each role uses the session's pinned
 agent, including its model, fallback, instructions and skills. The role can narrow
-tool access. The toolset's exclusions and approval policies still apply. Disable
+tool access. The toolset's exclusions still apply. Disable
 `task` to turn off delegation, or use `multiagent.subagents.type: "disabled"`.
 Without `task_output`, tasks run in the foreground and `task_append` is unavailable.
 M Code reserves `tool_search` and `mcp_invoke`. Enabled compute, skill and web
@@ -564,7 +570,7 @@ has at most 25 children; one more is refused with `ThreadLimitError`.
   end of the caller's children (`thread_id`, `event_id`, `stop_reason`, the turn's
   `task_id`, `ended_at`, `dedupe_key`, `recorded`); the parent's own run records one with an
   event keyed `dedupe_key` (`tdone:<thread_id>:<event_id>`).
-- **Approvals.** A call a child asks for shows on the session's stream with its
+- **Approvals.** On builds that ask, a child request appears on the session stream with its
   `session_thread_id`, and a `user.tool_confirmation` posted to the session answers it.
 
 `GET /v1/sessions/{id}/threads` lists the children with their parent and agent.

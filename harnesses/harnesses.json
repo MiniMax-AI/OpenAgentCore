@@ -2,7 +2,7 @@
   "harnesses": [
     {
       "id": "mcode",
-      "version": "0.9.1",
+      "version": "0.10.0",
       "dir": "mcode",
       "driver": {
         "runtime": "node",
@@ -13,6 +13,7 @@
       "worker": "worker.mjs",
       "protocol": 1,
       "capabilities": [
+        "bypass_permissions.v1",
         "custom_tools.v1",
         "mcp.v1",
         "resume_by_call_id.v1",

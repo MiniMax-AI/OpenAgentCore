@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { type Agent, type AgentMCPServerDef, type AgentSkillRef, type AgentToolConfig, type AgentToolDef, type HarnessList, type ModelName, type SkillHead } from '../../core/types';
 import { t } from '../../core/i18n';
+import { mcpEnabled, supportsToolPolicy } from './toolPolicy';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
 import { AddButton, FormCard, FormEmpty, FormPage, FormPart, FormRow } from '../ui/forms';
@@ -27,15 +28,14 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   const [enableToolset, setEnableToolset] = useState(true);
   const [permPolicy, setPermPolicy] = useState<'always_allow' | 'always_ask'>('always_allow');
   const [enableWebFetch, setEnableWebFetch] = useState(false);
-  // A server's tools are the agent's through its mcp_toolset entry: asked about each
-  // time, allowed, or off, which is also what a server without the entry is.
   type MCPRowState = {
     id: string;
     origName?: string;
     type: 'url' | 'sse';
     name: string;
     url: string;
-    policy: 'always_allow' | 'always_ask' | 'off';
+    enabled: boolean;
+    policy: 'always_allow' | 'always_ask';
   };
   const [mcpRows, setMcpRows] = useState<MCPRowState[]>([]);
   const [customToolsJson, setCustomToolsJson] = useState('');
@@ -63,16 +63,14 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
     setMcpRows(
       (a.mcp_servers || []).map((srv) => {
         const mts = mcpToolsets.get(srv.name);
-        const policy = !mts || mts.default_config?.enabled === false
-          ? 'off'
-          : mts.default_config?.permission_policy?.type === 'always_allow' ? 'always_allow' : 'always_ask';
         return {
           id: `mcp-row-${nextRowIdRef.current++}`,
           origName: srv.name,
           type: srv.type === 'sse' ? 'sse' : 'url',
           name: srv.name,
           url: srv.url,
-          policy,
+          enabled: mcpEnabled(mts),
+          policy: mts?.default_config?.permission_policy?.type ?? 'always_ask',
         };
       })
     );
@@ -103,6 +101,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
   // each version; and what the agent names now, should it be gone.
   const builds = (loaded?.harnesses.data || []).filter((h) => h.status === 'available');
   const def = loaded?.harnesses.default_harness;
+  const showPolicy = supportsToolPolicy(loaded?.harnesses, harness);
   const harnessOptions: { value: string; label: string }[] = [
     { value: '', label: def ? t('Default ({name})', { name: [def.id, def.version].filter(Boolean).join('@') }) : t('Default') },
   ];
@@ -177,14 +176,20 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
           url: srvUrl,
         });
         const prevMts = existingMCPToolsets.get(row.origName ?? srvName);
+        // Preserve a server that only exposes selected tools. Turning it off
+        // must also turn off its explicit per-tool grants.
+        const enableAll = row.enabled && (!mcpEnabled(prevMts) || prevMts?.default_config?.enabled !== false);
         tools.push({
           ...(prevMts || {}),
           type: 'mcp_toolset',
           mcp_server_name: srvName,
+          ...(!row.enabled && prevMts?.configs ? {
+            configs: prevMts.configs.map((c) => c.enabled ? { ...c, enabled: false } : c),
+          } : {}),
           default_config: {
             ...(prevMts?.default_config || {}),
-            enabled: row.policy !== 'off',
-            ...(row.policy !== 'off' ? { permission_policy: { type: row.policy } } : {}),
+            enabled: enableAll,
+            ...(showPolicy && row.enabled ? { permission_policy: { type: row.policy } } : {}),
           },
         });
       }
@@ -204,7 +209,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
           default_config: {
             ...(existingToolset?.default_config || {}),
             enabled: existingToolset?.default_config?.enabled ?? true,
-            permission_policy: { type: permPolicy },
+            ...(showPolicy ? { permission_policy: { type: permPolicy } } : {}),
           },
           configs: nextConfigs,
         };
@@ -341,25 +346,25 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
         <FormRow label={t('Built-in tools')} htmlFor="ag-toolset">
           <Switch id="ag-toolset" testId="agent-toolset" checked={enableToolset} onChange={setEnableToolset} />
         </FormRow>
+        {enableToolset && showPolicy && (
+          <FormRow label={t('Tool permission')} htmlFor="ag-policy">
+            <select
+              id="ag-policy"
+              data-testid="agent-policy"
+              className="select"
+              style={{ maxWidth: 320 }}
+              value={permPolicy}
+              onChange={(e) => setPermPolicy(e.target.value as 'always_allow' | 'always_ask')}
+            >
+              <option value="always_allow">{t('always_allow')}</option>
+              <option value="always_ask">{t('always_ask')}</option>
+            </select>
+          </FormRow>
+        )}
         {enableToolset && (
-          <>
-            <FormRow label={t('Tool permission')} htmlFor="ag-policy">
-              <select
-                id="ag-policy"
-                data-testid="agent-policy"
-                className="select"
-                style={{ maxWidth: 320 }}
-                value={permPolicy}
-                onChange={(e) => setPermPolicy(e.target.value as 'always_allow' | 'always_ask')}
-              >
-                <option value="always_allow">{t('always_allow')}</option>
-                <option value="always_ask">{t('always_ask')}</option>
-              </select>
-            </FormRow>
-            <FormRow label={<span className="mono">web_fetch</span>} htmlFor="ag-web-fetch">
-              <Switch id="ag-web-fetch" testId="agent-web-fetch" checked={enableWebFetch} onChange={setEnableWebFetch} />
-            </FormRow>
-          </>
+          <FormRow label={<span className="mono">web_fetch</span>} htmlFor="ag-web-fetch">
+            <Switch id="ag-web-fetch" testId="agent-web-fetch" checked={enableWebFetch} onChange={setEnableWebFetch} />
+          </FormRow>
         )}
         <FormPart title={t('MCP servers')}>
           {mcpRows.length > 0 && (
@@ -385,20 +390,37 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
                     value={row.url}
                     onChange={(e) => setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, url: e.target.value } : r)))}
                   />
-                  <select
-                    data-testid={`agent-mcp-policy-${idx}`}
-                    className="select"
-                    style={{ flex: '0 1 150px' }}
-                    aria-label={t('Tool permission')}
-                    value={row.policy}
-                    onChange={(e) =>
-                      setMcpRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, policy: e.target.value as MCPRowState['policy'] } : r)))
-                    }
-                  >
-                    <option value="always_ask">{t('always_ask')}</option>
-                    <option value="always_allow">{t('always_allow')}</option>
-                    <option value="off">{t('disabled')}</option>
-                  </select>
+                  {showPolicy ? (
+                    <select
+                      data-testid={`agent-mcp-policy-${idx}`}
+                      className="select"
+                      style={{ flex: '0 1 150px' }}
+                      aria-label={t('Tool permission')}
+                      value={row.enabled ? row.policy : 'off'}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        const policy = value === 'always_ask' || value === 'always_allow' ? value : row.policy;
+                        setMcpRows((prev) => prev.map((r) => r.id === row.id ? { ...r, enabled: value !== 'off', policy } : r));
+                      }}
+                    >
+                      <option value="always_ask">{t('always_ask')}</option>
+                      <option value="always_allow">{t('always_allow')}</option>
+                      <option value="off">{t('disabled')}</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="switch"
+                      aria-label={row.name || t('MCP servers')}
+                      data-testid={`agent-mcp-enabled-${idx}`}
+                      checked={row.enabled}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setMcpRows((prev) => prev.map((r) => r.id === row.id ? { ...r, enabled } : r));
+                      }}
+                    />
+                  )}
                   <button
                     type="button"
                     data-testid={`agent-mcp-remove-${idx}`}
@@ -420,7 +442,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
               onClick={() =>
                 setMcpRows((prev) => [
                   ...prev,
-                  { id: `mcp-row-${nextRowIdRef.current++}`, type: 'url', name: '', url: '', policy: 'always_ask' },
+                  { id: `mcp-row-${nextRowIdRef.current++}`, type: 'url', name: '', url: '', enabled: true, policy: 'always_ask' },
                 ])
               }
             />

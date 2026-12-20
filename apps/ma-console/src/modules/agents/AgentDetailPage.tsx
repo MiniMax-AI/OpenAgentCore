@@ -6,12 +6,13 @@ import { SaveTemplateDialog } from '../templates/SaveTemplateDialog';
 import { IdChip, PageHead, Pair, Pairs, Panel, Tabs } from '../ui/controls';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
+import { mcpEnabled, supportsToolPolicy } from './toolPolicy';
 import { AgentCredentials } from './AgentCredentials';
 
 const POLICY_LABEL: Record<string, string> = { always_allow: t('always_allow'), always_ask: t('always_ask') };
 
 const modelOf = (a: Agent): string => (typeof a.model === 'string' ? a.model : a.model?.id || '—');
-const harnessOf = (a: Agent): string => [a.harness?.id, a.harness?.version].filter(Boolean).join('@') || t('Default');
+const harnessOf = (a: Agent): string => [a.harness?.id, a.harness?.version].filter(Boolean).join('@');
 
 /** One agent: what it is set to, the versions it has had, and the object as the API returns it. */
 export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: string, replace?: boolean) => void }> = ({ agentId, navigate }) => {
@@ -23,12 +24,13 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
 
   const { data, setData, error, reload } = useLoad(
     async () => {
-      const [agent, versions, skills] = await Promise.all([
+      const [agent, versions, harnesses, skills] = await Promise.all([
         api.getAgent(agentId),
         api.listAgentVersions(agentId),
+        api.listHarnesses().catch(() => undefined),
         api.listSkills().catch(() => ({ data: [] as SkillHead[] })),
       ]);
-      return { agent, versions: versions.data || [], skills: skills.data || [] };
+      return { agent, harnesses, versions: versions.data || [], skills: skills.data || [] };
     },
     t('Failed to load agents'),
     [api, agentId],
@@ -54,6 +56,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
     }
   };
 
+  const showPolicy = supportsToolPolicy(data.harnesses, harnessOf(agent));
   const tools = agent.tools || [];
   const toolset = tools.find((x) => x.type === 'agent_toolset_20260401');
   const customTools = tools.filter((x) => x.type === 'custom');
@@ -118,7 +121,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
               <Pair label={t('Name')} testId="agent-detail-name">{agent.name}</Pair>
               <Pair label={t('Model')} testId="agent-detail-model"><span className="mono">{modelOf(agent)}</span></Pair>
               {agent.fallback_model?.id && <Pair label={t('Fallback model')} testId="agent-detail-fallback-model"><span className="mono">{agent.fallback_model.id}</span></Pair>}
-              <Pair label={t('Harness')}><span className="mono">{harnessOf(agent)}</span></Pair>
+              <Pair label={t('Harness')}><span className="mono">{harnessOf(agent) || t('Default')}</span></Pair>
               <Pair label={t('Version')}><span className="mono">v{agent.version}</span></Pair>
               {agent.description && <Pair label={t('Description')} wide>{agent.description}</Pair>}
               <Pair label={t('Created')}>{new Date(agent.created_at).toLocaleString()}</Pair>
@@ -138,9 +141,11 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
                 {toolset && (
                   <li data-testid="agent-detail-toolset">
                     <span className="fact-main">{t('Built-in tools')}</span>
-                    <span className="badge" data-testid="agent-detail-policy">
-                      {POLICY_LABEL[toolset.default_config?.permission_policy?.type || 'always_allow'] ?? toolset.default_config?.permission_policy?.type}
-                    </span>
+                    {showPolicy && (
+                      <span className="badge" data-testid="agent-detail-policy">
+                        {POLICY_LABEL[toolset.default_config?.permission_policy?.type || 'always_allow']}
+                      </span>
+                    )}
                   </li>
                 )}
                 {(toolset?.configs || []).map((c) => (
@@ -167,17 +172,17 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
               <ul className="fact-list">
                 {servers.map((srv) => {
                   // A server's tools are the agent's through its mcp_toolset entry.
-                  const config = mcpToolsets.get(srv.name)?.default_config;
-                  const policy = config?.permission_policy?.type || 'always_ask';
+                  const set = mcpToolsets.get(srv.name);
+                  const disabled = !mcpEnabled(set);
                   return (
                     <li key={srv.name}>
                       <span className="fact-main">
                         {srv.name}
                         <span className="mono cell-sub">{srv.url}</span>
                       </span>
-                      <span className="badge">
-                        {!mcpToolsets.has(srv.name) || config?.enabled === false ? t('disabled') : POLICY_LABEL[policy] ?? policy}
-                      </span>
+                      {(disabled || showPolicy) && (
+                        <span className="badge">{disabled ? t('disabled') : POLICY_LABEL[set?.default_config?.permission_policy?.type || 'always_ask']}</span>
+                      )}
                     </li>
                   );
                 })}

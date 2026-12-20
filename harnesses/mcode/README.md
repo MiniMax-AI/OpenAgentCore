@@ -14,8 +14,8 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
   output (gitignored; the Docker image builds it, and local tests load a copy).
 - `driver.mjs` and `adapter/` are the host composition: the driver loads the core
   bundle and contributes OAC-backed ports (history over the event log, the six
-  core tools behind a per-call gate, compute over the channel, approvals and
-  interrupt, user questions, usage spans). The core itself is never edited or re-hosted.
+  core tools behind a per-call gate, compute over the channel,
+  interrupts, user questions, usage spans). The core itself is never edited or re-hosted.
 - `adapter/web-fetch.mjs` and `adapter/runtime/policy.mjs` are OAC's fetcher and its
   domain policy, `adapter/runtime/mcp.mjs` its MCP client, and
   `adapter/runtime/custom_tools.mjs` and `errors.mjs` how it takes a
@@ -25,6 +25,12 @@ source. It is the default engine: an agent that names no harness runs on `mcode`
   re-run so a command never runs twice.
 
 ## Capabilities
+
+Starting with `mcode@0.10.0`, the adapter advertises `bypass_permissions.v1`.
+All enabled tools on the main thread and child threads run without approval, including
+MCP calls and tools set to `always_ask`. Disable any tools that should not run
+automatically before upgrading. The sandbox, network and credential boundaries still
+apply. A question or an external tool can still wait for its answer or result.
 
 The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
 `skills.v1` and `subagents.v1` besides `sandbox_ops.v1` and `resume_by_call_id.v1`, and
@@ -36,14 +42,13 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
   replaces the list. An empty list clears it. The core reads progress from
   session history across driver restarts. A configured tool of the same
   name keeps its existing route.
-- `web_fetch` from the toolset, over OAC's own fetcher, honouring the networking,
-  the toolset's `allowed_domains` and the ask policy.
-- The tools of each MCP server an `mcp_toolset` names, less the ones it turns off,
-  under its permission policy (a call asks when it states none). The driver calls
+- `web_fetch` from the toolset, over OAC's own fetcher, subject to the environment's
+  networking and the toolset's `allowed_domains`.
+- Enabled tools from each MCP server an `mcp_toolset` names. The driver calls
   the server with the headers OAC resolves from the session's vaults; the core's
   own MCP client is not used, and no credential reaches the sandbox or the model.
   For large catalogs the core can offer `tool_search` and `mcp_invoke` in place of
-  inline tool definitions. The same server, tool policy, arguments and replay rules
+  inline tool definitions. The same server, tool selection, arguments and replay rules
   apply to a resolved call. Search only reads the authorized catalog.
   If either gateway is disabled, authorized tools stay inline. For servers
   with plain tool names, search by keyword. Server-wide lookup requires the

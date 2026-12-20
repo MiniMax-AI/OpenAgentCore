@@ -2,11 +2,10 @@
 // history, control, session, permissions, tools, compaction) and the agent/model/compute/artifacts
 // ports. It mirrors the feasibility host, with OAC as every port's backing: the system prompt and
 // agent name come from the session's agent, the model and its credential from DriveParams.llm, and
-// compute from the sandbox_ops channel. Tools and the permission port are injected (empty in U6,
-// the six core tools behind the gate in U7, approvals in U8), so the scope shape is fixed here.
+// compute from the sandbox_ops channel.
 
 import { gate } from './calls.mjs';
-import { createPermissions, evaluateToolPermission } from './permissions.mjs';
+import { createPermissions, toolEnabled } from './permissions.mjs';
 import { createTurnUsageRecorder, createRequestLifecycle } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
@@ -92,7 +91,7 @@ function todoTool(H) {
   } };
 }
 
-export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
+export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, logOp = () => {} }) {
   if (!agent) throw new Error(`the agent of ${drive.ref.sessionId}/${drive.ref.threadId} could not be read`);
   const llm = drive.llm;
   const agentName = agent.name || agent.agentName || agent.id;
@@ -174,7 +173,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         failCommittedHistory: async () => undefined,
       },
     },
-    permissions: createPermissions(drive, agent, approval),
+    permissions: createPermissions(drive, agent),
     input: { reminders: { ...NO_REMINDERS, ...createBackgroundReminders(drive) }, assets: createAssetMaterializer(drive) },
     tools: {
       contribute: async () => {
@@ -199,7 +198,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         };
         const own = [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
-            .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
+            .filter((tool) => toolEnabled(agent, tool.def?.name))
             .map((tool) => gate(tool, drive, ledger)),
           ...skillTool,
           ...webFetchTool,
@@ -211,27 +210,26 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
           own.push(createClientTool(entry, drive, ledger));
           drive.answeredBy.set(entry.name, 'caller');
         }
-        const asks = evaluateToolPermission(agent, 'ask_user').enabled && reserve('ask_user');
+        const asks = toolEnabled(agent, 'ask_user') && reserve('ask_user');
         if (asks) drive.answeredBy.set('ask_user', 'user');
         const callables = taken.has('task') ? [] : await resolveCallables(drive, agent, builtins);
         if (callables.length) {
           // Append is always asynchronous and needs the native output reader.
-          const output = !taken.has('task_output') && evaluateToolPermission(agent, 'task_output').enabled;
+          const output = !taken.has('task_output') && toolEnabled(agent, 'task_output');
           for (const tool of createTaskTools(H, drive, agent, callables)) {
             const name = tool.def.name;
             if (name === 'task_append' && !output) continue;
-            if (evaluateToolPermission(agent, name).enabled && reserve(name)) own.push(gate(tool, drive, ledger));
+            if (toolEnabled(agent, name) && reserve(name)) own.push(gate(tool, drive, ledger));
           }
         }
         const mcp = await mcpTools({ drive, agent, networking });
         drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => reserve(name)));
-        if (evaluateToolPermission(agent, 'todowrite').enabled && reserve('todowrite')) {
+        if (toolEnabled(agent, 'todowrite') && reserve('todowrite')) {
           own.push(gate(todoTool(H), drive, ledger));
         }
-        const search = evaluateToolPermission(agent, 'tool_search');
         const mcpOnly = drive.mcpServerOf.size > 0 && !agent.tools.some((t) => t.type === 'agent_toolset_20260401');
-        drive.searchPermission = mcpOnly ? 'allow' : search.enabled ? search.perm : 'deny';
-        if (drive.searchPermission === 'deny' || (!mcpOnly && !evaluateToolPermission(agent, 'mcp_invoke').enabled)) {
+        drive.searchEnabled = mcpOnly || toolEnabled(agent, 'tool_search');
+        if (!drive.searchEnabled || (!mcpOnly && !toolEnabled(agent, 'mcp_invoke'))) {
           for (const tool of mcp.tools) tool.def.loading = 'default';
         }
         return {

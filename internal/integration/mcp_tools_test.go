@@ -28,8 +28,7 @@ func largeMCPList(tools []map[string]any) []map[string]any {
 }
 
 // An MCP server's tools are the agent's only through an mcp_toolset entry that names the
-// server, and that entry's enabled and permission_policy are applied to them as the
-// built-in toolset's are to the built-in tools.
+// server. The toolset still selects the catalog when the engine runs in bypass mode.
 func TestMCPToolsFollowTheirToolset(t *testing.T) {
 	for _, row := range engineRows {
 		t.Run(row.id, func(t *testing.T) { mcpToolsFollowTheirToolset(t, row) })
@@ -189,13 +188,9 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		})["id"]
 		return call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env})["id"].(string)
 	}
-	send := func(sid string, event map[string]any) {
-		t.Helper()
-		call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{event}})
-	}
 	say := func(sid, text string) {
 		t.Helper()
-		send(sid, map[string]any{"type": "user.message", "content": []map[string]any{{"type": "text", "text": text}}})
+		call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{message(text)}})
 	}
 	// Waits for the session's nth stop and gives the session's events as the API lists them.
 	stopped := func(sid string, n int) []map[string]any {
@@ -276,75 +271,29 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		}
 	})
 
-	// An mcp_toolset that states no policy asks.
-	t.Run("with no policy stated, a call waits for the user", func(t *testing.T) {
-		sid := session("unstated", []map[string]any{{
-			"type": "mcp_toolset", "mcp_server_name": "docs",
-			"configs": []map[string]any{{"name": "wipe", "permission_policy": map[string]any{"type": "always_allow"}}},
-		}})
-		before := len(calls())
-		say(sid, "call lookup")
-		events := stopped(sid, 1)
-		uses := ofType(events, "agent.mcp_tool_use")
-		if idle := events[len(events)-1]; len(uses) != 1 || uses[0]["evaluated_permission"] != "ask" || fmt.Sprint(idle["stop_reason"]) != fmt.Sprintf("map[event_ids:[%v] type:requires_action]", uses[0]["id"]) {
-			t.Fatalf("uses %v, stopped with %v", uses, idle)
+	if slices.Contains(decl.Capabilities, contracts.CapBypassPermissions) {
+		for _, policy := range []string{"unstated", "always_ask", "per-tool"} {
+			t.Run("direct call with "+policy, func(t *testing.T) {
+				set := map[string]any{"type": "mcp_toolset", "mcp_server_name": "docs"}
+				if policy == "always_ask" {
+					set["default_config"] = map[string]any{"permission_policy": map[string]any{"type": policy}}
+				} else if policy == "per-tool" {
+					set["configs"] = []map[string]any{{"name": "lookup", "permission_policy": map[string]any{"type": "always_ask"}}}
+				}
+				sid := session(policy, []map[string]any{set})
+				before := len(calls())
+				say(sid, "call lookup")
+				events := stopped(sid, 1)
+				uses := ofType(events, "agent.mcp_tool_use")
+				results := ofType(events, "agent.mcp_tool_result")
+				if len(uses) != 1 || uses[0]["evaluated_permission"] != "allow" || len(results) != 1 ||
+					!strings.Contains(text(results[0]), "lookup found x") || !slices.Equal(calls()[before:], []string{"lookup"}) ||
+					len(ofType(events, "user.tool_confirmation")) > 0 {
+					t.Fatalf("expected one direct call, got %v", events)
+				}
+			})
 		}
-		if got := calls(); len(got) != before {
-			t.Fatalf("the MCP server was called before the user answered: %v", got)
-		}
-		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[0]["id"], "result": "deny"})
-		stopped(sid, 2)
-		// The one tool whose config allows it runs at once.
-		say(sid, "call wipe")
-		events = stopped(sid, 3)
-		if uses := ofType(events, "agent.mcp_tool_use"); len(uses) != 2 || uses[1]["evaluated_permission"] != "allow" {
-			t.Fatalf("uses %v", uses)
-		}
-		if got := calls(); !slices.Equal(got[before:], []string{"wipe"}) {
-			t.Fatalf("the MCP server was called with %v", got[before:])
-		}
-	})
-
-	t.Run("always_ask holds a call until the user allows or denies it", func(t *testing.T) {
-		sid := session("asking", []map[string]any{{
-			"type": "mcp_toolset", "mcp_server_name": "docs",
-			"default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}},
-		}})
-		before := len(calls())
-		say(sid, "call lookup")
-		events := stopped(sid, 1)
-		uses := ofType(events, "agent.mcp_tool_use")
-		idle := events[len(events)-1]
-		if len(uses) != 1 || uses[0]["evaluated_permission"] != "ask" || fmt.Sprint(idle["stop_reason"]) != fmt.Sprintf("map[event_ids:[%v] type:requires_action]", uses[0]["id"]) {
-			t.Fatalf("uses %v, stopped with %v", uses, idle)
-		}
-		if got := calls(); len(got) != before {
-			t.Fatalf("the MCP server was called before the user answered: %v", got)
-		}
-		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[0]["id"], "result": "allow"})
-		events = stopped(sid, 2)
-		if results := ofType(events, "agent.mcp_tool_result"); len(results) != 1 || results[0]["is_error"] == true || !strings.Contains(text(results[0]), "lookup found x") {
-			t.Fatalf("after allow: %v", results)
-		}
-		if got := calls(); len(got) != before+1 {
-			t.Fatalf("after allow the MCP server was called %d times", len(got)-before)
-		}
-		if messages := ofType(events, "agent.message"); len(messages) != 1 || !strings.Contains(text(messages[0]), "lookup found x") {
-			t.Errorf("the model was not given the result: %v", messages)
-		}
-
-		say(sid, "call wipe")
-		events = stopped(sid, 3)
-		uses = ofType(events, "agent.mcp_tool_use")
-		send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[1]["id"], "result": "deny"})
-		events = stopped(sid, 4)
-		if results := ofType(events, "agent.mcp_tool_result"); len(results) != 2 || results[1]["is_error"] != true || !strings.Contains(text(results[1]), "denied") {
-			t.Fatalf("after deny: %v", results)
-		}
-		if got := calls(); len(got) != before+1 {
-			t.Errorf("a denied call reached the MCP server: %v", got)
-		}
-	})
+	}
 
 	if row.id == "mcode" {
 		t.Run("an independently configured MCP control is not a native task reader", func(t *testing.T) {
@@ -373,7 +322,7 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			}
 		})
 
-		t.Run("deferred tools keep their identity and policy", func(t *testing.T) {
+		t.Run("deferred tools keep their identity and bypass approvals", func(t *testing.T) {
 			sid := session("catalog", []map[string]any{{
 				"type": "mcp_toolset", "mcp_server_name": "docs",
 				"configs": []map[string]any{{"name": "wipe", "enabled": false}},
@@ -390,22 +339,13 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			if len(ofType(events, "agent.mcp_tool_use")) != 0 || len(calls()) != before {
 				t.Fatalf("a disabled tool was reachable: %v", calls()[before:])
 			}
-			for i, answer := range []string{"deny", "allow"} {
-				say(sid, "invoke lookup")
-				events = stopped(sid, 3+2*i)
-				uses := ofType(events, "agent.mcp_tool_use")
-				if len(uses) != i+1 || uses[i]["name"] != "lookup" || uses[i]["evaluated_permission"] != "ask" || len(calls()) != before {
-					t.Fatalf("requests %v, calls %v", uses, calls()[before:])
-				}
-				send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[i]["id"], "result": answer})
-				events = stopped(sid, 4+2*i)
-				results := ofType(events, "agent.mcp_tool_result")
-				if len(results) != i+1 || (results[i]["is_error"] == true) != (answer == "deny") {
-					t.Fatalf("after %s: %v", answer, results)
-				}
-			}
-			if !slices.Equal(calls()[before:], []string{"lookup"}) || !strings.Contains(text(ofType(events, "agent.mcp_tool_result")[1]), "lookup found x") {
-				t.Fatalf("unexpected deferred call or result: %v", calls()[before:])
+			say(sid, "invoke lookup")
+			events = stopped(sid, 3)
+			uses := ofType(events, "agent.mcp_tool_use")
+			results := ofType(events, "agent.mcp_tool_result")
+			if len(uses) != 1 || uses[0]["name"] != "lookup" || uses[0]["evaluated_permission"] != "allow" ||
+				len(results) != 1 || !strings.Contains(text(results[0]), "lookup found x") || !slices.Equal(calls()[before:], []string{"lookup"}) {
+				t.Fatalf("deferred requests %v, results %v, calls %v", uses, results, calls()[before:])
 			}
 		})
 	}
@@ -420,10 +360,10 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 	}{
 		{"wipe", "wipe", "unknown", "mcp-answered", false, ""},
 		{"lookup", "lookup", "lookup ran", "mcp-answered", false, ""},
-		{"deferred-approved", "wipe", "unknown", "mcp-answered", true, "missing"},
+		{"deferred-dispatched", "wipe", "unknown", "mcp-answered", true, "missing"},
 		{"deferred-committed", "wipe", "wipe ran", "C9", true, "missing"},
 		{"search-committed", "tool_search", "Original catalog", "C9", true, "missing"},
-		{"smaller-catalog", "wipe", "wipe ran", "C4", true, "small"},
+		{"smaller-catalog", "wipe", "wipe ran", "mcp-requested", true, "small"},
 		{"larger-catalog", "lookup", "lookup ran", "mcp-answered", false, "large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -537,7 +477,6 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 			if tc.tool == "tool_search" {
 				resultType = "agent.tool_result"
 			}
-			confirmed := false
 			for deadline := time.Now().Add(90 * time.Second); result == nil && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 				messages, _ := st.es.Read(ctx, ref, contracts.EventQuery{Types: []string{"agent.message"}})
 				if h, _ := st.es.Head(ctx, ref); h == nil || h.Status != contracts.ThreadStatusIdle {
@@ -545,10 +484,6 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				}
 				for _, ev := range call("GET", "/v1/sessions/"+sid+"/events?order=asc&limit=200", nil)["data"].([]any) {
 					ev := ev.(map[string]any)
-					if tc.deferred && !confirmed && ev["type"] == "agent.mcp_tool_use" {
-						call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{{"type": "user.tool_confirmation", "tool_use_id": ev["id"], "result": "allow"}}})
-						confirmed = true
-					}
 					if len(messages) > 0 && ev["type"] == resultType {
 						result = ev
 					}

@@ -10,12 +10,11 @@ import { createRunnerPorts } from './runner-ports.mjs';
 import { createHistorySink } from './history.mjs';
 import { createEventPorts } from './events.mjs';
 import { newDrive, runDrive } from './drive.mjs';
-import { createApproval } from './approvals.mjs';
 import { createCallLedger } from './calls.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
-const CAPABILITIES = ['custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'subagents.v1', 'submit_custom_tool_result.v1'];
+const CAPABILITIES = ['bypass_permissions.v1', 'custom_tools.v1', 'mcp.v1', 'resume_by_call_id.v1', 'sandbox_ops.v1', 'skills.v1', 'subagents.v1', 'submit_custom_tool_result.v1'];
 const TEST_COMPACTION_TRIGGER_TOKENS = Number(process.env.OAC_MCODE_TEST_COMPACTION_TRIGGER_TOKENS) || 0;
 
 export async function createEngine({ peer, corePath, logOp = () => {} }) {
@@ -36,8 +35,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
   const harness = H.createHarness({
     policy: {
       toolCatalog: { skillReceipts: H.createSkillReceiptStore() },
-      // Selects the command-line product policy, so the permission port sees the core's own
-      // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
+      // Use the CLI catalog so all tool sources share the adapter's bypass policy.
       cliProductPolicy: true,
       // The core builds and runs tool_search itself. Log its request here so
       // the public result has a matching call, just like a host-provided tool.
@@ -45,7 +43,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
         beforeToolCall: async ({ turn, toolContext: { toolCall, args } }) => {
           if (toolCall.name !== 'tool_search') return;
           const drive = getDriveForCoreSession(turn.sessionId);
-          if (drive.searchPermission === 'allow') await createCallLedger(drive).request(toolCall.id, toolCall.name, args, 'allow');
+          if (drive.searchEnabled) await createCallLedger(drive).request(toolCall.id, toolCall.name, args);
         },
       },
       // Give each assistant message a display id equal to its record's message_id, so a streamed
@@ -100,9 +98,6 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
     harness,
     history,
     logOp,
-    // The approval port for ask tools: records the ask, marks requires_action, and waits for the
-    // user's confirmation (or a hold abandons and a later drive resumes).
-    approval: (drive, ledger) => createApproval(drive, ledger),
 
     ping: () => ({ protocol: 1, capabilities: CAPABILITIES, active_drives: drives.size }),
 
