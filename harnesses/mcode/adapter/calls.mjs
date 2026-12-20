@@ -12,10 +12,16 @@ import { TASK_TOOL_NAMES } from './permissions.mjs';
 export function createCallLedger(drive) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
+  // OAC keys calls by session, while independent models may reuse an ID.
+  const readUse = async (id) => {
+    const use = await ports.log.toolUse(sid, id);
+    if (use && use.threadId !== drive.ref.threadId) throw new Error('Tool call ID belongs to another thread. Use a new ID.');
+    return use;
+  };
   return {
     async facts(toolUseId) {
       const [use, res, conf] = await Promise.all([
-        ports.log.toolUse(sid, toolUseId),
+        readUse(toolUseId),
         ports.log.getToolResult(sid, toolUseId),
         ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${toolUseId}`).catch(() => null),
       ]);
@@ -34,7 +40,7 @@ export function createCallLedger(drive) {
     async request(toolUseId, name, input, permission) {
       const server = drive.mcpServerOf?.get(name);
       const inProcess = name === 'skill' || name === 'web_fetch' || name === 'tool_search' || server !== undefined || TASK_TOOL_NAMES.has(name);
-      await ports.writer.requestTool({
+      const inserted = await ports.writer.requestTool({
         type: server !== undefined ? 'agent.mcp_tool_use' : 'agent.tool_use',
         affects: '',
         dedupeKey: `req:${toolUseId}`,
@@ -50,6 +56,7 @@ export function createCallLedger(drive) {
           ...(inProcess ? {} : { dispatch: { kind: 'sandbox_ops', result_timeout_ms: drive.resultTimeoutMs } }),
         },
       });
+      if (inserted === false) await readUse(toolUseId);
       if (server !== undefined) drive.mcpCalls.add(toolUseId);
     },
   };
@@ -73,7 +80,6 @@ export function gate(tool, drive, ledger) {
         const X = ctx?.toolCallId;
         if (!X) return tool.impl.execute(ctx, input, signal, onUpdate);
         const f = await ledger.facts(X);
-        if (f.result !== undefined) return toToolResult(f.result, name, X);
         // Resolving a deferred call again after a restart can use a changed schema.
         if (f.requested) {
           const server = drive.mcpServerOf?.get(name);
@@ -81,6 +87,7 @@ export function gate(tool, drive, ledger) {
             return denyResult(name, 'The MCP target or arguments changed. Submit a new call.');
           }
         }
+        if (f.result !== undefined) return toToolResult(f.result, name, X);
         if (f.permission === 'deny' || f.confirmation === 'deny') {
           return denyResult(name);
         }

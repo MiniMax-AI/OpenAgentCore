@@ -45,7 +45,7 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
         beforeToolCall: async ({ turn, toolContext: { toolCall, args } }) => {
           if (toolCall.name !== 'tool_search') return;
           const drive = getDriveForCoreSession(turn.sessionId);
-          await createCallLedger(drive).request(toolCall.id, toolCall.name, args, 'allow');
+          if (drive.searchPermission === 'allow') await createCallLedger(drive).request(toolCall.id, toolCall.name, args, 'allow');
         },
       },
       // Give each assistant message a display id equal to its record's message_id, so a streamed

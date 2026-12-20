@@ -48,7 +48,7 @@ export function createPermissions(drive, agent, approval) {
     decisions: {
       check: async (input) => {
         const server = drive.mcpServerOf?.get(input.toolName);
-        if (server === undefined && (input.toolName === 'skill' || input.toolName === 'tool_search')) {
+        if (server === undefined && input.toolName === 'skill') {
           return { behavior: 'allow', reason: 'the core reads the authorized catalog' };
         }
         const answerer = drive.answeredBy?.get(input.toolName);
@@ -58,7 +58,8 @@ export function createPermissions(drive, agent, approval) {
         if (answerer === 'caller') {
           return { behavior: 'allow', reason: 'the caller runs this tool' };
         }
-        const { perm } = server !== undefined ? evaluateMcpToolPermission(agent, server, input.toolName) : evaluateToolPermission(agent, input.toolName);
+        const perm = input.toolName === 'tool_search' ? drive.searchPermission ?? 'deny'
+          : server !== undefined ? evaluateMcpToolPermission(agent, server, input.toolName).perm : evaluateToolPermission(agent, input.toolName).perm;
         if (perm === 'ask') {
           return { behavior: 'ask', reason: `the agent policy asks for ${input.toolName}`, ruleContents: [input.toolName], ruleMatchers: [{ kind: 'tool' }] };
         }

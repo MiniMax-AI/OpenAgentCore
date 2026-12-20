@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
+import { recoverMcpResults } from '../adapter/settle.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
@@ -712,7 +713,7 @@ test('an MCP approval covers the same server, target and typed arguments after r
   const drive = {
     ref: { sessionId: 's', threadId: 'main' }, pendingResults: new Map(),
     ports: { log: {
-      toolUse: async () => ({ body }), getToolResult: async () => null,
+      toolUse: async () => ({ threadId: 'main', body }), getToolResult: async () => null,
       events: { byDedupe: async () => ({ body: { result: 'allow' } }) },
     } },
   };
@@ -726,6 +727,20 @@ test('an MCP approval covers the same server, target and typed arguments after r
   assert.equal((await run('docs', 'remove', '123')).isError, true);
   assert.equal((await run('other', 'submit', '123')).isError, true);
   assert.equal((await run('docs', 'submit', '123')).text, '1');
+});
+
+test('a child reusing a model call ID cannot consume the parent’s result', async () => {
+  const drive = newDrive({ session_id: 's', thread_id: 'sthr_1' });
+  drive.ports = { log: {
+    toolUse: async () => ({ type: 'agent.mcp_tool_use', threadId: 'main', body: { tool_name: 'lookup', mcp_server_name: 'docs' } }),
+    getToolResult: async () => ({ result: { content: [{ type: 'text', text: 'private' }] } }),
+    events: { byDedupe: async () => null, now: async () => 1 },
+  } };
+  const message = { role: 'assistant', content: [{ type: 'toolCall', id: 'tu', name: 'read' }] };
+  const head = { records: [{ record: { message } }] };
+  assert.equal(await recoverMcpResults(drive, head, { append: () => assert.fail('cross-thread result') }), head);
+  assert.equal(drive.mcpCalls.size, 0);
+  await assert.rejects(createCallLedger(drive).facts('tu'), /another thread/);
 });
 
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {

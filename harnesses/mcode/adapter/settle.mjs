@@ -25,7 +25,8 @@ export async function recoverMcpResults(drive, head, sink) {
   const records = [];
   for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
     const use = await ports.log.toolUse(ref.sessionId, id);
-    if (use?.type !== 'agent.mcp_tool_use') continue;
+    if (use?.type !== 'agent.mcp_tool_use' || use.threadId !== ref.threadId) continue;
+    if (name !== 'mcp_invoke' && name !== use.body.tool_name) continue;
     drive.mcpCalls.add(id);
     let result = (await ports.log.getToolResult(ref.sessionId, id))?.result;
     if (!result) {

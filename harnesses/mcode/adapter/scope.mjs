@@ -211,6 +211,9 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         }
         const mcp = await mcpTools({ drive, agent, networking });
         drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => reserve(name)));
+        const search = evaluateToolPermission(agent, 'tool_search');
+        const mcpOnly = drive.mcpServerOf.size > 0 && !agent.tools.some((t) => t.type === 'agent_toolset_20260401');
+        drive.searchPermission = mcpOnly ? 'allow' : search.enabled ? search.perm : 'deny';
         return {
           tools: {
             nativeTools: own,

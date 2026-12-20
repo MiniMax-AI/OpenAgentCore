@@ -68,6 +68,20 @@ test('custom names cannot change the approval policy of an active built-in or re
   assert.equal(standalone.drive.answeredBy.get('bash'), 'caller');
 });
 
+test('catalog search follows the toolset even though the core always advertises it', async () => {
+  const H = await import(coreEntry);
+  const type = 'agent_toolset_20260401';
+  for (const [tools, expected] of [
+    [[], 'deny'], [[{ type, default_config: { enabled: false } }], 'deny'],
+    [[{ type, configs: [{ name: 'tool_search', enabled: false }] }], 'deny'],
+    [[{ type, default_config: { permission_policy: { type: 'always_ask' } } }], 'ask'],
+    [[{ type }], 'allow'],
+  ]) {
+    const { drive } = await offeredTools(H, 'main', { tools });
+    assert.equal((await createPermissions(drive, { tools }, {}).decisions.check({ toolName: 'tool_search' })).behavior, expected);
+  }
+});
+
 test('the callable agents are the ones the multiagent block lists, or the agent itself', () => {
   const pinned = [{ type: 'agent', id: 'agent_a', version: 2 }, { type: 'self' }];
   assert.deepEqual(callableRefs({ multiagent: { type: 'coordinator', agents: pinned } }), pinned);
