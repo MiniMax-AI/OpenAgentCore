@@ -365,7 +365,7 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 		}
 	}
 	const sw = `{"model":{"id":"p"},"fallback_model":{"id":"b"},"error":{"message":"HTTP 401 x-api-key: privateValue123 ?api_key=privateValue123"}}`
-	for _, call := range []string{"gap", "missing", "resume", "partial", "second"} {
+	for _, call := range []string{"gap", "missing", "resume", "partial", "second", "late"} {
 		post("session.status_running", "{}")
 		post("span.model_request_start", `{"model_request_id":"`+call+`:1","model_alias":"p"}`)
 		post("span.model_request_end", `{"model_request_id":"`+call+`:1","stop_reason":"error"}`)
@@ -396,6 +396,11 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 			post(contracts.EventModelSwitched, sw)
 			post("span.model_request_start", `{"model_request_id":"retry:2","model_alias":"b"}`)
 			post("span.model_request_end", `{"model_request_id":"retry:2"}`)
+		case "late":
+			post("span.model_request_start", `{"model_request_id":"latePrimary:2","model_alias":"p"}`)
+			post("span.model_request_end", `{"model_request_id":"latePrimary:1","stop_reason":"error"}`)
+			post("span.model_request_end", `{"model_request_id":"latePrimary:2","stop_reason":"error"}`)
+			post(contracts.EventModelSwitched, sw)
 		}
 		post("session.status_idle", `{"stop_reason":{"type":"end_turn"}}`)
 	}
@@ -420,5 +425,8 @@ func TestTraceModelRequestsPairOnlyByTheirID(t *testing.T) {
 	}
 	if a := llm["second:1"].Attributes; a["switch_delay_ms"] != "" || a["fallback_result"] != "ok" {
 		t.Errorf("retry supplied the first request's timing: %v", a)
+	}
+	if a := llm["latePrimary:2"].Attributes; a["fallback_model"] != "b" || a["primary_retries"] != "1" {
+		t.Errorf("a late receipt hid the latest attempt: %v", a)
 	}
 }

@@ -484,6 +484,15 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			_ = json.Unmarshal(ev.Body, &b)
 			idx, ok := llmSpanByReqID[b.ModelRequestID]
 			if !ok && b.Scope != "compaction" {
+				// The driver can backfill an earlier receipt when it settles
+				// the whole call. It cannot supersede a later attempt.
+				if latest, found := latestLLM[threadID]; found {
+					call, n := modelAttempt(b.ModelRequestID)
+					current, attempt := modelAttempt(spans[latest].Attributes["model_request_id"])
+					if call == current && n > 0 && n < attempt {
+						continue
+					}
+				}
 				delete(latestLLM, threadID)
 				status := "unknown"
 				if b.Outcome == "success" {
