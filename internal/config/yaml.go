@@ -221,16 +221,15 @@ func parseYAMLSequence(lines []yamlLine, idx, indent, depth int) ([]any, int, er
 				if err != nil {
 					return nil, idx, err
 				}
-				m[k] = val
+				if err := setYAMLMapValue(m, k, val, ln.lineNo); err != nil {
+					return nil, idx, err
+				}
 				idx++
 			}
 			if idx < len(lines) && lines[idx].indent > indent && !isSequenceItem(lines[idx].text) {
-				restMap, next, err := parseYAMLMap(lines, idx, lines[idx].indent, depth+1)
+				next, err := parseYAMLMapInto(lines, idx, lines[idx].indent, depth+1, m)
 				if err != nil {
 					return nil, next, err
-				}
-				for rk, rv := range restMap {
-					m[rk] = rv
 				}
 				idx = next
 			}
@@ -248,34 +247,42 @@ func parseYAMLSequence(lines []yamlLine, idx, indent, depth int) ([]any, int, er
 }
 
 func parseYAMLMap(lines []yamlLine, idx, indent, depth int) (map[string]any, int, error) {
-	if depth > maxYAMLDepth {
-		return nil, idx, fmt.Errorf("yaml line %d: nesting depth exceeds %d", lines[idx].lineNo, maxYAMLDepth)
-	}
 	out := make(map[string]any)
+	next, err := parseYAMLMapInto(lines, idx, indent, depth, out)
+	return out, next, err
+}
+
+func parseYAMLMapInto(lines []yamlLine, idx, indent, depth int, out map[string]any) (int, error) {
+	if depth > maxYAMLDepth {
+		return idx, fmt.Errorf("yaml line %d: nesting depth exceeds %d", lines[idx].lineNo, maxYAMLDepth)
+	}
 	for idx < len(lines) {
 		ln := lines[idx]
 		if ln.indent < indent {
 			break
 		}
 		if ln.indent > indent {
-			return nil, idx, fmt.Errorf("yaml line %d: unexpected indentation", ln.lineNo)
+			return idx, fmt.Errorf("yaml line %d: unexpected indentation", ln.lineNo)
 		}
 		if isSequenceItem(ln.text) {
 			break
 		}
 		k, vStr, ok, kErr := splitYAMLKeyValue(ln.text)
 		if kErr != nil {
-			return nil, idx, fmt.Errorf("yaml line %d: %w", ln.lineNo, kErr)
+			return idx, fmt.Errorf("yaml line %d: %w", ln.lineNo, kErr)
 		}
 		if !ok || k == "" {
-			return nil, idx, fmt.Errorf("yaml line %d: expected key: value mapping entry, got %q", ln.lineNo, ln.text)
+			return idx, fmt.Errorf("yaml line %d: expected key: value mapping entry, got %q", ln.lineNo, ln.text)
+		}
+		if _, exists := out[k]; exists {
+			return idx, fmt.Errorf("yaml line %d: duplicate key %q", ln.lineNo, k)
 		}
 		if vStr == "" {
 			idx++
 			if idx < len(lines) && (lines[idx].indent > indent || (lines[idx].indent == indent && isSequenceItem(lines[idx].text))) {
 				child, next, err := parseYAMLBlock(lines, idx, lines[idx].indent, depth+1)
 				if err != nil {
-					return nil, next, err
+					return next, err
 				}
 				out[k] = child
 				idx = next
@@ -286,12 +293,20 @@ func parseYAMLMap(lines []yamlLine, idx, indent, depth int) (map[string]any, int
 		}
 		val, err := parseYAMLScalarOrFlow(vStr, ln.lineNo, depth+1)
 		if err != nil {
-			return nil, idx, err
+			return idx, err
 		}
 		out[k] = val
 		idx++
 	}
-	return out, idx, nil
+	return idx, nil
+}
+
+func setYAMLMapValue(out map[string]any, key string, value any, lineNo int) error {
+	if _, exists := out[key]; exists {
+		return fmt.Errorf("yaml line %d: duplicate key %q", lineNo, key)
+	}
+	out[key] = value
+	return nil
 }
 
 func splitYAMLKeyValue(text string) (string, string, bool, error) {
@@ -539,7 +554,9 @@ func parseFlowMap(inner string, lineNo, depth int) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		out[k] = v
+		if err := setYAMLMapValue(out, k, v, lineNo); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

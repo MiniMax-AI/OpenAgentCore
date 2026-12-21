@@ -110,6 +110,42 @@ func TestParseRejectsUnknownFieldsAndInvalidUse(t *testing.T) {
 	}
 }
 
+func TestParseRejectsDuplicateYAMLKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		line string
+	}{
+		{
+			name: "block mapping",
+			raw:  "limits:\n  qps: 1\n  qps: 100\n",
+			line: `yaml line 3: duplicate key "qps"`,
+		},
+		{
+			name: "flow mapping",
+			raw:  "limits: { qps: 1, qps: 100 }\n",
+			line: `yaml line 1: duplicate key "qps"`,
+		},
+		{
+			name: "sequence item continuation",
+			raw:  "guards:\n  - use: http\n    use: builtin\n    with:\n      url: https://guard.example/check\n",
+			line: `yaml line 3: duplicate key "use"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.raw))
+			if err == nil || err.Error() != tc.line {
+				t.Fatalf("Parse error = %v, want %q", err, tc.line)
+			}
+		})
+	}
+
+	if _, err := Parse([]byte("limits:\n  qps: 1\nauth:\n  use: builtin\n")); err != nil {
+		t.Fatalf("different mapping scopes should remain valid: %v", err)
+	}
+}
+
 func TestParseYAMLSecurityAndValidatorEdges(t *testing.T) {
 	// Escaped trailing backslash in double quotes, aligned sequence under mapping key, and 20-digit integer string preservation
 	cfg, err := Parse([]byte(`
