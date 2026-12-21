@@ -168,8 +168,7 @@ func err404(msg string) *ValidationError {
 	}
 }
 
-// permissionPolicy says what a call to a tool does: "always_allow" runs it at once,
-// "always_ask" holds it until the user confirms it.
+// permissionPolicy applies only to harnesses that support tool approvals.
 type permissionPolicy struct {
 	Type string `json:"type"`
 }
@@ -1935,6 +1934,8 @@ const HarnessProtocolVersion = 1
 // The capabilities a harness can have: what the platform decides with. Each name carries
 // the version of its meaning.
 const (
+	// CapBypassPermissions: the driver runs enabled tools without asking for approval.
+	CapBypassPermissions = "bypass_permissions.v1"
 	// CapSubagents: the driver runs the threads of an agent's multiagent block.
 	CapSubagents = "subagents.v1"
 	// CapMCP: the driver gives the agent the tools of its mcp_toolset entries.
@@ -1957,7 +1958,7 @@ const (
 )
 
 // HarnessCapabilities lists every capability the platform knows.
-var HarnessCapabilities = []string{CapCustomTools, CapMCP, CapResumeByCallID, CapSandboxOps, CapSkills, CapSubagents, CapSubmitCustomToolResult}
+var HarnessCapabilities = []string{CapBypassPermissions, CapCustomTools, CapMCP, CapResumeByCallID, CapSandboxOps, CapSkills, CapSubagents, CapSubmitCustomToolResult}
 
 // The two sandbox paths every worker is given. They were passed as literals to each worker by
 // the dispatcher; a driver that builds its tools from operations reads them from DriveParams.Sandbox.

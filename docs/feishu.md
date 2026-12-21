@@ -88,7 +88,7 @@ and a reply of its own. Each conversation is a session in the Console under Sess
 - A green card puts the answer above the folded steps. A red card shows a failure. When the
   engine a conversation ran on is no longer installed, the card says to send `/clear`.
   An orange **Input needed** card asks a question you can answer in the chat. The plugin
-  suggests this heading to the agent. A reply cannot approve a tool that requires permission.
+  suggests this heading to the agent. The `mcode@0.10.0` adapter runs enabled tools without approval.
 - Once the agent takes the message, the footer shows the model alias and the
   thinking level OAC sent to the engine, for example `Model main · Thinking high`.
   When the main agent switches, it shows `Model main (switched to fallback model backup) · Thinking medium`
@@ -116,8 +116,8 @@ same topic with just a mention of the requester. When someone else answers a que
 the next question or result mentions both people in one message. The most recent other
 responder stays on the task until it ends. A new task starts with its own requester.
 The plugin uses the senders of the messages it accepted. You can reply to the card
-or the mention. A card waiting for a tool approval also gets a reminder, but approval
-still happens in OAC. A chat reply cannot grant any permissions.
+or the mention. On engines that ask for tool approval, the plugin also sends a reminder.
+Only an OAC tool confirmation can approve such a call.
 
 There is no extra message for private chats, progress updates, commands, stopped turns
 or cards merged into a later reply. The agent does not need to write mentions. For a
@@ -145,6 +145,6 @@ person and in the agent's message.
 Limits:
 
 - The agent answers in text: it cannot send files or images to the chat.
-- Tool approvals are handled outside the chat. Grant only the permissions the agent needs.
+- Disable any tool the agent should not run automatically. A chat reply cannot grant tool permissions.
 - Private text chats have been used with a real Feishu tenant. Group topics, and everything
   under "What a message carries", have so far been tested against a simulated Feishu only.

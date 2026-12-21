@@ -155,12 +155,12 @@ func TestDefaultsAreStatedAndNeverReplaced(t *testing.T) {
 	}
 }
 
-// A driver must speak the build's protocol and confirm every capability it declares. What
-// it offers beyond them is not used.
+// Extra capabilities are optional except when they change whether a tool asks.
 func TestTheHandshakeDecidesWhatRuns(t *testing.T) {
 	dir := t.TempDir()
 	path := writeManifest(t, dir,
 		testBuild(t, dir, "matches", "1", "1", "mcp.v1,skills.v1", "mcp.v1"),
+		testBuild(t, dir, "hidden-bypass", "1", "1", contracts.CapBypassPermissions),
 		testBuild(t, dir, "other-protocol", "1", "2", ""),
 		testBuild(t, dir, "unconfirmed", "1", "1", "mcp.v1", "mcp.v1", "subagents.v1"),
 		testBuild(t, dir, "before-handshakes", "1", "old", ""),
@@ -172,6 +172,7 @@ func TestTheHandshakeDecidesWhatRuns(t *testing.T) {
 	got := failures(r)
 	for name, want := range map[string]string{
 		"other-protocol@1":    "the driver speaks protocol 2, and the manifest says 1",
+		"hidden-bypass@1":     "the driver bypasses approvals but the manifest omits bypass_permissions.v1",
 		"unconfirmed@1":       "the driver does not confirm subagents.v1",
 		"before-handshakes@1": "does not say which protocol it speaks",
 	} {

@@ -1,16 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { createMcpPool } from './runtime/mcp.mjs';
 import { safeMcpFetch } from './web-fetch.mjs';
-import { evaluateMcpToolPermission } from './permissions.mjs';
+import { enabledIn } from './permissions.mjs';
 import { maybeCrash } from './crash.mjs';
+
+export function unknownMcpResult(name) {
+  return result(name, [{ type: 'text', text: `The outcome of ${name} is unknown after a restart. Check before calling it again.` }], true);
+}
 
 export function mcpAllowed(networking) {
   if (!networking) return false;
   return networking.allow_mcp_servers !== false && (networking.type !== 'limited' || networking.allow_mcp_servers === true);
-}
-
-function toolsetNames(agent, serverName) {
-  const tools = Array.isArray(agent?.tools) ? agent.tools : [];
-  return tools.some((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === serverName);
 }
 
 export async function mcpTools({ drive, agent, networking }) {
@@ -29,20 +29,34 @@ export async function mcpTools({ drive, agent, networking }) {
     return Object.keys(headers).length > 0 ? headers : undefined;
   };
   for (const server of servers) {
-    if (!toolsetNames(agent, server?.name)) continue;
+    const set = agent.tools?.find((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === server?.name);
+    if (!set) continue;
     const listed = await pool.listTools(server, await headersFor(server), signal).catch(() => []);
     for (const tool of listed) {
-      if (!tool?.name || serverOf.has(tool.name) || !evaluateMcpToolPermission(agent, server.name, tool.name).enabled) continue;
+      if (!tool?.name || serverOf.has(tool.name) || !enabledIn(set, tool.name)) continue;
       serverOf.set(tool.name, server.name);
+      const pending = drive.pendingMcp?.get(tool.name);
+      const replaySafe = tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true;
       tools.push({
-        replaySafe: tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true,
+        source: 'configured',
         def: {
           name: tool.name,
+          ...(pending?.server === server.name ? { loading: pending.loading } : {}),
           description: tool.description || `MCP tool ${tool.name}`,
           schema: tool.inputSchema || { type: 'object', properties: {} },
         },
         impl: {
-          execute: async (_ctx, input, toolSignal) => {
+          execute: async (ctx, input, toolSignal) => {
+            // A request alone does not tell a restarted drive whether the RPC started.
+            maybeCrash('mcp-requested');
+            if (!ctx.toolCallId) throw new Error('MCP call without a tool call id');
+            const attempt = randomUUID();
+            const { body } = await drive.ports.log.postEvent({
+              type: 'mcode.mcp_dispatch', dedupeKey: `mcp:${ctx.toolCallId}`, body: { attempt, replaySafe },
+            });
+            if (body.attempt !== attempt && !(body.replaySafe && replaySafe)) {
+              return unknownMcpResult(tool.name);
+            }
             let raw;
             try {
               raw = await pool.callTool(server, tool.name, input ?? {}, await headersFor(server), toolSignal ?? signal);
@@ -58,25 +72,6 @@ export async function mcpTools({ drive, agent, networking }) {
     }
   }
   return { tools, serverOf };
-}
-
-export function guardReplay(gated, ledger, replaySafe) {
-  if (replaySafe) return gated;
-  return {
-    ...gated,
-    impl: {
-      ...gated.impl,
-      execute: async (ctx, input, signal, onUpdate) => {
-        const X = ctx?.toolCallId;
-        const f = X ? await ledger.facts(X) : undefined;
-        if (f && f.result === undefined && f.requested && f.permission === 'allow') {
-          const name = gated.def?.name;
-          return result(name, [{ type: 'text', text: `The call to ${name} was sent, but the engine stopped before its result came back, so whether it took effect is unknown. Check before calling it again.` }], true);
-        }
-        return gated.impl.execute(ctx, input, signal, onUpdate);
-      },
-    },
-  };
 }
 
 function result(name, content, isError) {

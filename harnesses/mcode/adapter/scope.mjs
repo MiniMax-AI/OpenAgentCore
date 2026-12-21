@@ -2,19 +2,18 @@
 // history, control, session, permissions, tools, compaction) and the agent/model/compute/artifacts
 // ports. It mirrors the feasibility host, with OAC as every port's backing: the system prompt and
 // agent name come from the session's agent, the model and its credential from DriveParams.llm, and
-// compute from the sandbox_ops channel. Tools and the permission port are injected (empty in U6,
-// the six core tools behind the gate in U7, approvals in U8), so the scope shape is fixed here.
+// compute from the sandbox_ops channel.
 
 import { gate } from './calls.mjs';
-import { createPermissions, evaluateToolPermission } from './permissions.mjs';
+import { createPermissions, toolEnabled } from './permissions.mjs';
 import { createTurnUsageRecorder, createRequestLifecycle } from './accounting.mjs';
 import { createAssetMaterializer } from './media.mjs';
 import { createSteering } from './steering.mjs';
 import { getSkillRecords, createSkillReader, planSkillCatalog } from './skills.mjs';
 import { webFetchOffer, webFetchAllowedDomains, createWebFetchAdapter } from './webfetch.mjs';
 import { customToolEntries, createClientTool } from './client-tools.mjs';
-import { mcpTools, guardReplay } from './mcp-tools.mjs';
-import { createTaskTools, createBackgroundReminders, withoutChildBlockedTools, isChild } from './subagents.mjs';
+import { mcpTools } from './mcp-tools.mjs';
+import { createTaskTools, createBackgroundReminders, CHILD_BLOCKED_TOOLS, isChild, resolveCallables } from './subagents.mjs';
 import { createQuestions } from './questions.mjs';
 
 const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
@@ -79,7 +78,20 @@ function withoutStandIn(given) {
   return headers;
 }
 
-export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, approval, logOp = () => {} }) {
+// M Code derives task reminders from the result in canonical history. Release
+// its desktop-only copy so a shared driver does not retain every session's list.
+function todoTool(H) {
+  const { def, impl } = H.toRuntimeTool(new H.LocalTodoWriteTool());
+  return { def, impl: {
+    async execute(ctx, input, signal) {
+      const result = await impl.execute(ctx, input, signal);
+      if (input.todos.length) await impl.execute(ctx, { todos: [] });
+      return result;
+    },
+  } };
+}
+
+export function buildRunScope({ H, drive, agent, historyProvider, facade, compute, ledger, logOp = () => {} }) {
   if (!agent) throw new Error(`the agent of ${drive.ref.sessionId}/${drive.ref.threadId} could not be read`);
   const llm = drive.llm;
   const agentName = agent.name || agent.agentName || agent.id;
@@ -161,7 +173,7 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         failCommittedHistory: async () => undefined,
       },
     },
-    permissions: createPermissions(drive, agent, approval),
+    permissions: createPermissions(drive, agent),
     input: { reminders: { ...NO_REMINDERS, ...createBackgroundReminders(drive) }, assets: createAssetMaterializer(drive) },
     tools: {
       contribute: async () => {
@@ -175,38 +187,66 @@ export function buildRunScope({ H, drive, agent, historyProvider, facade, comput
         const webFetchTool = offer && H.LocalWebFetchTool
           ? [gate(H.toRuntimeTool(new H.LocalWebFetchTool(createWebFetchAdapter({ domainPolicy: offer.domainPolicy, allowedDomains: webFetchAllowedDomains(agent) }))), drive, ledger)]
           : [];
-        const clientTools = customToolEntries(agent).map((entry) => createClientTool(entry, drive, ledger));
-        const asks = !isChild(drive) && evaluateToolPermission(agent, 'ask_user').enabled && !clientTools.some((tool) => tool.def.name === 'ask_user');
-        drive.answeredBy = new Map([...clientTools.map((tool) => [tool.def.name, 'caller']), ...(asks ? [['ask_user', 'user']] : [])]);
-        const taskTools = drive.subagents ? createTaskTools(H, drive, agent, drive.callables).map((tool) => gate(tool, drive, ledger)) : [];
-        const own = withoutChildBlockedTools(drive, [
+        // Select each name once, in catalog order, before assigning permissions.
+        // The core matches normalized names. Policy and execution keep the winner's spelling.
+        const taken = new Set(['tool_search', 'mcp_invoke', ...(isChild(drive) ? CHILD_BLOCKED_TOOLS : [])]);
+        const reserve = (name) => {
+          const key = typeof name === 'string' && name.trim().normalize('NFKC').toLocaleLowerCase('en-US');
+          if (!key || taken.has(key)) return false;
+          taken.add(key);
+          return true;
+        };
+        const own = [
           ...H.createComputeCoreTools(compute, { maxForegroundTimeoutSeconds: MAX_FOREGROUND_TIMEOUT_SECONDS })
-            .filter((tool) => evaluateToolPermission(agent, tool.def?.name).enabled)
+            .filter((tool) => toolEnabled(agent, tool.def?.name))
             .map((tool) => gate(tool, drive, ledger)),
           ...skillTool,
           ...webFetchTool,
-          ...clientTools,
-          ...taskTools,
-        ]);
+        ].filter((tool) => reserve(tool.def.name));
+        const builtins = own.map((tool) => tool.def.name);
+        drive.answeredBy = new Map();
+        for (const entry of customToolEntries(agent)) {
+          if (!reserve(entry.name)) continue;
+          own.push(createClientTool(entry, drive, ledger));
+          drive.answeredBy.set(entry.name, 'caller');
+        }
+        const asks = toolEnabled(agent, 'ask_user') && reserve('ask_user');
+        if (asks) drive.answeredBy.set('ask_user', 'user');
+        const callables = taken.has('task') ? [] : await resolveCallables(drive, agent, builtins);
+        if (callables.length) {
+          // Append is always asynchronous and needs the native output reader.
+          const output = !taken.has('task_output') && toolEnabled(agent, 'task_output');
+          for (const tool of createTaskTools(H, drive, agent, callables)) {
+            const name = tool.def.name;
+            if (name === 'task_append' && !output) continue;
+            if (toolEnabled(agent, name) && reserve(name)) own.push(gate(tool, drive, ledger));
+          }
+        }
         const mcp = await mcpTools({ drive, agent, networking });
-        const taken = new Set(own.map((tool) => tool.def?.name));
-        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => !taken.has(name)));
+        drive.mcpServerOf = new Map([...mcp.serverOf].filter(([name]) => reserve(name)));
+        if (toolEnabled(agent, 'todowrite') && reserve('todowrite')) {
+          own.push(gate(todoTool(H), drive, ledger));
+        }
+        const mcpOnly = drive.mcpServerOf.size > 0 && !agent.tools.some((t) => t.type === 'agent_toolset_20260401');
+        drive.searchEnabled = mcpOnly || toolEnabled(agent, 'tool_search');
+        if (!drive.searchEnabled || (!mcpOnly && !toolEnabled(agent, 'mcp_invoke'))) {
+          for (const tool of mcp.tools) tool.def.loading = 'default';
+        }
         return {
           tools: {
-            nativeTools: [
-              ...own,
-              ...withoutChildBlockedTools(
-                drive,
-                mcp.tools
-                  .filter((tool) => drive.mcpServerOf.has(tool.def.name))
-                  .map(({ replaySafe, ...tool }) => guardReplay(gate(tool, drive, ledger), ledger, replaySafe)),
-              ),
-            ],
-            mcpEntries: [],
+            nativeTools: own,
+            // The core may defer these entries. Both routes bind the same gated tool.
+            mcpEntries: mcp.tools
+              .filter((tool) => drive.mcpServerOf.has(tool.def.name))
+              .map((tool) => ({
+                tool: gate(tool, drive, ledger),
+                source: tool.source,
+                serverName: drive.mcpServerOf.get(tool.def.name),
+              })),
             threadGoalTools: [],
             cuRuntimeAvailable: false,
             // The core's own task authority for a host without its desktop profile.
-            catalog: { delegationAuthority: Boolean(drive.subagents) && !isChild(drive) },
+            catalog: { delegationAuthority: !isChild(drive) },
             ...(records.length > 0 ? { readSkill: reader.readSkill } : {}),
             ...(asks ? { questions: createQuestions(drive, ledger) } : {}),
           },

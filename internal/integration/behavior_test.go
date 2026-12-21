@@ -69,17 +69,17 @@ func sseAnthropicToolUse(id, name string, input any) string {
 }
 
 type scriptedAnthropicServer struct {
-	srv                *httptest.Server
-	mu                 sync.Mutex
-	sawThinkingParam   atomic.Bool
-	sawSkillCatalog    atomic.Bool
-	steerTurnEntered   chan struct{}
-	interruptEntered   chan struct{}
-	preemptEntered     chan struct{}
-	failThenRecover    atomic.Int32
-	stopCh             chan struct{}
-	credentials        map[string][]string // by model name: the credential headers of its last request
-	requests           map[string]map[string]any // by model name: the body of its last request
+	srv              *httptest.Server
+	mu               sync.Mutex
+	sawThinkingParam atomic.Bool
+	sawSkillCatalog  atomic.Bool
+	steerTurnEntered chan struct{}
+	interruptEntered chan struct{}
+	preemptEntered   chan struct{}
+	failThenRecover  atomic.Int32
+	stopCh           chan struct{}
+	credentials      map[string][]string       // by model name: the credential headers of its last request
+	requests         map[string]map[string]any // by model name: the body of its last request
 }
 
 func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
@@ -259,10 +259,10 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 		case strings.Contains(bodyStr, "[g2:custom-tool]") && hasToolResult:
 			writeSSE(sseAnthropicText("weather result: sunny"))
 
-		case strings.Contains(bodyStr, "[g2:confirm-deny]") && !hasToolResult:
-			writeSSE(sseAnthropicToolUse("tu_bash_deny_1", "bash", map[string]any{"command": "rm -rf /tmp/x"}))
+		case strings.Contains(bodyStr, "[g2:unavailable-tool]") && !hasToolResult:
+			writeSSE(sseAnthropicToolUse("tu_bash_deny_1", "bash", map[string]any{"command": "printf TOOL_FIXTURE"}))
 
-		case strings.Contains(bodyStr, "[g2:confirm-deny]") && hasToolResult:
+		case strings.Contains(bodyStr, "[g2:unavailable-tool]") && hasToolResult:
 			writeSSE(sseAnthropicText("observed tool denial"))
 
 		case strings.Contains(bodyStr, "[g2:turn2]"):
@@ -283,17 +283,17 @@ func newScriptedAnthropicServer(t *testing.T) *scriptedAnthropicServer {
 }
 
 type behaviorMatrix struct {
-	st                   *testStack
-	llm                  *scriptedAnthropicServer
-	ctx                  context.Context
-	grp, key             string
-	agID, askConfirmAgID string
-	createAgent          func(name string, extra map[string]any) string
-	createSession        func(agentID, title string) string
-	waitTurnAfter        func(sid string, minSeq int64)
-	headSeq              func(sid string) int64
-	postMsg              func(sid, text string)
-	events               func(sid string) []map[string]any
+	st            *testStack
+	llm           *scriptedAnthropicServer
+	ctx           context.Context
+	grp, key      string
+	agID          string
+	createAgent   func(name string, extra map[string]any) string
+	createSession func(agentID, title string) string
+	waitTurnAfter func(sid string, minSeq int64)
+	headSeq       func(sid string) int64
+	postMsg       func(sid, text string)
+	events        func(sid string) []map[string]any
 }
 
 func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behaviorMatrix {
@@ -360,12 +360,6 @@ func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behavio
 		return resp["id"].(string)
 	}
 	agID := createAgent("toolset-agent", nil)
-	askConfirmAgID := createAgent("ask-agent", map[string]any{
-		"tools": []map[string]any{{
-			"type":           "agent_toolset_20260401",
-			"default_config": map[string]any{"enabled": true, "permission_policy": map[string]any{"type": "always_ask"}},
-		}},
-	})
 
 	createSession := func(agentID, title string) string {
 		c, _, resp, raw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions", key, nil, map[string]any{
@@ -427,7 +421,7 @@ func newBehaviorMatrix(t *testing.T, decl contracts.HarnessDeclaration) *behavio
 		return out
 	}
 	return &behaviorMatrix{
-		st: st, llm: llm, ctx: ctx, grp: grp, key: key, agID: agID, askConfirmAgID: askConfirmAgID,
+		st: st, llm: llm, ctx: ctx, grp: grp, key: key, agID: agID,
 		createAgent: createAgent, createSession: createSession, waitTurnAfter: waitTurnAfter, headSeq: headSeq, postMsg: postMsg,
 		events: events,
 	}
@@ -438,12 +432,12 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 		t.Run(row.id, func(t *testing.T) {
 			decl := row.harness(t)
 			m := newBehaviorMatrix(t, decl)
-			st, ctx, key, agID, askConfirmAgID := m.st, m.ctx, m.key, m.agID, m.askConfirmAgID
+			st, ctx, key, agID := m.st, m.ctx, m.key, m.agID
 			createSession, waitTurnAfter, headSeq := m.createSession, m.waitTurnAfter, m.headSeq
 			postMsg := m.postMsg
 			llm, grp, createAgent := m.llm, m.grp, m.createAgent
 
-			t.Run("CustomToolAndToolConfirmationDeny", func(t *testing.T) {
+			t.Run("CustomTool", func(t *testing.T) {
 				sidCustom := createSession(agID, "custom-tool")
 				cSeq := headSeq(sidCustom)
 				postMsg(sidCustom, "[g2:custom-tool]")
@@ -480,30 +474,7 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 					t.Fatalf("expected ToolCallClosedError{SessionID:%s ToolUseID:tu_cust_1}, got err=%v (%+v)", sidCustom, dupErr, closedErr)
 				}
 
-				// Tool confirmation deny on always_ask sandbox agent
-				sidConf := createSession(askConfirmAgID, "confirm-deny")
-				confSeq := headSeq(sidConf)
-				postMsg(sidConf, "[g2:confirm-deny]")
-				waitTurnAfter(sidConf, confSeq)
-				confSeq2 := headSeq(sidConf)
-				dCode, _, _, dRaw := httpJSON(t, "POST", st.srv.URL+"/v1/sessions/"+sidConf+"/events", key, nil, map[string]any{
-					"events": []map[string]any{{
-						"type":         "user.tool_confirmation",
-						"tool_use_id":  "tu_bash_deny_1",
-						"result":       "deny",
-						"deny_message": "blocked by user policy",
-					}},
-				})
-				if dCode != 200 {
-					t.Fatalf("deny confirmation failed %d: %s", dCode, dRaw)
-				}
-				waitTurnAfter(sidConf, confSeq2)
-				_, _, _, dEv := httpJSON(t, "GET", st.srv.URL+"/v1/sessions/"+sidConf+"/events?order=asc", key, nil, nil)
-				if !strings.Contains(dEv, "observed tool denial") {
-					t.Fatalf("expected LLM response after denial, got: %s", dEv)
-				}
 				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidCustom, ThreadID: "main"})
-				assertHeadMatchesRebuild(t, st, contracts.ThreadRef{SessionID: sidConf, ThreadID: "main"})
 			})
 
 			answer := func(sid, toolUseID string, payload map[string]any) (int, string) {
@@ -663,7 +634,7 @@ func TestBehaviorMatrixOnEachEngine(t *testing.T) {
 				}
 				sid := createSession(createAgent("toolless-agent", map[string]any{"model": map[string]any{"id": "toolless"}, "tools": nil}), "toolless")
 				seq := headSeq(sid)
-				postMsg(sid, "[g2:confirm-deny]")
+				postMsg(sid, "[g2:unavailable-tool]")
 				waitTurnAfter(sid, seq)
 				llm.mu.Lock()
 				last := llm.requests["toolless"]

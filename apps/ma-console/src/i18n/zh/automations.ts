@@ -38,7 +38,6 @@ const automations: Record<string, string> = {
   'Trigger endpoint: {endpoint} (headers {timestamp}, {eventId}, and {signature} over {payload})': '触发地址：{endpoint}（请求头 {timestamp}、{eventId}，以及对 {payload} 签名得到的 {signature}）',
   // create and edit
   'Edit {name}': '编辑 {name}',
-  'Scheduled runs stall on manual approvals: set the Agent\'s tool permission to {alwaysAllow} or {auto}.': '定时运行会卡在人工审批上：请把智能体的工具权限设为 {alwaysAllow} 或 {auto}。',
   '{id} (archived / unlisted)': '{id}（已归档或不在列表中）',
   'Session Title (optional)': '会话标题（可选）',
   'Cron (5 fields; empty = no schedule)': 'Cron（5 段；留空则不定时）',

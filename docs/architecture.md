@@ -40,6 +40,19 @@ An event and the thread row it changes are written in one transaction.
    results. The driver continues the turn.
 5. The turn ends with a `session.status_idle` event that carries the stop reason.
 
+### Comparing MiniMax Code releases
+
+The Go test job publishes a compatibility report in its GitHub Actions summary.
+It compares the pinned checkout's built-in tool list and task schema with the
+tools a standard main agent sees, then lists the integration checks that ran.
+Skipped and incomplete checks appear separately. For a local report after
+building the locked core, run the following commands from the repository root.
+
+```bash
+OAC_REAL_LLM_TEST=0 go test -json -count=1 ./internal/integration > /tmp/oac-tests.jsonl
+node scripts/report-mcode.mjs /tmp/mcode-checkout /tmp/oac-tests.jsonl
+```
+
 ## Leases
 
 A runner or a sandbox can stall and be replaced while it still believes it is in charge,

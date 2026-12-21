@@ -57,7 +57,7 @@ test('a sync question is an ask_user custom tool use, waits requires_action list
   assert.equal(appended[0].dedupeKey, 'req:tu_ask');
   assert.deepEqual(appended[0].body, { tool_use_id: 'tu_ask', name: 'ask_user', tool_name: 'ask_user', input: question, executor: 'client' });
   assert.deepEqual(appended[1].body.stop_reason, { type: 'requires_action', event_ids: ['tu_ask'] });
-  assert.equal(drive.waits.approvals.size, 1, 'the hold watchdog counts the wait');
+  assert.equal(drive.waits.inputs.size, 1, 'the hold watchdog counts the wait');
   answer();
   const result = await run;
   assert.equal(result.text, ANSWER);

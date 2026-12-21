@@ -1,65 +1,35 @@
-// The permission port: decisions.check is the agent's per-tool policy (the same policy OAC uses to
-// set evaluated_permission), and approval.request is the ask path (U8). For an allow tool the core
-// calls execute directly; for an ask tool the core calls approval.request first, which records the
-// ask and waits for the user's confirmation on the session before the tool runs.
-import { TASK_TOOL_NAMES } from './subagents.mjs';
+export const TASK_TOOL_NAMES = new Set(['task', 'task_append', 'task_query', 'task_output', 'task_stop']);
 
-function toolsetPermission(toolset, name, unstated) {
-  if (!toolset) return { enabled: false, perm: 'deny' };
-  let defaultPerm = unstated;
-  const defaultEnabled = toolset.default_config?.enabled !== false;
-  const pType = toolset.default_config?.permission_policy?.type;
-  if (pType === 'always_ask') defaultPerm = 'ask';
-  else if (pType === 'always_allow') defaultPerm = 'allow';
-  const cfg = Array.isArray(toolset.configs) ? toolset.configs.find((c) => c?.name === name) : undefined;
-  if (cfg) {
-    if (cfg.enabled === false) return { enabled: false, perm: 'deny' };
-    const cPerm = cfg.permission_policy?.type;
-    if (cPerm === 'always_ask') return { enabled: true, perm: 'ask' };
-    if (cPerm === 'always_allow') return { enabled: true, perm: 'allow' };
-    return { enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : defaultEnabled, perm: defaultPerm };
-  }
-  return { enabled: defaultEnabled, perm: defaultPerm };
+export function enabledIn(set, name, declared = false) {
+  if (!set) return declared;
+  const config = set.configs?.find((c) => c?.name === name);
+  if (config?.enabled != null) return config.enabled;
+  if (declared || set.default_config?.enabled !== false) return true;
+  // Older agents could select a tool just by setting its policy. Native
+  // delegation and todos always required an explicit opt-in on a closed set.
+  if (set.type !== 'mcp_toolset' && (TASK_TOOL_NAMES.has(name) || name === 'todowrite')) return false;
+  return Boolean(config?.permission_policy?.type);
 }
 
-export function evaluateToolPermission(agent, name) {
-  const tools = Array.isArray(agent?.tools) ? agent.tools : [];
-  return toolsetPermission(tools.find((t) => t?.type === 'agent_toolset_20260401'), name, 'allow');
+export function toolEnabled(agent, name) {
+  const tools = agent?.tools ?? [];
+  // A coordinator may declare delegation without any compute tools.
+  const declared = TASK_TOOL_NAMES.has(name) && Boolean(agent?.multiagent || tools.some((t) => t?.type === 'multiagent_20261001'));
+  return enabledIn(tools.find((t) => t?.type === 'agent_toolset_20260401'), name, declared);
 }
 
-export function evaluateMcpToolPermission(agent, serverName, name) {
-  const tools = Array.isArray(agent?.tools) ? agent.tools : [];
-  return toolsetPermission(tools.find((t) => t?.type === 'mcp_toolset' && t.mcp_server_name === serverName), name, 'ask');
-}
-
-export function createPermissions(drive, agent, approval) {
+// M Code runs the enabled catalog in bypass mode. The core contributes
+// tool_search itself, even on agents that do not have a toolset.
+export function createPermissions(drive, agent) {
   return {
     decisions: {
-      check: async (input) => {
-        if (input.toolName === 'skill') {
-          return { behavior: 'allow', reason: 'the skill tool is always available' };
-        }
-        if (TASK_TOOL_NAMES.has(input.toolName)) {
-          return { behavior: 'allow', reason: 'delegation runs under the callable agent\'s own policy' };
-        }
-        const answerer = drive.answeredBy?.get(input.toolName);
-        if (answerer === 'user') {
-          return { behavior: 'allow', reason: 'the user answers this question' };
-        }
-        if (answerer === 'caller') {
-          return { behavior: 'allow', reason: 'the caller runs this tool' };
-        }
-        const server = drive.mcpServerOf?.get(input.toolName);
-        const { perm } = server !== undefined ? evaluateMcpToolPermission(agent, server, input.toolName) : evaluateToolPermission(agent, input.toolName);
-        if (perm === 'ask') {
-          return { behavior: 'ask', reason: `the agent policy asks for ${input.toolName}`, ruleContents: [input.toolName], ruleMatchers: [{ kind: 'tool' }] };
-        }
-        if (perm === 'deny') {
-          return { behavior: 'deny', reason: `the agent policy denies ${input.toolName}` };
-        }
-        return { behavior: 'allow', reason: 'the agent policy allows' };
+      check: async ({ toolName }) => {
+        const enabled = toolName === 'tool_search' ? drive.searchEnabled
+          : drive.mcpServerOf?.has(toolName) || drive.answeredBy?.has(toolName) || toolName === 'skill' || toolEnabled(agent, toolName);
+        return enabled
+          ? { behavior: 'allow', permissionMode: 'bypassPermissions', reason: 'enabled tool' }
+          : { behavior: 'deny', reason: 'tool is not enabled' };
       },
     },
-    approval,
   };
 }
