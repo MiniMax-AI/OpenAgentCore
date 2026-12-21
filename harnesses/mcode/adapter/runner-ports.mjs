@@ -23,7 +23,8 @@ export function createRunnerPorts(peer, drive) {
     postEvent: (event) => rpc('runner.log.postEvent', { ref, event }),
     postEventTo: (r, event) => rpc('runner.log.postEvent', { ref: r, event }),
     startThread: (threadId, created, input, request) => rpc('runner.log.startThread', { threadId, created, input, ...(request ? { request } : {}) }),
-    childCompletions: () => rpc('runner.log.childCompletions', {}),
+    childCompletions: (signal) => rpc('runner.log.childCompletions', {},
+      signal ? AbortSignal.any([drive.detach.signal, signal]) : undefined),
     unconsumedInputs: (r = ref) => rpc('runner.log.unconsumedInputs', { ref: r }),
     read: (r, opts) => rpc('runner.log.read', { ref: r ?? ref, opts }),
     // user.interrupt is not an input type, so it is read directly rather than via unconsumedInputs.

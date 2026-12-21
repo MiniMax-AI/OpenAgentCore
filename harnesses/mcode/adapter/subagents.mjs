@@ -183,30 +183,55 @@ async function taskText(drive, t) {
 }
 
 async function waitForEnd(drive, threadId, taskId, { waitMs, abandonOnHold, signal } = {}) {
-  const deadline = waitMs === undefined ? Infinity : Date.now() + waitMs;
   if (abandonOnHold) drive.waits.children.add(taskId);
   try {
     return await new Promise((resolve, reject) => {
       let done = false;
+      let checking = false;
+      let checkQueued = false;
+      const lookup = new AbortController();
       const finish = (fn, v) => {
         if (done) return;
         done = true;
         drive.bell.delete(onBell);
-        clearInterval(timer);
+        signal?.removeEventListener('abort', onBell);
+        clearInterval(interval);
+        clearTimeout(deadline);
+        lookup.abort();
         fn(v);
       };
+      const stopped = () => {
+        if (!done && (drive.fence.state === 'fenced' || drive.cancelled)) {
+          finish(reject, new Error('drive fenced while waiting on a sub-agent'));
+        } else if (!done && (drive.interrupted || signal?.aborted)) {
+          finish(resolve, undefined);
+        }
+        return done;
+      };
       const check = async () => {
-        if (done) return;
-        if (drive.fence.state === 'fenced' || drive.cancelled) return finish(reject, new Error('drive fenced while waiting on a sub-agent'));
-        if (drive.interrupted || signal?.aborted) return finish(resolve, undefined);
-        const all = await drive.ports.log.childCompletions().catch(() => null);
+        if (stopped()) return;
+        if (checking) {
+          checkQueued = true;
+          return;
+        }
+        checking = true;
+        const all = await drive.ports.log.childCompletions(lookup.signal).catch(() => null);
+        checking = false;
+        if (stopped()) return;
         const end = (all ?? []).find((c) => c.thread_id === threadId && (c.task_id || c.tool_use_id) === taskId);
         if (end) return finish(resolve, end);
-        if (Date.now() >= deadline) finish(resolve, undefined);
+        if (checkQueued) {
+          checkQueued = false;
+          void check();
+        }
       };
       const onBell = () => void check();
       drive.bell.add(onBell);
-      const timer = setInterval(() => void check(), POLL_MS);
+      const interval = setInterval(onBell, POLL_MS);
+      const deadline = waitMs === undefined ? undefined : setTimeout(() => {
+        if (!stopped()) finish(resolve, undefined);
+      }, waitMs);
+      signal?.addEventListener('abort', onBell, { once: true });
       void check();
     });
   } finally {
