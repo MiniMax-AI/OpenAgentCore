@@ -92,7 +92,9 @@ function parseChunk(event) {
 
 function previewEntries(drive, chunk) {
   const msgId = chunk.msg_id;
-  if (!msgId) return [];
+  const thinking = typeof chunk.thinking_content === 'string' ? chunk.thinking_content : '';
+  const text = typeof chunk.msg_content === 'string' ? chunk.msg_content : '';
+  if (!msgId || (!thinking && !text && chunk.finish !== true)) return [];
   if (!drive.previewState) drive.previewState = new Map();
   let st = drive.previewState.get(msgId);
   const out = [];
@@ -101,24 +103,22 @@ function previewEntries(drive, chunk) {
     drive.previewState.set(msgId, st);
     out.push({ type: 'start', msg_id: msgId, index: 0 });
   }
-  if (typeof chunk.thinking_content === 'string' && chunk.thinking_content.length > 0) {
+  if (thinking) {
     if (!st.inThinking) {
       st.inThinking = true;
       st.thinkingIndex += 1;
       out.push({ type: 'thinking_start', msg_id: msgId, index: st.thinkingIndex });
     }
-    out.push({ type: 'thinking_delta', msg_id: msgId, index: st.thinkingIndex, delta: chunk.thinking_content });
-  } else if (typeof chunk.msg_content === 'string' && chunk.msg_content.length > 0) {
+    out.push({ type: 'thinking_delta', msg_id: msgId, index: st.thinkingIndex, delta: thinking });
+  } else if (text) {
     st.inThinking = false;
     if (!st.textStarted) {
       st.textStarted = true;
       out.push({ type: 'text_start', msg_id: msgId, index: 0 });
     }
-    out.push({ type: 'text_delta', msg_id: msgId, index: 0, delta: chunk.msg_content });
-  } else if (chunk.finish === true) {
-    out.push({ type: 'done', msg_id: msgId, index: 0 });
+    out.push({ type: 'text_delta', msg_id: msgId, index: 0, delta: text });
   } else {
-    return [];
+    out.push({ type: 'done', msg_id: msgId, index: 0 });
   }
   return out;
 }
