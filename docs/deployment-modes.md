@@ -71,8 +71,16 @@ Back the secrets up together with the database: stored model keys cannot be read
   `-e2b-sandbox-url` (`E2B_API_URL`, `E2B_SANDBOX_URL`) name its API and the daemons in its
   sandboxes, and `E2B_ACCESS_TOKEN` is sent with the key. The dispatcher carries the
   worker's calls to the control plane.
-- `-sandbox-idle` stops a sandbox after that long without a command. The default `0` never
-  stops it.
+- `-sandbox-idle` stops an idle sandbox once all threads have finished and no outputs are
+  pending. A turn waiting for a reply remains open. The default is `5m` for the
+  built-in E2B dispatcher and `0` (disabled) otherwise.
+- With `-role=all`, E2B and a persistent `-data-dir`, `-e2b-archive-after`
+  (`OAC_E2B_ARCHIVE_AFTER`) defaults to `48h`. After that long paused, OAC
+  [archives the session's files](install.md#e2b) in `e2b-workspaces` under that
+  directory and releases the sandbox. Set `0` to stop making new archives. Keep the
+  same directory for restores. Use one dispatcher per E2B scope, or share that
+  directory with file locking across all of them. Without `-data-dir` or with a
+  separate dispatcher, OAC keeps paused sandboxes.
 - `-sandbox-start-timeout` (`OAC_SANDBOX_START_TIMEOUT`) is how long one sandbox start may
   run before the dispatcher gives it up and retries. A cold start on the `e2b` provider can
   take tens of seconds; the default is 60s. It shares the roughly two-minute wait for the

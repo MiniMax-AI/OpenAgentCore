@@ -658,6 +658,7 @@ func (s *WorkerRPCServer) serveSandboxOps(ctx context.Context, claims *store.Wor
 		}
 	}
 	deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+	checkIdle := claims.IdleMs > 0 && len(journalCalls) == 0 && s.WorkQueue != nil
 	for {
 		cur, err := s.verifyWorkCurrent(ctx, claims)
 		if err != nil {
@@ -669,6 +670,21 @@ func (s *WorkerRPCServer) serveSandboxOps(ctx context.Context, claims *store.Wor
 		peek, err := s.Log.PeekSandboxOps(ctx, claims.SessionID, claims.Generation)
 		if err != nil {
 			return nil, err
+		}
+		// Retire at an empty poll boundary. Pinned workers already understand
+		// current=false. Never cut off a delivered operation or its result.
+		if checkIdle && !peek.Any {
+			checkIdle = false
+			remaining, err := s.WorkQueue.StopIfIdle(ctx, claims, s.OnToolResult)
+			if err != nil {
+				return nil, err
+			}
+			if remaining == 0 {
+				return map[string]any{"current": false}, nil
+			}
+			if remaining < waitMs {
+				deadline = deadline.Add(time.Duration(remaining-waitMs) * time.Millisecond)
+			}
 		}
 		var claimed []store.SandboxOp
 		if peek.Queued > 0 {

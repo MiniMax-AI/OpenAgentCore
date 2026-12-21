@@ -164,6 +164,7 @@ type fakeE2BBox struct {
 	id    string
 	state string
 	meta  map[string]string
+	endAt string
 }
 
 // fakeE2BProc is one process the fake daemon runs. Stdin ends when the client
@@ -243,7 +244,7 @@ func fakeE2BError(w http.ResponseWriter, status int, msg string) {
 func (f *fakeE2B) boxJSON(b *fakeE2BBox) map[string]any {
 	return map[string]any{
 		"sandboxID": b.id, "templateID": "tpl", "clientID": "c", "envdVersion": "0.14.0",
-		"envdAccessToken": "token-" + b.id, "state": b.state, "metadata": b.meta,
+		"envdAccessToken": "token-" + b.id, "state": b.state, "metadata": b.meta, "endAt": b.endAt,
 	}
 }
 
@@ -284,7 +285,7 @@ func (f *fakeE2B) handler() http.Handler {
 		var body e2bCreateBody
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.created = append(f.created, body)
-		b := &fakeE2BBox{id: "sbx" + strconv.Itoa(len(f.created)), state: "running", meta: body.Metadata}
+		b := &fakeE2BBox{id: "sbx" + strconv.Itoa(len(f.created)), state: "running", meta: body.Metadata, endAt: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}
 		f.boxes[b.id] = b
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(f.boxJSON(b))
@@ -336,6 +337,7 @@ func (f *fakeE2B) handler() http.Handler {
 			w.WriteHeader(http.StatusCreated)
 		}
 		b.state = "running"
+		b.endAt = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
 		_ = json.NewEncoder(w).Encode(f.boxJSON(b))
 	})
 	api("GET /sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {

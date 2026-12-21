@@ -321,7 +321,8 @@ func (q *MySQLWorkQueue) candidateSessionsScoped(ctx context.Context, nowMs, rec
 	return out, rows.Err()
 }
 
-func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, home string, reclaimOlderThanMs, handoffWaitMs int64) (*contracts.WorkItem, error) {
+func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner string, scope contracts.WorkPollScope, reclaimOlderThanMs, handoffWaitMs int64) (*contracts.WorkItem, error) {
+	home := strings.TrimSpace(scope.Home)
 	var item *contracts.WorkItem
 	var rings []txBellRing
 	var closedRecoveryCount int
@@ -669,7 +670,7 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner, h
 			spec.NetworkingJSON = contracts.RawJSON(`{"type":"limited"}`)
 		}
 
-		token, err := SignWorkToken(q.workSecret, sessionID, newGen, DefaultWorkTokenTTL)
+		token, err := signWorkToken(q.workSecret, sessionID, newGen, DefaultWorkTokenTTL, scope.IdleMs)
 		if err != nil {
 			return err
 		}
@@ -748,7 +749,7 @@ func (q *MySQLWorkQueue) PollScoped(ctx context.Context, owner string, blockMs, 
 			return nil, err
 		}
 		for _, sid := range candidates {
-			item, err := q.tryPollSession(ctx, sid, owner, strings.TrimSpace(scope.Home), reclaimOlderThanMs, handoffWaitMs)
+			item, err := q.tryPollSession(ctx, sid, owner, scope, reclaimOlderThanMs, handoffWaitMs)
 			if err != nil {
 				return nil, err
 			}
@@ -951,9 +952,34 @@ func (q *MySQLWorkQueue) Stop(ctx context.Context, workID, token string) (bool, 
 	if err != nil {
 		return false, err
 	}
+	return q.stop(ctx, claims, 0)
+}
+
+// StopIfIdle is called by an authenticated worker before its next long poll.
+// Flush writable mounts before releasing work, outside the transaction. Return
+// how long the worker may wait, or zero once this generation has stopped.
+func (q *MySQLWorkQueue) StopIfIdle(ctx context.Context, claims *WorkTokenClaims, flush func(context.Context, string) error) (int64, error) {
+	idle, err := sandboxIdleMs(ctx, q.db, claims)
+	if err != nil || idle < claims.IdleMs {
+		return claims.IdleMs - idle, err
+	}
+	if flush != nil {
+		if err := flush(ctx, claims.SessionID); err != nil {
+			return claims.IdleMs, err
+		}
+	}
+	stopped, err := q.stop(ctx, claims, claims.IdleMs)
+	if !stopped {
+		return claims.IdleMs, err
+	}
+	return 0, nil
+}
+
+func (q *MySQLWorkQueue) stop(ctx context.Context, claims *WorkTokenClaims, idleMs int64) (bool, error) {
 	var rings []txBellRing
 	var closedRecoveryCount int
-	err = q.events.WithLockedTx(ctx, func(tx *sql.Tx, lockThread func(contracts.ThreadRef) (*EventTx, error)) error {
+	var stopped bool
+	err := q.events.WithLockedTx(ctx, func(tx *sql.Tx, lockThread func(contracts.ThreadRef) (*EventTx, error)) error {
 		nowMs, err := q.nowMs(ctx)
 		if err != nil {
 			return err
@@ -990,6 +1016,14 @@ func (q *MySQLWorkQueue) Stop(ctx context.Context, workID, token string) (bool, 
 				Detail: "work stop fenced out",
 			}
 		}
+		// A new input or a child may have arrived since the poll checked.
+		if idleMs > 0 {
+			idle, err := sandboxIdleMs(ctx, tx, claims)
+			if err != nil || idle < idleMs {
+				return err
+			}
+		}
+		stopped = true
 		newGen := curGen + 1
 		if _, execErr := tx.ExecContext(ctx,
 			`UPDATE work
@@ -1018,7 +1052,7 @@ func (q *MySQLWorkQueue) Stop(ctx context.Context, workID, token string) (bool, 
 	if closedRecoveryCount > 0 && q.telemetry != nil && q.telemetry.Metrics != nil {
 		q.telemetry.Metrics.ToolRecoveryTotal.Add(float64(closedRecoveryCount), "unknown_outcome")
 	}
-	return true, nil
+	return stopped, nil
 }
 
 func (q *MySQLWorkQueue) Sweep(ctx context.Context, nowMs int64) ([]string, error) {
@@ -1140,7 +1174,10 @@ func (q *MySQLWorkQueue) Inspect(ctx context.Context, sessionIDs []string) ([]co
 		args = append(args, id)
 	}
 	rows, err := q.db.QueryContext(ctx,
-		`SELECT sm.session_id, sm.deleted_at, sm.archived_at, w.generation, w.state
+		`SELECT sm.session_id, sm.deleted_at, sm.archived_at, w.generation, w.state, COALESCE(NULLIF(w.moved_from,''), w.home, ''),
+		        NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = sm.session_id
+		            AND s.archived_at IS NULL AND s.deleted_at IS NULL AND NOT (`+sandboxThreadIdle+`))
+		        AND NOT EXISTS (SELECT 1 FROM sandboxes sb WHERE sb.session_id = sm.session_id AND sb.outputs_pending <> 0)
 		 FROM session_metadata sm
 		 LEFT JOIN work w ON w.session_id = sm.session_id
 		 WHERE sm.session_id IN (`+placeholders+`)`,
@@ -1160,7 +1197,9 @@ func (q *MySQLWorkQueue) Inspect(ctx context.Context, sessionIDs []string) ([]co
 			gen        sql.NullInt64
 			state      sql.NullString
 		)
-		if err := rows.Scan(&sid, &deletedAt, &archivedAt, &gen, &state); err != nil {
+		var idle bool
+		var home string
+		if err := rows.Scan(&sid, &deletedAt, &archivedAt, &gen, &state, &home, &idle); err != nil {
 			return nil, err
 		}
 		st := string(contracts.WorkStateStopped)
@@ -1168,6 +1207,8 @@ func (q *MySQLWorkQueue) Inspect(ctx context.Context, sessionIDs []string) ([]co
 			st = state.String
 		}
 		byID[sid] = contracts.WorkInspection{
+			Idle:       idle,
+			Home:       home,
 			SessionID:  sid,
 			Deleted:    deletedAt.Valid,
 			Archived:   archivedAt.Valid,

@@ -48,8 +48,8 @@ services:
     # Sandboxes run in the E2B account of E2B_API_KEY, started from the template that
     # OAC_SANDBOX_IMAGE names, or E2B's base template. They need no route to this server,
     # except to the egress proxy on 8083 when OAC_EGRESS_PUBLIC_ADDR names where they reach
-    # it. One that has run nothing for 5 minutes is paused; its files and processes stay,
-    # and the session's next command resumes it.
+    # it. An idle sandbox is paused after 5 minutes. After 48 hours paused, its
+    # /workspace is archived on the data volume before the sandbox is deleted.
     command: ["oac-server", "-role=all", "-sandbox-provider=e2b", "-e2b-template=${OAC_SANDBOX_IMAGE:-base}", "-e2b-scope={{.E2BScope}}", "-sandbox-idle=5m", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"{{if .EgressPort}}, "-egress-addr=:8083", "-egress-public-addr=${OAC_EGRESS_PUBLIC_ADDR}"{{end}}]
 {{- else}}
     command: ["oac-server", "-role=all", "-sandbox-provider=none", "-addr=:8080", "-rpc-addr={{.RPCAddr}}", "-worker-addr=:8082"]
@@ -84,6 +84,7 @@ services:
       E2B_API_URL: "${E2B_API_URL:-}"
       E2B_SANDBOX_URL: "${E2B_SANDBOX_URL:-}"
       E2B_ACCESS_TOKEN: "${E2B_ACCESS_TOKEN:-}"
+      OAC_E2B_ARCHIVE_AFTER: "${OAC_E2B_ARCHIVE_AFTER:-}"
 {{- end}}
 {{- if .Feishu}}
       OAC_PLUGIN_URLS: "feishu=http://feishu:8090"

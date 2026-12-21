@@ -92,6 +92,7 @@ type ListedSandbox struct {
 	VolumeRef   string            `json:"volume_ref"`
 	State       string            `json:"state"`
 	Labels      map[string]string `json:"labels,omitempty"`
+	leaseEnd    string // E2B lease observed in the listing, used to detect a later wake
 }
 
 // CapabilityProvider may be implemented by SandboxProviders to report L0/L1/L2 support.

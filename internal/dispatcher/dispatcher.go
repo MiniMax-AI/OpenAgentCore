@@ -56,6 +56,7 @@ type Config struct {
 	// BuildPollInterval is how often the dispatcher asks for an environment build to run.
 	BuildPollInterval time.Duration
 	WorkerIdleMs      int64
+	ArchiveAfter      time.Duration
 	WorkerWaitMs      int64
 	WorkerBusyWaitMs  int64
 	WorkerHeartbeatMs int64
@@ -219,6 +220,7 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 	// Tell the queue which sandboxes this dispatcher runs and where it keeps their files.
 	// Without a home the dispatcher still works; its sessions are then not tied to it.
 	d.cfg.PollScope.Provider = sandbox.ProviderName(d.provider)
+	d.cfg.PollScope.IdleMs = d.cfg.WorkerIdleMs
 	if hp, ok := d.provider.(sandbox.HomeProvider); ok {
 		home, err := hp.Home(runCtx)
 		if err != nil {
@@ -796,9 +798,9 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
-	// L0 degraded rebuild notification: generation > 1 or prior sandboxes row on !PauseResume provider.
-	if !moved && !caps.PauseResume && d.cfg.RebuildReporter != nil {
-		rebuilt := work.Generation > 1
+	// Restoring an archive, like an L0 rebuild, keeps the files but loses processes.
+	if !moved && (!caps.PauseResume || inst.WorkspaceRestored) && d.cfg.RebuildReporter != nil {
+		rebuilt := inst.WorkspaceRestored || work.Generation > 1
 		if !rebuilt {
 			if hasPrior, hErr := d.table.HasPriorGeneration(slotCtx, work.SessionID, work.Generation); hErr == nil && hasPrior {
 				rebuilt = true
@@ -927,6 +929,15 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 		}
 	}
 
+	archiver, _ := d.provider.(workspaceArchiver)
+	if d.cfg.ArchiveAfter > 0 && archiver != nil {
+		paused, err := archiver.ListPaused(ctx)
+		if err != nil {
+			d.reportErr(fmt.Errorf("list paused sandboxes: %w", err))
+		} else {
+			listed = append(listed, paused...)
+		}
+	}
 	dbRows, err := d.table.ListNonDeleted(ctx)
 	if err != nil {
 		return fmt.Errorf("sandboxes.ListNonDeleted: %w", err)
@@ -949,12 +960,13 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 		bySessionRows[r.SessionID] = append(bySessionRows[r.SessionID], r)
 	}
 
+	var inspections map[string]contracts.WorkInspection
 	if len(sessionSet) > 0 {
 		allIDs := make([]string, 0, len(sessionSet))
 		for sid := range sessionSet {
 			allIDs = append(allIDs, sid)
 		}
-		inspections := make(map[string]contracts.WorkInspection, len(allIDs))
+		inspections = make(map[string]contracts.WorkInspection, len(allIDs))
 		for start := 0; start < len(allIDs); start += 1000 {
 			end := start + 1000
 			if end > len(allIDs) {
@@ -972,6 +984,9 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 		for sid, vms := range bySessionListed {
 			ins, ok := inspections[sid]
 			for _, vm := range vms {
+				if vm.State == "paused" && archiver != nil {
+					continue
+				}
 				vmGen, _ := strconv.ParseInt(vm.Labels["oac.generation"], 10, 64)
 				if ok && !ins.Deleted && ins.State != string(contracts.WorkStateStopped) &&
 					(vmGen == 0 || vmGen >= ins.Generation) && d.isActiveLocally(sid, vmGen) {
@@ -1083,6 +1098,9 @@ func (d *Dispatcher) ReconcileOnce(ctx context.Context) error {
 			d.reportErr(fmt.Errorf("confirm deleted (%s): %w", del.SessionID, err))
 			continue
 		}
+	}
+	if archiver != nil && d.cfg.ArchiveAfter > 0 {
+		d.reconcilePauses(ctx, archiver, bySessionListed, inspections)
 	}
 	return nil
 }

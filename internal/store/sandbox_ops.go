@@ -558,9 +558,34 @@ func (l *MySQLSessionLog) ReadSandboxOp(ctx context.Context, opID string) (*Sand
 	return &op, nil
 }
 
+// A requires_action idle leaves the turn open. Like IsClosureEvent, ignore
+// in-place notices when finding the latest real idle for each thread.
+const sandboxThreadIdle = `s.status = 'idle' AND s.sandbox_pending = 0 AND s.wake_at IS NULL
+	AND COALESCE((SELECT JSON_UNQUOTE(JSON_EXTRACT(e.body, '$.stop_reason.type'))
+		FROM events e WHERE e.session_id=s.session_id AND e.thread_id=s.thread_id
+		AND e.type = 'session.status_idle' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.body, '$.in_place')), 'false') <> 'true'
+		ORDER BY e.seq DESC LIMIT 1), '') <> 'requires_action'`
+
+const pendingSandboxOp = `(state = 'queued' OR (state = 'delivered' AND generation = ?))`
+
+// sandboxIdleMs counts from the last event of the last thread to finish. An empty
+// worker poll alone says nothing about model calls or other threads of the session.
+func sandboxIdleMs(ctx context.Context, db queryRunner, claims *WorkTokenClaims) (int64, error) {
+	var idle int64
+	err := db.QueryRowContext(ctx, `
+		SELECT IF(MIN(`+sandboxThreadIdle+`)
+		       AND NOT EXISTS (SELECT 1 FROM sandboxes WHERE session_id = ? AND outputs_pending <> 0)
+		       AND NOT EXISTS (SELECT 1 FROM sandbox_ops WHERE session_id = ? AND `+pendingSandboxOp+`),
+		       GREATEST(0, `+nowMsSQL+` - MAX(last_created_at)), 0)
+		FROM sessions s WHERE session_id = ? AND archived_at IS NULL AND deleted_at IS NULL`,
+		claims.SessionID, claims.SessionID, claims.Generation, claims.SessionID).Scan(&idle)
+	return idle, err
+}
+
 // SandboxOpsPeek summarizes a session's transport rows for the worker's long poll, in one read:
 // how many are queued to claim, which delivered rows the current generation should kill (cancel
-// set), and whether any row exists at all (so the poll picks its 50 ms or 200 ms step).
+// set), and whether any operation is still pending. Completed artifact writes can
+// remain readable after a turn and must not keep the worker alive.
 type SandboxOpsPeek struct {
 	Queued  int
 	Cancels []string
@@ -571,7 +596,7 @@ type SandboxOpsPeek struct {
 // check before it claims.
 func (l *MySQLSessionLog) PeekSandboxOps(ctx context.Context, sessionID string, generation int64) (SandboxOpsPeek, error) {
 	rows, err := l.events.DB().QueryContext(ctx,
-		`SELECT state, cancel, generation, op_id FROM sandbox_ops WHERE session_id = ?`, sessionID)
+		`SELECT state, cancel, op_id FROM sandbox_ops WHERE session_id = ? AND `+pendingSandboxOp, sessionID, generation)
 	if err != nil {
 		return SandboxOpsPeek{}, err
 	}
@@ -581,17 +606,16 @@ func (l *MySQLSessionLog) PeekSandboxOps(ctx context.Context, sessionID string, 
 		var (
 			state  string
 			cancel int
-			gen    sql.NullInt64
 			opID   string
 		)
-		if err := rows.Scan(&state, &cancel, &gen, &opID); err != nil {
+		if err := rows.Scan(&state, &cancel, &opID); err != nil {
 			return SandboxOpsPeek{}, err
 		}
 		out.Any = true
 		if state == sandboxOpQueued {
 			out.Queued++
 		}
-		if state == sandboxOpDelivered && cancel != 0 && gen.Valid && gen.Int64 == generation {
+		if state == sandboxOpDelivered && cancel != 0 {
 			out.Cancels = append(out.Cancels, opID)
 		}
 	}

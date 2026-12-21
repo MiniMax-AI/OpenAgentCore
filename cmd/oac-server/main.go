@@ -67,7 +67,7 @@ func main() {
 	var pluginFlags multiFlag
 	flag.Var(&pluginFlags, "plugin", "forward /v1/plugins/<name>/ to a plugin process, as name=http://host:port (repeatable, or OAC_PLUGIN_URLS with commas; needs OAC_PLUGIN_TOKEN)")
 	allowSignup := flag.Bool("allow-signup", envOr("OAC_ALLOW_SIGNUP", "") == "true", "keep sign-up open after the first account exists")
-	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop a sandbox after its session has run no command for this long; /workspace is kept and the next command starts a new sandbox (0 = never)")
+	sandboxIdle := flag.Duration("sandbox-idle", 0, "stop an idle sandbox after this long (built-in e2b defaults to 5m, 0 disables)")
 	startTimeoutDefault, stErr := dispatcher.ParseStartTimeout(os.Getenv("OAC_SANDBOX_START_TIMEOUT"))
 	if stErr != nil {
 		log.Fatal(stErr)
@@ -87,6 +87,7 @@ func main() {
 	dispatcherWebhookURL := flag.String("dispatcher-webhook-url", os.Getenv("OAC_DISPATCHER_WEBHOOK_URL"), "optional HTTP POST webhook URL notified on sandbox demand")
 	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id filter for dispatcher polling")
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
+	e2bArchiveAfter := flag.String("e2b-archive-after", envOr("OAC_E2B_ARCHIVE_AFTER", "48h"), "built-in E2B dispatcher with -data-dir: archive /workspace and delete the sandbox after this long paused (0 = keep)")
 	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
 	e2bAPIURL := flag.String("e2b-api-url", os.Getenv("E2B_API_URL"), "e2b provider: API of another E2B-compatible service (default https://api.<e2b-domain>); E2B_ACCESS_TOKEN, when set, is sent with the key")
@@ -626,6 +627,7 @@ func main() {
 		}
 
 		var prov contracts.SandboxProvider
+		var archiveAfter time.Duration
 		imageRef := *msbImage
 		switch provMode {
 		case "fake":
@@ -678,6 +680,22 @@ func main() {
 			eg, stopEgress := e2bEgress(listen, strings.TrimSpace(*egressPublicAddr), masterKey, wq)
 			defer stopEgress()
 			e2bCfg.Egress = eg
+			var idleSet bool
+			flag.Visit(func(f *flag.Flag) { idleSet = idleSet || f.Name == "sandbox-idle" })
+			if !idleSet {
+				*sandboxIdle = 5 * time.Minute
+			}
+			var eErr error
+			archiveAfter, eErr = time.ParseDuration(*e2bArchiveAfter)
+			if eErr != nil || archiveAfter < 0 {
+				log.Fatal("-e2b-archive-after / OAC_E2B_ARCHIVE_AFTER must be a nonnegative duration")
+			}
+			if strings.TrimSpace(*dataDir) != "" {
+				e2bCfg.ArchiveDir = filepath.Join(*dataDir, "e2b-workspaces")
+			} else if archiveAfter > 0 {
+				log.Print("keeping paused E2B sandboxes: archiving /workspace requires a persistent -data-dir")
+				archiveAfter = 0
+			}
 			ep, eErr := sandbox.NewE2BProvider(e2bCfg)
 			if eErr != nil {
 				log.Fatalf("init e2b sandbox provider: %v", eErr)
@@ -696,6 +714,7 @@ func main() {
 			Owner:                 strings.TrimSpace(*dispatcherOwnerID),
 			SandboxStartTimeoutMs: sandboxStartTimeout.Milliseconds(),
 			WorkerIdleMs:          sandboxIdle.Milliseconds(),
+			ArchiveAfter:          archiveAfter,
 			WorkerRPCURL:          workerURLInSandbox(provMode, pubURL),
 			WorkerPort:            wPort,
 			ImageRef:              imageRef,

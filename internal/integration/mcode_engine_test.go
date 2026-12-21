@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -72,6 +73,39 @@ func mcodeSessionWithTools(in *installation, modelURL, firstText string, toolset
 	}, 200)
 	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message(firstText)}}, 200)
 	return s["id"].(string)
+}
+
+func TestMcodeSandboxIdle(t *testing.T) {
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode", "-sandbox-idle=300ms")
+	db, err := sql.Open("mysql", in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// A command that runs longer than the idle limit must finish exactly once.
+	sid := mcodeAgentSession(in, startScriptedModel(t), "[bash:sleep 1 && echo kept >> idle-file && echo done]")
+	in.waitFor(sid, "error=false: done")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var state string
+		if err := db.QueryRow("SELECT state FROM work WHERE session_id = ?", sid).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state == "stopped" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle worker stayed %s", state)
+		}
+	}
+	in.send(sid, message("[bash:cat idle-file]"))
+	in.waitFor(sid, `"text":"kept\n"`)
+	var runs int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sandboxes WHERE session_id = ?", sid).Scan(&runs); err != nil || runs != 2 {
+		t.Fatalf("expected two sandbox starts, got %d: %v", runs, err)
+	}
 }
 
 func TestMcodeBypass(t *testing.T) {

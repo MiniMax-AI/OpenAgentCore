@@ -78,6 +78,9 @@ type E2BConfig struct {
 	// PausedRetention makes E2B delete a sandbox that has stayed paused this long, files
 	// included. Zero keeps it until RemoveVolume.
 	PausedRetention time.Duration
+	// ArchiveDir, when set, is durable storage shared by all dispatchers of this
+	// home. It must remain available for restore even if new archives are disabled.
+	ArchiveDir string
 	// ControlPlaneURL is the worker RPC URL as this process reaches it. The sandbox needs no
 	// route to it: a worker started with E2BWorkerURL has its calls carried there over the
 	// provider's own connection to the sandbox. Empty runs no relay, for callers that
@@ -147,6 +150,9 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 	}
 	if cfg.Timeout < time.Second {
 		cfg.Timeout = defaultE2BTimeout
+	}
+	if cfg.ArchiveDir != "" && cfg.PausedRetention != 0 {
+		return nil, errors.New("E2B automatic deletion bypasses verification of the /workspace archive")
 	}
 	if cfg.PausedRetention != 0 && cfg.PausedRetention < time.Hour {
 		return nil, errors.New("E2B keeps a paused sandbox for at least one hour; set a longer retention or none")
@@ -256,9 +262,8 @@ func (p *E2BProvider) do(req *http.Request) (*http.Response, error) {
 	return nil, e
 }
 
-// api calls the E2B control API; out may be nil. The response headers carry the
-// paging cursor of a list.
-func (p *E2BProvider) api(ctx context.Context, method, apiPath string, body, out any) (http.Header, error) {
+// api decodes and closes the response. Callers can check its status and paging cursor.
+func (p *E2BProvider) api(ctx context.Context, method, apiPath string, body, out any) (*http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -284,10 +289,10 @@ func (p *E2BProvider) api(ctx context.Context, method, apiPath string, body, out
 	}
 	defer resp.Body.Close()
 	if out != nil {
-		return resp.Header, json.NewDecoder(resp.Body).Decode(out)
+		return resp, json.NewDecoder(resp.Body).Decode(out)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.Header, nil
+	return resp, nil
 }
 
 // e2bSandbox is what the API returns for a started or resumed sandbox.
@@ -300,6 +305,7 @@ type e2bSandbox struct {
 type e2bListed struct {
 	ID       string            `json:"sandboxID"`
 	State    string            `json:"state"`
+	EndAt    string            `json:"endAt"`
 	Metadata map[string]string `json:"metadata"`
 }
 
@@ -345,7 +351,7 @@ func (p *E2BProvider) find(ctx context.Context, states []string, match map[strin
 		q := url.Values{"metadata": {filter.Encode()}, "state": {state}, "limit": {"100"}}
 		for {
 			var page []e2bListed
-			hdr, err := p.api(ctx, http.MethodGet, "/v2/sandboxes?"+q.Encode(), nil, &page)
+			resp, err := p.api(ctx, http.MethodGet, "/v2/sandboxes?"+q.Encode(), nil, &page)
 			if err != nil {
 				return nil, err
 			}
@@ -353,12 +359,13 @@ func (p *E2BProvider) find(ctx context.Context, states []string, match map[strin
 			// not left to the server alone. A sandbox that changed state between two pages
 			// or two states is listed once.
 			for _, sb := range page {
-				if sb.Metadata[dockerManagedLabel] == "true" && sb.Metadata[dockerScopeLabel] == p.cfg.Scope && !seen[sb.ID] {
+				if (match[dockerVolumeLabel] == "" || sb.Metadata[dockerVolumeLabel] == match[dockerVolumeLabel]) &&
+					sb.Metadata[dockerManagedLabel] == "true" && sb.Metadata[dockerScopeLabel] == p.cfg.Scope && !seen[sb.ID] {
 					seen[sb.ID] = true
 					all = append(all, sb)
 				}
 			}
-			next := hdr.Get("X-Next-Token")
+			next := resp.Header.Get("X-Next-Token")
 			if next == "" {
 				break
 			}
@@ -434,6 +441,15 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		volName = "vol-" + opts.SessionID
 	}
 	volName = sanitizeSandboxName(volName)
+	archive, err := p.lockWorkspace(ctx, volName)
+	if err != nil {
+		return nil, err
+	}
+	defer archive.close()
+	source, err := archive.source(opts.SessionID)
+	if err != nil {
+		return nil, err
+	}
 	existing, err := p.find(ctx, e2bAnyState, map[string]string{dockerVolumeLabel: volName})
 	if err != nil {
 		return nil, fmt.Errorf("look up sandbox for %s: %w", volName, err)
@@ -442,7 +458,17 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	var sb e2bSandbox
 	fresh := len(existing) == 0
 	if !fresh {
-		sb, err = p.connect(ctx, existing[0].ID)
+		// Restore only into a new sandbox or a known retry of this restore.
+		// A volume name alone cannot establish which session owns its files.
+		prior := existing[0]
+		if len(existing) != 1 || prior.Metadata["oac.session_id"] != opts.SessionID ||
+			(source != "" && prior.ID != source && prior.Metadata["oac.restore_from"] != source) {
+			return nil, fmt.Errorf("cannot identify the sandbox for volume %s", volName)
+		}
+		sb, err = p.connect(ctx, prior.ID)
+		if err == nil && sb.ID != prior.ID {
+			return nil, errors.New("sandbox changed during resume")
+		}
 		// The list can name a sandbox that was killed a moment ago.
 		fresh = e2bStatus(err) == http.StatusNotFound
 	}
@@ -458,6 +484,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		meta["oac.session_id"] = opts.SessionID
 		meta["oac.generation"] = strconv.FormatInt(opts.Generation, 10)
 		meta[dockerVolumeLabel] = volName
+		if source != "" {
+			meta["oac.restore_from"] = source
+		}
 		body := e2bCreateBody{
 			TemplateID: cmp.Or(opts.ImageRef, p.cfg.Template),
 			Timeout:    p.timeoutBody().Timeout,
@@ -487,14 +516,24 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	if !fresh {
 		err = p.reclaim(ctx, sb, network)
 	}
+	restored := source != "" && source != sb.ID
+	if err == nil && restored {
+		err = p.restoreWorkspace(ctx, sb.ID, archive)
+	}
 	if err == nil {
-		err = p.applyPatches(ctx, sb, opts, fresh)
+		err = p.applyPatches(ctx, sb, opts, fresh && !restored)
 	}
 	if err == nil && len(opts.Secrets) > 0 {
 		err = p.useProxy(ctx, sb, opts)
 	}
 	if err == nil && p.cfg.ControlPlaneURL != "" {
 		err = p.startRelay(ctx, sb)
+	}
+	initialized := err == nil
+	if initialized && archive != nil {
+		if err = ctx.Err(); err == nil {
+			err = archive.remove()
+		}
 	}
 	// Cleanup may outlive one attempt, but never the claim that owns it.
 	owner := ctx
@@ -504,8 +543,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	if err != nil && owner.Err() == nil {
 		cctx, cancel := context.WithTimeout(owner, 15*time.Second)
 		defer cancel()
-		if fresh {
-			// A half-initialised sandbox must not be resumed by a later retry.
+		if fresh && !initialized {
+			// Only discard a half-initialised sandbox. After removing the archive,
+			// a directory sync error can leave the guest as the only copy.
 			_ = p.kill(cctx, sb.ID)
 		} else {
 			_ = p.Stop(cctx, sb.ID)
@@ -525,7 +565,7 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 			startKind = contracts.SandboxStartResumedPaused
 		}
 	}
-	return &contracts.SandboxInstance{InstanceRef: sb.ID, VolumeRef: volName, State: "running", StartKind: startKind}, nil
+	return &contracts.SandboxInstance{InstanceRef: sb.ID, VolumeRef: volName, State: "running", StartKind: startKind, WorkspaceRestored: restored}, nil
 }
 
 // e2bTrustScript adds the proxy's certificate, the file named by its first argument, to
@@ -1124,7 +1164,7 @@ func (p *E2BProvider) kill(ctx context.Context, id string) error {
 	p.stopRelay(id)
 	p.forgetProxied(id)
 	p.envd.Delete(id)
-	_, err := p.api(ctx, http.MethodDelete, "/sandboxes/"+id, nil, nil)
+	_, err := p.api(ctx, http.MethodDelete, "/sandboxes/"+url.PathEscape(id), nil, nil)
 	if e2bStatus(err) == http.StatusNotFound {
 		return nil
 	}
@@ -1171,14 +1211,32 @@ func (p *E2BProvider) Count(ctx context.Context) (int, error) {
 }
 
 func (p *E2BProvider) RemoveVolume(ctx context.Context, volumeRef string) error {
-	found, err := p.find(ctx, e2bAnyState, map[string]string{dockerVolumeLabel: sanitizeSandboxName(volumeRef)})
+	sessionID := strings.TrimPrefix(volumeRef, "vol-")
+	volumeRef = sanitizeSandboxName(volumeRef)
+	archive, err := p.lockWorkspace(ctx, volumeRef)
 	if err != nil {
 		return err
+	}
+	defer archive.close()
+	if _, err := archive.source(sessionID); err != nil {
+		return err
+	}
+	found, err := p.find(ctx, e2bAnyState, map[string]string{dockerVolumeLabel: volumeRef})
+	if err != nil {
+		return err
+	}
+	for _, sb := range found {
+		if archive != nil && sb.Metadata["oac.session_id"] != sessionID {
+			return fmt.Errorf("cannot identify the sandbox for volume %s", volumeRef)
+		}
 	}
 	for _, sb := range found {
 		if err := p.kill(ctx, sb.ID); err != nil {
 			return fmt.Errorf("kill sandbox %s: %w", sb.ID, err)
 		}
+	}
+	if archive != nil {
+		return archive.remove()
 	}
 	return nil
 }
@@ -1203,10 +1261,18 @@ func (p *E2BProvider) Inspect(ctx context.Context, instanceRef string) (*contrac
 	return &contracts.SandboxInstance{InstanceRef: info.ID, VolumeRef: info.Metadata[dockerVolumeLabel], State: e2bState(info.State)}, nil
 }
 
-// List reports running sandboxes only. A paused one is a volume at rest: there is
-// nothing for reconciliation to stop, and RemoveVolume finds it without this list.
+// List reports running sandboxes for orphan cleanup.
 func (p *E2BProvider) List(ctx context.Context) ([]ListedSandbox, error) {
-	found, err := p.find(ctx, []string{"running"}, nil)
+	return p.listState(ctx, "running")
+}
+
+// ListPaused includes sandboxes paused before workspace archiving was enabled.
+func (p *E2BProvider) ListPaused(ctx context.Context) ([]ListedSandbox, error) {
+	return p.listState(ctx, "paused")
+}
+
+func (p *E2BProvider) listState(ctx context.Context, state string) ([]ListedSandbox, error) {
+	found, err := p.find(ctx, []string{state}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,8 +1285,9 @@ func (p *E2BProvider) List(ctx context.Context) ([]ListedSandbox, error) {
 		out = append(out, ListedSandbox{
 			InstanceRef: sb.ID,
 			VolumeRef:   sb.Metadata[dockerVolumeLabel],
-			State:       e2bState(sb.State),
+			State:       sb.State,
 			Labels:      sb.Metadata,
+			leaseEnd:    sb.EndAt,
 		})
 	}
 	return out, nil

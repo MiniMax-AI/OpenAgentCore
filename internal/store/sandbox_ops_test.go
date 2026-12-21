@@ -154,6 +154,23 @@ func TestSandboxOpsSessionOperationNeedsRunningWork(t *testing.T) {
 	if _, err := f.log.EnqueueSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{ToolUseID: "", Seq: 0, Kind: "writeFile", Args: contracts.RawJSON(`{"path":"/workspace/.mavis/x"}`)}); err != nil {
 		t.Fatalf("session op with running work: %v", err)
 	}
+	assertPending := func(want bool) {
+		t.Helper()
+		peek, err := f.log.PeekSandboxOps(ctx, f.sid, 1)
+		if err != nil || peek.Any != want {
+			t.Fatalf("pending artifact write = %t, want %t: %v", peek.Any, want, err)
+		}
+	}
+	assertPending(true)
+	ops, err := f.log.ClaimSandboxOps(ctx, f.sid, workOwn(1))
+	if err != nil || len(ops) != 1 {
+		t.Fatalf("claim artifact write: %d %v", len(ops), err)
+	}
+	assertPending(true)
+	if _, err := f.log.PutSandboxOpResult(ctx, workOwn(1), ops[0].OpID, contracts.RawJSON(`{"result":null}`)); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(false) // A session operation has no tool result to delete its row.
 }
 
 func TestSandboxOpsFirstClaimWritesDeliveredOnce(t *testing.T) {
@@ -421,5 +438,72 @@ func TestSandboxCallTimeRunsFromItsDelivery(t *testing.T) {
 	now += 90_000 // the work's lease ran out
 	if w, p := remaining(h); w != 30_000 || p != 30_000 {
 		t.Fatalf("after the lease: remaining %d and %d, want 30000", w, p)
+	}
+}
+
+func TestSandboxIdleRequiresAllThreadsAndOutputs(t *testing.T) {
+	ctx := t.Context()
+	f := seedSandboxOps(t, "", "", true)
+	es := f.log.events
+	db := es.DB()
+	if err := es.CreateThread(ctx, contracts.ThreadRef{SessionID: f.sid, ThreadID: "child"}); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := es.Now(ctx)
+	update := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claims := &WorkTokenClaims{SessionID: f.sid, Generation: 1, IdleMs: 300_000}
+	check := func(idle bool) {
+		t.Helper()
+		ms, err := sandboxIdleMs(ctx, db, claims)
+		if err != nil || (ms >= 300_000) != idle {
+			t.Fatalf("idle time %d: %v, want idle=%t", ms, err, idle)
+		}
+	}
+	update("UPDATE sessions SET status='idle',last_created_at=? WHERE session_id=?", now-310_000, f.sid)
+	check(true)
+	update("UPDATE sessions SET status='running' WHERE thread_id='child'")
+	check(false)
+	update("UPDATE sessions SET status='idle',sandbox_pending=1 WHERE thread_id='child'")
+	check(false)
+	update("UPDATE sessions SET sandbox_pending=0, last_created_at=? WHERE thread_id='child'", now)
+	check(false)
+	update("UPDATE sessions SET last_created_at=? WHERE thread_id='child'", now-310_000)
+	idleEvent := func(seq int, body string) {
+		update("INSERT INTO events(session_id,thread_id,seq,event_id,type,body,created_at) VALUES(?, 'child', ?, ?, 'session.status_idle', ?, ?)", f.sid, seq, seq, body, now-310_000)
+	}
+	idleEvent(1, `{"stop_reason":{"type":"requires_action"}}`)
+	idleEvent(2, `{"in_place":true}`)
+	check(false)
+	idleEvent(3, `{"stop_reason":{"type":"end_turn"}}`)
+	check(true)
+	update("INSERT INTO sandboxes(sandbox_id,group_id,session_id,outputs_pending,created_at,updated_at) VALUES('box','g',?,1,0,0)", f.sid)
+	check(false)
+
+	// A change after the first read must still be seen under the work lock.
+	q := NewWorkQueue(db, es, f.log, f.bell, WorkQueueOptions{})
+	if stopped, err := q.stop(ctx, claims, claims.IdleMs); err != nil || stopped {
+		t.Fatalf("stopped with pending output: %v %v", stopped, err)
+	}
+	update("UPDATE sandboxes SET outputs_pending=0 WHERE session_id=?", f.sid)
+	// A session-level write can enter the queue without setting sandbox_pending.
+	op, err := f.log.EnqueueSandboxOp(ctx, f.ref, runOwn(1), SandboxOpRequest{Kind: "writeFile", Args: contracts.RawJSON(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped, err := q.stop(ctx, claims, claims.IdleMs); err != nil || stopped {
+		t.Fatalf("stopped with a queued write: %v %v", stopped, err)
+	}
+	update("UPDATE sandbox_ops SET state='done' WHERE op_id=?", op)
+	failedSync := func(context.Context, string) error { return context.DeadlineExceeded }
+	if left, err := q.StopIfIdle(ctx, claims, failedSync); err != context.DeadlineExceeded || left == 0 {
+		t.Fatalf("stopped before memory sync succeeded: %d %v", left, err)
+	}
+	if left, err := q.StopIfIdle(ctx, claims, nil); err != nil || left != 0 {
+		t.Fatalf("idle worker did not stop: %d %v", left, err)
 	}
 }
