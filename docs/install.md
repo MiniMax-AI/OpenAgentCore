@@ -129,6 +129,25 @@ token it asks for beside the key. Such a service may have no `base` template: se
   this install's sandboxes and data.
 - E2B ends a sandbox that has run without a pause for longer than your plan allows.
 
+### Optional upstream proxy for Docker and E2B
+
+If your network requires an HTTP proxy, set the following in the installation's
+`.env` and run `oac apply`. For a new install with `--sandbox docker` or
+`--sandbox e2b`, you can also set it in the installer's environment.
+
+```dotenv
+OAC_EGRESS_UPSTREAM_PROXY=http://proxy.example.com:3128
+```
+
+Destination names must resolve locally to public addresses. Use a trusted proxy
+that **also blocks private and loopback destinations after its own DNS
+resolution**. Read the [network requirements](deployment-modes.md#upstream-proxy)
+before enabling it. E2B still needs `OAC_EGRESS_PUBLIC_ADDR`.
+
+This routes only traffic already using OAC's sandbox proxy. It does not change
+which sandboxes use the proxy, their direct connections or model API requests.
+Clear the setting and run `oac apply` to restore the default direct dialing.
+
 ### Somewhere else
 
 `oac-dispatcher`, in the same image, runs sandboxes on another host. This is

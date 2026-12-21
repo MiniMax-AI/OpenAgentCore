@@ -38,9 +38,10 @@ type EgressConfig struct {
 	// WorkerURL is the worker RPC URL the sandboxes are given; its host is reached directly.
 	WorkerURL string
 	// Seed is an installation secret (see egress.Options).
-	Seed         []byte
-	Secrets      contracts.SandboxSecretReader
-	AllowPrivate bool
+	Seed          []byte
+	Secrets       contracts.SandboxSecretReader
+	AllowPrivate  bool
+	UpstreamProxy string
 }
 
 // ServeEgress starts the proxy. The returned function stops the listener.
@@ -57,7 +58,9 @@ func ServeEgress(ec EgressConfig) (*Egress, func(), error) {
 	if public == "" {
 		public = net.JoinHostPort(worker.Hostname(), port)
 	}
-	proxy, err := egress.New(egress.Options{Seed: ec.Seed, AllowPrivate: ec.AllowPrivate})
+	proxy, err := egress.New(egress.Options{
+		Seed: ec.Seed, AllowPrivate: ec.AllowPrivate, UpstreamProxy: ec.UpstreamProxy,
+	})
 	if err != nil {
 		return nil, nil, err
 	}

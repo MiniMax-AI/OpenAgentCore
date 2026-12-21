@@ -85,6 +85,7 @@ jobs:
             ./internal/telemetry \
             ./internal/policy \
             ./internal/dispatcher \
+            ./internal/egress \
             ./internal/store \
             ./internal/api \
             ./internal/runner \

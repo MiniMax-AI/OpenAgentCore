@@ -42,6 +42,31 @@ It connects to public addresses only. `OAC_EGRESS_ALLOW_PRIVATE=true` lets it re
 private ones too, for a secret whose host is inside your network; sandboxes then reach,
 through it, whatever this process can reach.
 
+### Upstream proxy
+
+Set `OAC_EGRESS_UPSTREAM_PROXY=http://proxy.example.com:3128` on the process
+running the sandbox proxy (`oac-server` or a separate `oac-dispatcher`).
+Use an HTTP URL with an explicit port and no credentials. The default is unset.
+
+OAC sends a fresh HTTP CONNECT with the original destination host and port
+for each new connection, including plain HTTP (usually port 80). The upstream
+must support CONNECT on the ports you use. A refusal, timeout or connection
+failure fails the request without a direct retry. Sandbox proxy passwords stay
+with OAC. The upstream sees destinations and plain HTTP traffic. OAC still
+verifies the destination certificate before sending vault secrets over HTTPS.
+
+**Only enable this with a trusted upstream.** The proxy itself can be on a
+private network. Leave `OAC_EGRESS_ALLOW_PRIVATE` off. Before sending CONNECT,
+OAC rejects non-public IP literals, localhost names and names with any
+non-public local DNS answer. A name must resolve locally, even if the
+upstream could resolve it.
+
+OAC sends the name unchanged. The upstream may get different DNS answers
+and OAC cannot see the final address. The upstream must check the address
+it actually connects to every time and deny non-public destinations including
+loopback, private, link-local, cloud metadata and internal service addresses,
+for both IPv4 and IPv6. If it cannot enforce this, leave the setting empty.
+
 ## Secrets
 
 All `oac-server` processes of one deployment must share `OAC_MASTER_KEY`, `OAC_TOKEN_SECRET`,

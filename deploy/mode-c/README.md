@@ -24,3 +24,21 @@ dispatcher.
   [Docker sandboxes](../../docs/install.md#docker-on-the-same-machine) are not part of the
   Compose project; remove them with
   `docker rm -f $(docker ps -aq --filter label=oac.scope=oac-mode-c)`.
+
+## Optional sandbox proxy
+
+To use a [trusted upstream proxy](../../docs/deployment-modes.md#upstream-proxy),
+set `OAC_EGRESS_UPSTREAM_PROXY=http://proxy.example.com:3128` in `.env`.
+The sandboxes also need to reach the dispatcher. In `docker-compose.yml`,
+replace the `dispatcher` service's `environment` block with the following.
+This leaves port 8083 unpublished on the host.
+
+```yaml
+    networks: [default, sandbox]
+    environment:
+      OAC_INTERNAL_RPC_KEY: "${OAC_INTERNAL_RPC_KEY}"
+      OAC_EGRESS_PUBLIC_ADDR: "dispatcher:8083"
+      OAC_EGRESS_UPSTREAM_PROXY: "${OAC_EGRESS_UPSTREAM_PROXY:?set OAC_EGRESS_UPSTREAM_PROXY in .env}"
+```
+
+Run the Compose `up` command again. Use a new sandbox to pick up the proxy address.
