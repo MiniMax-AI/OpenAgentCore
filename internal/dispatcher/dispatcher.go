@@ -447,8 +447,13 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	}
 	act.sandboxID = row.SandboxID
 
+	slotCtx, cancelClaim := context.WithCancelCause(slotCtx)
+	defer cancelClaim(nil)
+	shared, isShared := d.provider.(sandbox.SharedInstanceProvider)
 	cleanupVM := func(instanceRef, state, detail string) {
-		if instanceRef != "" {
+		if instanceRef != "" && isShared && errors.Is(context.Cause(slotCtx), contracts.ErrOwnershipLost) {
+			shared.Detach(instanceRef)
+		} else if instanceRef != "" {
 			cCtx, cCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_ = d.provider.Stop(cCtx, instanceRef)
 			_ = d.provider.Remove(cCtx, instanceRef)
@@ -521,8 +526,13 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
-	stopKeep := d.keepClaim(slotCtx, work, slotCancel)
+	stopKeep := d.keepClaim(slotCtx, work, cancelClaim)
 	defer stopKeep()
+	startFailed := func(err error, final bool) {
+		if slotCtx.Err() == nil {
+			d.startFailed(work, err, final)
+		}
+	}
 
 	swCtx, swCancel := context.WithTimeout(slotCtx, envInstallTimeout)
 	sw, err := d.software(swCtx, work)
@@ -530,7 +540,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if err != nil {
 		err = fmt.Errorf("the environment's software: %w", err)
 		d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, err))
-		d.startFailed(work, err, isBuildError(err))
+		startFailed(err, isBuildError(err))
 		cleanupVM("", "failed", err.Error())
 		return
 	}
@@ -635,10 +645,8 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, cErr))
 		if attempt+1 >= maxCreateAttempts || !sandbox.WaitForRetry(handoffCtx, cErr, createStart.Add(sandboxStartBudget-minStartAttempt)) {
 			handoffCancel()
-			if slotCtx.Err() == nil {
-				d.startFailed(work, cErr, true)
-			}
-			if caps.AssignsInstanceRef {
+			startFailed(cErr, true)
+			if isShared {
 				sbName = ""
 			}
 			cleanupVM(sbName, "failed", cErr.Error())
@@ -669,7 +677,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			handoffCancel()
 			iErr = fmt.Errorf("installing the environment's software failed at %w", iErr)
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, iErr))
-			d.startFailed(work, iErr, isBuildError(iErr))
+			startFailed(iErr, isBuildError(iErr))
 			cleanupVM(inst.InstanceRef, "failed", iErr.Error())
 			return
 		}
@@ -739,7 +747,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 				logged = errors.New("the environment's setup script " + se.Reason)
 			}
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, logged))
-			d.startFailed(work, sErr, se != nil)
+			startFailed(sErr, se != nil)
 			cleanupVM(inst.InstanceRef, "failed", logged.Error())
 			return
 		}
@@ -824,6 +832,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	}
 
 	if err := d.wq.Ack(handoffCtx, work.WorkID, d.cfg.Owner); err != nil {
+		cancelClaim(err)
 		handoffCancel()
 		_ = handle.Kill(context.Background())
 		_ = handle.Close()

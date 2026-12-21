@@ -161,7 +161,7 @@ func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []san
 
 // keepClaim tells the queue, until the returned function is called, that this dispatcher
 // is still starting the sandbox.
-func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, cancelSlot context.CancelFunc) (stop func()) {
+func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, cancelSlot context.CancelCauseFunc) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	every := claimKeepEvery
@@ -181,7 +181,7 @@ func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, ca
 			case <-t.C:
 				if err := d.wq.Ack(ctx, work.WorkID, d.cfg.Owner); err != nil && ctx.Err() == nil {
 					if errors.Is(err, contracts.ErrOwnershipLost) {
-						cancelSlot()
+						cancelSlot(err)
 						return
 					}
 					d.reportErr(fmt.Errorf("keep work claim (%s): %w", work.WorkID, err))

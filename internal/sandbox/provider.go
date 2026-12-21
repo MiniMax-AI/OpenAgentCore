@@ -75,8 +75,12 @@ type Capabilities struct {
 	// ImageRef: a sandbox starts from the image named when it is created, so an
 	// environment can choose its own.
 	ImageRef bool `json:"image_ref"`
-	// The requested name cannot be used to stop an instance after Create fails.
-	AssignsInstanceRef bool `json:"-"`
+}
+
+// SharedInstanceProvider assigns its own instance reference and can hand the same
+// instance to a new generation. A dispatcher that lost its claim can only detach.
+type SharedInstanceProvider interface {
+	Detach(instanceRef string)
 }
 
 // ListedSandbox represents a provider-side VM instance discovered by Reconciler.

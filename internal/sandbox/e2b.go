@@ -179,7 +179,7 @@ func (p *E2BProvider) Home(context.Context) (string, error) {
 
 // PauseResume is true because a resumed sandbox still has its processes and memory.
 func (p *E2BProvider) Capabilities() Capabilities {
-	return Capabilities{PersistentVolume: true, PauseResume: true, InstallAtStart: true, AssignsInstanceRef: true}
+	return Capabilities{PersistentVolume: true, PauseResume: true, InstallAtStart: true}
 }
 
 type e2bError struct {
@@ -497,6 +497,10 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	}
 	if err == nil && p.cfg.ControlPlaneURL != "" {
 		err = p.startRelay(ctx, sb)
+	}
+	if cause := context.Cause(ctx); errors.Is(cause, contracts.ErrOwnershipLost) {
+		p.Detach(sb.ID)
+		return nil, cause
 	}
 	if err != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1082,6 +1086,15 @@ func (p *E2BProvider) start(ctx context.Context, sb e2bSandbox, spec contracts.E
 		return nil, fmt.Errorf("write exec stdin: %w", err)
 	}
 	return h, nil
+}
+
+// Detach drops this dispatcher's local state without stopping the new owner's sandbox.
+func (p *E2BProvider) Detach(id string) {
+	if h, ok := p.relays.LoadAndDelete(id); ok {
+		h.(*e2bExecHandle).cancel()
+	}
+	p.forgetProxied(id)
+	p.envd.Delete(id)
 }
 
 // Stop pauses the sandbox, which is what keeps /workspace for the next Create.

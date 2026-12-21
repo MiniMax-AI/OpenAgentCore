@@ -537,6 +537,26 @@ func TestStartRetryStopsWhenTheClaimIsLost(t *testing.T) {
 	}
 }
 
+type sharedSoftwareProvider struct{ softwareProvider }
+
+func (p *sharedSoftwareProvider) Detach(ref string) { _ = p.note("detach", ref) }
+
+func TestClaimLostDuringInstallOnlyDetaches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &renewalQueue{err: contracts.ErrOwnershipLost}
+		p := &sharedSoftwareProvider{}
+		p.caps.InstallAtStart = true
+		p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) {
+			time.Sleep(2 * claimKeepEvery)
+			return 1, context.Canceled
+		}
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+		if len(p.removed) != 1 || p.removed[0] != "detach "+p.creates[0].SandboxName || len(q.calls) != 0 {
+			t.Fatalf("stale holder: cleanup=%v failures=%v", p.removed, q.calls)
+		}
+	})
+}
+
 func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

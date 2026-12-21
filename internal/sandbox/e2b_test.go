@@ -820,6 +820,22 @@ func TestE2BCreateFailsClosed(t *testing.T) {
 	}
 }
 
+func TestE2BClaimLostDuringInitializationLeavesTheInstanceRunning(t *testing.T) {
+	p, f := newTestE2B(t, E2BConfig{})
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	f.run = func(*fakeE2BProc) int {
+		cancel(contracts.ErrOwnershipLost)
+		return 1
+	}
+	if _, err := p.Create(ctx, e2bOpts("s1", 1)); !errors.Is(err, contracts.ErrOwnershipLost) {
+		t.Fatalf("Create after losing the claim: %v", err)
+	}
+	if _, ok := p.envd.Load("sbx1"); ok || f.box("sbx1").state != "running" {
+		t.Fatal("expected to detach without deleting or pausing the new owner's sandbox")
+	}
+}
+
 func TestE2BCreateDropsASandboxItCouldNotPrepare(t *testing.T) {
 	p, f := newTestE2B(t, E2BConfig{})
 	f.run = func(proc *fakeE2BProc) int {
