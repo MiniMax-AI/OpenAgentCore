@@ -607,6 +607,29 @@ func TestFailedInstallCleansUpBeforeReleasingTheClaim(t *testing.T) {
 	}
 }
 
+type slowStopProvider struct{ sharedSoftwareProvider }
+
+func (p *slowStopProvider) Stop(ctx context.Context, ref string) error {
+	time.Sleep(2 * claimKeepEvery)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return p.softwareProvider.Stop(ctx, ref)
+}
+
+func TestClaimLostDuringCleanupCancelsThePause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &renewalQueue{firstOK: true, err: contracts.ErrOwnershipLost}
+		p := &slowStopProvider{}
+		p.caps.InstallAtStart = true
+		p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) { return 3, nil }
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+		if len(p.removed) != 1 || p.removed[0] != "detach "+p.creates[0].SandboxName || len(q.calls) != 0 {
+			t.Fatalf("stale holder: cleanup=%v failures=%v", p.removed, q.calls)
+		}
+	})
+}
+
 func TestClaimLostDuringInstallOnlyDetaches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := &renewalQueue{firstOK: true, err: contracts.ErrOwnershipLost}

@@ -451,12 +451,22 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	defer cancelClaim(nil)
 	shared, isShared := d.provider.(sandbox.SharedInstanceProvider)
 	cleanupVM := func(instanceRef, state, detail string) {
-		if instanceRef != "" && isShared && errors.Is(context.Cause(slotCtx), contracts.ErrOwnershipLost) {
-			shared.Detach(instanceRef)
-		} else if instanceRef != "" {
-			cCtx, cCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			_ = d.provider.Stop(cCtx, instanceRef)
-			_ = d.provider.Remove(cCtx, instanceRef)
+		if instanceRef != "" {
+			// An owner can change while Stop is closing the worker relay.
+			// Keep shared startup cleanup inside the claim until the last RPC.
+			parent := context.Background()
+			if isShared && state == "failed" {
+				parent = slotCtx
+			}
+			cCtx, cCancel := context.WithTimeout(parent, 15*time.Second)
+			if cCtx.Err() == nil {
+				_ = d.provider.Stop(cCtx, instanceRef)
+			}
+			if isShared && parent.Err() != nil {
+				shared.Detach(instanceRef)
+			} else {
+				_ = d.provider.Remove(cCtx, instanceRef)
+			}
 			cCancel()
 		}
 		mCtx, mCancel := context.WithTimeout(context.Background(), 5*time.Second)
