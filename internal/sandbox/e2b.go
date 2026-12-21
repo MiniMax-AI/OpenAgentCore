@@ -161,7 +161,7 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 		// A dispatcher can recover from a 429 or 503 with Retry-After while the
 		// server keeps handling sessions. One-shot operations still fail here.
 		var busy *e2bError
-		if cfg.ControlPlaneURL == "" || !errors.As(err, &busy) || busy.RetryAfter() <= 0 {
+		if cfg.ControlPlaneURL == "" || !errors.As(err, &busy) || busy.retryAt.IsZero() {
 			return nil, fmt.Errorf("reach E2B API: %w", err)
 		}
 		p.startupBackoff = busy
@@ -179,7 +179,7 @@ func (p *E2BProvider) Home(context.Context) (string, error) {
 
 // PauseResume is true because a resumed sandbox still has its processes and memory.
 func (p *E2BProvider) Capabilities() Capabilities {
-	return Capabilities{PersistentVolume: true, PauseResume: true, InstallAtStart: true}
+	return Capabilities{PersistentVolume: true, PauseResume: true, InstallAtStart: true, AssignsInstanceRef: true}
 }
 
 type e2bError struct {
@@ -197,12 +197,18 @@ func e2bRetryTime(header string) time.Time {
 	if raw == "" {
 		return time.Time{}
 	}
+	now := time.Now()
+	var at time.Time
 	if strings.Trim(raw, "0123456789") == "" {
 		// ParseUint saturates at 32 bits. Even that is well past the start budget.
 		seconds, _ := strconv.ParseUint(raw, 10, 32)
-		return time.Now().Add(time.Duration(seconds) * time.Second)
+		at = now.Add(time.Duration(seconds) * time.Second)
+	} else {
+		at, _ = http.ParseTime(raw)
 	}
-	at, _ := http.ParseTime(raw)
+	if !at.After(now) {
+		return time.Time{}
+	}
 	return at
 }
 
@@ -1084,8 +1090,7 @@ func (p *E2BProvider) Stop(ctx context.Context, instanceRef string) error {
 	p.forgetProxied(instanceRef)
 	_, err := p.api(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(instanceRef)+"/pause", nil, nil)
 	switch e2bStatus(err) {
-	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID:
-	// after a failed Create the dispatcher stops the sandbox by the name it asked for.
+	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID.
 	case http.StatusConflict, http.StatusNotFound, http.StatusBadRequest:
 		return nil
 	}

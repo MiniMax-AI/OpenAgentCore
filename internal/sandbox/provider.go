@@ -75,6 +75,8 @@ type Capabilities struct {
 	// ImageRef: a sandbox starts from the image named when it is created, so an
 	// environment can choose its own.
 	ImageRef bool `json:"image_ref"`
+	// The requested name cannot be used to stop an instance after Create fails.
+	AssignsInstanceRef bool `json:"-"`
 }
 
 // ListedSandbox represents a provider-side VM instance discovered by Reconciler.

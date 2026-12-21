@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -499,6 +501,30 @@ func TestDispatcherRetriesRetryableStartsThenReports(t *testing.T) {
 	calls, tries = run(startCooldown(2 * time.Minute))
 	if len(calls) != 1 || tries != 1 || !strings.Contains(calls[0][2], "no capacity") {
 		t.Fatalf("cooldown beyond the start budget: Fail=%q tries=%d", calls, tries)
+	}
+}
+
+func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		http.Error(w, "no capacity", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{APIKey: "test", APIURL: srv.URL, ControlPlaneURL: "http://control.test/rpc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &failRecorder{}
+	work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x"}
+	NewWithStateStore(Config{}, q, p, table).handleWorkItem(t.Context(), work)
+	if calls.Load() != 1 || len(q.calls) != 1 || !strings.Contains(q.calls[0][2], "no capacity") {
+		t.Fatalf("want just the startup probe and one failure, got calls=%d failures=%v", calls.Load(), q.calls)
 	}
 }
 

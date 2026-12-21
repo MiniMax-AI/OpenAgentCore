@@ -52,8 +52,8 @@ func TestE2BRetryAfter(t *testing.T) {
 	if got := (&e2bError{retryAt: e2bRetryTime(when)}).RetryAfter(); got < 58*time.Second || got > time.Minute {
 		t.Fatalf("HTTP date: got %v", got)
 	}
-	for _, raw := range []string{"", "-2", "invalid", "9999999999ms", time.Unix(0, 0).UTC().Format(http.TimeFormat)} {
-		if got := (&e2bError{retryAt: e2bRetryTime(raw)}).RetryAfter(); got != 0 {
+	for _, raw := range []string{"", "0", "-2", "invalid", "9999999999ms", time.Unix(0, 0).UTC().Format(http.TimeFormat)} {
+		if got := e2bRetryTime(raw); !got.IsZero() {
 			t.Fatalf("Retry-After %q: got %v", raw, got)
 		}
 	}
@@ -87,6 +87,20 @@ func TestE2BDispatcherStartsDuringCooldown(t *testing.T) {
 		}
 		if _, err := p.List(t.Context()); err != nil || calls != 2 {
 			t.Fatalf("after cooldown: err=%v calls=%d", err, calls)
+		}
+	})
+}
+
+func TestE2BStartupCooldownCanEndWhileReadingTheError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := E2BConfig{APIKey: fakeE2BKey, ControlPlaneURL: "http://control.test/rpc"}
+		cfg.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			r, w := io.Pipe()
+			time.AfterFunc(2*time.Second, func() { w.Close() })
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"1"}}, Body: r}, nil
+		})}
+		if _, err := NewE2BProvider(cfg); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

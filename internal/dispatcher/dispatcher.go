@@ -636,6 +636,9 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		if attempt+1 >= maxCreateAttempts || !sandbox.WaitForRetry(handoffCtx, cErr, createStart.Add(sandboxStartBudget-minStartAttempt)) {
 			handoffCancel()
 			d.startFailed(work, cErr, true)
+			if caps.AssignsInstanceRef {
+				sbName = ""
+			}
 			cleanupVM(sbName, "failed", cErr.Error())
 			return
 		}
@@ -651,7 +654,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		if gErr := d.stageGitRepos(handoffCtx, inst.InstanceRef, work.Spec.GitRepos); gErr != nil {
 			handoffCancel()
 			d.reportErr(fmt.Errorf("stage git repos (%s): %w", sbName, gErr))
-			cleanupVM(sbName, "failed", gErr.Error())
+			cleanupVM(inst.InstanceRef, "failed", gErr.Error())
 			return
 		}
 	}
@@ -665,7 +668,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			iErr = fmt.Errorf("installing the environment's software failed at %w", iErr)
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, iErr))
 			d.startFailed(work, iErr, isBuildError(iErr))
-			cleanupVM(sbName, "failed", iErr.Error())
+			cleanupVM(inst.InstanceRef, "failed", iErr.Error())
 			return
 		}
 	}
@@ -747,7 +750,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		if rErr := d.cfg.RebuildReporter(slotCtx, work.SessionID, work.Generation, contracts.RebuildWorkspaceLost); rErr != nil {
 			handoffCancel()
 			d.reportErr(fmt.Errorf("rebuild reporter (%s g%d): %w", work.SessionID, work.Generation, rErr))
-			cleanupVM(sbName, "failed", rErr.Error())
+			cleanupVM(inst.InstanceRef, "failed", rErr.Error())
 			return
 		}
 	}
