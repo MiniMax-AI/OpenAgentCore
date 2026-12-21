@@ -102,6 +102,11 @@ func (q *RemoteWorkQueue) callRPC(ctx context.Context, method string, requestID 
 		return nil, fmt.Errorf("decode rpc %s response: %w", method, err)
 	}
 	if rpcResp.Error != nil {
+		// Other store errors share this code. Only the named error fences a lease.
+		var data contracts.OwnershipLostErrorData
+		if rpcResp.Error.Code == contracts.JSONRPCCodeOwnershipLost && json.Unmarshal(rpcResp.Error.Data, &data) == nil && data.Name == "OwnershipLostError" {
+			return nil, fmt.Errorf("rpc %s: %w: %s", method, contracts.ErrOwnershipLost, rpcResp.Error.Message)
+		}
 		return nil, fmt.Errorf("rpc %s error (%d): %s", method, rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 	return rpcResp.Result, nil

@@ -760,6 +760,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			svc := firstNonEmpty(ls.ServiceName, "oac-server")
 			kind := "rpc"
 			comp := "OTel Span"
+			status := "ok"
 			switch {
 			case strings.HasPrefix(ls.Name, "http."):
 				kind = "http"
@@ -773,6 +774,9 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				kind = "work"
 				svc = "oac-dispatcher"
 				comp = "Sandbox Boot"
+				if ls.Attributes["ma.sandbox.outcome"] == "error" {
+					status = "error"
+				}
 			case strings.HasPrefix(ls.Name, "worker.rpc."):
 				kind = "rpc"
 				svc = "microvm-worker"
@@ -794,7 +798,7 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				StartMs:      sMs,
 				EndMs:        eMs,
 				DurationMs:   maxInt64(1, eMs-sMs),
-				Status:       "ok",
+				Status:       status,
 				Attributes:   sanitizeTraceAttributes(ls.Attributes),
 			})
 			updateBounds(sMs, eMs)

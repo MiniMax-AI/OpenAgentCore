@@ -99,6 +99,8 @@ type E2BProvider struct {
 	http *http.Client
 	// keepAlive is how often a running exec renews the sandbox timeout.
 	keepAlive time.Duration
+	// A busy startup probe also governs the dispatcher's first reconciliation.
+	startupBackoff *e2bError
 	// envd remembers the daemon credentials Create got, by sandbox ID.
 	envd sync.Map
 	// relays holds the exec that carries worker calls, by sandbox ID.
@@ -156,7 +158,13 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := p.find(ctx, []string{"running"}, nil); err != nil {
-		return nil, fmt.Errorf("reach E2B API: %w", err)
+		// A dispatcher can recover from a 429 or 503 with Retry-After while the
+		// server keeps handling sessions. One-shot operations still fail here.
+		var busy *e2bError
+		if cfg.ControlPlaneURL == "" || !errors.As(err, &busy) || busy.retryAt.IsZero() {
+			return nil, fmt.Errorf("reach E2B API: %w", err)
+		}
+		p.startupBackoff = busy
 	}
 	return p, nil
 }
@@ -178,6 +186,28 @@ type e2bError struct {
 	Status  int
 	Code    string
 	Message string
+	retryAt time.Time
+}
+
+func (e *e2bError) RetryAfter() time.Duration { return max(0, time.Until(e.retryAt)) }
+
+// Resolve both forms when headers arrive. Cleanup before a retry counts toward the delay.
+func e2bRetryTime(header string) time.Time {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return time.Time{}
+	}
+	now := time.Now()
+	if strings.Trim(raw, "0123456789") == "" {
+		// ParseUint saturates at 32 bits. Even that is well past the start budget.
+		seconds, _ := strconv.ParseUint(raw, 10, 32)
+		return now.Add(time.Duration(seconds) * time.Second)
+	}
+	at, _ := http.ParseTime(raw)
+	if !at.After(now) {
+		return time.Time{}
+	}
+	return at
 }
 
 func (e *e2bError) Error() string {
@@ -203,15 +233,19 @@ func (p *E2BProvider) do(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	defer resp.Body.Close()
+	e := &e2bError{Status: resp.StatusCode}
+	if e.Status == http.StatusServiceUnavailable || e.Status == http.StatusTooManyRequests {
+		e.retryAt = e2bRetryTime(resp.Header.Get("Retry-After"))
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var doc struct {
 		Message   string          `json:"message"`
 		ErrorCode string          `json:"error_code"`
 		Code      json.RawMessage `json:"code"`
 	}
-	e := &e2bError{Status: resp.StatusCode, Message: strings.TrimSpace(string(raw))}
-	if json.Unmarshal(raw, &doc) == nil && doc.Message != "" {
-		e.Message, e.Code = doc.Message, doc.ErrorCode
+	e.Message = strings.TrimSpace(string(raw))
+	if json.Unmarshal(raw, &doc) == nil {
+		e.Message, e.Code = cmp.Or(doc.Message, e.Message), doc.ErrorCode
 		if e.Code == "" {
 			e.Code = strings.Trim(string(doc.Code), `"`)
 		}
@@ -297,6 +331,9 @@ func (p *E2BProvider) timeoutBody() e2bTimeoutBody {
 // Each state is asked for on its own: E2B takes several as one comma-separated value and
 // other services as repeated values, and one value reads the same to both.
 func (p *E2BProvider) find(ctx context.Context, states []string, match map[string]string) ([]e2bListed, error) {
+	if busy := p.startupBackoff; busy != nil && busy.RetryAfter() > 0 {
+		return nil, busy
+	}
 	// The API takes the filter as one query value that is itself a query string.
 	filter := url.Values{dockerManagedLabel: {"true"}, dockerScopeLabel: {p.cfg.Scope}}
 	for k, v := range match {
@@ -459,8 +496,13 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	if err == nil && p.cfg.ControlPlaneURL != "" {
 		err = p.startRelay(ctx, sb)
 	}
-	if err != nil {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Cleanup may outlive one attempt, but never the claim that owns it.
+	owner := ctx
+	if start, ok := ctx.Value(startRetries{}).(*startRetries); ok {
+		owner = start.owner
+	}
+	if err != nil && owner.Err() == nil {
+		cctx, cancel := context.WithTimeout(owner, 15*time.Second)
 		defer cancel()
 		if fresh {
 			// A half-initialised sandbox must not be resumed by a later retry.
@@ -468,6 +510,12 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		} else {
 			_ = p.Stop(cctx, sb.ID)
 		}
+	}
+	if cause := context.Cause(owner); cause != nil {
+		p.Detach(sb.ID)
+		return nil, cause
+	}
+	if err != nil {
 		return nil, fmt.Errorf("initialise sandbox %s: %w", sb.ID, err)
 	}
 	startKind := contracts.SandboxStartNew
@@ -528,13 +576,28 @@ func (p *E2BProvider) forgetProxied(id string) {
 func (p *E2BProvider) connect(ctx context.Context, id string) (e2bSandbox, error) {
 	var sb e2bSandbox
 	apiPath := "/sandboxes/" + id + "/connect"
-	_, err := p.api(ctx, http.MethodPost, apiPath, p.timeoutBody(), &sb)
-	var ee *e2bError
-	if errors.As(err, &ee) && ee.Code == "sandbox_snapshot_guest_agent_unresponsive" {
-		// E2B refuses to restore the memory of a sandbox whose daemon hung before the
-		// pause. Booting it from disk loses its processes and keeps the files.
-		_, err = p.api(ctx, http.MethodPost, apiPath, map[string]any{"timeout": p.timeoutBody().Timeout, "memory": false}, &sb)
+	retries, _ := ctx.Value(startRetries{}).(*startRetries)
+	if retries == nil || retries.diskResumeID != id {
+		_, err := p.api(ctx, http.MethodPost, apiPath, p.timeoutBody(), &sb)
+		var ee *e2bError
+		if !errors.As(err, &ee) || ee.Code != "sandbox_snapshot_guest_agent_unresponsive" {
+			return sb, err
+		}
+		// The cooldown can outlast this attempt. The next one must resume the
+		// same sandbox from disk, even if it has to look it up again.
+		if retries != nil {
+			retries.diskResumeID = id
+		}
+		latest, ok := ctx.Deadline()
+		if !ok {
+			latest = time.Now().Add(time.Duration(contracts.DefaultSandboxStartMs) * time.Millisecond)
+		}
+		if !WaitForRetry(ctx, err, latest) {
+			return sb, err
+		}
 	}
+	// A disk boot loses the hung processes and keeps the files.
+	_, err := p.api(ctx, http.MethodPost, apiPath, map[string]any{"timeout": p.timeoutBody().Timeout, "memory": false}, &sb)
 	return sb, err
 }
 
@@ -1030,14 +1093,22 @@ func (p *E2BProvider) start(ctx context.Context, sb e2bSandbox, spec contracts.E
 	return h, nil
 }
 
+// Detach drops this dispatcher's local state without stopping the new owner's sandbox.
+func (p *E2BProvider) Detach(id string) {
+	if h, ok := p.relays.LoadAndDelete(id); ok {
+		h.(*e2bExecHandle).cancel()
+	}
+	p.forgetProxied(id)
+	p.envd.Delete(id)
+}
+
 // Stop pauses the sandbox, which is what keeps /workspace for the next Create.
 func (p *E2BProvider) Stop(ctx context.Context, instanceRef string) error {
 	p.stopRelay(instanceRef)
 	p.forgetProxied(instanceRef)
 	_, err := p.api(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(instanceRef)+"/pause", nil, nil)
 	switch e2bStatus(err) {
-	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID:
-	// after a failed Create the dispatcher stops the sandbox by the name it asked for.
+	// 409 is a sandbox that is already paused. 400 is a ref that is no sandbox ID.
 	case http.StatusConflict, http.StatusNotFound, http.StatusBadRequest:
 		return nil
 	}

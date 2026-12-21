@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
@@ -27,6 +28,137 @@ import (
 )
 
 const fakeE2BKey = "test-key"
+
+func TestE2BRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "no capacity", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	_, err := NewE2BProvider(E2BConfig{APIKey: fakeE2BKey, APIURL: srv.URL})
+	var hint interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &hint) || hint.RetryAfter() <= 0 || hint.RetryAfter() > 30*time.Second {
+		t.Fatalf("missing cooldown on wrapped capacity error: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := &e2bError{retryAt: e2bRetryTime("50")}
+		time.Sleep(10 * time.Second) // cleanup after failed initialisation
+		if !WaitForRetry(t.Context(), err, start.Add(58*time.Second)) || time.Since(start) != 50*time.Second {
+			t.Fatal("retry did not account for cleanup time")
+		}
+	})
+	when := time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)
+	if got := (&e2bError{retryAt: e2bRetryTime(when)}).RetryAfter(); got < 58*time.Second || got > time.Minute {
+		t.Fatalf("HTTP date: got %v", got)
+	}
+	if at := e2bRetryTime("0"); at.IsZero() || at.After(time.Now()) {
+		t.Fatal("a zero-second delay should allow immediate retry")
+	}
+	for _, raw := range []string{"", "-2", "invalid", "9999999999ms", time.Unix(0, 0).UTC().Format(http.TimeFormat)} {
+		if got := e2bRetryTime(raw); !got.IsZero() {
+			t.Fatalf("Retry-After %q: got %v", raw, got)
+		}
+	}
+}
+
+func TestE2BDispatcherStartsDuringCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		cfg := E2BConfig{APIKey: fakeE2BKey, ControlPlaneURL: "http://control.test/rpc"}
+		cfg.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			w := httptest.NewRecorder()
+			if calls == 1 {
+				w.Header().Set("Retry-After", "30")
+				http.Error(w, "no capacity", http.StatusServiceUnavailable)
+			} else {
+				fmt.Fprint(w, "[]")
+			}
+			return w.Result(), nil
+		})}
+		p, err := NewE2BProvider(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.List(t.Context()); e2bStatus(err) != http.StatusServiceUnavailable || calls != 1 {
+			t.Fatalf("startup reconciliation: err=%v calls=%d", err, calls)
+		}
+		_, err = p.Create(t.Context(), e2bOpts("test", 1))
+		if e2bStatus(err) != http.StatusServiceUnavailable || calls != 1 || !WaitForRetry(t.Context(), err, time.Now().Add(time.Minute)) {
+			t.Fatalf("start during cooldown: err=%v calls=%d", err, calls)
+		}
+		if _, err := p.List(t.Context()); err != nil || calls != 2 {
+			t.Fatalf("after cooldown: err=%v calls=%d", err, calls)
+		}
+	})
+}
+
+func TestE2BStartupCooldownCanEndWhileReadingTheError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := E2BConfig{APIKey: fakeE2BKey, ControlPlaneURL: "http://control.test/rpc"}
+		cfg.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			r, w := io.Pipe()
+			time.AfterFunc(2*time.Second, func() { w.Close() })
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"1"}}, Body: r}, nil
+		})}
+		if _, err := NewE2BProvider(cfg); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestE2BResumeRespectsCooldownBeforeDiskFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var calls []string
+		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body struct{ Memory *bool }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			id := strings.Split(r.URL.Path, "/")[2]
+			w := httptest.NewRecorder()
+			if body.Memory != nil && !*body.Memory {
+				calls = append(calls, id+" disk")
+				fmt.Fprint(w, `{"sandboxID":"resumed"}`)
+			} else {
+				calls = append(calls, id+" memory")
+				switch id {
+				case "busy":
+					w.Header().Set("Retry-After", "61")
+				case "slow":
+					w.Header().Set("Retry-After", "1")
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, `{"error_code":"sandbox_snapshot_guest_agent_unresponsive"}`)
+			}
+			return w.Result(), nil
+		})
+		p := &E2BProvider{cfg: E2BConfig{APIURL: "https://example.test"}, http: &http.Client{Transport: transport}}
+		ctx := WithStartRetries(t.Context())
+		first, cancel := context.WithTimeout(ctx, 60*time.Second)
+		_, err := p.connect(first, "busy")
+		cancel()
+		if e2bStatus(err) != http.StatusTooManyRequests || !WaitForRetry(ctx, err, start.Add(88*time.Second)) {
+			t.Fatalf("expected a retryable capacity error, got %v", err)
+		}
+		next, cancel := context.WithDeadline(ctx, start.Add(90*time.Second))
+		defer cancel()
+		for _, id := range []string{"busy", "slow", "ready"} {
+			if sb, err := p.connect(next, id); err != nil || sb.ID != "resumed" {
+				t.Fatalf("%s at %v: %v, calls %v", id, time.Since(start), err, calls)
+			}
+		}
+		if _, err := p.connect(WithStartRetries(next), "busy"); e2bStatus(err) != http.StatusTooManyRequests {
+			t.Fatalf("a new start reused a prior decision: %v", err)
+		}
+		want := []string{"busy memory", "busy disk", "slow memory", "slow disk", "ready memory", "ready disk", "busy memory"}
+		if !slices.Equal(calls, want) || time.Since(start) != 62*time.Second {
+			t.Fatalf("calls %v after %v", calls, time.Since(start))
+		}
+	})
+}
 
 type fakeE2BBox struct {
 	id    string
@@ -691,6 +823,43 @@ func TestE2BCreateFailsClosed(t *testing.T) {
 	}
 }
 
+func TestE2BClaimLostDuringInitializationLeavesTheInstanceRunning(t *testing.T) {
+	p, f := newTestE2B(t, E2BConfig{})
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	f.run = func(*fakeE2BProc) int {
+		cancel(contracts.ErrOwnershipLost)
+		return 1
+	}
+	if _, err := p.Create(ctx, e2bOpts("s1", 1)); !errors.Is(err, contracts.ErrOwnershipLost) {
+		t.Fatalf("Create after losing the claim: %v", err)
+	}
+	if _, ok := p.envd.Load("sbx1"); ok || f.box("sbx1").state != "running" {
+		t.Fatal("expected to detach without deleting or pausing the new owner's sandbox")
+	}
+}
+
+func TestE2BCleanupOutlivesOnlyTheAttempt(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		p, f := newTestE2B(t, E2BConfig{})
+		owner, release := context.WithCancelCause(t.Context())
+		attempt, cancel := context.WithCancel(WithStartRetries(owner))
+		f.run = func(*fakeE2BProc) int { cancel(); return 1 }
+		p.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if lost && r.Method == http.MethodDelete {
+				release(contracts.ErrOwnershipLost)
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+		_, err := p.Create(attempt, e2bOpts("s1", 1))
+		cancel()
+		release(nil)
+		if err == nil || errors.Is(err, contracts.ErrOwnershipLost) != lost || (f.box("sbx1").state == "running") != lost {
+			t.Fatalf("claim lost=%v: error=%v state=%q", lost, err, f.box("sbx1").state)
+		}
+	}
+}
+
 func TestE2BCreateDropsASandboxItCouldNotPrepare(t *testing.T) {
 	p, f := newTestE2B(t, E2BConfig{})
 	f.run = func(proc *fakeE2BProc) int {
@@ -1005,7 +1174,7 @@ func TestE2BNeedsAKey(t *testing.T) {
 	}
 	srv := httptest.NewServer((&fakeE2B{}).handler())
 	defer srv.Close()
-	if _, err := NewE2BProvider(E2BConfig{APIKey: "wrong", Template: "tpl", APIURL: srv.URL}); e2bStatus(err) != http.StatusUnauthorized {
+	if _, err := NewE2BProvider(E2BConfig{APIKey: "wrong", Template: "tpl", APIURL: srv.URL, ControlPlaneURL: "http://control.test/rpc"}); e2bStatus(err) != http.StatusUnauthorized {
 		t.Fatalf("NewE2BProvider with a bad key err = %v, want the API's 401", err)
 	}
 }

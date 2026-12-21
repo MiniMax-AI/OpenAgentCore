@@ -1836,6 +1836,9 @@ func ValidateCreateEdgeDispatcherRequest(raw []byte) error {
 	return nil
 }
 
+// ErrOwnershipLost marks a fenced lease in both local and remote queues.
+var ErrOwnershipLost = errors.New("execution lease lost")
+
 type WorkQueue interface {
 	Poll(ctx context.Context, owner string, blockMs, reclaimOlderThanMs, handoffWaitMs int64) (*WorkItem, error)
 	Ack(ctx context.Context, workID, owner string) error

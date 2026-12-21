@@ -98,6 +98,8 @@ func TestSessionTraceEndpointAndTopology(t *testing.T) {
 	tCtx := telemetry.ContextWithSpanContext(ctx, sc)
 
 	runnerCtx, turnSpan := tel.Tracer.StartSpan(tCtx, "ma.turn", "ma.session_id", sid, "ma.thread_id", "main")
+	_, failed := tel.Tracer.StartSpan(runnerCtx, "ma.sandbox.create", "ma.session_id", sid, "ma.sandbox.outcome", "error")
+	failed.End()
 	_, dspSpan := tel.Tracer.StartSpan(runnerCtx, "ma.sandbox.create", "ma.session_id", sid)
 	dspSpan.End()
 	turnSpan.End()
@@ -144,13 +146,20 @@ func TestSessionTraceEndpointAndTopology(t *testing.T) {
 	}
 	hasCrit := false
 	turnOwner := ""
+	starts := map[string]int{}
 	for _, sp := range payload.Spans {
+		if sp.Name == "ma.sandbox.create" {
+			starts[sp.Status]++
+		}
 		if sp.IsCriticalPath {
 			hasCrit = true
 		}
 		if sp.Kind == "turn" {
 			turnOwner = sp.Attributes["owner"]
 		}
+	}
+	if starts["error"] != 1 || starts["ok"] != 1 {
+		t.Fatalf("sandbox starts: %v, want one failure and one success", starts)
 	}
 	if turnOwner != "test-runner" {
 		t.Fatalf("turn span should name the runner that claimed it, got %q", turnOwner)

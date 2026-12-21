@@ -6,17 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
 
@@ -433,6 +437,30 @@ type countingRefuser struct {
 	calls atomic.Int32
 }
 
+type startCooldown time.Duration
+
+func (startCooldown) Error() string               { return "no capacity" }
+func (e startCooldown) RetryAfter() time.Duration { return time.Duration(e) }
+
+func TestStartRetryWaitsWithinBudgetAndCanBeCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		latest := start.Add(sandboxStartBudget - minStartAttempt)
+		err := fmt.Errorf("sandbox lookup: %w", startCooldown(30*time.Second))
+		if !sandbox.WaitForRetry(t.Context(), err, latest) || time.Since(start) != 30*time.Second {
+			t.Fatal("did not honor the provider's requested delay")
+		}
+		if sandbox.WaitForRetry(t.Context(), startCooldown(time.Minute), latest) || time.Since(start) != 30*time.Second {
+			t.Fatal("waited when the remaining budget could not fit the delay and an attempt")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if sandbox.WaitForRetry(ctx, err, latest) || time.Since(start) != 31*time.Second {
+			t.Fatal("cancellation did not interrupt the wait")
+		}
+	})
+}
+
 func (p *countingRefuser) Create(context.Context, contracts.SandboxCreateOptions) (*contracts.SandboxInstance, error) {
 	p.calls.Add(1)
 	return nil, p.err
@@ -470,6 +498,214 @@ func TestDispatcherRetriesRetryableStartsThenReports(t *testing.T) {
 	}
 	if tries != maxCreateAttempts {
 		t.Fatalf("retryable: tried %d times, want %d in-claim attempts before reporting", tries, maxCreateAttempts)
+	}
+	calls, tries = run(startCooldown(2 * time.Minute))
+	if len(calls) != 1 || tries != 1 || !strings.Contains(calls[0][2], "no capacity") {
+		t.Fatalf("cooldown beyond the start budget: Fail=%q tries=%d", calls, tries)
+	}
+}
+
+type renewalQueue struct {
+	failRecorder
+	firstOK bool
+	err     error
+}
+
+func (q *renewalQueue) Ack(context.Context, string, string) error {
+	if q.firstOK {
+		q.firstOK = false
+		return nil
+	}
+	err := q.err
+	q.err = nil
+	return err
+}
+
+func TestStartRetryStopsWhenTheClaimIsLost(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := &renewalQueue{err: errors.New("temporary network failure")}
+			if lost {
+				q.err = fmt.Errorf("renew: %w", &store.OwnershipLostError{})
+			}
+			p := &countingRefuser{err: startCooldown(31 * time.Second)}
+			work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x"}
+			start := time.Now()
+			NewWithStateStore(Config{}, q, p, table).handleWorkItem(t.Context(), work)
+			if lost {
+				if p.calls.Load() != 1 || len(q.calls) != 0 || time.Since(start) >= 31*time.Second {
+					t.Fatalf("stale holder: attempts=%d failures=%v elapsed=%s", p.calls.Load(), q.calls, time.Since(start))
+				}
+			} else if p.calls.Load() != maxCreateAttempts || len(q.calls) != 1 {
+				t.Fatalf("transient error: attempts=%d failures=%v", p.calls.Load(), q.calls)
+			}
+		})
+	}
+}
+
+type blockedRenewal struct{ failRecorder }
+
+func (*blockedRenewal) Ack(ctx context.Context, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRetryStopsBeforeAnUnansweredRenewalCanLoseTheClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &blockedRenewal{}
+		p := &countingRefuser{err: startCooldown(50 * time.Second)}
+		start := time.Now()
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+		if p.calls.Load() != 1 || len(q.calls) != 0 || time.Since(start) >= time.Duration(defaultReclaimMs)*time.Millisecond {
+			t.Fatalf("stale holder: attempts=%d failures=%v elapsed=%v", p.calls.Load(), q.calls, time.Since(start))
+		}
+	})
+}
+
+type sharedSoftwareProvider struct{ softwareProvider }
+
+func (p *sharedSoftwareProvider) Detach(ref string) { _ = p.note("detach", ref) }
+
+func TestSharedWorkspaceNeedsACurrentClaimBeforeCleanup(t *testing.T) {
+	q := &renewalQueue{err: contracts.ErrOwnershipLost}
+	p := &sharedSoftwareProvider{}
+	work := semverWork()
+	work.PreviousHome = "another-home"
+	softwareDispatcher(t, q, p).handleWorkItem(t.Context(), work)
+	if len(p.removed) != 0 || len(p.creates) != 0 || len(q.calls) != 0 {
+		t.Fatalf("stale holder: cleanup=%v creates=%d failures=%v", p.removed, len(p.creates), q.calls)
+	}
+}
+
+type releaseQueue struct {
+	failRecorder
+	onRelease func()
+}
+
+func (q *releaseQueue) Fail(context.Context, string, string, string) error {
+	q.onRelease()
+	return nil
+}
+
+func TestFailedInstallCleansUpBeforeReleasingTheClaim(t *testing.T) {
+	p := &sharedSoftwareProvider{}
+	p.caps.InstallAtStart = true
+	p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) { return 3, nil }
+	released := false
+	q := &releaseQueue{onRelease: func() {
+		released = true
+		if len(p.removed) != 2 {
+			t.Fatalf("released before cleanup: %v", p.removed)
+		}
+	}}
+	softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+	if !released || len(p.removed) != 2 {
+		t.Fatalf("released=%v cleanup=%v", released, p.removed)
+	}
+}
+
+type slowStopProvider struct{ sharedSoftwareProvider }
+
+func (p *slowStopProvider) Stop(ctx context.Context, ref string) error {
+	time.Sleep(2 * claimKeepEvery)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return p.softwareProvider.Stop(ctx, ref)
+}
+
+func TestClaimLostDuringCleanupCancelsThePause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &renewalQueue{firstOK: true, err: contracts.ErrOwnershipLost}
+		p := &slowStopProvider{}
+		p.caps.InstallAtStart = true
+		p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) { return 3, nil }
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+		if len(p.removed) != 1 || p.removed[0] != "detach "+p.creates[0].SandboxName || len(q.calls) != 0 {
+			t.Fatalf("stale holder: cleanup=%v failures=%v", p.removed, q.calls)
+		}
+	})
+}
+
+func TestClaimLostDuringInstallOnlyDetaches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &renewalQueue{firstOK: true, err: contracts.ErrOwnershipLost}
+		p := &sharedSoftwareProvider{}
+		p.caps.InstallAtStart = true
+		p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) {
+			time.Sleep(2 * claimKeepEvery)
+			return 1, context.Canceled
+		}
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+		if len(p.removed) != 1 || p.removed[0] != "detach "+p.creates[0].SandboxName || len(q.calls) != 0 {
+			t.Fatalf("stale holder: cleanup=%v failures=%v", p.removed, q.calls)
+		}
+	})
+}
+
+type delayedHandoff struct {
+	softwareQueue
+	calls atomic.Int32
+}
+
+func (q *delayedHandoff) Ack(context.Context, string, string) error {
+	switch q.calls.Add(1) {
+	case 1:
+		return nil // initial claim
+	case 2:
+		time.Sleep(2 * claimKeepEvery)
+		return nil // delayed handoff response
+	default:
+		return contracts.ErrOwnershipLost
+	}
+}
+
+type sharedWorker struct{ sharedSoftwareProvider }
+
+func (*sharedWorker) ExecStream(context.Context, string, contracts.ExecStreamSpec, io.Writer, io.Writer) (contracts.ExecHandle, error) {
+	return scriptHandle{}, nil
+}
+
+func TestLateHandoffAckCannotReviveALostClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &sharedWorker{}
+		softwareDispatcher(t, &delayedHandoff{}, p).handleWorkItem(t.Context(), semverWork())
+		if len(p.removed) != 1 || p.removed[0] != "detach "+p.creates[0].SandboxName {
+			t.Fatalf("stale holder: cleanup=%v", p.removed)
+		}
+	})
+}
+
+func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		http.Error(w, "no capacity", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	p, err := sandbox.NewE2BProvider(sandbox.E2BConfig{APIKey: "test", APIURL: srv.URL, ControlPlaneURL: "http://control.test/rpc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, previous := range []string{"", "another-home"} {
+		q := &failRecorder{}
+		work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x", PreviousHome: previous}
+		d := softwareDispatcher(t, q, p)
+		d.cfg.Telemetry = telemetry.New(telemetry.Config{ServiceName: "dispatcher"})
+		d.handleWorkItem(t.Context(), work)
+		spans := d.cfg.Telemetry.Tracer.RecentSpansForSession(work.SessionID, nil)
+		// A failed move never reaches Create.
+		if previous != "" && len(spans) != 0 || previous == "" && (len(spans) != 1 || spans[0].Attributes["ma.sandbox.attempt"] != "0") {
+			t.Fatalf("previous=%q: unexpected create spans %v", previous, spans)
+		}
+		if calls.Load() != 1 || len(q.calls) != 1 || !strings.Contains(q.calls[0][2], "no capacity") {
+			t.Fatalf("previous=%q: want just the startup probe and one failure, got calls=%d failures=%v", previous, calls.Load(), q.calls)
+		}
 	}
 }
 

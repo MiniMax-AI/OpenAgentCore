@@ -447,11 +447,26 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	}
 	act.sandboxID = row.SandboxID
 
+	slotCtx, cancelClaim := context.WithCancelCause(slotCtx)
+	defer cancelClaim(nil)
+	shared, isShared := d.provider.(sandbox.SharedInstanceProvider)
 	cleanupVM := func(instanceRef, state, detail string) {
 		if instanceRef != "" {
-			cCtx, cCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			_ = d.provider.Stop(cCtx, instanceRef)
-			_ = d.provider.Remove(cCtx, instanceRef)
+			// An owner can change while Stop is closing the worker relay.
+			// Keep shared startup cleanup inside the claim until the last RPC.
+			parent := context.Background()
+			if isShared && state == "failed" {
+				parent = slotCtx
+			}
+			cCtx, cCancel := context.WithTimeout(parent, 15*time.Second)
+			if cCtx.Err() == nil {
+				_ = d.provider.Stop(cCtx, instanceRef)
+			}
+			if isShared && parent.Err() != nil {
+				shared.Detach(instanceRef)
+			} else {
+				_ = d.provider.Remove(cCtx, instanceRef)
+			}
 			cCancel()
 		}
 		mCtx, mCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -502,27 +517,47 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	patches = appendMemoryMountPatches(patches, work.Spec.MemoryMounts)
 	patches = appendSkillMountPatches(patches, work.Spec.SkillMounts)
 
-	// A session that arrives from another home has none of its files here. If it lived here
-	// once before, what it left is out of date, so the workspace starts empty as it is told.
+	// A session that arrives from another home must not reuse stale files here.
 	moved := work.PreviousHome != "" && work.PreviousHome != d.cfg.PollScope.Home
-	if moved {
-		if err := d.clearWorkspace(slotCtx, work.SessionID, volRef); err != nil {
-			d.reportErr(fmt.Errorf("clear old workspace %s: %w", volRef, err))
+	prepare := func(ctx context.Context) error {
+		if moved {
+			if err := d.clearWorkspace(ctx, work.SessionID, volRef); err != nil {
+				return fmt.Errorf("clear old workspace %s: %w", volRef, err)
+			}
+		}
+		if ve, ok := d.provider.(sandbox.VolumeEnsurer); ok {
+			if err := ve.EnsureVolume(ctx, volRef, d.cfg.VolumeQuotaMiB); err != nil {
+				return fmt.Errorf("ensure volume %s: %w", volRef, err)
+			}
+		}
+		return nil
+	}
+	// A shared instance is itself the volume. Its lookup can be cooling down
+	// and belongs inside the same claim and retry budget as Create.
+	if !isShared {
+		if err := prepare(slotCtx); err != nil {
+			d.reportErr(err)
 			cleanupVM("", "failed", err.Error())
 			return
 		}
+		prepare = nil
 	}
 
-	if ve, ok := d.provider.(sandbox.VolumeEnsurer); ok {
-		if err := ve.EnsureVolume(slotCtx, volRef, d.cfg.VolumeQuotaMiB); err != nil {
-			d.reportErr(fmt.Errorf("ensure volume %s: %w", volRef, err))
-			cleanupVM("", "failed", err.Error())
-			return
-		}
+	stopKeep, err := d.keepClaim(slotCtx, work, cancelClaim)
+	if err != nil {
+		d.reportErr(fmt.Errorf("verify work claim (%s): %w", work.WorkID, err))
+		cleanupVM("", "failed", err.Error())
+		return
 	}
-
-	stopKeep := d.keepClaim(slotCtx, work)
 	defer stopKeep()
+	// Fail releases the claim. Finish cleanup first: the next owner can
+	// reuse this same instance before the queue's response reaches us.
+	startFailed := func(instanceRef string, err error, final bool, detail string) {
+		cleanupVM(instanceRef, "failed", detail)
+		if slotCtx.Err() == nil {
+			d.startFailed(work, err, final)
+		}
+	}
 
 	swCtx, swCancel := context.WithTimeout(slotCtx, envInstallTimeout)
 	sw, err := d.software(swCtx, work)
@@ -530,8 +565,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if err != nil {
 		err = fmt.Errorf("the environment's software: %w", err)
 		d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, err))
-		d.startFailed(work, err, isBuildError(err))
-		cleanupVM("", "failed", err.Error())
+		startFailed("", err, isBuildError(err), err.Error())
 		return
 	}
 
@@ -589,25 +623,37 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	// given to the session, so a doomed start is reported well before the first tool call's
 	// wait rather than a reclaim window per attempt. keepClaim holds the lease throughout.
 	var inst *contracts.SandboxInstance
+	startCtx := sandbox.WithStartRetries(handoffCtx)
+	createCalls := 0
 	for attempt := 0; ; attempt++ {
 		attemptTimeout := startTimeout
 		if left := sandboxStartBudget - time.Since(createStart); left < attemptTimeout {
 			attemptTimeout = left
 		}
-		attemptCtx := handoffCtx
+		createCtx, createCancel := context.WithTimeout(startCtx, attemptTimeout)
 		var sbSpan *telemetry.Span
-		if d.cfg.Telemetry != nil {
-			attemptCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(handoffCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
+		var got *contracts.SandboxInstance
+		var cErr error
+		if prepare != nil {
+			cErr = prepare(createCtx)
+			if cErr == nil {
+				prepare = nil
+			}
 		}
-		createCtx, createCancel := context.WithTimeout(attemptCtx, attemptTimeout)
-		got, cErr := d.provider.Create(createCtx, createOpts)
+		if cErr == nil {
+			if d.cfg.Telemetry != nil {
+				createCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(createCtx, "ma.sandbox.create",
+					"ma.session_id", work.SessionID, "ma.sandbox.attempt", strconv.Itoa(createCalls))
+			}
+			createCalls++
+			got, cErr = d.provider.Create(createCtx, createOpts)
+		}
 		createCancel()
 		startKind := contracts.SandboxStartNew
 		if cErr == nil && got != nil && got.StartKind != "" {
 			startKind = got.StartKind
 		}
 		if sbSpan != nil {
-			sbSpan.SetAttr("ma.sandbox.attempt", strconv.Itoa(attempt))
 			if cErr != nil {
 				sbSpan.SetAttr("ma.sandbox.outcome", "error")
 			} else {
@@ -632,11 +678,12 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			break
 		}
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, cErr))
-		final := errors.Is(cErr, sandbox.ErrUnsupported)
-		if final || attempt+1 >= maxCreateAttempts || sandboxStartBudget-time.Since(createStart) < minStartAttempt {
+		if attempt+1 >= maxCreateAttempts || !sandbox.WaitForRetry(handoffCtx, cErr, createStart.Add(sandboxStartBudget-minStartAttempt)) {
 			handoffCancel()
-			d.startFailed(work, cErr, true)
-			cleanupVM(sbName, "failed", cErr.Error())
+			if isShared {
+				sbName = ""
+			}
+			startFailed(sbName, cErr, true, cErr.Error())
 			return
 		}
 	}
@@ -651,7 +698,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		if gErr := d.stageGitRepos(handoffCtx, inst.InstanceRef, work.Spec.GitRepos); gErr != nil {
 			handoffCancel()
 			d.reportErr(fmt.Errorf("stage git repos (%s): %w", sbName, gErr))
-			cleanupVM(sbName, "failed", gErr.Error())
+			cleanupVM(inst.InstanceRef, "failed", gErr.Error())
 			return
 		}
 	}
@@ -664,8 +711,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			handoffCancel()
 			iErr = fmt.Errorf("installing the environment's software failed at %w", iErr)
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, iErr))
-			d.startFailed(work, iErr, isBuildError(iErr))
-			cleanupVM(sbName, "failed", iErr.Error())
+			startFailed(inst.InstanceRef, iErr, isBuildError(iErr), iErr.Error())
 			return
 		}
 	}
@@ -734,12 +780,10 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 				logged = errors.New("the environment's setup script " + se.Reason)
 			}
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, logged))
-			d.startFailed(work, sErr, se != nil)
-			cleanupVM(inst.InstanceRef, "failed", logged.Error())
+			startFailed(inst.InstanceRef, sErr, se != nil, logged.Error())
 			return
 		}
 	}
-	stopKeep()
 
 	// Say so, to the agent and to whoever reads the session, whatever the provider. The
 	// session does not run until it has been told: the next attempt is still a move.
@@ -747,7 +791,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		if rErr := d.cfg.RebuildReporter(slotCtx, work.SessionID, work.Generation, contracts.RebuildWorkspaceLost); rErr != nil {
 			handoffCancel()
 			d.reportErr(fmt.Errorf("rebuild reporter (%s g%d): %w", work.SessionID, work.Generation, rErr))
-			cleanupVM(sbName, "failed", rErr.Error())
+			cleanupVM(inst.InstanceRef, "failed", rErr.Error())
 			return
 		}
 	}
@@ -818,7 +862,14 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		return
 	}
 
-	if err := d.wq.Ack(handoffCtx, work.WorkID, d.cfg.Owner); err != nil {
+	// A renewal can report a lost claim while a successful Ack is in flight.
+	err = d.wq.Ack(handoffCtx, work.WorkID, d.cfg.Owner)
+	stopKeep()
+	if err == nil && isShared {
+		err = context.Cause(slotCtx)
+	}
+	if err != nil {
+		cancelClaim(err)
 		handoffCancel()
 		_ = handle.Kill(context.Background())
 		_ = handle.Close()
