@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
-	"strings"
 	"testing"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
@@ -193,6 +193,106 @@ func TestGuardsSingleflightCacheFailModesAndBrakeExemption(t *testing.T) {
 	}})
 	if err := openChain.Check(context.Background(), GuardCommand{GroupID: "g_down", Action: ActionSessionCreate}); err != nil {
 		t.Fatalf("expected nil on fail_mode=open error, got %v", err)
+	}
+}
+
+func TestGuardCacheSeparatesCommandAttributes(t *testing.T) {
+	var calls atomic.Int32
+	chain := NewGuardChain([]GuardEntry{{
+		Name:     "role-guard",
+		CacheTTL: time.Minute,
+		FailMode: FailModeClosed,
+		Guard: GuardFunc(func(_ context.Context, cmd GuardCommand) (*GuardDecision, error) {
+			calls.Add(1)
+			return &GuardDecision{Allow: cmd.Attributes["role"] == "admin"}, nil
+		}),
+	}})
+
+	admin := GuardCommand{GroupID: "g1", Action: ActionSessionCreate, Attributes: map[string]string{"role": "admin"}}
+	member := GuardCommand{GroupID: "g1", Action: ActionSessionCreate, Attributes: map[string]string{"role": "member"}}
+	if err := chain.Check(context.Background(), admin); err != nil {
+		t.Fatalf("admin should pass: %v", err)
+	}
+	if err := chain.Check(context.Background(), member); err == nil || err.Status != http.StatusPaymentRequired {
+		t.Fatalf("member should be denied independently of admin cache, got %+v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected one guard evaluation per attribute set, got %d", got)
+	}
+}
+
+func TestGuardCacheKeyCanonicalizesAttributeMaps(t *testing.T) {
+	first := guardCacheKey(0, GuardCommand{
+		GroupID: "g1", Action: ActionSessionCreate,
+		Attributes: map[string]string{"role": "admin", "email": "admin@example.com"},
+	})
+	secondAttributes := map[string]string{}
+	secondAttributes["email"] = "admin@example.com"
+	secondAttributes["role"] = "admin"
+	second := guardCacheKey(0, GuardCommand{
+		GroupID: "g1", Action: ActionSessionCreate, Attributes: secondAttributes,
+	})
+	member := guardCacheKey(0, GuardCommand{
+		GroupID: "g1", Action: ActionSessionCreate,
+		Attributes: map[string]string{"role": "member", "email": "admin@example.com"},
+	})
+	if first != second {
+		t.Fatalf("equivalent attribute maps produced different keys: %q vs %q", first, second)
+	}
+	if first == member {
+		t.Fatal("different command attributes produced the same key")
+	}
+}
+
+func TestGuardSingleflightSeparatesCommandAttributes(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	chain := NewGuardChain([]GuardEntry{{
+		Name:     "role-guard",
+		FailMode: FailModeClosed,
+		Guard: GuardFunc(func(_ context.Context, cmd GuardCommand) (*GuardDecision, error) {
+			calls.Add(1)
+			started <- struct{}{}
+			<-release
+			return &GuardDecision{Allow: cmd.Attributes["role"] == "admin"}, nil
+		}),
+	}})
+
+	admin := GuardCommand{GroupID: "g1", Action: ActionSessionCreate, Attributes: map[string]string{"role": "admin"}}
+	member := GuardCommand{GroupID: "g1", Action: ActionSessionCreate, Attributes: map[string]string{"role": "member"}}
+	results := make(chan *PolicyError, 2)
+	var wg sync.WaitGroup
+	check := func(cmd GuardCommand) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- chain.Check(context.Background(), cmd)
+		}()
+	}
+
+	check(admin)
+	<-started
+	check(member)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		close(release)
+		wg.Wait()
+		t.Fatal("member check was coalesced with the admin singleflight call")
+	}
+	close(release)
+	wg.Wait()
+	var allowed, denied int
+	for range 2 {
+		if err := <-results; err == nil {
+			allowed++
+		} else if err.Status == http.StatusPaymentRequired {
+			denied++
+		}
+	}
+	if allowed != 1 || denied != 1 || calls.Load() != 2 {
+		t.Fatalf("expected independent admin/member calls, allowed=%d denied=%d calls=%d", allowed, denied, calls.Load())
 	}
 }
 

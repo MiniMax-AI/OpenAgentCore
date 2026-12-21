@@ -32,9 +32,9 @@ type GuardCommand struct {
 
 // GuardDecision mirrors doc §Contract-4 1B admission response.
 type GuardDecision struct {
-	Allow      bool                    `json:"allow"`
-	Status     int                     `json:"status,omitempty"`
-	TTLSeconds int                     `json:"ttl_seconds,omitempty"`
+	Allow      bool                      `json:"allow"`
+	Status     int                       `json:"status,omitempty"`
+	TTLSeconds int                       `json:"ttl_seconds,omitempty"`
 	Error      *contracts.APIErrorDetail `json:"error,omitempty"`
 }
 
@@ -100,6 +100,22 @@ type cachedDecision struct {
 	expiresAt time.Time
 }
 
+// guardCacheKey identifies the complete command seen by a guard. Attributes
+// can carry principal or request-scoped policy inputs, so two commands with
+// the same group and action must not share a cached or in-flight decision.
+func guardCacheKey(index int, cmd GuardCommand) string {
+	payload := struct {
+		Index      int               `json:"index"`
+		GroupID    string            `json:"group_id"`
+		Action     string            `json:"action"`
+		Attributes map[string]string `json:"attributes"`
+	}{
+		Index: index, GroupID: cmd.GroupID, Action: cmd.Action, Attributes: cmd.Attributes,
+	}
+	encoded, _ := json.Marshal(payload)
+	return string(encoded)
+}
+
 // GuardChain evaluates ordered admission guards with action filtering, singleflight TTL caching, and fail_mode.
 type GuardChain struct {
 	entries []GuardEntry
@@ -145,7 +161,7 @@ func (c *GuardChain) Check(ctx context.Context, cmd GuardCommand) *PolicyError {
 		if len(entry.On) > 0 && !slices.Contains(entry.On, cmd.Action) {
 			continue
 		}
-		key := fmt.Sprintf("%d|%s|%s", idx, cmd.GroupID, cmd.Action)
+		key := guardCacheKey(idx, cmd)
 		var dec *GuardDecision
 		var err error
 
@@ -388,6 +404,7 @@ func (e *Engine) EnforceSessionSendInput(ctx context.Context, groupID string, ra
 		Attributes: attrs,
 	})
 }
+
 // AcquireSSE enforces concurrent SSE limits per session.
 func (e *Engine) AcquireSSE(sessionID string) (func(), *PolicyError) {
 	if e == nil || e.Limits == nil {
