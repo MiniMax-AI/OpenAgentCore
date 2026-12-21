@@ -36,6 +36,27 @@ async function offeredTools(H, threadId, agent) {
   return { drive, names: catalog.tools.map((t) => t.def.name) };
 }
 
+test('the standard main thread has the native todo list with its configured policy', async () => {
+  const H = await import(coreEntry);
+  const set = { type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } };
+  const agent = { tools: [set] };
+  const main = await offeredTools(H, 'main', agent);
+  assert.ok(main.names.includes('todowrite'));
+  assert.equal((await createPermissions(main.drive, agent, {}).decisions.check({ toolName: 'todowrite' })).behavior, 'ask');
+  assert.ok(!(await offeredTools(H, 'sthr_x', agent)).names.includes('todowrite'));
+  for (const tools of [[], [{ ...set, configs: [{ name: 'todowrite', enabled: false }] }]]) {
+    assert.ok(!(await offeredTools(H, 'main', { tools })).names.includes('todowrite'));
+  }
+  const only = { name: 'todowrite', permission_policy: { type: 'always_allow' } };
+  const limited = { ...set, default_config: { enabled: false }, configs: [only] };
+  assert.ok(!(await offeredTools(H, 'main', { tools: [limited] })).names.includes('todowrite'));
+  assert.ok((await offeredTools(H, 'main', { tools: [{ ...limited, configs: [{ ...only, enabled: true }] }] })).names.includes('todowrite'));
+  const custom = { tools: [set, { type: 'custom', name: 'todowrite' }] };
+  const { drive, names } = await offeredTools(H, 'main', custom);
+  assert.equal(names.filter((n) => n === 'todowrite').length, 1);
+  assert.equal(drive.answeredBy.get('todowrite'), 'caller');
+});
+
 test("a child thread never gets the core's ask_user, which the main thread gets from the toolset without being asked", async () => {
   const H = await import(coreEntry);
   const agent = { name: 'lead', tools: [{ type: 'agent_toolset_20260401', default_config: { permission_policy: { type: 'always_ask' } } }] };

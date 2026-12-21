@@ -135,7 +135,8 @@ An agent has the tools its definition lists, and no others:
 
 - `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
   `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
-  a host. On `mcode` it also gives the main thread the [task tools](#child-threads).
+  a host. On `mcode` it also gives the main thread `todowrite` for the session's task
+  list and the [task tools](#child-threads) for delegation.
 - `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
   entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
   MiniMax Code can defer large catalogs. `tool_search` finds deferred tools and

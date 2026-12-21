@@ -818,6 +818,21 @@ test('an unrequested error stays in context and a later call cannot claim a prev
   await assert.rejects(createCallLedger(drive).facts('tu'), /earlier turn/);
 });
 
+test('a committed native list survives a catalog change before the history append', async () => {
+  const { drive, calls } = recordingDrive();
+  const details = { todos: [{ content: 'Review', status: 'pending', priority: 'high' }] };
+  drive.ports.log.toolUse = async () => ({ threadId: 'main', type: 'agent.tool_use', seq: 2, body: { tool_name: 'todowrite' } });
+  drive.ports.log.getToolResult = async () => ({ result: { content: [{ type: 'text', text: 'success' }], core: { details } } });
+  drive.ports.log.events.now = async () => 4;
+  const message = { role: 'assistant', content: [{ type: 'toolCall', name: 'todowrite', id: 'tu' }] };
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  await recoverCatalogResults(drive, { revision: 1, records: [{ seq: 1, record: { message } }] }, sink);
+  assert.equal(calls.appendContext.length, 1);
+  const [event] = calls.appendContext[0].events;
+  assert.equal(event.type, 'agent.tool_result');
+  assert.deepEqual(event.body.record.message.details, details);
+});
+
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
   const { drive, calls } = recordingDrive();
   drive.mcpCalls = new Set(['tu_1']);

@@ -55,7 +55,7 @@ export function createCallLedger(drive) {
     },
     async request(toolUseId, name, input, permission) {
       const server = drive.mcpServerOf?.get(name);
-      const inProcess = name === 'skill' || name === 'web_fetch' || name === 'tool_search' || server !== undefined || TASK_TOOL_NAMES.has(name);
+      const inProcess = name === 'skill' || name === 'web_fetch' || name === 'tool_search' || name === 'todowrite' || server !== undefined || TASK_TOOL_NAMES.has(name);
       const inserted = await ports.writer.requestTool({
         type: server !== undefined ? 'agent.mcp_tool_use' : 'agent.tool_use',
         affects: '',

@@ -720,6 +720,35 @@ func TestMcodeApprovalSuperseded(t *testing.T) {
 	}
 }
 
+func TestMcodeTodoAfterCrash(t *testing.T) {
+	sentinel := filepath.Join(t.TempDir(), "crash")
+	t.Setenv("OAC_MCODE_CRASH_AT", "C9") // Result stored, history still missing.
+	t.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+	model := startScriptedModel(t)
+	in := newInstallation(t)
+	mcodeDriverEngine(in)
+	in.start("mcode")
+	sid := mcodeAgentSession(in, model, "[todos]")
+	in.waitFor(sid, `"end_turn"`)
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatal("the driver did not crash after writing the list")
+	}
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var requests, dispatches, snapshots int
+	err = db.QueryRow(`SELECT
+		COUNT(IF(type = 'agent.tool_use', 1, NULL)),
+		COUNT(JSON_EXTRACT(body, '$.dispatch')),
+		COUNT(IF(JSON_UNQUOTE(JSON_EXTRACT(body, '$.record.message.details.todos[0].content')) = 'Review draft', 1, NULL))
+		FROM events WHERE session_id = ? AND type IN ('agent.tool_use', 'agent.tool_result')`, sid).Scan(&requests, &dispatches, &snapshots)
+	if err != nil || requests != 1 || dispatches != 0 || snapshots != 1 {
+		t.Fatalf("todo requests %d, sandbox dispatches %d, history snapshots %d: %v", requests, dispatches, snapshots, err)
+	}
+}
+
 func TestMcodeToolSearchWithoutMCP(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
@@ -741,7 +770,7 @@ func TestMcodeToolSearchWithoutMCP(t *testing.T) {
 	}
 	gated := map[string]bool{
 		"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true,
-		"task": true, "task_append": true, "task_query": true, "task_output": true, "task_stop": true,
+		"task": true, "task_append": true, "task_query": true, "task_output": true, "task_stop": true, "todowrite": true,
 	}
 	builtFromHostPorts := map[string]bool{"ask_user": true}
 	for name := range offered {

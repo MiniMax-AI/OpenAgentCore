@@ -125,6 +125,7 @@ fs.writeFileSync(
     `export * from ${JSON.stringify(path.join(root, 'packages/harness/src/index.ts'))};`,
     `export const taskRoles = ${JSON.stringify(taskRoles)};`,
     `export { LocalSkillTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-skill.ts'))};`,
+    `export { LocalTodoWriteTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-todowrite.ts'))};`,
     `export { LocalWebFetchTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-webfetch.ts'))};`,
     `export { toRuntimeTool } from ${JSON.stringify(path.join(root, 'packages/agent-core/src/tools/bind.ts'))};`,
     `export { LocalTaskTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-task.ts'))};`,

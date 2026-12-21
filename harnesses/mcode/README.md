@@ -32,6 +32,10 @@ The engine declares `custom_tools.v1`, `submit_custom_tool_result.v1`, `mcp.v1`,
 
 - The agent's skills, as an `<available_skills>` catalog in the system prompt and
   the core's `skill` tool, which names where the dispatcher mounts the files.
+- The main thread's `todowrite` tool for tracking multi-step work. Each call
+  replaces the list. An empty list clears it. The core reads progress from
+  session history across driver restarts. A configured tool of the same
+  name keeps its existing route.
 - `web_fetch` from the toolset, over OAC's own fetcher, honouring the networking,
   the toolset's `allowed_domains` and the ask policy.
 - The tools of each MCP server an `mcp_toolset` names, less the ones it turns off,
