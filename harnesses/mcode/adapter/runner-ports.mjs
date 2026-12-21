@@ -1,10 +1,10 @@
 // The OAC-side ports the adapter uses, scoped to one drive. Every call carries the drive's
-// scope_id and is rejected once the drive is fenced (a hold, an approval pause, a cancel), so a
+// scope_id and is rejected once the drive is fenced (a hold, an input pause, a cancel), so a
 // stale drive never reaches OAC. These are thin wrappers over the stdio peer's `runner.*` methods.
 import { OwnershipLostError } from './rpc.mjs';
 
 export function createRunnerPorts(peer, drive) {
-  // Reads and writes reject once the drive is fenced (a hold, an approval pause, a cancel) so a
+  // Reads and writes reject once the drive is fenced (a hold, an input pause, a cancel) so a
   // stale drive never reaches OAC, and ride on detach so a cancel or abandon aborts in flight; an
   // interrupt leaves detach live so the adapter can settle the interrupted calls.
   const rpc = async (method, params = {}, signal = drive.detach.signal) => {

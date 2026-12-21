@@ -1,4 +1,4 @@
-import { waitForUser, supersededByUser } from './approvals.mjs';
+import { waitForUser, supersededByUser } from './wait-for-user.mjs';
 import { toToolResult } from './calls.mjs';
 
 const SUPERSEDED = 'Tool call superseded by user input.';
@@ -12,8 +12,11 @@ export function customToolEntries(agent) {
 export function createClientTool(entry, drive, ledger) {
   const name = entry.name;
   return {
+    // A caller tool (even one named task_output) is never a native runtime tool.
+    source: 'configured',
     def: {
       name,
+      loading: 'default',
       description: entry.description || '',
       schema: entry.input_schema || { type: 'object', properties: {} },
       executionMode: 'parallel',
