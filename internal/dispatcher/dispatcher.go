@@ -624,17 +624,14 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	// wait rather than a reclaim window per attempt. keepClaim holds the lease throughout.
 	var inst *contracts.SandboxInstance
 	startCtx := sandbox.WithStartRetries(handoffCtx)
+	createCalls := 0
 	for attempt := 0; ; attempt++ {
 		attemptTimeout := startTimeout
 		if left := sandboxStartBudget - time.Since(createStart); left < attemptTimeout {
 			attemptTimeout = left
 		}
-		attemptCtx := startCtx
+		createCtx, createCancel := context.WithTimeout(startCtx, attemptTimeout)
 		var sbSpan *telemetry.Span
-		if d.cfg.Telemetry != nil {
-			attemptCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(startCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
-		}
-		createCtx, createCancel := context.WithTimeout(attemptCtx, attemptTimeout)
 		var got *contracts.SandboxInstance
 		var cErr error
 		if prepare != nil {
@@ -644,6 +641,11 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			}
 		}
 		if cErr == nil {
+			if d.cfg.Telemetry != nil {
+				createCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(createCtx, "ma.sandbox.create",
+					"ma.session_id", work.SessionID, "ma.sandbox.attempt", strconv.Itoa(createCalls))
+			}
+			createCalls++
 			got, cErr = d.provider.Create(createCtx, createOpts)
 		}
 		createCancel()
@@ -652,7 +654,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			startKind = got.StartKind
 		}
 		if sbSpan != nil {
-			sbSpan.SetAttr("ma.sandbox.attempt", strconv.Itoa(attempt))
 			if cErr != nil {
 				sbSpan.SetAttr("ma.sandbox.outcome", "error")
 			} else {
@@ -861,7 +862,13 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		return
 	}
 
-	if err := d.wq.Ack(handoffCtx, work.WorkID, d.cfg.Owner); err != nil {
+	// A renewal can report a lost claim while a successful Ack is in flight.
+	err = d.wq.Ack(handoffCtx, work.WorkID, d.cfg.Owner)
+	stopKeep()
+	if err == nil && isShared {
+		err = context.Cause(slotCtx)
+	}
+	if err != nil {
 		cancelClaim(err)
 		handoffCancel()
 		_ = handle.Kill(context.Background())
@@ -870,7 +877,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		cleanupVM(inst.InstanceRef, "failed", err.Error())
 		return
 	}
-	stopKeep()
 	handoffCancel()
 
 	// Wait until worker exits (idle / lost / stopped / crash) or Dispatcher shuts down.

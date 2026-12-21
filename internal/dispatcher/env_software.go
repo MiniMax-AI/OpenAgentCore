@@ -183,10 +183,15 @@ func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, ca
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	expiry := time.AfterFunc(window-time.Since(since), func() { cancelSlot(contracts.ErrOwnershipLost) })
+	expire := func() { cancelSlot(contracts.ErrOwnershipLost) }
+	expiry := time.AfterFunc(window-time.Since(since), expire)
 	go func() {
 		defer close(done)
-		defer expiry.Stop()
+		defer func() {
+			if !expiry.Stop() {
+				expire() // The timer fired but its callback may not have run yet.
+			}
+		}()
 		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
@@ -196,11 +201,11 @@ func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, ca
 			case <-t.C:
 				sent := time.Now()
 				err := d.wq.Ack(ctx, work.WorkID, d.cfg.Owner)
-				if ctx.Err() != nil {
-					return
-				}
 				if errors.Is(err, contracts.ErrOwnershipLost) {
 					cancelSlot(err)
+					return
+				}
+				if ctx.Err() != nil {
 					return
 				}
 				if err != nil {

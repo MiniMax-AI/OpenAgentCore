@@ -20,6 +20,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/testmysql"
 )
 
@@ -646,6 +647,39 @@ func TestClaimLostDuringInstallOnlyDetaches(t *testing.T) {
 	})
 }
 
+type delayedHandoff struct {
+	softwareQueue
+	calls atomic.Int32
+}
+
+func (q *delayedHandoff) Ack(context.Context, string, string) error {
+	switch q.calls.Add(1) {
+	case 1:
+		return nil // initial claim
+	case 2:
+		time.Sleep(2 * claimKeepEvery)
+		return nil // delayed handoff response
+	default:
+		return contracts.ErrOwnershipLost
+	}
+}
+
+type sharedWorker struct{ sharedSoftwareProvider }
+
+func (*sharedWorker) ExecStream(context.Context, string, contracts.ExecStreamSpec, io.Writer, io.Writer) (contracts.ExecHandle, error) {
+	return scriptHandle{}, nil
+}
+
+func TestLateHandoffAckCannotReviveALostClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &sharedWorker{}
+		softwareDispatcher(t, &delayedHandoff{}, p).handleWorkItem(t.Context(), semverWork())
+		if len(p.removed) != 1 || p.removed[0] != "detach "+p.creates[0].SandboxName {
+			t.Fatalf("stale holder: cleanup=%v", p.removed)
+		}
+	})
+}
+
 func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -661,7 +695,14 @@ func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
 	for _, previous := range []string{"", "another-home"} {
 		q := &failRecorder{}
 		work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x", PreviousHome: previous}
-		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), work)
+		d := softwareDispatcher(t, q, p)
+		d.cfg.Telemetry = telemetry.New(telemetry.Config{ServiceName: "dispatcher"})
+		d.handleWorkItem(t.Context(), work)
+		spans := d.cfg.Telemetry.Tracer.RecentSpansForSession(work.SessionID, nil)
+		// A failed move never reaches Create.
+		if previous != "" && len(spans) != 0 || previous == "" && (len(spans) != 1 || spans[0].Attributes["ma.sandbox.attempt"] != "0") {
+			t.Fatalf("previous=%q: unexpected create spans %v", previous, spans)
+		}
 		if calls.Load() != 1 || len(q.calls) != 1 || !strings.Contains(q.calls[0][2], "no capacity") {
 			t.Fatalf("previous=%q: want just the startup probe and one failure, got calls=%d failures=%v", previous, calls.Load(), q.calls)
 		}
