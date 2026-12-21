@@ -164,14 +164,15 @@ func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []san
 func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, cancelSlot context.CancelCauseFunc) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	every := claimKeepEvery
-	if d.cfg.ReclaimOlderThanMs > 0 {
-		if frac := time.Duration(d.cfg.ReclaimOlderThanMs/claimKeepFraction) * time.Millisecond; frac >= claimKeepFloor && frac < every {
-			every = frac
-		}
-	}
+	// A renewal can hang longer than the claim. Stop before another dispatcher
+	// may take over, even if no response has arrived. A short outage can recover
+	// on the next tick. Count only time guaranteed since the request was sent.
+	window := time.Duration(min(d.cfg.HandoffWaitMs, d.cfg.ReclaimOlderThanMs, contracts.DefaultWorkLeaseMs)) * time.Millisecond
+	every := min(claimKeepEvery, max(claimKeepFloor, window/time.Duration(claimKeepFraction)))
+	expiry := time.AfterFunc(window, func() { cancelSlot(contracts.ErrOwnershipLost) })
 	go func() {
 		defer close(done)
+		defer expiry.Stop()
 		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
@@ -179,13 +180,23 @@ func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, ca
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := d.wq.Ack(ctx, work.WorkID, d.cfg.Owner); err != nil && ctx.Err() == nil {
-					if errors.Is(err, contracts.ErrOwnershipLost) {
-						cancelSlot(err)
-						return
-					}
-					d.reportErr(fmt.Errorf("keep work claim (%s): %w", work.WorkID, err))
+				sent := time.Now()
+				err := d.wq.Ack(ctx, work.WorkID, d.cfg.Owner)
+				if ctx.Err() != nil {
+					return
 				}
+				if errors.Is(err, contracts.ErrOwnershipLost) {
+					cancelSlot(err)
+					return
+				}
+				if err != nil {
+					d.reportErr(fmt.Errorf("keep work claim (%s): %w", work.WorkID, err))
+					continue
+				}
+				if !expiry.Stop() {
+					return
+				}
+				expiry.Reset(window - time.Since(sent))
 			}
 		}
 	}()

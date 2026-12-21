@@ -507,23 +507,30 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	patches = appendMemoryMountPatches(patches, work.Spec.MemoryMounts)
 	patches = appendSkillMountPatches(patches, work.Spec.SkillMounts)
 
-	// A session that arrives from another home has none of its files here. If it lived here
-	// once before, what it left is out of date, so the workspace starts empty as it is told.
+	// A session that arrives from another home must not reuse stale files here.
 	moved := work.PreviousHome != "" && work.PreviousHome != d.cfg.PollScope.Home
-	if moved {
-		if err := d.clearWorkspace(slotCtx, work.SessionID, volRef); err != nil {
-			d.reportErr(fmt.Errorf("clear old workspace %s: %w", volRef, err))
-			cleanupVM("", "failed", err.Error())
-			return
+	prepare := func(ctx context.Context) error {
+		if moved {
+			if err := d.clearWorkspace(ctx, work.SessionID, volRef); err != nil {
+				return fmt.Errorf("clear old workspace %s: %w", volRef, err)
+			}
 		}
+		if ve, ok := d.provider.(sandbox.VolumeEnsurer); ok {
+			if err := ve.EnsureVolume(ctx, volRef, d.cfg.VolumeQuotaMiB); err != nil {
+				return fmt.Errorf("ensure volume %s: %w", volRef, err)
+			}
+		}
+		return nil
 	}
-
-	if ve, ok := d.provider.(sandbox.VolumeEnsurer); ok {
-		if err := ve.EnsureVolume(slotCtx, volRef, d.cfg.VolumeQuotaMiB); err != nil {
-			d.reportErr(fmt.Errorf("ensure volume %s: %w", volRef, err))
+	// A shared instance is itself the volume. Its lookup can be cooling down
+	// and belongs inside the same claim and retry budget as Create.
+	if !isShared {
+		if err := prepare(slotCtx); err != nil {
+			d.reportErr(err)
 			cleanupVM("", "failed", err.Error())
 			return
 		}
+		prepare = nil
 	}
 
 	stopKeep := d.keepClaim(slotCtx, work, cancelClaim)
@@ -611,7 +618,17 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			attemptCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(startCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
 		}
 		createCtx, createCancel := context.WithTimeout(attemptCtx, attemptTimeout)
-		got, cErr := d.provider.Create(createCtx, createOpts)
+		var got *contracts.SandboxInstance
+		var cErr error
+		if prepare != nil {
+			cErr = prepare(createCtx)
+			if cErr == nil {
+				prepare = nil
+			}
+		}
+		if cErr == nil {
+			got, cErr = d.provider.Create(createCtx, createOpts)
+		}
 		createCancel()
 		startKind := contracts.SandboxStartNew
 		if cErr == nil && got != nil && got.StartKind != "" {

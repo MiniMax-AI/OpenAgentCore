@@ -509,7 +509,11 @@ type renewalQueue struct {
 	err error
 }
 
-func (q *renewalQueue) Ack(context.Context, string, string) error { return q.err }
+func (q *renewalQueue) Ack(context.Context, string, string) error {
+	err := q.err
+	q.err = nil
+	return err
+}
 
 func TestStartRetryStopsWhenTheClaimIsLost(t *testing.T) {
 	for _, lost := range []bool{false, true} {
@@ -535,6 +539,25 @@ func TestStartRetryStopsWhenTheClaimIsLost(t *testing.T) {
 			}
 		})
 	}
+}
+
+type blockedRenewal struct{ failRecorder }
+
+func (*blockedRenewal) Ack(ctx context.Context, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRetryStopsBeforeAnUnansweredRenewalCanLoseTheClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &blockedRenewal{}
+		p := &countingRefuser{err: startCooldown(50 * time.Second)}
+		start := time.Now()
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+		if p.calls.Load() != 1 || len(q.calls) != 0 || time.Since(start) >= time.Duration(defaultReclaimMs)*time.Millisecond {
+			t.Fatalf("stale holder: attempts=%d failures=%v elapsed=%v", p.calls.Load(), q.calls, time.Since(start))
+		}
+	})
 }
 
 type sharedSoftwareProvider struct{ softwareProvider }
@@ -569,15 +592,13 @@ func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := &failRecorder{}
-	work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x"}
-	NewWithStateStore(Config{}, q, p, table).handleWorkItem(t.Context(), work)
-	if calls.Load() != 1 || len(q.calls) != 1 || !strings.Contains(q.calls[0][2], "no capacity") {
-		t.Fatalf("want just the startup probe and one failure, got calls=%d failures=%v", calls.Load(), q.calls)
+	for _, previous := range []string{"", "another-home"} {
+		q := &failRecorder{}
+		work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x", PreviousHome: previous}
+		softwareDispatcher(t, q, p).handleWorkItem(t.Context(), work)
+		if calls.Load() != 1 || len(q.calls) != 1 || !strings.Contains(q.calls[0][2], "no capacity") {
+			t.Fatalf("previous=%q: want just the startup probe and one failure, got calls=%d failures=%v", previous, calls.Load(), q.calls)
+		}
 	}
 }
 
