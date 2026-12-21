@@ -11,6 +11,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -197,6 +198,29 @@ func (w *fallbackWorld) answeredBy(sid string) []string {
 	return out
 }
 
+func (w *fallbackWorld) checkSwitchTrace(sid, from, to, reason, retries, status string, want int) {
+	w.in.t.Helper()
+	trace := w.in.call("GET", "/v1/sessions/"+sid+"/trace", nil, 200)
+	n := 0
+	for _, raw := range trace["spans"].([]any) {
+		span := raw.(map[string]any)
+		a, _ := span["attributes"].(map[string]any)
+		if a["fallback_model"] == nil {
+			continue
+		}
+		n++
+		delay, err := strconv.ParseInt(fmt.Sprint(a["switch_delay_ms"]), 10, 64)
+		if span["status"] != "error" || !strings.Contains(fmt.Sprint(span["output_preview"]), reason) ||
+			a["model_alias"] != from || a["fallback_model"] != to || a["primary_retries"] != retries ||
+			a["fallback_result"] != status || err != nil || delay < 0 {
+			w.in.t.Errorf("unexpected switch details: %v", span)
+		}
+	}
+	if n != want {
+		w.in.t.Errorf("switch details on %d requests, want %d", n, want)
+	}
+}
+
 func TestFallbackModelOnEachEngine(t *testing.T) {
 	for _, row := range engineRows {
 		t.Run(row.id, func(t *testing.T) {
@@ -229,6 +253,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				if got, want := w.answeredBy(sid), []string{"up", "up"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("answered by %q, want %q", got, want)
 				}
+				w.checkSwitchTrace(sid, "down", "up", "500", "1", "ok", 2)
 				got, err := modelRequests(in, sid)
 				if want := "[down:1 error down:2 error up:1 success down:1 error down:2 error up:1 success]"; err != nil || fmt.Sprint(got) != want {
 					t.Errorf("model requests %v, %v, want %s", got, err, want)
@@ -237,7 +262,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 
 			t.Run("a primary that refuses the credentials is left at once", func(t *testing.T) {
 				w.useSubtest(t)
-				primary, backup := newModelGate(t, w.scripted, failsWith(401)), newModelGate(t, w.scripted, answers)
+				primary, backup := newModelGate(t, w.scripted, failsWith(401)), newModelGate(t, w.scripted, firstFail(1, 500))
 				w.model("denied", "denied", primary, nil)
 				w.model("up401", "up401", backup, nil)
 				sid := w.session(w.agent("a401", "denied", "up401", nil), "[remember:FB401]")
@@ -247,6 +272,10 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				}
 				if got, want := w.switches(sid), []string{"denied->up401"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("switches %q, want %q", got, want)
+				}
+				w.checkSwitchTrace(sid, "denied", "up401", "401", "0", "ok", 1)
+				if backup.posts() != 2 {
+					t.Errorf("the fallback made %d attempts, want 2", backup.posts())
 				}
 			})
 
@@ -279,6 +308,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				if got, want := w.switches(sid), []string{"down2->denied2"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("switches %q, want %q", got, want)
 				}
+				w.checkSwitchTrace(sid, "down2", "denied2", "500", "1", "error", 1)
 			})
 
 			if row.subagents {
@@ -298,6 +328,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 					if childDown.posts() != 1 || childUp.posts() == 0 {
 						t.Errorf("the child sent %d requests to its model and %d to its fallback", childDown.posts(), childUp.posts())
 					}
+					w.checkSwitchTrace(sid, "childdown", "childup", "401", "0", "ok", 1)
 				})
 			}
 
@@ -309,6 +340,7 @@ func TestFallbackModelOnEachEngine(t *testing.T) {
 				w.model("same-b", "same", backup, map[string]any{"thinking_level": "low"})
 				sid := w.session(w.agent("same", "same-a", "same-b", nil), "run it")
 				in.waitFor(sid, "TOOL_RESULT toolu_same1 error=false: SAMEOK")
+				w.checkSwitchTrace(sid, "same-a", "same-b", "500", "1", "ok", 1)
 				sent := backup.sent()
 				if len(sent) == 0 {
 					t.Fatal("the fallback was never asked")
