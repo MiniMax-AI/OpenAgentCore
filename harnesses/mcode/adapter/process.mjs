@@ -11,7 +11,7 @@ import { createHistorySink } from './history.mjs';
 import { createEventPorts } from './events.mjs';
 import { newDrive, runDrive } from './drive.mjs';
 import { createApproval } from './approvals.mjs';
-import { disclosureToolGuard } from './disclosure.mjs';
+import { createCallLedger } from './calls.mjs';
 import { OwnershipLostError } from './rpc.mjs';
 import { submitCustomToolResult } from './runtime/custom_tools.mjs';
 
@@ -39,8 +39,15 @@ export async function createEngine({ peer, corePath, logOp = () => {} }) {
       // Selects the command-line product policy, so the permission port sees the core's own
       // tools (read/write/edit/bash/grep/glob) instead of the Desktop policy's bypass.
       cliProductPolicy: true,
-      // Refuse the two disclosure tools the core always exposes (tool_search, mcp_invoke).
-      toolPolicyGuard: disclosureToolGuard(),
+      // The core builds and runs tool_search itself. Log its request here so
+      // the public result has a matching call, just like a host-provided tool.
+      toolPolicyGuard: {
+        beforeToolCall: async ({ turn, toolContext: { toolCall, args } }) => {
+          if (toolCall.name !== 'tool_search') return;
+          const drive = getDriveForCoreSession(turn.sessionId);
+          if (drive.searchPermission === 'allow') await createCallLedger(drive).request(toolCall.id, toolCall.name, args, 'allow');
+        },
+      },
       // Give each assistant message a display id equal to its record's message_id, so a streamed
       // chunk's msg_id matches the committed event's id and the live previews share ids with the
       // final agent.message and agent.thinking events.

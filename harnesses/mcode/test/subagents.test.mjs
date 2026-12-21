@@ -2,34 +2,38 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { withoutChildBlockedTools, CHILD_BLOCKED_TOOLS, callableRefs, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
+import { callableRefs, resolveCallables, taskAgent, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
 import { buildRunScope } from '../adapter/scope.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { newDrive } from '../adapter/drive.mjs';
 import { createOpsCompute } from '../adapter/compute.mjs';
 
 const coreEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
-const tool = (name) => ({ def: { name }, impl: { execute: async () => ({}) } });
 
-test('a child thread never gets task, task_append, todowrite or ask_user, whatever offers them', () => {
-  const offered = ['read', 'bash', 'task', 'task_append', 'task_output', 'todowrite', 'ask_user', 'web_fetch'].map(tool);
-  const child = { ref: { sessionId: 's', threadId: 'sthr_x' } };
-  const main = { ref: { sessionId: 's', threadId: 'main' } };
-  assert.deepEqual(
-    withoutChildBlockedTools(child, offered).map((t) => t.def.name),
-    ['read', 'bash', 'task_output', 'web_fetch'],
-  );
-  assert.deepEqual(withoutChildBlockedTools(main, offered).map((t) => t.def.name), offered.map((t) => t.def.name));
-  assert.deepEqual([...CHILD_BLOCKED_TOOLS].sort(), ['ask_user', 'task', 'task_append', 'todowrite']);
+test('a child thread never gets task, task_append, todowrite or ask_user, whatever offers them', async () => {
+  const H = await import(coreEntry);
+  const offered = ['read', 'bash', 'task', 'task_append', 'task_output', 'todowrite', 'ask_user', 'web_fetch'];
+  const agent = { tools: offered.map((name) => ({ type: 'custom', name })) };
+  const child = await offeredTools(H, 'sthr_x', agent);
+  assert.deepEqual(child.names.filter((n) => offered.includes(n)), ['read', 'bash', 'task_output', 'web_fetch']);
+  const main = await offeredTools(H, 'main', agent);
+  assert.deepEqual(main.names.filter((n) => offered.includes(n)), offered);
 });
 
 async function offeredTools(H, threadId, agent) {
   const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: threadId });
-  drive.ports = { session: { getNetworking: async () => ({ type: 'unrestricted' }) } };
-  drive.callables = [];
+  drive.ports = {
+    session: { getNetworking: async () => ({ type: 'unrestricted' }) },
+    agents: { getAgent: async ({ id }) => ({ name: id, model: { id: 'm1' } }) },
+  };
+  drive.H = H;
   const scope = buildRunScope({ H, drive, agent, historyProvider: {}, facade: {}, compute: createOpsCompute(drive, 'unrestricted'), ledger: {}, approval: {} });
   const { tools } = await scope.host.tools.contribute({});
-  return { drive, names: H.withUserQuestionTools(tools).nativeTools.map((t) => t.def.name) };
+  const catalog = H.buildLocalTurnToolCatalog({
+    sessionId: 'sess', sources: H.withUserQuestionTools(tools), skillReceipts: H.createSkillReceiptStore(),
+    llmModel: { provider: 'anthropic', id: 'm', contextWindow: 200000 },
+  });
+  return { drive, names: catalog.tools.map((t) => t.def.name) };
 }
 
 test("a child thread never gets the core's ask_user, which the main thread gets from the toolset without being asked", async () => {
@@ -45,6 +49,39 @@ test("a child thread never gets the core's ask_user, which the main thread gets 
   assert.ok(!off.names.includes('ask_user'), 'the toolset turns it off');
 });
 
+test('custom names cannot change the approval policy of an active built-in or replace a gateway', async () => {
+  const H = await import(coreEntry);
+  const type = 'agent_toolset_20260401';
+  const set = { type, default_config: { permission_policy: { type: 'always_ask' } } };
+  const custom = (name) => ({ type: 'custom', name });
+  const agent = { tools: [set, custom('bash'), custom('WRITE')] };
+  const { drive } = await offeredTools(H, 'main', agent);
+  for (const name of ['bash', 'write']) {
+    assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: name })).behavior, 'ask');
+  }
+  const gateways = await offeredTools(H, 'main', { tools: [set, custom('tool_search'), custom('mcp_invoke')] });
+  for (const name of ['tool_search', 'mcp_invoke']) {
+    assert.equal(gateways.names.filter((n) => n === name).length, 1);
+    assert.ok(!gateways.drive.answeredBy.has(name));
+  }
+  const standalone = await offeredTools(H, 'main', { tools: [custom('bash')] });
+  assert.equal(standalone.drive.answeredBy.get('bash'), 'caller');
+});
+
+test('catalog search follows the toolset even though the core always advertises it', async () => {
+  const H = await import(coreEntry);
+  const type = 'agent_toolset_20260401';
+  for (const [tools, expected] of [
+    [[], 'deny'], [[{ type, default_config: { enabled: false } }], 'deny'],
+    [[{ type, configs: [{ name: 'tool_search', enabled: false }] }], 'deny'],
+    [[{ type, default_config: { permission_policy: { type: 'always_ask' } } }], 'ask'],
+    [[{ type }], 'allow'],
+  ]) {
+    const { drive } = await offeredTools(H, 'main', { tools });
+    assert.equal((await createPermissions(drive, { tools }, {}).decisions.check({ toolName: 'tool_search' })).behavior, expected);
+  }
+});
+
 test('the callable agents are the ones the multiagent block lists, or the agent itself', () => {
   const pinned = [{ type: 'agent', id: 'agent_a', version: 2 }, { type: 'self' }];
   assert.deepEqual(callableRefs({ multiagent: { type: 'coordinator', agents: pinned } }), pinned);
@@ -52,7 +89,88 @@ test('the callable agents are the ones the multiagent block lists, or the agent 
   assert.deepEqual(callableRefs({ multiagent: { type: 'multiagent_20261001', subagents: { type: 'disabled', predefined_agents: pinned } } }), []);
   assert.deepEqual(callableRefs({ multiagent: { type: 'multiagent_20261001' } }), [{ type: 'self' }]);
   assert.deepEqual(callableRefs({ tools: [{ type: 'multiagent_20261001' }] }), [{ type: 'self' }]);
-  assert.deepEqual(callableRefs({ tools: [{ type: 'agent_toolset_20260401' }] }), []);
+});
+
+test('the standard toolset delegates by default and keeps exclusions and approvals', async () => {
+  const H = await import(coreEntry);
+  const type = 'agent_toolset_20260401';
+  const tools = [{ type, default_config: { permission_policy: { type: 'always_ask' } }, configs: [{ name: 'task_stop', enabled: false }] }];
+  const { drive, names } = await offeredTools(H, 'main', { tools });
+  assert.ok(names.includes('task') && !names.includes('task_stop'));
+  assert.equal((await createPermissions(drive, { tools }, {}).decisions.check({ toolName: 'task' })).behavior, 'ask');
+  for (const agent of [
+    {}, { tools: [] }, { tools: [{ type, default_config: { enabled: false } }] },
+    { tools: [{ type, default_config: { enabled: false }, configs: [{ name: 'task', permission_policy: { type: 'always_allow' } }] }] },
+    { tools: [{ type, configs: [{ name: 'task', enabled: false }] }] },
+    { tools, multiagent: { type: 'multiagent_20261001', subagents: { type: 'disabled' } } },
+  ]) {
+    const off = await offeredTools(H, 'main', agent);
+    assert.ok(!off.names.some((name) => name.startsWith('task')), JSON.stringify(agent));
+  }
+  for (const name of ['task', 'TASK']) {
+    const custom = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name }] });
+    assert.deepEqual(custom.names.filter((n) => /^task/i.test(n)), [name]);
+    const output = await offeredTools(H, 'main', { tools: [...tools, { type: 'custom', name: name + '_output' }] });
+    assert.ok(output.names.includes('task') && !output.names.includes('task_append'));
+    assert.deepEqual(output.names.filter((n) => /^task_output$/i.test(n)), [name + '_output']);
+  }
+  const coordinator = await offeredTools(H, 'main', {
+    multiagent: { type: 'coordinator', agents: [{ type: 'agent', id: 'helper' }] },
+    tools: [{ type: 'custom', name: 'task_stop' }],
+  });
+  assert.ok(coordinator.names.includes('task') && coordinator.names.includes('task_output'));
+  assert.equal(coordinator.names.filter((n) => n === 'task_stop').length, 1);
+  const fg = await offeredTools(H, 'main', { tools: [{ type, configs: [{ name: 'task_output', enabled: false }] }] });
+  assert.ok(fg.names.includes('task') && !fg.names.includes('task_append') && !fg.names.includes('task_output'));
+});
+
+test('native roles use the pinned agent without granting new tools or duplicating the session suffix', async () => {
+  const H = await import(coreEntry);
+  const agent = {
+    name: 'lead', id: 'agent_a', version: 3, system: 'PARENT', model: { id: 'm1' }, fallback_model: { id: 'm2' },
+    tools: [{ type: 'agent_toolset_20260401', configs: [
+      { name: 'edit', enabled: false }, { name: 'read', permission_policy: { type: 'always_ask' } },
+      { name: 'web_fetch', allowed_domains: ['example.com'] },
+    ] }, { type: 'custom', name: 'publish' }, { type: 'mcp_toolset', mcp_server_name: 'external' }],
+  };
+  const { drive, started } = stubDrive({});
+  drive.H = H;
+  const roles = await resolveCallables(drive, agent, ['bash', 'read']);
+  assert.deepEqual(roles.map((c) => c.name), ['explore', 'worker', 'verifier']);
+  const [task] = createTaskTools(H, drive, { ...agent, system: 'PARENT SUFFIX' }, roles);
+  assert.deepEqual(Object.keys(task.def.schema.properties).sort(), ['agent_name', 'description', 'prompt', 'run_in_background']);
+  assert.match(task.def.description, /- explore — .*without a shell/);
+  assert.match(task.def.description, /- explore — .*Available tools — read\./);
+  assert.match(task.def.description, /- worker — .*Available tools — read, bash\./);
+  const missing = await task.impl.execute({ toolCallId: 'custom', sessionId: 's', canConsumeBackgroundTaskOutput: true },
+    { agent_name: 'agent:worker', description: 'd', prompt: 'p', run_in_background: true });
+  assert.match(missing.text, /Unknown agent: agent:worker/);
+  assert.equal(started.length, 0);
+  for (const role of roles) {
+    const ctx = { toolCallId: role.name, sessionId: 's', canConsumeBackgroundTaskOutput: true };
+    await task.impl.execute(ctx, { description: 'd', prompt: 'p', agent_name: role.name, run_in_background: true });
+    const [threadId, body] = started.at(-1);
+    assert.equal(body.agent, undefined);
+    drive.ports.log.events = { byDedupe: async () => ({ body }) };
+    const child = await taskAgent({ ...drive, ref: { sessionId: 's', threadId } }, { ...agent, system: 'PARENT SUFFIX' });
+    assert.equal(drive.hasChildren, true);
+    assert.equal(child.name, role.name);
+    assert.equal(child.system, 'PARENT SUFFIX\n\n' + role.system);
+    assert.equal(child.model.id, 'm1');
+    assert.equal(child.fallback_model.id, 'm2');
+    assert.deepEqual(child.tools.map((t) => t.type), ['agent_toolset_20260401']);
+    assert.deepEqual(child.tools[0].configs.find((c) => c.name === 'web_fetch').allowed_domains, ['example.com']);
+    const { names, drive: childDrive } = await offeredTools(H, 'sthr_x', child);
+    assert.equal((await createPermissions(childDrive, child, {}).decisions.check({ toolName: 'tool_search' })).behavior, 'allow');
+    assert.equal(names.includes('write'), role.name === 'worker');
+    assert.equal(names.includes('bash'), role.name !== 'explore');
+    assert.ok(!names.some((n) => n.startsWith('task') || n === 'edit' || n === 'ask_user'));
+    assert.equal((await createPermissions(drive, child, {}).decisions.check({ toolName: 'read' })).behavior, 'ask');
+  }
+  agent.tools[0].configs.push({ name: 'tool_search', enabled: false });
+  const restricted = await taskAgent({ ...drive, ref: { sessionId: 's', threadId: 'sthr_verifier' } }, agent);
+  const offered = await offeredTools(H, 'sthr_verifier', restricted);
+  assert.equal((await createPermissions(offered.drive, restricted, {}).decisions.check({ toolName: 'tool_search' })).behavior, 'deny');
 });
 
 test("the task tool's role directory lists the callable agents and the rest of the core's text is kept", async () => {
@@ -135,9 +253,27 @@ test('the background reminder lists finished background tasks whose output was n
     uses: [{ body: { tool_use_id: 'u1', tool_name: 'task_output', input: { task_id: 't1' } } }, { body: { tool_use_id: 'u2', tool_name: 'task_output', input: { task_id: 't2' } } }],
     results: { u1: { result: { is_error: false } }, u2: { result: { is_error: true } } },
   });
-  drive.subagents = true;
+  drive.hasChildren = true;
   const facts = await createBackgroundReminders(drive).buildBackground({});
   assert.deepEqual(facts, { tasks: [{ taskId: 't2', status: 'canceled', endedAtMs: 1000 }], undeliveredTotal: 1, terminalTotal: 2 });
+});
+
+test('reading a running task does not acknowledge its eventual result', async () => {
+  const H = await import(coreEntry);
+  const output = H.toRuntimeTool(new H.LocalTaskOutputTool({
+    get: async () => ({ taskId: 't1', status: 'running', kind: 'subagent' }),
+    readOutput: async () => ({ content: 'partial', status: 'running' }),
+  }));
+  const core = await output.impl.execute({ sessionId: 's', toolCallId: 'u1' }, { task_id: 't1' });
+  assert.equal(core.details.status, 'running');
+  const { drive } = stubDrive({
+    completions: [end()], uses: [{ body: { tool_use_id: 'u1', tool_name: 'task_output', input: { task_id: 't1' } } }],
+    results: { u1: { result: { is_error: false, core } } },
+  });
+  drive.hasChildren = true;
+  const reminders = createBackgroundReminders(drive);
+  assert.deepEqual(await reminders.confirmBackgroundTaskReads({ taskIds: ['t1'] }), []);
+  assert.equal((await reminders.buildBackground()).undeliveredTotal, 1);
 });
 
 test('a task read is confirmed only for an ended background task whose task_output succeeded', async () => {
@@ -147,7 +283,7 @@ test('a task read is confirmed only for an ended background task whose task_outp
     uses: [use('u1', 't1'), use('u2', 't2'), use('u3', 't3'), use('u4', 't4')],
     results: { u1: { result: { is_error: false } }, u2: { result: { is_error: true } }, u3: { result: { is_error: false } }, u4: { result: { is_error: false } } },
   });
-  drive.subagents = true;
+  drive.hasChildren = true;
   const confirmed = await createBackgroundReminders(drive).confirmBackgroundTaskReads({ sessionId: 's', taskIds: ['t1', 't2', 't3', 't4', 't5'] });
   assert.deepEqual([...confirmed], ['t1']);
 });

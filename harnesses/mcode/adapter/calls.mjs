@@ -4,34 +4,59 @@
 // operation context (so every sandbox operation carries this call's id and seq), and on a closed
 // call returns the committed result instead of running again. seq restarts at 0 each execution, so
 // a re-run issues the same operation keys and the worker's journal re-attaches it.
+import { isDeepStrictEqual } from 'node:util';
 import { callContext } from './compute.mjs';
 import { maybeCrash } from './crash.mjs';
-import { TASK_TOOL_NAMES } from './subagents.mjs';
+import { TASK_TOOL_NAMES } from './permissions.mjs';
+
+// A session deduplicates calls by ID. Only the issuing thread, after the
+// assistant message containing the call, may use the corresponding facts.
+export function ownsRequest(drive, use) {
+  return Boolean(use && use.threadId === drive.ref.threadId && (!drive.assistantSeq || use.seq > drive.assistantSeq));
+}
 
 export function createCallLedger(drive) {
   const ports = drive.ports;
   const sid = drive.ref.sessionId;
+  const readUse = async (id) => {
+    const use = await ports.log.toolUse(sid, id);
+    if (use && !ownsRequest(drive, use)) throw new Error('Tool call ID belongs to another thread or earlier turn. Use a new ID.');
+    return use;
+  };
+  const confirmation = async (id, use) => {
+    const ev = await ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${id}`);
+    if (!ev) return;
+    // Only an answer recorded after this request can authorize it.
+    const request = use ?? await readUse(id);
+    return ev.seq > request?.seq ? ev.body.result : 'deny';
+  };
   return {
-    async facts(toolUseId) {
-      const [use, res, conf] = await Promise.all([
-        ports.log.toolUse(sid, toolUseId),
+    confirmation,
+    async facts(toolUseId, name, input) {
+      const [use, res] = await Promise.all([
+        readUse(toolUseId),
         ports.log.getToolResult(sid, toolUseId),
-        ports.log.events.byDedupe(sid, `cfm:${drive.ref.threadId}:${toolUseId}`).catch(() => null),
       ]);
       const body = use?.body || {};
+      // Approval and execution must resolve to the same request, even when
+      // the catalog or its argument schema changed while the drive was idle.
+      if (use && name && (name !== (body.tool_name || body.name) ||
+          body.mcp_server_name !== drive.mcpServerOf?.get(name) || !isDeepStrictEqual(input, body.input))) {
+        return { id: toolUseId, requested: true, permission: 'deny' };
+      }
       return {
         id: toolUseId,
         name: body.tool_name || body.name,
         requested: Boolean(use),
         permission: body.evaluated_permission,
-        confirmation: conf?.body?.result,
-        result: res?.result,
+        confirmation: use ? await confirmation(toolUseId, use) : undefined,
+        result: use ? res?.result : undefined,
       };
     },
     async request(toolUseId, name, input, permission) {
       const server = drive.mcpServerOf?.get(name);
-      const inProcess = name === 'skill' || name === 'web_fetch' || server !== undefined || TASK_TOOL_NAMES.has(name);
-      await ports.writer.requestTool({
+      const inProcess = name === 'skill' || name === 'web_fetch' || name === 'tool_search' || server !== undefined || TASK_TOOL_NAMES.has(name);
+      const inserted = await ports.writer.requestTool({
         type: server !== undefined ? 'agent.mcp_tool_use' : 'agent.tool_use',
         affects: '',
         dedupeKey: `req:${toolUseId}`,
@@ -47,8 +72,20 @@ export function createCallLedger(drive) {
           ...(inProcess ? {} : { dispatch: { kind: 'sandbox_ops', result_timeout_ms: drive.resultTimeoutMs } }),
         },
       });
+      if (inserted === false) await readUse(toolUseId);
+      if (server !== undefined) drive.mcpCalls.add(toolUseId);
     },
   };
+}
+
+// Ungated results include errors for duplicate IDs. Keep the error in this
+// thread's history without closing another thread's outstanding call.
+export async function recordToolResult(drive, id, result) {
+  if (!drive.pendingResults?.has(id)) {
+    const use = await drive.ports.log.toolUse(drive.ref.sessionId, id);
+    if (!ownsRequest(drive, use)) return;
+  }
+  return drive.ports.writer.putToolResult(id, result);
 }
 
 // Reconstructs the core ToolResult from a committed res:<id>. The gate stashed the core's own
@@ -68,7 +105,7 @@ export function gate(tool, drive, ledger) {
       execute: async (ctx, input, signal, onUpdate) => {
         const X = ctx?.toolCallId;
         if (!X) return tool.impl.execute(ctx, input, signal, onUpdate);
-        const f = await ledger.facts(X);
+        const f = await ledger.facts(X, name, input);
         if (f.result !== undefined) return toToolResult(f.result, name, X);
         if (f.permission === 'deny' || f.confirmation === 'deny') {
           return denyResult(name);

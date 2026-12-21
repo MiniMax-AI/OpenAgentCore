@@ -9,9 +9,9 @@ import { createOpsCompute } from './compute.mjs';
 import { createCallLedger } from './calls.mjs';
 import { pendingToolCalls, continuationSpec, pendingInterrupt, startsTurn } from './pending.mjs';
 import { imageAttachments } from './media.mjs';
-import { settleInterrupted } from './settle.mjs';
+import { recoverCatalogResults, settleInterrupted } from './settle.mjs';
 import { maybeCrash } from './crash.mjs';
-import { isChild, resolveCallables, recordChildCompletions } from './subagents.mjs';
+import { isChild, recordChildCompletions, taskAgent } from './subagents.mjs';
 
 const USER_MSG_ID = (seq) => `msg-user-v1-${seq}`;
 
@@ -43,6 +43,8 @@ export function newDrive(params, peer) {
     inputTypes: new Map(),
     answeredBy: new Map(),
     mcpServerOf: new Map(),
+    mcpCalls: new Set(),
+    pendingMcp: new Map(),
     traceparent: params.traceparent || '',
     bell: new Set(),
     cancelled: false,
@@ -61,20 +63,24 @@ export async function runDrive(engine, drive, facade) {
   const ports = drive.ports;
   drive.H = H;
 
-  const agent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
-  drive.callables = !isChild(drive) && agent ? await resolveCallables(drive, agent) : [];
-  drive.subagents = drive.callables.length > 0;
+  const boundAgent = await (async () => ports.agents.getThreadAgent())().catch(() => undefined);
+  const agent = await taskAgent(drive, boundAgent);
 
-  const ctxHead = await ports.log.context();
+  let ctxHead = await ports.log.context();
+  drive.assistantSeq = ctxHead?.records?.findLast((r) => r.record?.message?.role === 'assistant')?.seq;
+  ctxHead = await recoverCatalogResults(drive, ctxHead, engine.history?.sink);
   const located = Array.isArray(ctxHead?.records) ? ctxHead.records : [];
   const records = located.map((r) => r.record);
-  const openCalls = new Set(pendingToolCalls(records).map((c) => c.id));
-  await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
+  const pending = pendingToolCalls(records);
+  const openCalls = new Set(pending.map((c) => c.id));
+  // Only this main drive can add a child. Avoid polling tasks on every tool
+  // call just because the agent has the standard toolset.
+  drive.hasChildren = !isChild(drive) && ((await ports.log.events.threadIds()) ?? []).some((id) => id !== 'main');
+  if (drive.hasChildren) await recordChildCompletions(H, drive, { foregroundCallOpen: (id) => openCalls.has(id) });
   const contextRevision = Number(ctxHead?.revision) || 0;
   const inputs = await ports.log.unconsumedInputs();
 
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
-  const pending = pendingToolCalls(records);
   const firstMessage = inputs.find((e) => startsTurn(e));
 
   // DECIDE.

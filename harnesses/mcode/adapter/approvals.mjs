@@ -5,31 +5,23 @@
 // with the ask recorded and a later drive resumes it.
 export function createApproval(drive, ledger) {
   const ports = drive.ports;
-  const sid = drive.ref.sessionId;
-  const threadId = drive.ref.threadId;
-
-  const confirmationOf = async (toolUseId) => {
-    const ev = await ports.log.events.byDedupe(sid, `cfm:${threadId}:${toolUseId}`).catch(() => null);
-    return ev?.body?.result;
-  };
 
   return {
     request: async (input) => {
       const X = input.toolCallId;
       const name = input.toolName;
 
-      const existing = await confirmationOf(X);
-      if (existing === 'allow') return 'allowOnce';
-      if (existing === 'deny') return 'deny';
+      const f = await ledger.facts(X, name, input.toolInput);
+      if (f.permission === 'deny' || f.confirmation === 'deny') return 'deny';
+      if (f.confirmation === 'allow') return 'allowOnce';
 
       if (await supersededByUser(ports)) return 'deny';
 
-      const f = await ledger.facts(X);
       if (f.result !== undefined) return 'deny';
       if (!f.requested) await ledger.request(X, name, input.toolInput, 'ask');
 
       const answer = await waitForUser(drive, X, async () => {
-        const c = await confirmationOf(X);
+        const c = await ledger.confirmation(X);
         if (c === 'allow') return 'allowOnce';
         if (c === 'deny') return 'deny';
         return undefined;

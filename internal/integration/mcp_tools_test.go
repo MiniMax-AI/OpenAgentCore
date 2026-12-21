@@ -19,6 +19,14 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 )
 
+// Large enough for the pinned core to defer the catalog.
+func largeMCPList(tools []map[string]any) []map[string]any {
+	for i := range 65 {
+		tools = append(tools, map[string]any{"name": fmt.Sprintf("extra%d", i), "inputSchema": map[string]any{"type": "object"}})
+	}
+	return tools
+}
+
 // An MCP server's tools are the agent's only through an mcp_toolset entry that names the
 // server, and that entry's enabled and permission_policy are applied to them as the
 // built-in toolset's are to the built-in tools.
@@ -56,10 +64,17 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		switch req.Method {
 		case "tools/list":
 			schema := map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}}
-			result = map[string]any{"tools": []map[string]any{
+			tools := []map[string]any{
 				{"name": "lookup", "description": "Look something up", "inputSchema": schema},
 				{"name": "wipe", "description": "Remove everything", "inputSchema": schema},
-			}}
+			}
+			switch r.URL.Path {
+			case "/catalog":
+				tools = largeMCPList(tools)
+			case "/controls":
+				tools = []map[string]any{{"name": "task_stop", "inputSchema": schema}, {"name": "task_output", "inputSchema": schema}}
+			}
+			result = map[string]any{"tools": tools}
 		case "tools/call":
 			mu.Lock()
 			called = append(called, req.Params.Name)
@@ -117,10 +132,19 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			}
 		}
 		for _, block := range last {
-			if tool, ok := strings.CutPrefix(block.Text, "call "); ok {
-				fmt.Fprint(w, sseAnthropicToolUse("tu_"+req.Model+"_"+fmt.Sprint(len(req.Messages)), tool, map[string]any{"q": "x"}))
-				return
+			id := "tu_" + req.Model + "_" + fmt.Sprint(len(req.Messages))
+			action, name, _ := strings.Cut(block.Text, " ")
+			switch action {
+			case "call":
+				fmt.Fprint(w, sseAnthropicToolUse(id, name, map[string]any{"q": "x"}))
+			case "search":
+				fmt.Fprint(w, sseAnthropicToolUse(id, "tool_search", map[string]any{"query": name}))
+			case "invoke":
+				fmt.Fprint(w, sseAnthropicToolUse(id, "mcp_invoke", map[string]any{"tool_name": name, "arguments": map[string]any{"q": "x"}}))
+			default:
+				continue
 			}
+			return
 		}
 		fmt.Fprint(w, sseAnthropicText("nothing to call"))
 	}))
@@ -152,9 +176,15 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 		if _, err := st.models.Put(ctx, grp, store.ModelConfigInput{ModelAlias: name, ProviderType: "anthropic-messages", UpstreamModel: name, BaseURL: model.URL, APIKey: "none"}); err != nil {
 			t.Fatal(err)
 		}
+		url := mcp.URL
+		if strings.HasPrefix(name, "catalog") {
+			url += "/catalog"
+		} else if name == "controls" {
+			url += "/controls"
+		}
 		agent := call("POST", "/v1/agents", map[string]any{
 			"name": name, "model": name, "harness": map[string]any{"id": decl.ID},
-			"mcp_servers": []map[string]any{{"type": "url", "name": "docs", "url": mcp.URL}},
+			"mcp_servers": []map[string]any{{"type": "url", "name": "docs", "url": url}},
 			"tools":       tools,
 		})["id"]
 		return call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env})["id"].(string)
@@ -315,15 +345,91 @@ func mcpToolsFollowTheirToolset(t *testing.T, row engineRow) {
 			t.Errorf("a denied call reached the MCP server: %v", got)
 		}
 	})
+
+	if row.id == "mcode" {
+		t.Run("an independently configured MCP control is not a native task reader", func(t *testing.T) {
+			sid := session("controls", []map[string]any{
+				{"type": "agent_toolset_20260401", "configs": []map[string]any{{"name": "task_stop", "enabled": false}, {"name": "task_output", "enabled": false}}},
+				{"type": "mcp_toolset", "mcp_server_name": "docs", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_allow"}}},
+			})
+			say(sid, "call task_stop")
+			results := ofType(stopped(sid, 1), "agent.mcp_tool_result")
+			tools := wasOffered("controls")
+			if len(results) != 1 || !strings.Contains(text(results[0]), "task_stop found x") || !slices.Contains(tools, "task_output") || !slices.Contains(tools, "task") || slices.Contains(tools, "task_append") {
+				t.Fatalf("offered %v, MCP results %v", tools, results)
+			}
+		})
+
+		t.Run("disabling search keeps an authorized catalog inline", func(t *testing.T) {
+			sid := session("catalog-inline", []map[string]any{
+				{"type": "agent_toolset_20260401", "configs": []map[string]any{{"name": "tool_search", "enabled": false}}},
+				{"type": "mcp_toolset", "mcp_server_name": "docs", "configs": []map[string]any{{"name": "wipe", "enabled": false}}},
+			})
+			say(sid, "search lookup")
+			results := ofType(stopped(sid, 1), "agent.tool_result")
+			tools := wasOffered("catalog-inline")
+			if !slices.Contains(tools, "lookup") || slices.Contains(tools, "wipe") || len(results) != 1 || results[0]["is_error"] != true {
+				t.Fatalf("offered %v, search %v", tools, results)
+			}
+		})
+
+		t.Run("deferred tools keep their identity and policy", func(t *testing.T) {
+			sid := session("catalog", []map[string]any{{
+				"type": "mcp_toolset", "mcp_server_name": "docs",
+				"configs": []map[string]any{{"name": "wipe", "enabled": false}},
+			}})
+			before := len(calls())
+			say(sid, "search lookup wipe")
+			events := stopped(sid, 1)
+			found := ofType(events, "agent.tool_result")
+			if slices.Contains(wasOffered("catalog"), "lookup") || len(found) != 1 || !strings.Contains(text(found[0]), "Look something up") || strings.Contains(text(found[0]), "Remove everything") {
+				t.Fatalf("offered %v, search result %v", wasOffered("catalog"), found)
+			}
+			say(sid, "invoke wipe")
+			events = stopped(sid, 2)
+			if len(ofType(events, "agent.mcp_tool_use")) != 0 || len(calls()) != before {
+				t.Fatalf("a disabled tool was reachable: %v", calls()[before:])
+			}
+			for i, answer := range []string{"deny", "allow"} {
+				say(sid, "invoke lookup")
+				events = stopped(sid, 3+2*i)
+				uses := ofType(events, "agent.mcp_tool_use")
+				if len(uses) != i+1 || uses[i]["name"] != "lookup" || uses[i]["evaluated_permission"] != "ask" || len(calls()) != before {
+					t.Fatalf("requests %v, calls %v", uses, calls()[before:])
+				}
+				send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": uses[i]["id"], "result": answer})
+				events = stopped(sid, 4+2*i)
+				results := ofType(events, "agent.mcp_tool_result")
+				if len(results) != i+1 || (results[i]["is_error"] == true) != (answer == "deny") {
+					t.Fatalf("after %s: %v", answer, results)
+				}
+			}
+			if !slices.Equal(calls()[before:], []string{"lookup"}) || !strings.Contains(text(ofType(events, "agent.mcp_tool_result")[1]), "lookup found x") {
+				t.Fatalf("unexpected deferred call or result: %v", calls()[before:])
+			}
+		})
+	}
 }
 
 func TestMcodeMCPCallAfterCrash(t *testing.T) {
 	row := engineRows[slices.IndexFunc(engineRows, func(r engineRow) bool { return r.id == "mcode" })]
-	for _, tc := range []struct{ tool, result string }{{"wipe", "unknown"}, {"lookup", "lookup ran"}} {
-		t.Run(tc.tool, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, result, crash string
+		deferred                  bool
+		onResume                  string
+	}{
+		{"wipe", "wipe", "unknown", "mcp-answered", false, ""},
+		{"lookup", "lookup", "lookup ran", "mcp-answered", false, ""},
+		{"deferred-approved", "wipe", "unknown", "mcp-answered", true, "missing"},
+		{"deferred-committed", "wipe", "wipe ran", "C9", true, "missing"},
+		{"search-committed", "tool_search", "Original catalog", "C9", true, "missing"},
+		{"smaller-catalog", "wipe", "wipe ran", "C4", true, "small"},
+		{"larger-catalog", "lookup", "lookup ran", "mcp-answered", false, "large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			decl := row.harness(t)
 			sentinel := filepath.Join(t.TempDir(), "crash")
-			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=mcp-answered", "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
+			st := newTestStack(t, []string{"OAC_ALLOW_LOOPBACK_MCP=1", "OAC_MCODE_CRASH_AT=" + tc.crash, "OAC_MCODE_CRASH_SENTINEL=" + sentinel}, decl)
 			ctx := context.Background()
 			var mu sync.Mutex
 			var called, prefixes []string
@@ -339,10 +445,21 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				var result any = map[string]any{}
 				switch req.Method {
 				case "tools/list":
-					result = map[string]any{"tools": []map[string]any{
-						{"name": "lookup", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
+					tools := []map[string]any{
+						{"name": "lookup", "description": "Original catalog", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]any{"readOnlyHint": true}},
 						{"name": "wipe", "inputSchema": map[string]any{"type": "object"}},
-					}}
+					}
+					if _, err := os.Stat(sentinel); err == nil {
+						switch tc.onResume {
+						case "missing":
+							tools = nil
+						case "large":
+							tools = largeMCPList(tools)
+						}
+					} else if tc.deferred {
+						tools = largeMCPList(tools)
+					}
+					result = map[string]any{"tools": tools}
 				case "tools/call":
 					mu.Lock()
 					called = append(called, req.Params.Name)
@@ -365,10 +482,19 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				mu.Unlock()
 				w.Header().Set("Content-Type", "text/event-stream")
 				if strings.Contains(string(raw), `"tool_result"`) {
+					if !strings.Contains(string(raw), tc.result) {
+						t.Errorf("model did not receive %q", tc.result)
+					}
 					fmt.Fprint(w, sseAnthropicText("done"))
 					return
 				}
-				fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", tc.tool, map[string]any{}))
+				if tc.tool == "tool_search" {
+					fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", tc.tool, map[string]any{"query": "lookup"}))
+				} else if tc.deferred {
+					fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", "mcp_invoke", map[string]any{"tool_name": tc.tool}))
+				} else {
+					fmt.Fprint(w, sseAnthropicToolUse("tu_crash_1", tc.tool, map[string]any{}))
+				}
 			}))
 			defer model.Close()
 
@@ -393,23 +519,37 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}})["id"]
+			policy := "always_allow"
+			if tc.deferred {
+				policy = "always_ask"
+			}
 			agent := call("POST", "/v1/agents", map[string]any{
 				"name": "a", "model": "m", "harness": map[string]any{"id": decl.ID},
 				"mcp_servers": []map[string]any{{"type": "url", "name": "docs", "url": mcp.URL}},
-				"tools":       []map[string]any{{"type": "mcp_toolset", "mcp_server_name": "docs", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_allow"}}}},
+				"tools":       []map[string]any{{"type": "mcp_toolset", "mcp_server_name": "docs", "default_config": map[string]any{"permission_policy": map[string]any{"type": policy}}}},
 			})["id"]
 			sid := call("POST", "/v1/sessions", map[string]any{"agent": agent, "environment_id": env})["id"].(string)
 			call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{{"type": "user.message", "content": []map[string]any{{"type": "text", "text": "go"}}}}})
 
 			ref := contracts.ThreadRef{SessionID: sid, ThreadID: "main"}
 			var result map[string]any
+			resultType := "agent.mcp_tool_result"
+			if tc.tool == "tool_search" {
+				resultType = "agent.tool_result"
+			}
+			confirmed := false
 			for deadline := time.Now().Add(90 * time.Second); result == nil && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 				messages, _ := st.es.Read(ctx, ref, contracts.EventQuery{Types: []string{"agent.message"}})
-				if h, _ := st.es.Head(ctx, ref); len(messages) == 0 || h == nil || h.Status != contracts.ThreadStatusIdle {
+				if h, _ := st.es.Head(ctx, ref); h == nil || h.Status != contracts.ThreadStatusIdle {
 					continue
 				}
 				for _, ev := range call("GET", "/v1/sessions/"+sid+"/events?order=asc&limit=200", nil)["data"].([]any) {
-					if ev := ev.(map[string]any); ev["type"] == "agent.mcp_tool_result" {
+					ev := ev.(map[string]any)
+					if tc.deferred && !confirmed && ev["type"] == "agent.mcp_tool_use" {
+						call("POST", "/v1/sessions/"+sid+"/events", map[string]any{"events": []map[string]any{{"type": "user.tool_confirmation", "tool_use_id": ev["id"], "result": "allow"}}})
+						confirmed = true
+					}
+					if len(messages) > 0 && ev["type"] == resultType {
 						result = ev
 					}
 				}
@@ -426,7 +566,7 @@ func TestMcodeMCPCallAfterCrash(t *testing.T) {
 			if want := map[string][]string{"wipe": {"wipe"}, "lookup": {"lookup", "lookup"}}[tc.tool]; !slices.Equal(called, want) {
 				t.Errorf("the MCP server was called with %v, want %v", called, want)
 			}
-			if len(prefixes) != 2 || prefixes[0] != prefixes[1] {
+			if len(prefixes) != 2 || (tc.onResume == "" && prefixes[0] != prefixes[1]) {
 				t.Errorf("the run after the restart was offered something else: %d requests", len(prefixes))
 			}
 		})

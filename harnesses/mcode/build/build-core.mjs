@@ -99,6 +99,18 @@ const wasm = quickJsRequire.resolve('@jitl/quickjs-wasmfile-release-sync/wasm');
 // pi-coding-agent's image helper reads photon_rs_bg.wasm from beside the bundle when it first resizes an image.
 const photon = createRequire(path.join(root, 'third_party/pi-mono/packages/coding-agent/package.json')).resolve('@silvia-odwyer/photon-node/photon_rs_bg.wasm');
 
+// Package the same role directory, prompts and tool lists as the locked checkout.
+// A task child doesn't need the desktop runtime or its local agent store.
+const { SUBAGENT_ROLES } = repoRequire('./packages/shared/src/subagent-roles.ts');
+const { parse } = repoRequire('yaml');
+const taskRoles = Object.entries(SUBAGENT_ROLES).map(([name, { whenToUse }]) => {
+  const dir = path.join(root, 'packages/local-runtime-v2/assets/agents', name);
+  const system = fs.readFileSync(path.join(dir, 'system-prompt.md.hbs'), 'utf8');
+  const { tools } = parse(fs.readFileSync(path.join(dir, 'agent.md'), 'utf8').split(/^---$/m)[1]);
+  if (!Array.isArray(tools) || !system.trim() || system.includes('{{')) throw new Error(`Unsupported task role: ${name}`);
+  return { name, description: whenToUse, system, tools };
+});
+
 // The harness entry is a file this script writes to a temp dir that re-exports the core's own
 // index plus its skill, web_fetch and task tools and the background-task delivery prompt, so all
 // ship in one module graph with one copy of the module state the catalog window keeps. Nothing in
@@ -111,6 +123,7 @@ fs.writeFileSync(
   harnessEntry,
   [
     `export * from ${JSON.stringify(path.join(root, 'packages/harness/src/index.ts'))};`,
+    `export const taskRoles = ${JSON.stringify(taskRoles)};`,
     `export { LocalSkillTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-skill.ts'))};`,
     `export { LocalWebFetchTool } from ${JSON.stringify(path.join(root, 'packages/agent-tools/src/desktop/local-webfetch.ts'))};`,
     `export { toRuntimeTool } from ${JSON.stringify(path.join(root, 'packages/agent-core/src/tools/bind.ts'))};`,

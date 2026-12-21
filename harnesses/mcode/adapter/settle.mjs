@@ -4,6 +4,8 @@
 // interrupt input, and idles the thread with stop_reason interrupted. Ports are live here: an
 // interrupt aborts the core run, not the adapter's writes.
 import { randomUUID } from 'node:crypto';
+import { ownsRequest, recordToolResult } from './calls.mjs';
+import { unknownMcpResult } from './mcp-tools.mjs';
 import { pendingToolCalls, pendingInterrupt } from './pending.mjs';
 
 const INTERRUPT_TEXT = 'Tool call interrupted by user.';
@@ -15,6 +17,40 @@ export function toolResultRecord(toolUseId, name, result, nowMs) {
     turn_id: `turn-${randomUUID().slice(0, 8)}`,
     message: { role: 'toolResult', toolCallId: toolUseId, toolName: name, content, isError: Boolean(result?.is_error || result?.isError), timestamp: nowMs },
   };
+}
+
+// The catalog can change across a restart. Recover the request identity and
+// any committed result before the core tries to resolve a pending call again.
+export async function recoverCatalogResults(drive, head, sink) {
+  const { ports, ref } = drive;
+  const records = [];
+  for (const { id, name } of pendingToolCalls((head?.records ?? []).map((r) => r.record))) {
+    const use = await ports.log.toolUse(ref.sessionId, id);
+    if (!ownsRequest(drive, use)) continue;
+    const mcp = use.type === 'agent.mcp_tool_use';
+    if (mcp) {
+      if (name !== 'mcp_invoke' && name !== use.body.tool_name) continue;
+      drive.mcpCalls.add(id);
+    } else if (name !== 'tool_search' || use.body.tool_name !== name) continue;
+    let result = (await ports.log.getToolResult(ref.sessionId, id))?.result;
+    if (!result) {
+      if (!mcp) continue;
+      const sent = await ports.log.events.byDedupe(ref.sessionId, `mcp:${id}`);
+      if (!sent || sent.body.replaySafe) {
+        // Catalog size may change across a restart. The core must still
+        // resolve this pending call in its original form.
+        drive.pendingMcp.set(use.body.tool_name, {
+          server: use.body.mcp_server_name, loading: name === 'mcp_invoke' ? 'on_demand' : 'default',
+        });
+        continue;
+      }
+      result = unknownMcpResult(use.body.tool_name);
+    }
+    records.push(toolResultRecord(id, name, result, await ports.log.events.now()));
+  }
+  if (!records.length) return head;
+  await sink.append(drive.coreSessionId, { expectedRevision: String(head.revision), records });
+  return ports.log.context();
 }
 
 function interruptConsume(threadId, seq) {
@@ -42,10 +78,11 @@ export async function settleInterrupted(drive) {
   const open = [...byId.values()];
   const nowMs = await ports.log.events.now().catch(() => Date.now());
   for (const call of open) {
+    const type = drive.mcpCalls?.has(call.id) ? 'agent.mcp_tool_result' : 'agent.tool_result';
     const result = { content: [{ type: 'text', text: INTERRUPT_TEXT }], isError: true, is_error: true };
-    await ports.writer.putToolResult(call.id, result).catch(() => {});
+    await recordToolResult(drive, call.id, result).catch(() => {});
     await ports.writer
-      .appendContext(await currentRevision(ports), [{ type: 'agent.tool_result', affects: 'context', toolUseId: call.id, body: { record: toolResultRecord(call.id, call.name, result, nowMs) } }])
+      .appendContext(await currentRevision(ports), [{ type, affects: 'context', toolUseId: call.id, body: { record: toolResultRecord(call.id, call.name, result, nowMs) } }])
       .catch(() => {});
   }
   const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));

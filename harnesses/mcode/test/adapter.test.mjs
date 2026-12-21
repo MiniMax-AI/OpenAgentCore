@@ -4,8 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHistorySink } from '../adapter/history.mjs';
+import { recoverCatalogResults } from '../adapter/settle.mjs';
+import { createApproval } from '../adapter/approvals.mjs';
 import { pendingToolCalls, continuationSpec, startsTurn } from '../adapter/pending.mjs';
-import { disclosureToolGuard, DISCLOSURE_TOOLS } from '../adapter/disclosure.mjs';
 import { closingStopReason, mapOutcome, newDrive, runDrive } from '../adapter/drive.mjs';
 import { imageAttachments, createAssetMaterializer } from '../adapter/media.mjs';
 import { createSteering } from '../adapter/steering.mjs';
@@ -14,7 +15,7 @@ import { createPermissions } from '../adapter/permissions.mjs';
 import { createSkillReader } from '../adapter/skills.mjs';
 import { gate, createCallLedger } from '../adapter/calls.mjs';
 import { customToolEntries, createClientTool } from '../adapter/client-tools.mjs';
-import { mcpTools, mcpAllowed, guardReplay } from '../adapter/mcp-tools.mjs';
+import { mcpTools, mcpAllowed } from '../adapter/mcp-tools.mjs';
 import { credentialOf, llmRetry, providerOf } from '../adapter/scope.mjs';
 import { createRequestLifecycle } from '../adapter/accounting.mjs';
 
@@ -158,7 +159,7 @@ function recordingDrive(threadId = 'main') {
     inputTypes: new Map(),
     answeredBy: new Map(),
     ports: {
-      log: { context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
+      log: { toolUse: async () => ({ threadId }), context: async () => calls.context, events: { byDedupe: async (_sid, key) => calls.byDedupe[key] ?? null } },
       writer: {
         appendContext: async (expectedRevision, events) => calls.appendContext.push({ expectedRevision, events }),
         putToolResult: async (toolUseId, result) => calls.putToolResult.push({ toolUseId, result }),
@@ -255,19 +256,6 @@ test('rewind staging fails loudly rather than dropping history', async () => {
   const { drive } = recordingDrive();
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   await assert.rejects(sink.saveRewindStage('sess_1', {}), /rewind/);
-});
-
-test('the disclosure guard blocks the core-injected tools and lets gated tools run', async () => {
-  const guard = disclosureToolGuard();
-  for (const name of DISCLOSURE_TOOLS) {
-    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
-    assert.equal(decision?.block, true, `${name} is blocked`);
-    assert.match(decision.reason, new RegExp(name));
-  }
-  for (const name of ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'skill', 'web_fetch']) {
-    const decision = await guard.beforeToolCall({ toolContext: { toolCall: { name } } });
-    assert.equal(decision, undefined, `${name} is allowed through to its gate`);
-  }
 });
 
 function contH(verdict) {
@@ -417,14 +405,14 @@ test('a failed record of sub-agent ends is logged while a turn runs, and fails a
     throw new Error('the log is down');
   };
   const drive = steerDrive([{ seq: 7, type: 'user.message', body: { content: [{ type: 'text', text: 'more' }] } }]);
-  drive.subagents = true;
+  drive.hasChildren = true;
   drive.ports.log.childCompletions = failing;
   const logged = t.mock.method(console, 'error', () => {});
   assert.equal((await createSteering(drive).drainSteering()).length, 1);
   assert.match(logged.mock.calls[0].arguments.join(' '), /recording sub-agent ends failed: the log is down/);
 
   const fresh = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
-  fresh.ports = { log: { context: async () => ({ revision: 0, records: [] }), childCompletions: failing } };
+  fresh.ports = { log: { context: async () => ({ revision: 0, records: [] }), events: { threadIds: async () => ['main', 'sthr_x'] }, childCompletions: failing } };
   await assert.rejects(runDrive({ H: {} }, fresh, null), /the log is down/);
 });
 
@@ -483,7 +471,7 @@ test('a bare wake on a turn that closed interrupted re-idles interrupted and doe
       unconsumedInputs: async () => [{ type: 'system.message', seq: 6, body: { text: 'the sandbox was restarted' } }],
       interrupts: async () => [],
       read: async () => [{ seq: 5, body: { stop_reason: { type: 'interrupted' } } }],
-      childCompletions: async () => [],
+      events: { threadIds: async () => ['main'] },
     },
     writer: { append: async (evs) => { appended.push(...evs); } },
   };
@@ -541,7 +529,8 @@ test('a custom tool is offered as the agent defines it, and runs without asking 
   const entries = customToolEntries(agent);
   assert.deepEqual(entries, [weather]);
   const tool = createClientTool(entries[0], {}, {});
-  assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, executionMode: 'parallel' });
+  assert.equal(tool.source, 'configured');
+  assert.deepEqual(tool.def, { name: 'lookup_weather', description: 'Lookup weather', schema: weather.input_schema, loading: 'default', executionMode: 'parallel' });
   const drive = { ref: { sessionId: 's', threadId: 'main' }, answeredBy: new Map([['lookup_weather', 'caller']]) };
   assert.equal((await createPermissions(drive, agent, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
   assert.equal((await createPermissions(drive, { tools: [weather] }, {}).decisions.check({ toolName: 'lookup_weather' })).behavior, 'allow');
@@ -593,6 +582,54 @@ test('a newer user message supersedes a custom tool call', async () => {
   assert.equal(result.isError, true);
   assert.equal(result.text, 'Tool call superseded by user input.');
   assert.deepEqual(appended.map((e) => e.type), ['agent.custom_tool_use']);
+});
+
+test('a standard agent cannot use an earlier turn’s approval or result for a reused ID', async () => {
+  const drive = newDrive({ session_id: 's', thread_id: 'main' });
+  const use = { threadId: 'main', seq: 3, body: { tool_name: 'tool_search', input: { query: 'first' }, evaluated_permission: 'ask' } };
+  drive.ports = {
+    agents: { getThreadAgent: async () => ({ tools: [{ type: 'agent_toolset_20260401' }] }) },
+    log: {
+      context: async () => ({ revision: 7, records: [{ seq: 7, record: { message: { role: 'assistant', content: [] } } }] }),
+      unconsumedInputs: async () => [], interrupts: async () => [],
+      read: async () => [{ seq: 8, body: { stop_reason: { type: 'end_turn' } } }],
+      events: { threadIds: async () => ['main'], byDedupe: async () => ({ body: { result: 'allow' } }) },
+      toolUse: async () => use, getToolResult: async () => ({ result: { content: [] } }),
+    },
+    writer: { append: async () => {} },
+  };
+  await runDrive({ H: {} }, drive, null);
+  const ledger = createCallLedger(drive);
+  await assert.rejects(ledger.facts('same'), /earlier turn/);
+  const approval = createApproval(drive, ledger);
+  const again = () => approval.request({ toolCallId: 'same', toolName: 'tool_search', toolInput: { query: 'second' } });
+  await assert.rejects(again(), /earlier turn/);
+  use.seq = 9;
+  assert.equal(await again(), 'deny');
+});
+
+test('a confirmation must follow the request, both while waiting and after a restart', async () => {
+  const drive = newDrive({ session_id: 's' });
+  const body = { tool_name: 'task', input: { prompt: 'test' }, evaluated_permission: 'ask' };
+  let use;
+  let seq = 3;
+  drive.ports = {
+    log: {
+      toolUse: async () => use, getToolResult: async () => null, unconsumedInputs: async () => [],
+      events: { byDedupe: async () => ({ seq, body: { result: 'allow' } }) },
+    },
+    writer: {
+      requestTool: async () => { use = { threadId: 'main', seq: 11, body }; },
+      append: async () => {},
+    },
+  };
+  const request = () => createApproval(drive, createCallLedger(drive)).request({
+    toolCallId: 'tu', toolName: 'task', toolInput: body.input,
+  });
+  assert.equal(await request(), 'deny');
+  assert.equal(await request(), 'deny');
+  seq = 12;
+  assert.equal(await request(), 'allowOnce');
 });
 
 test('the result the caller posted for a custom tool is a user.custom_tool_result naming its event', async () => {
@@ -654,10 +691,17 @@ async function withMcpServer(fn) {
 }
 
 function mcpDrive(url, headers) {
+  const events = new Map();
   return {
     lease: new AbortController(),
     traceparent: '',
-    ports: { credentials: { resolveMCP: async (u) => (u === url ? { headers } : { headers: null }) } },
+    ports: {
+      credentials: { resolveMCP: async (u) => (u === url ? { headers } : { headers: null }) },
+      log: { postEvent: async (event) => {
+        if (!events.has(event.dedupeKey)) events.set(event.dedupeKey, event);
+        return events.get(event.dedupeKey);
+      } },
+    },
   };
 }
 
@@ -670,7 +714,6 @@ test('an MCP server gives the agent its tools only through an mcp_toolset, less 
     const agent = { mcp_servers: servers, tools: [{ type: 'mcp_toolset', mcp_server_name: 'docs', configs: [{ name: 'wipe', enabled: false }] }] };
     const got = await mcpTools({ drive: mcpDrive(url, { Authorization: 'Bearer s3' }), agent, networking: { type: 'unrestricted' } });
     assert.deepEqual(got.tools.map((t) => t.def.name), ['lookup']);
-    assert.equal(got.tools[0].replaySafe, true, 'readOnlyHint makes a call safe to send again');
     assert.deepEqual([...got.serverOf], [['lookup', 'docs']]);
     const res = await got.tools[0].impl.execute({ toolCallId: 'tu_1' }, { q: 'x' }, undefined, undefined);
     assert.equal(res.text, 'lookup ran');
@@ -697,6 +740,7 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
   const drive = {
     ref: { sessionId: 's', threadId: 'main' },
     mcpServerOf: new Map([['lookup', 'docs'], ['wipe', 'docs']]),
+    mcpCalls: new Set(),
     resultTimeoutMs: 1000,
     ports: { writer: { requestTool: async (ev) => written.push(ev) } },
   };
@@ -713,9 +757,70 @@ test('an MCP tool asks unless its mcp_toolset allows it, and its call is an agen
   assert.equal(written[1].body.dispatch.kind, 'sandbox_ops');
 });
 
+test('an MCP approval covers the same server, target and typed arguments after resume', async () => {
+  const body = { tool_name: 'submit', mcp_server_name: 'docs', input: { code: '123', active: true }, evaluated_permission: 'ask' };
+  const drive = {
+    ref: { sessionId: 's', threadId: 'main' }, pendingResults: new Map(),
+    ports: { log: {
+      toolUse: async () => ({ threadId: 'main', seq: 1, body }), getToolResult: async () => null,
+      events: { byDedupe: async () => ({ seq: 2, body: { result: 'allow' } }) },
+    } },
+  };
+  let sent = 0;
+  const run = (server, name, code) => {
+    drive.mcpServerOf = new Map([[name, server]]);
+    const tool = { def: { name }, impl: { execute: async () => ({ text: String(++sent) }) } };
+    return gate(tool, drive, createCallLedger(drive)).impl.execute({ toolCallId: 'tu' }, { active: true, code });
+  };
+  assert.equal((await run('docs', 'submit', 123)).isError, true);
+  assert.equal((await run('docs', 'remove', '123')).isError, true);
+  assert.equal((await run('other', 'submit', '123')).isError, true);
+  assert.equal((await run('docs', 'submit', '123')).text, '1');
+});
+
+test('a child reusing a model call ID cannot consume the parent’s result', async () => {
+  const drive = newDrive({ session_id: 's', thread_id: 'sthr_1' });
+  drive.ports = { log: {
+    toolUse: async () => ({ type: 'agent.mcp_tool_use', threadId: 'main', body: { tool_name: 'lookup', mcp_server_name: 'docs' } }),
+    getToolResult: async () => ({ result: { content: [{ type: 'text', text: 'private' }] } }),
+    events: { byDedupe: async () => null, now: async () => 1 },
+  } };
+  const message = { role: 'assistant', content: [{ type: 'toolCall', id: 'tu', name: 'read' }] };
+  const head = { records: [{ record: { message } }] };
+  assert.equal(await recoverCatalogResults(drive, head, { append: () => assert.fail('cross-thread result') }), head);
+  assert.equal(drive.mcpCalls.size, 0);
+  await assert.rejects(createCallLedger(drive).facts('tu'), /another thread/);
+  const { drive: child, calls } = recordingDrive('sthr_1');
+  child.ports.log.toolUse = drive.ports.log.toolUse;
+  const { sink } = createHistorySink(stubH(), () => ({ ports: child.ports, drive: child }));
+  await sink.append('s', { expectedRevision: '0', records: [{
+    message_id: 'tr', turn_id: 't', message: { role: 'toolResult', toolCallId: 'tu', toolName: 'read', content: [], isError: true },
+  }] });
+  assert.equal(calls.putToolResult.length, 0, 'the child error cannot settle the parent call');
+  assert.equal(calls.appendContext.length, 1);
+});
+
+test('an unrequested error stays in context and a later call cannot claim a previous turn', async () => {
+  const { drive, calls } = recordingDrive();
+  drive.ports.log.toolUse = async () => null;
+  const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
+  await sink.append('sess_1', { expectedRevision: '0', records: [{
+    message_id: 'tr', turn_id: 't', message: { role: 'toolResult', toolCallId: 'tu', toolName: 'mcp_invoke', content: [], isError: true },
+  }] });
+  assert.equal(calls.putToolResult.length, 0);
+  assert.equal(calls.appendContext.length, 1);
+  drive.ports.log.toolUse = async () => ({ type: 'agent.mcp_tool_use', threadId: 'main', seq: 3, body: { tool_name: 'lookup' } });
+  drive.ports.log.getToolResult = async () => ({ result: { content: [{ type: 'text', text: 'old' }] } });
+  const message = { role: 'assistant', content: [{ type: 'toolCall', name: 'mcp_invoke', id: 'tu', arguments: { tool_name: 'wipe' } }] };
+  const head = { records: [{ seq: 8, record: { message } }] };
+  drive.assistantSeq = 8;
+  assert.equal(await recoverCatalogResults(drive, head, sink), head);
+  await assert.rejects(createCallLedger(drive).facts('tu'), /earlier turn/);
+});
+
 test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
   const { drive, calls } = recordingDrive();
-  drive.mcpServerOf = new Map([['lookup', 'docs']]);
+  drive.mcpCalls = new Set(['tu_1']);
   const { sink } = createHistorySink(stubH(), () => ({ ports: drive.ports, drive }));
   await sink.append('sess_1', {
     expectedRevision: '1',
@@ -730,18 +835,16 @@ test('an MCP tool result is recorded as an agent.mcp_tool_result', async () => {
 });
 
 test('an allowed MCP call a stopped run sent is sent again only when its tool is safe to repeat', async () => {
-  let sent = 0;
-  const gated = { def: { name: 'wipe' }, impl: { execute: async () => { sent += 1; return { text: 'wiped' }; } } };
-  const ledgerOf = (facts) => ({ facts: async () => ({ requested: false, permission: undefined, result: undefined, ...facts }) });
-  const ctx = { toolCallId: 'tu_1' };
-  const lost = await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), false).impl.execute(ctx, {});
-  assert.equal(lost.isError, true);
-  assert.match(lost.text, /unknown/);
-  assert.equal(sent, 0);
-  assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'allow' }), true).impl.execute(ctx, {})).text, 'wiped');
-  assert.equal((await guardReplay(gated, ledgerOf({}), false).impl.execute(ctx, {})).text, 'wiped');
-  assert.equal((await guardReplay(gated, ledgerOf({ requested: true, permission: 'ask', confirmation: 'allow' }), false).impl.execute(ctx, {})).text, 'wiped');
-  assert.equal(sent, 3);
+  await withMcpServer(async (url, seen) => {
+    const agent = { mcp_servers: [{ type: 'url', name: 'docs', url }], tools: [{ type: 'mcp_toolset', mcp_server_name: 'docs' }] };
+    const { tools: [lookup, wipe] } = await mcpTools({ drive: mcpDrive(url), agent, networking: { type: 'unrestricted' } });
+    const run = (tool) => tool.impl.execute({ toolCallId: tool.def.name }, {});
+    assert.equal((await run(wipe)).text, 'wipe ran');
+    assert.match((await run(wipe)).text, /unknown/);
+    assert.equal((await run(lookup)).text, 'lookup ran');
+    assert.equal((await run(lookup)).text, 'lookup ran');
+    assert.deepEqual(seen.filter((r) => r.method === 'tools/call').map((r) => r.params.name), ['wipe', 'lookup', 'lookup']);
+  });
 });
 
 test('a model saved without a key is called with no credential, and one with a key sends it', async () => {

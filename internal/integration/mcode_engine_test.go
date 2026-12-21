@@ -720,7 +720,7 @@ func TestMcodeApprovalSuperseded(t *testing.T) {
 	}
 }
 
-func TestMcodeDisclosureBlocked(t *testing.T) {
+func TestMcodeToolSearchWithoutMCP(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
 	in := newInstallation(t)
@@ -739,28 +739,36 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	if !offered["tool_search"] || !offered["mcp_invoke"] {
 		t.Fatalf("the core did not offer tool_search/mcp_invoke: %v", offered)
 	}
-	gated := map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true}
+	gated := map[string]bool{
+		"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true,
+		"task": true, "task_append": true, "task_query": true, "task_output": true, "task_stop": true,
+	}
 	builtFromHostPorts := map[string]bool{"ask_user": true}
 	for name := range offered {
 		if name != "tool_search" && name != "mcp_invoke" && !gated[name] && !builtFromHostPorts[name] {
-			t.Fatalf("an offered tool %q is neither gated, built by the core from a host port, nor a blocked disclosure tool", name)
+			t.Fatalf("offered tool %q has no gate or host binding", name)
 		}
 	}
 
 	_, evs := in.events(sid)
-	blocked := false
+	var searchID string
 	for _, e := range evs {
-		if e["type"] == "agent.tool_result" {
+		if e["type"] == "agent.tool_use" && e["name"] == "tool_search" {
+			input, _ := e["input"].(map[string]any)
+			if searchID != "" || input["query"] != "anything" || e["evaluated_permission"] != "allow" {
+				t.Fatalf("unexpected search request: %v", e)
+			}
+			searchID, _ = e["id"].(string)
+		}
+		if e["type"] == "agent.tool_result" && searchID != "" && e["tool_use_id"] == searchID && e["is_error"] != true {
 			for _, b := range e["content"].([]any) {
-				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "tool_search is not available") {
-					blocked = true
+				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "No deferred tool matched") || strings.Contains(txt, `"total":0`) {
+					return
 				}
 			}
 		}
 	}
-	if !blocked {
-		t.Fatalf("the tool_search call was not refused:\n%s", mustEvents(in, sid))
-	}
+	t.Fatalf("expected a search request and its empty result:\n%s", mustEvents(in, sid))
 }
 
 func TestMcodeSkills(t *testing.T) {

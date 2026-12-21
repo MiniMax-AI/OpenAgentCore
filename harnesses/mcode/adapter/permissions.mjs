@@ -2,7 +2,7 @@
 // set evaluated_permission), and approval.request is the ask path (U8). For an allow tool the core
 // calls execute directly; for an ask tool the core calls approval.request first, which records the
 // ask and waits for the user's confirmation on the session before the tool runs.
-import { TASK_TOOL_NAMES } from './subagents.mjs';
+export const TASK_TOOL_NAMES = new Set(['task', 'task_append', 'task_query', 'task_output', 'task_stop']);
 
 function toolsetPermission(toolset, name, unstated) {
   if (!toolset) return { enabled: false, perm: 'deny' };
@@ -24,7 +24,18 @@ function toolsetPermission(toolset, name, unstated) {
 
 export function evaluateToolPermission(agent, name) {
   const tools = Array.isArray(agent?.tools) ? agent.tools : [];
-  return toolsetPermission(tools.find((t) => t?.type === 'agent_toolset_20260401'), name, 'allow');
+  const set = tools.find((t) => t?.type === 'agent_toolset_20260401');
+  // A multiagent declaration is itself a grant, including on a coordinator with
+  // no compute tools. Keep per-tool exclusions and approval policies in force.
+  if (TASK_TOOL_NAMES.has(name)) {
+    if (agent?.multiagent || tools.some((t) => t?.type === 'multiagent_20261001')) {
+      return toolsetPermission({ ...set, default_config: { ...set?.default_config, enabled: true } }, name, 'allow');
+    }
+    if (set?.default_config?.enabled === false && !set.configs?.some((c) => c.name === name && c.enabled)) {
+      return { enabled: false, perm: 'deny' };
+    }
+  }
+  return toolsetPermission(set, name, 'allow');
 }
 
 export function evaluateMcpToolPermission(agent, serverName, name) {
@@ -36,11 +47,9 @@ export function createPermissions(drive, agent, approval) {
   return {
     decisions: {
       check: async (input) => {
-        if (input.toolName === 'skill') {
-          return { behavior: 'allow', reason: 'the skill tool is always available' };
-        }
-        if (TASK_TOOL_NAMES.has(input.toolName)) {
-          return { behavior: 'allow', reason: 'delegation runs under the callable agent\'s own policy' };
+        const server = drive.mcpServerOf?.get(input.toolName);
+        if (server === undefined && input.toolName === 'skill') {
+          return { behavior: 'allow', reason: 'the core reads the authorized catalog' };
         }
         const answerer = drive.answeredBy?.get(input.toolName);
         if (answerer === 'user') {
@@ -49,8 +58,8 @@ export function createPermissions(drive, agent, approval) {
         if (answerer === 'caller') {
           return { behavior: 'allow', reason: 'the caller runs this tool' };
         }
-        const server = drive.mcpServerOf?.get(input.toolName);
-        const { perm } = server !== undefined ? evaluateMcpToolPermission(agent, server, input.toolName) : evaluateToolPermission(agent, input.toolName);
+        const perm = input.toolName === 'tool_search' ? drive.searchPermission ?? 'deny'
+          : server !== undefined ? evaluateMcpToolPermission(agent, server, input.toolName).perm : evaluateToolPermission(agent, input.toolName).perm;
         if (perm === 'ask') {
           return { behavior: 'ask', reason: `the agent policy asks for ${input.toolName}`, ruleContents: [input.toolName], ruleMatchers: [{ kind: 'tool' }] };
         }
