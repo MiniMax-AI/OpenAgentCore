@@ -839,6 +839,27 @@ func TestE2BClaimLostDuringInitializationLeavesTheInstanceRunning(t *testing.T) 
 	}
 }
 
+func TestE2BCleanupOutlivesOnlyTheAttempt(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		p, f := newTestE2B(t, E2BConfig{})
+		owner, release := context.WithCancelCause(t.Context())
+		attempt, cancel := context.WithCancel(WithStartRetries(owner))
+		f.run = func(*fakeE2BProc) int { cancel(); return 1 }
+		p.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if lost && r.Method == http.MethodDelete {
+				release(contracts.ErrOwnershipLost)
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+		_, err := p.Create(attempt, e2bOpts("s1", 1))
+		cancel()
+		release(nil)
+		if err == nil || errors.Is(err, contracts.ErrOwnershipLost) != lost || (f.box("sbx1").state == "running") != lost {
+			t.Fatalf("claim lost=%v: error=%v state=%q", lost, err, f.box("sbx1").state)
+		}
+	}
+}
+
 func TestE2BCreateDropsASandboxItCouldNotPrepare(t *testing.T) {
 	p, f := newTestE2B(t, E2BConfig{})
 	f.run = func(proc *fakeE2BProc) int {

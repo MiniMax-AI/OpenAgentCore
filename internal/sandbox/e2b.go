@@ -496,12 +496,13 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 	if err == nil && p.cfg.ControlPlaneURL != "" {
 		err = p.startRelay(ctx, sb)
 	}
-	if cause := context.Cause(ctx); errors.Is(cause, contracts.ErrOwnershipLost) {
-		p.Detach(sb.ID)
-		return nil, cause
+	// Cleanup may outlive one attempt, but never the claim that owns it.
+	owner := ctx
+	if start, ok := ctx.Value(startRetries{}).(*startRetries); ok {
+		owner = start.owner
 	}
-	if err != nil {
-		cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if err != nil && owner.Err() == nil {
+		cctx, cancel := context.WithTimeout(owner, 15*time.Second)
 		defer cancel()
 		if fresh {
 			// A half-initialised sandbox must not be resumed by a later retry.
@@ -509,6 +510,12 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		} else {
 			_ = p.Stop(cctx, sb.ID)
 		}
+	}
+	if cause := context.Cause(owner); cause != nil {
+		p.Detach(sb.ID)
+		return nil, cause
+	}
+	if err != nil {
 		return nil, fmt.Errorf("initialise sandbox %s: %w", sb.ID, err)
 	}
 	startKind := contracts.SandboxStartNew

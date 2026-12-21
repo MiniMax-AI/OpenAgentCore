@@ -24,11 +24,14 @@ var (
 	ErrUnsupported = errors.New("sandbox not supported by this provider")
 )
 
-type startRetries struct{ diskResumeID string }
+type startRetries struct {
+	owner        context.Context
+	diskResumeID string
+}
 
 // WithStartRetries scopes provider decisions to the sequential Create attempts of one start.
 func WithStartRetries(ctx context.Context) context.Context {
-	return context.WithValue(ctx, startRetries{}, &startRetries{})
+	return context.WithValue(ctx, startRetries{}, &startRetries{owner: ctx})
 }
 
 // WaitForRetry waits out a provider's Retry-After within the caller's budget.
