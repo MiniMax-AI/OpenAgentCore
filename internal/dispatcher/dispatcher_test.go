@@ -580,6 +580,33 @@ func TestSharedWorkspaceNeedsACurrentClaimBeforeCleanup(t *testing.T) {
 	}
 }
 
+type releaseQueue struct {
+	failRecorder
+	onRelease func()
+}
+
+func (q *releaseQueue) Fail(context.Context, string, string, string) error {
+	q.onRelease()
+	return nil
+}
+
+func TestFailedInstallCleansUpBeforeReleasingTheClaim(t *testing.T) {
+	p := &sharedSoftwareProvider{}
+	p.caps.InstallAtStart = true
+	p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) { return 3, nil }
+	released := false
+	q := &releaseQueue{onRelease: func() {
+		released = true
+		if len(p.removed) != 2 {
+			t.Fatalf("released before cleanup: %v", p.removed)
+		}
+	}}
+	softwareDispatcher(t, q, p).handleWorkItem(t.Context(), semverWork())
+	if !released || len(p.removed) != 2 {
+		t.Fatalf("released=%v cleanup=%v", released, p.removed)
+	}
+}
+
 func TestClaimLostDuringInstallOnlyDetaches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := &renewalQueue{firstOK: true, err: contracts.ErrOwnershipLost}

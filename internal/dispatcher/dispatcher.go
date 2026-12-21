@@ -540,7 +540,10 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		return
 	}
 	defer stopKeep()
-	startFailed := func(err error, final bool) {
+	// Fail releases the claim. Finish cleanup first: the next owner can
+	// reuse this same instance before the queue's response reaches us.
+	startFailed := func(instanceRef string, err error, final bool, detail string) {
+		cleanupVM(instanceRef, "failed", detail)
 		if slotCtx.Err() == nil {
 			d.startFailed(work, err, final)
 		}
@@ -552,8 +555,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	if err != nil {
 		err = fmt.Errorf("the environment's software: %w", err)
 		d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, err))
-		startFailed(err, isBuildError(err))
-		cleanupVM("", "failed", err.Error())
+		startFailed("", err, isBuildError(err), err.Error())
 		return
 	}
 
@@ -667,11 +669,10 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, cErr))
 		if attempt+1 >= maxCreateAttempts || !sandbox.WaitForRetry(handoffCtx, cErr, createStart.Add(sandboxStartBudget-minStartAttempt)) {
 			handoffCancel()
-			startFailed(cErr, true)
 			if isShared {
 				sbName = ""
 			}
-			cleanupVM(sbName, "failed", cErr.Error())
+			startFailed(sbName, cErr, true, cErr.Error())
 			return
 		}
 	}
@@ -699,8 +700,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			handoffCancel()
 			iErr = fmt.Errorf("installing the environment's software failed at %w", iErr)
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, iErr))
-			startFailed(iErr, isBuildError(iErr))
-			cleanupVM(inst.InstanceRef, "failed", iErr.Error())
+			startFailed(inst.InstanceRef, iErr, isBuildError(iErr), iErr.Error())
 			return
 		}
 	}
@@ -769,8 +769,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 				logged = errors.New("the environment's setup script " + se.Reason)
 			}
 			d.reportErr(fmt.Errorf("session %s: %w", work.SessionID, logged))
-			startFailed(sErr, se != nil)
-			cleanupVM(inst.InstanceRef, "failed", logged.Error())
+			startFailed(inst.InstanceRef, sErr, se != nil, logged.Error())
 			return
 		}
 	}

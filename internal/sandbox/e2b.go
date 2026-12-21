@@ -198,14 +198,12 @@ func e2bRetryTime(header string) time.Time {
 		return time.Time{}
 	}
 	now := time.Now()
-	var at time.Time
 	if strings.Trim(raw, "0123456789") == "" {
 		// ParseUint saturates at 32 bits. Even that is well past the start budget.
 		seconds, _ := strconv.ParseUint(raw, 10, 32)
-		at = now.Add(time.Duration(seconds) * time.Second)
-	} else {
-		at, _ = http.ParseTime(raw)
+		return now.Add(time.Duration(seconds) * time.Second)
 	}
+	at, _ := http.ParseTime(raw)
 	if !at.After(now) {
 		return time.Time{}
 	}

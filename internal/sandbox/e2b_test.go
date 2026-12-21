@@ -52,7 +52,10 @@ func TestE2BRetryAfter(t *testing.T) {
 	if got := (&e2bError{retryAt: e2bRetryTime(when)}).RetryAfter(); got < 58*time.Second || got > time.Minute {
 		t.Fatalf("HTTP date: got %v", got)
 	}
-	for _, raw := range []string{"", "0", "-2", "invalid", "9999999999ms", time.Unix(0, 0).UTC().Format(http.TimeFormat)} {
+	if at := e2bRetryTime("0"); at.IsZero() || at.After(time.Now()) {
+		t.Fatal("a zero-second delay should allow immediate retry")
+	}
+	for _, raw := range []string{"", "-2", "invalid", "9999999999ms", time.Unix(0, 0).UTC().Format(http.TimeFormat)} {
 		if got := e2bRetryTime(raw); !got.IsZero() {
 			t.Fatalf("Retry-After %q: got %v", raw, got)
 		}
