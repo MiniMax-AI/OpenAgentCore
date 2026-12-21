@@ -161,15 +161,29 @@ func (d *Dispatcher) install(ctx context.Context, instanceRef string, plan []san
 
 // keepClaim tells the queue, until the returned function is called, that this dispatcher
 // is still starting the sandbox.
-func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, cancelSlot context.CancelCauseFunc) (stop func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
+func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, cancelSlot context.CancelCauseFunc) (stop func(), err error) {
 	// A renewal can hang longer than the claim. Stop before another dispatcher
 	// may take over, even if no response has arrived. A short outage can recover
 	// on the next tick. Count only time guaranteed since the request was sent.
 	window := time.Duration(min(d.cfg.HandoffWaitMs, d.cfg.ReclaimOlderThanMs, contracts.DefaultWorkLeaseMs)) * time.Millisecond
 	every := min(claimKeepEvery, max(claimKeepFloor, window/time.Duration(claimKeepFraction)))
-	expiry := time.AfterFunc(window, func() { cancelSlot(contracts.ErrOwnershipLost) })
+	// The poll, a previous local worker and registration may have used up the
+	// original lease. Establish ownership before touching a reusable instance.
+	since := time.Now()
+	if _, shared := d.provider.(sandbox.SharedInstanceProvider); shared {
+		first, cancel := context.WithTimeout(ctx, every)
+		err := d.wq.Ack(first, work.WorkID, d.cfg.Owner)
+		if err == nil {
+			err = first.Err()
+		}
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	expiry := time.AfterFunc(window-time.Since(since), func() { cancelSlot(contracts.ErrOwnershipLost) })
 	go func() {
 		defer close(done)
 		defer expiry.Stop()
@@ -203,7 +217,7 @@ func (d *Dispatcher) keepClaim(ctx context.Context, work *contracts.WorkItem, ca
 	return func() {
 		cancel()
 		<-done
-	}
+	}, nil
 }
 
 // startFailed is a sandbox that did not start. When starting again cannot help (final),

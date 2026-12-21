@@ -506,10 +506,15 @@ func TestDispatcherRetriesRetryableStartsThenReports(t *testing.T) {
 
 type renewalQueue struct {
 	failRecorder
-	err error
+	firstOK bool
+	err     error
 }
 
 func (q *renewalQueue) Ack(context.Context, string, string) error {
+	if q.firstOK {
+		q.firstOK = false
+		return nil
+	}
 	err := q.err
 	q.err = nil
 	return err
@@ -564,9 +569,20 @@ type sharedSoftwareProvider struct{ softwareProvider }
 
 func (p *sharedSoftwareProvider) Detach(ref string) { _ = p.note("detach", ref) }
 
+func TestSharedWorkspaceNeedsACurrentClaimBeforeCleanup(t *testing.T) {
+	q := &renewalQueue{err: contracts.ErrOwnershipLost}
+	p := &sharedSoftwareProvider{}
+	work := semverWork()
+	work.PreviousHome = "another-home"
+	softwareDispatcher(t, q, p).handleWorkItem(t.Context(), work)
+	if len(p.removed) != 0 || len(p.creates) != 0 || len(q.calls) != 0 {
+		t.Fatalf("stale holder: cleanup=%v creates=%d failures=%v", p.removed, len(p.creates), q.calls)
+	}
+}
+
 func TestClaimLostDuringInstallOnlyDetaches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := &renewalQueue{err: contracts.ErrOwnershipLost}
+		q := &renewalQueue{firstOK: true, err: contracts.ErrOwnershipLost}
 		p := &sharedSoftwareProvider{}
 		p.caps.InstallAtStart = true
 		p.exec = func(contracts.ExecStreamSpec, io.Writer) (int, error) {

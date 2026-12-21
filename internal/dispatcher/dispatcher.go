@@ -533,7 +533,12 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		prepare = nil
 	}
 
-	stopKeep := d.keepClaim(slotCtx, work, cancelClaim)
+	stopKeep, err := d.keepClaim(slotCtx, work, cancelClaim)
+	if err != nil {
+		d.reportErr(fmt.Errorf("verify work claim (%s): %w", work.WorkID, err))
+		cleanupVM("", "failed", err.Error())
+		return
+	}
 	defer stopKeep()
 	startFailed := func(err error, final bool) {
 		if slotCtx.Err() == nil {
@@ -769,7 +774,6 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 			return
 		}
 	}
-	stopKeep()
 
 	// Say so, to the agent and to whoever reads the session, whatever the provider. The
 	// session does not run until it has been told: the next attempt is still a move.
@@ -857,6 +861,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		cleanupVM(inst.InstanceRef, "failed", err.Error())
 		return
 	}
+	stopKeep()
 	handoffCancel()
 
 	// Wait until worker exits (idle / lost / stopped / crash) or Dispatcher shuts down.
