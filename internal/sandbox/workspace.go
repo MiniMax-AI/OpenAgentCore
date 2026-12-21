@@ -168,6 +168,10 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 			err = fmt.Errorf("pause sandbox %s: %w", ref, sErr)
 		}
 	}()
+	return p.writeWorkspace(ctx, ref, files)
+}
+
+func (p *E2BProvider) writeWorkspace(ctx context.Context, ref string, files io.Reader) (before, after Listing, err error) {
 	if before, err = p.listWorkspace(ctx, ref); err != nil {
 		return nil, nil, err
 	}
@@ -210,13 +214,19 @@ func (p *E2BProvider) WriteWorkspace(ctx context.Context, opts contracts.Sandbox
 
 	script, after := `rm -f "$2".*`, before
 	if !maps.Equal(before, sent) {
-		script, after = `cat "$2".* > "$2" && rm -f "$2".* && find "$1" -mindepth 1 -delete && tar -xpf "$2" -C "$1" && rm -f "$2"`, nil
+		// Consume parts in order and release their space while extracting. A
+		// sandbox that fits the files may not fit a second uncompressed copy.
+		script, after = `find "$1" -mindepth 1 -delete &&
+			(for part in "$2".*; do cat "$part" && rm -f "$part" || exit 1; done) | tar -xpf - -C "$1"`, nil
 	}
 	if _, err = p.output(ctx, ref, "sh", "-c", script, "sh", "/workspace", e2bWorkspaceTar); err != nil {
 		return nil, nil, fmt.Errorf("unpack /workspace: %w", err)
 	}
 	if after == nil {
 		after, err = p.listWorkspace(ctx, ref)
+		if err == nil && !maps.Equal(sent, after) {
+			err = errors.New("restored /workspace differs from the archive")
+		}
 	}
 	return before, after, err
 }

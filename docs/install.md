@@ -68,7 +68,7 @@ install with `--sandbox`:
 | `OAC_SANDBOX_IMAGE` names | another image, with Node.js 22 | another image, with Node.js 22 | another template of your account, with Node.js, `sh` and `tar` |
 | Limited networking (`allowed_hosts`) | no | yes | yes |
 | [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | yes, with `OAC_EGRESS_PUBLIC_ADDR`, for programs that use the proxy variables |
-| When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes; the next command resumes it with its files and processes |
+| When idle | removed after 30 minutes; the next command starts a new one with the same `/workspace` and nothing else, and the agent is told | as with `docker` | paused after 5 minutes, then released after 48 hours with [a verified copy of `/workspace`](#e2b) |
 | An environment's [`resources`](#an-environments-resources-and-variables) | the container's limits; without them 1 CPU and 1 GiB | the microVM's CPUs and memory; without them 1 CPU and 1 GiB | asked of E2B for a new sandbox, which gives them only if the template allows that size (a template of a fixed size takes only its own); without them the template's |
 
 A custom `OAC_SANDBOX_IMAGE` for an agent on the `mcode` engine needs `bash` and `rg`
@@ -110,8 +110,23 @@ token it asks for beside the key. Such a service may have no `base` template: se
   them sends its requests through this server's proxy. Set `OAC_EGRESS_PUBLIC_ADDR` to the
   `ip:port` at which the sandboxes reach this host; the proxy listens on that port, on
   `OAC_HOST`, and answers only a running sandbox, by a password of its own.
-- Deleting a session deletes its sandbox. `oac uninstall --purge` deletes all of this
-  install's sandboxes; other sandboxes in the account are never touched.
+- After 5 idle minutes the sandbox pauses. The next command resumes it with its files
+  and processes. After 48 hours paused, OAC briefly reconnects to copy `/workspace`
+  (including `/root`, which points to `/workspace/.home`) to the server's data volume.
+  It checks file contents, permissions and links before deleting the sandbox. If that
+  fails the sandbox stays. The next command restores the files on a new sandbox from
+  the environment template. Processes, memory and files outside `/workspace` are lost.
+- The guest must let OAC check its dedicated cgroup v2 for other jobs. If any remain,
+  or this check is unavailable, OAC pauses the instance again and keeps it.
+- OAC counts from the first time it sees a sandbox paused, including ones already paused
+  at upgrade. Using it again resets the clock. A change to the E2B lease end also
+  resets it. If the service omits the lease end or changes it on pause, OAC keeps
+  the sandbox. Access these instances through OAC. An independent client writing
+  between the final check and E2B's unconditional delete could lose its changes.
+  Set `OAC_E2B_ARCHIVE_AFTER` to another duration or `0` to keep paused sandboxes.
+  Protect and back up the data volume and allow space for the compressed files.
+- Deleting a session deletes its sandbox and any archive. `oac uninstall --purge` deletes
+  this install's sandboxes and data.
 - E2B ends a sandbox that has run without a pause for longer than your plan allows.
 
 ### Somewhere else
@@ -149,8 +164,9 @@ dispatcher inside a private network, see
 
 ### Where a session's files live
 
-The sandbox host keeps `/workspace` until the session is deleted: with Docker, in a volume
-on the machine whose dispatcher ran the session. It is not copied anywhere else.
+Docker keeps `/workspace` in a volume on the machine whose dispatcher ran the session.
+[E2B](#e2b) keeps it in the sandbox until OAC archives the files in the server's data
+volume. The archive stays there until the session resumes or is deleted.
 
 - A session always goes back to the dispatcher that has its files, also after that
   dispatcher restarts or is upgraded.
@@ -160,7 +176,8 @@ on the machine whose dispatcher ran the session. It is not copied anywhere else.
 - To retire a sandbox host, stop its dispatcher; its sessions move on as above.
 - Changing `OAC_SANDBOX` to another kind continues every session in the new kind with an
   empty `/workspace`. The files of the old kind are kept, so switching back before a
-  session has run again gives it its files back. `oac prune` deletes them.
+  session has run again gives it its files back. `oac prune` removes old sandboxes and
+  provider volumes. E2B archives in the server's data volume remain.
 - A session that moved and later returns to a host it once ran on starts empty there too:
   what it left behind is out of date and is removed.
 

@@ -68,7 +68,7 @@ var (
 		{Name: "a.txt", Body: "alpha", Mode: 0o600},
 		{Name: "run.sh", Body: "#!/bin/sh\n", Mode: 0o755},
 		{Name: "same.txt", Link: "a.txt"},
-		{Name: "dangling", Target: "../nowhere"},
+		{Name: "dangling", Target: "../nowhere", Mode: 0o777},
 		{Name: "empty/", Mode: 0o700},
 		{Name: strings.Repeat("d", 60) + "/", Mode: 0o755},
 		{Name: longName, Body: "long", Mode: 0o644},
@@ -174,7 +174,7 @@ func localSandbox(t *testing.T, f *fakeE2B, ws string) {
 	f.maxUpload = e2bUploadPart
 	f.run = func(proc *fakeE2BProc) int {
 		args := slices.Clone(proc.Start.Process.Args)
-		if slices.Contains(args, e2bPatchTar) {
+		if slices.Contains(args, e2bPatchTar) || slices.Contains(args, e2bIdleGuestJS) {
 			return 0
 		}
 		f.mu.Lock()

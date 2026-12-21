@@ -17,6 +17,7 @@ type WorkTokenClaims struct {
 	SessionID  string `json:"sid"`
 	Generation int64  `json:"gen"`
 	ExpMs      int64  `json:"exp"`
+	IdleMs     int64  `json:"idle,omitempty"`
 }
 
 // WorkID formats the canonical work_<generation>_<session_id> identifier.
@@ -43,6 +44,10 @@ func ParseWorkID(workID string) (sessionID string, generation int64, ok bool) {
 
 // SignWorkToken signs an HMAC-SHA256 bearer token scoped to (session_id, generation).
 func SignWorkToken(secret []byte, sessionID string, generation int64, ttl time.Duration) (string, error) {
+	return signWorkToken(secret, sessionID, generation, ttl, 0)
+}
+
+func signWorkToken(secret []byte, sessionID string, generation int64, ttl time.Duration, idleMs int64) (string, error) {
 	if len(secret) < 16 {
 		return "", fmt.Errorf("work secret must be at least 16 bytes")
 	}
@@ -53,7 +58,7 @@ func SignWorkToken(secret []byte, sessionID string, generation int64, ttl time.D
 	if ttl > 0 {
 		exp = time.Now().Add(ttl).UnixMilli()
 	}
-	raw, err := json.Marshal(WorkTokenClaims{SessionID: sessionID, Generation: generation, ExpMs: exp})
+	raw, err := json.Marshal(WorkTokenClaims{SessionID: sessionID, Generation: generation, ExpMs: exp, IdleMs: idleMs})
 	if err != nil {
 		return "", err
 	}

@@ -188,7 +188,7 @@ func (in *installation) retire(ids ...string) {
 }
 
 // start runs the server with defaultHarness as the default, and waits until it is ready.
-func (in *installation) start(defaultHarness string) {
+func (in *installation) start(defaultHarness string, extraArgs ...string) {
 	in.t.Helper()
 	in.stop()
 	ports := freePorts(in.t, 3)
@@ -209,6 +209,7 @@ func (in *installation) start(defaultHarness string) {
 	in.log = &bytes.Buffer{}
 	in.cmd = exec.Command(in.bin, "-role=all", "-sandbox-provider=fake", "-dsn", in.dsn, "-data-dir", in.data,
 		"-addr", ports[0], "-rpc-addr", ports[1], "-worker-addr", ports[2], "-worker-public-url", "http://"+ports[2]+"/rpc")
+	in.cmd.Args = append(in.cmd.Args, extraArgs...)
 	in.cmd.Env, in.cmd.Stdout, in.cmd.Stderr = env, in.log, in.log
 	if err := startInGroup(in.cmd); err != nil {
 		in.t.Fatal(err)

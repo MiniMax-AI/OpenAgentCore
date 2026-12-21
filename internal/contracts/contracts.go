@@ -1771,6 +1771,9 @@ type WorkItem struct {
 }
 
 type WorkInspection struct {
+	// Idle means no live thread needs the sandbox and no output is pending.
+	Idle       bool   `json:"idle,omitempty"`
+	Home       string `json:"home,omitempty"`
 	SessionID  string `json:"sessionId"`
 	Deleted    bool   `json:"deleted"`
 	Archived   bool   `json:"archived"`
@@ -1796,6 +1799,8 @@ type WorkPollScope struct {
 	// directory, one hosted account). A session goes back to the home that has its files
 	// for as long as a dispatcher of that home is alive.
 	Home string `json:"home,omitempty"`
+	// IdleMs is the dispatcher's idle limit for workers using sandbox.ops.
+	IdleMs int64 `json:"idleMs,omitempty"`
 }
 
 // RebuildWorkspaceLost is the rebuild detail a dispatcher reports when it starts a sandbox
@@ -2311,6 +2316,8 @@ type SandboxInstance struct {
 	// sandbox was created, or a running or paused one was reused. The provider sets it; it
 	// is engine-neutral. Empty is read as SandboxStartNew.
 	StartKind string `json:"startKind,omitempty"`
+	// WorkspaceRestored marks a cold start from an archive, without the old processes.
+	WorkspaceRestored bool `json:"workspaceRestored,omitempty"`
 }
 
 // How a sandbox start reached a usable sandbox, reported on SandboxInstance.StartKind and
