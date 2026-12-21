@@ -337,20 +337,26 @@ func TestAgainstARealServer(t *testing.T) {
 		t.Errorf("the image's user message: %.600s", raw)
 	}
 
-	// The bot is given an Agent that asks before each tool; it applies from the next new
-	// conversation, and its turn ends in a card that says what to change.
+	// The new Agent takes over after /clear. Its legacy always_ask policy must
+	// not cause a confirmation card on M Code.
 	asker := must("POST", "/v1/agents", `{"name":"Asker","model":{"id":"scripted"},"system":"x","tools":[{"type":"agent_toolset_20260401","default_config":{"permission_policy":{"type":"always_ask"}}}]}`)
 	if got := must("PATCH", "/v1/plugins/feishu/bots/"+bot, `{"agent":"Asker"}`); got["agent"] != asker["id"] {
 		t.Fatalf("patch: %v", got)
 	}
 	say("om_11", "Run `echo same-$((8+8))`")
 	answered(14, "The command printed: same-16")
+	if id := sessions()[0].(map[string]any)["id"]; id != current {
+		t.Fatalf("the bot replaced its session before /clear: %v", id)
+	}
 	say("om_12", "/clear")
 	answered(15, "已清空上下文")
 	say("om_13", "Run `echo asked-$((9+9))`")
-	answered(16, "需要先确认")
-	if card := feishu.card(16); !strings.Contains(card, "需要处理") || !strings.Contains(card, "运行命令") || strings.Contains(card, "echo asked-") {
-		t.Errorf("waiting card: %s", card)
+	answered(16, "The command printed: asked-18")
+	if id := sessions()[0].(map[string]any)["agent"].(map[string]any)["id"]; id != asker["id"] {
+		t.Fatalf("wrong agent after /clear: %v", id)
+	}
+	if card := feishu.card(16); !strings.Contains(card, "已完成") || strings.Contains(card, "需要先确认") || !strings.Contains(card, "运行命令") || strings.Contains(card, "echo asked-") {
+		t.Errorf("bypass card: %s", card)
 	}
 
 	// The Feishu CLI: the bot's Agent gets a vault with the app and its tenant token, which

@@ -1,8 +1,8 @@
 import { safeWebFetch } from './web-fetch.mjs';
-import { evaluateToolPermission } from './permissions.mjs';
+import { toolEnabled } from './permissions.mjs';
 
 export function webFetchOffer(agent, networking) {
-  if (!evaluateToolPermission(agent, 'web_fetch').enabled) return null;
+  if (!toolEnabled(agent, 'web_fetch')) return null;
   const type = networking?.type;
   if (type === 'limited') {
     const hosts = (Array.isArray(networking.allowed_hosts) ? networking.allowed_hosts : []).filter((h) => typeof h === 'string' && h.trim() !== '');

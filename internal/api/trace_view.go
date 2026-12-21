@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +126,39 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// A provider error can echo arbitrary headers and URLs. Only return a known
+// status or category to the inspector, never text copied from the response.
+var modelHTTPStatus = regexp.MustCompile(`(?i)(?:^|\b(?:http(?:/\d(?:\.\d)?)?|status(?:[_ ]code)?|answered)[:= ]+)([45][0-9]{2})\b`)
+
+func modelFailurePreview(message string) string {
+	message = strings.ToLower(strings.TrimSpace(message))
+	if match := modelHTTPStatus.FindStringSubmatch(message); match != nil {
+		code, _ := strconv.Atoi(match[1])
+		return strings.TrimSpace("HTTP " + match[1] + " " + http.StatusText(code))
+	}
+	switch {
+	case strings.Contains(message, "timeout"), strings.Contains(message, "timed out"), strings.Contains(message, "deadline exceeded"):
+		return "Request timed out"
+	case strings.Contains(message, "rate limit"):
+		return "Rate limited"
+	case strings.Contains(message, "network"), strings.Contains(message, "connection"):
+		return "Network error"
+	default:
+		return "Model request failed"
+	}
+}
+
+// Request IDs are <call>:<attempt>. Keep opaque IDs distinct and leave their
+// retry count unknown.
+func modelAttempt(id string) (string, int) {
+	if i := strings.LastIndexByte(id, ':'); i > 0 {
+		if n, err := strconv.Atoi(id[i+1:]); err == nil && n > 0 {
+			return id[:i], n
+		}
+	}
+	return id, 0
+}
+
 func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Request, dialect contracts.Dialect, groupID, sessionID string) {
 	if err := checkQueryParams(r, dialect, "limit"); err != nil {
 		writeStoreError(w, err)
@@ -190,6 +224,41 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 	activeTurnByThread := make(map[string]int) // threadId -> index in spans
 	llmSpanByReqID := make(map[string]int)
 	activeLLMByThread := make(map[string]int)
+	latestLLM := make(map[string]int)
+	// Attach a switch to the failed primary request. Follow just the first
+	// fallback call, including its retries, without creating extra LLM spans.
+	type switchTrace struct {
+		at      int64
+		attrs   map[string]string
+		call    string
+		attempt int
+	}
+	switches := make(map[string]*switchTrace)
+	// Starts and receipts can be missing independently. A later receipt can
+	// supply a result but only attempt one's start can supply the delay.
+	observeFallback := func(thread, id, alias string, at int64, result string) {
+		sw := switches[thread]
+		if sw == nil {
+			return
+		}
+		call, attempt := modelAttempt(id)
+		if id == "" || sw.attrs["fallback_model"] != alias || (sw.call != "" && sw.call != call) {
+			delete(switches, thread)
+			return
+		}
+		if attempt < sw.attempt {
+			return
+		}
+		if sw.call == "" && result == "" && attempt == 1 {
+			sw.attrs["switch_delay_ms"] = strconv.FormatInt(at-sw.at, 10)
+		}
+		sw.call, sw.attempt = call, attempt
+		sw.attrs["fallback_request_id"] = id
+		sw.attrs["fallback_result"] = firstNonEmpty(result, "unknown")
+		if result == "ok" {
+			delete(switches, thread)
+		}
+	}
 	toolSpanByUseID := make(map[string]int)
 	spawnTaskByThread := make(map[string]string) // childThreadId -> task span_id
 
@@ -312,6 +381,10 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 
 		case "session.status_idle", "session.status_yielded", "session.thread_status_terminated":
 			threadMovedOn(threadID, ev.CreatedAt)
+			if ev.Type == "session.thread_status_terminated" || store.EndsTurn(contracts.StoredEvent{Type: ev.Type, Body: ev.Body}) {
+				delete(latestLLM, threadID)
+				delete(switches, threadID)
+			}
 			statusVal := "ok"
 			stopReasonType := ""
 			var b struct {
@@ -337,10 +410,34 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				updateBounds(spans[idx].StartMs, spans[idx].EndMs)
 			}
 
+		case contracts.EventModelSwitched:
+			idx, ok := latestLLM[threadID]
+			if !ok || spans[idx].Status != "error" {
+				continue
+			}
+			var b struct {
+				Model         struct{ ID string }      `json:"model"`
+				FallbackModel struct{ ID string }      `json:"fallback_model"`
+				Error         struct{ Message string } `json:"error"`
+			}
+			_ = json.Unmarshal(ev.Body, &b)
+			a := spans[idx].Attributes
+			if b.Model.ID == "" || b.FallbackModel.ID == "" || a["model_alias"] != b.Model.ID {
+				continue
+			}
+			spans[idx].OutputPreview = modelFailurePreview(b.Error.Message)
+			a["fallback_model"] = telemetry.ScrubModelLabel(b.FallbackModel.ID)
+			if _, attempt := modelAttempt(a["model_request_id"]); attempt > 0 {
+				a["primary_retries"] = strconv.Itoa(attempt - 1)
+			}
+			a["fallback_result"] = "unknown"
+			switches[threadID] = &switchTrace{at: ev.CreatedAt, attrs: a}
+
 		case "span.model_request_start":
 			var b struct {
 				ModelRequestID string `json:"model_request_id"`
-				TurnID         string `json:"turn_id"`
+				ModelAlias     string `json:"model_alias"`
+				Scope          string `json:"scope"`
 			}
 			_ = json.Unmarshal(ev.Body, &b)
 			reqID := firstNonEmpty(b.ModelRequestID, ev.EventID)
@@ -365,17 +462,46 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 			})
 			llmSpanByReqID[reqID] = idx
 			activeLLMByThread[threadID] = idx
+			if b.ModelAlias != "" {
+				spans[idx].Attributes["model_alias"] = telemetry.ScrubModelLabel(b.ModelAlias)
+			}
+			if b.Scope != "compaction" {
+				latestLLM[threadID] = idx
+				observeFallback(threadID, reqID, spans[idx].Attributes["model_alias"], ev.CreatedAt, "")
+			}
 			updateBounds(ev.CreatedAt, ev.CreatedAt+1)
 
 		case "span.model_request_end":
 			var b struct {
 				ModelRequestID string           `json:"model_request_id"`
+				Scope          string           `json:"scope"`
+				ModelAlias     string           `json:"model_alias"`
+				Outcome        string           `json:"outcome"`
 				Model          string           `json:"model"`
 				StopReason     string           `json:"stop_reason"`
 				ModelUsage     store.TokenUsage `json:"model_usage"`
 			}
 			_ = json.Unmarshal(ev.Body, &b)
 			idx, ok := llmSpanByReqID[b.ModelRequestID]
+			if !ok && b.Scope != "compaction" {
+				// The driver can backfill an earlier receipt when it settles
+				// the whole call. It cannot supersede a later attempt.
+				if latest, found := latestLLM[threadID]; found {
+					call, n := modelAttempt(b.ModelRequestID)
+					current, attempt := modelAttempt(spans[latest].Attributes["model_request_id"])
+					if call == current && n > 0 && n < attempt {
+						continue
+					}
+				}
+				delete(latestLLM, threadID)
+				status := "unknown"
+				if b.Outcome == "success" {
+					status = "ok"
+				} else if b.Outcome == "error" || b.StopReason == "error" {
+					status = "error"
+				}
+				observeFallback(threadID, b.ModelRequestID, telemetry.ScrubModelLabel(b.ModelAlias), ev.CreatedAt, status)
+			}
 			if ok {
 				spans[idx].EndMs = maxInt64(ev.CreatedAt, spans[idx].StartMs+1)
 				spans[idx].DurationMs = maxInt64(1, spans[idx].EndMs-spans[idx].StartMs)
@@ -392,6 +518,9 @@ func (cp *ControlPlane) handleSessionTrace(w http.ResponseWriter, r *http.Reques
 				spans[idx].OutputTokens = b.ModelUsage.OutputTokens
 				if b.StopReason != "" {
 					spans[idx].Attributes["stop_reason"] = b.StopReason
+				}
+				if sw := switches[threadID]; sw != nil && sw.attrs["fallback_request_id"] == b.ModelRequestID {
+					observeFallback(threadID, b.ModelRequestID, spans[idx].Attributes["model_alias"], ev.CreatedAt, spans[idx].Status)
 				}
 				if open, isOpen := activeLLMByThread[threadID]; isOpen && open == idx {
 					delete(activeLLMByThread, threadID)

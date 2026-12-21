@@ -135,22 +135,34 @@ An agent has the tools its definition lists, and no others:
 
 - `{"type": "agent_toolset_20260401"}` in `tools` gives it `bash`, `read`, `write`, `edit`,
   `glob`, `grep` and `ask_user`, and `web_fetch` where the environment's networking allows
-  a host.
+  a host. On `mcode` it also gives the main thread `todowrite` for the session's task
+  list and the [task tools](#child-threads) for delegation.
 - `{"type": "mcp_toolset", "mcp_server_name": "..."}` in `tools` gives it the tools of the
   entry of `mcp_servers` with that name. A server that no `mcp_toolset` names gives it none.
+  MiniMax Code can defer large catalogs. `tool_search` finds deferred tools and
+  `mcp_invoke` runs one as a direct call. The MCP events name the target tool and its arguments.
 - Each `custom` entry in `tools` is a tool the caller runs.
 
 An agent that lists none of these can only answer in text. When the model calls a tool the
 agent does not have, the call gets an error result and nothing runs.
 
 Both toolsets take a `default_config` for all their tools and `configs` for one tool each,
-by `name`. `"enabled": false` takes a tool away from the agent. `"permission_policy":
-{"type": "..."}` is `always_allow` or `always_ask`; any other type is a `400`. With
-`always_allow` a call runs at once. `always_ask` holds each call: the session goes idle
-with the stop reason `requires_action`, and the call runs, or gets an error result, once a
-`user.tool_confirmation` event with that `tool_use_id` answers `allow` or `deny`. Where no
-policy is stated, the built-in tools are `always_allow` and an MCP server's tools are
-`always_ask`.
+by `name`. `"enabled": false` removes a tool. A per-tool `enabled` overrides the default.
+For compatibility, a per-tool policy with no `enabled` flag still selects the tool
+on M Code. With the default off, `todowrite` and the native task tools still
+need `enabled: true`. A separate delegation declaration also enables the task tools.
+
+**The `mcode@0.10.0` adapter runs enabled tools without approval.** This includes commands, file writes,
+sub-agents and MCP calls, even for agents saved with `always_ask` or no MCP policy. Before
+upgrading, disable tools that should not run automatically. Existing sessions keep their
+pinned builds. `ask_user` questions and caller-run tools still wait for answers or results.
+
+The API accepts `permission_policy.type` of `always_allow` or `always_ask` and rejects
+other values with `400`. Builds advertising `bypass_permissions.v1` ignore that field
+and record `evaluated_permission: allow` for enabled tools. On builds that honor it,
+`always_allow` runs the tool immediately and `always_ask` pauses with `requires_action`
+until `user.tool_confirmation` answers `allow` or `deny` for that `tool_use_id`.
+Earlier M Code builds default to `always_allow` for built-ins and `always_ask` for MCP.
 
 ### Models
 
@@ -445,12 +457,12 @@ harness it bundles:
 ```json
 {"harnesses": [{
   "id": "mcode",
-  "version": "0.7.1",
+  "version": "0.10.0",
   "dir": "mcode",
   "driver": {"runtime": "node", "command": ["driver.mjs"]},
   "worker": "worker.mjs",
   "protocol": 1,
-  "capabilities": ["custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "sandbox_ops.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
+  "capabilities": ["bypass_permissions.v1", "custom_tools.v1", "mcp.v1", "resume_by_call_id.v1", "sandbox_ops.v1", "skills.v1", "subagents.v1", "submit_custom_tool_result.v1"],
   "model_protocols": ["anthropic-messages", "openai-completions"],
   "thinking": true,
   "idempotent_tools": ["read", "grep", "glob"],
@@ -497,14 +509,16 @@ names no harness is refused at creation with the reason. No other harness takes 
 The runner starts a driver with `ping {"protocol": 1}`, and the driver answers
 `{"protocol": 1, "capabilities": [...]}`. A driver that speaks another protocol than its
 entry, or does not confirm a capability its entry declares, makes the entry unavailable
-with the reason. A capability the driver offers that its entry does not declare is not
-used. Before each driver start the server checks `driver_digest` again; an entry whose
+with the reason. If the driver advertises `bypass_permissions.v1`, the manifest must
+also declare it so clients can tell whether tools run without approval. Other extra
+capabilities are ignored. The server checks `driver_digest` before each start. An entry whose
 files changed becomes unavailable.
 
 ### Capabilities
 
 | Capability | An agent needs it when it has | What it decides |
 |---|---|---|
+| `bypass_permissions.v1` | | Enabled tools run immediately, regardless of `permission_policy`. |
 | `subagents.v1` | a `multiagent` block or a `multiagent_20261001` tool | The driver runs the agent's [child threads](#child-threads). |
 | `mcp.v1` | an `mcp_toolset` tool | |
 | `custom_tools.v1` | a `custom` tool | |
@@ -519,8 +533,20 @@ session is created. An agent that needs none runs on any harness.
 
 ### Child threads
 
-An agent with sub-agents hands work to the agents its `multiagent` block lists (a bare
-`multiagent_20261001` tool lists the agent itself). Each piece of work runs in a child thread
+On `mcode`, the standard agent toolset includes `task`, `task_append`, `task_query`,
+`task_output` and `task_stop`. The model can choose MiniMax Code's `explore`, `worker`
+or `verifier` without a separate agent definition. Each role uses the session's pinned
+agent, including its model, fallback, instructions and skills. The role can narrow
+tool access. The toolset's exclusions still apply. Disable
+`task` to turn off delegation, or use `multiagent.subagents.type: "disabled"`.
+Without `task_output`, tasks run in the foreground and `task_append` is unavailable.
+M Code reserves `tool_search` and `mcp_invoke`. Enabled compute, skill and web
+tools take precedence over a custom tool with the same name. A custom `task` takes the place of the native task
+family. Other custom controls replace only the matching tool. A custom `task_output`
+cannot read native background results, so delegation stays in the foreground.
+
+An explicit `multiagent` block supplies its own directory in place of those roles.
+A bare `multiagent_20261001` tool lists the agent itself. Each piece of work runs in a child thread
 of the same session: it shares the session's event log and sandbox and has its own context,
 run lease and runner slot. Only `main` starts children, and a child starts none. A session
 has at most 25 children; one more is refused with `ThreadLimitError`.
@@ -531,7 +557,8 @@ has at most 25 children; one more is refused with `ThreadLimitError`.
   set; its first input (an `agent.thread_message_received` keyed `tmsg:<tool_use_id>`); and
   `request` on the caller's thread when its `req:` key is not there yet. The id derives from
   the call that starts the child, so a call run again after a crash reaches the same thread
-  and writes nothing. `created.agent` is the agent snapshot the child runs: the runner
+  and writes nothing. A native role sets only `agent_name` and inherits the session's
+  agent and model selection. When set, `created.agent` is the snapshot the child runs. The runner
   resolves the child's model from it, and `runner.agents.getThreadAgent {ref}` gives it
   (any other thread gets the session's agent).
 - **More input.** The parent posts another `agent.thread_message_received` onto the child
@@ -547,7 +574,7 @@ has at most 25 children; one more is refused with `ThreadLimitError`.
   end of the caller's children (`thread_id`, `event_id`, `stop_reason`, the turn's
   `task_id`, `ended_at`, `dedupe_key`, `recorded`); the parent's own run records one with an
   event keyed `dedupe_key` (`tdone:<thread_id>:<event_id>`).
-- **Approvals.** A call a child asks for shows on the session's stream with its
+- **Approvals.** On builds that ask, a child request appears on the session stream with its
   `session_thread_id`, and a `user.tool_confirmation` posted to the session answers it.
 
 `GET /v1/sessions/{id}/threads` lists the children with their parent and agent.
@@ -596,6 +623,14 @@ without the tools that ran before or after it or a wait between two attempts. A 
 end pair by `model_request_id` alone: an end without a start, such as a compaction request's,
 draws nothing. A start whose end never comes (its driver died) is drawn as an aborted request
 with no tokens, ending when its thread starts its next drive or request, or ends its turn.
+
+When a thread switches models, the trace annotates its failed primary request
+with an HTTP status or error category, the number of retries when known, and the
+fallback alias. `switch_delay_ms` measures the time from the switch event to
+the first fallback request. `fallback_result` follows that call through its
+retries and stays `unknown` without a recorded outcome. The switch adds no
+model request or tokens to the trace. The trace omits the provider's raw
+error text and does not infer a duration from an unrelated request.
 
 A driver reads two optional fields the server fills for it: a
 model config's `input_modalities` (so it passes a user's image only to a model that lists `image`),

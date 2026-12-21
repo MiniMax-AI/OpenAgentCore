@@ -1,6 +1,6 @@
 import { maybeCrash } from './crash.mjs';
+import { toolEnabled } from './permissions.mjs';
 
-export const TASK_TOOL_NAMES = new Set(['task', 'task_append', 'task_query', 'task_output', 'task_stop']);
 // MiniMax Code's rule for a task child (the core's task-child surface): it does not delegate, keep
 // a todo list or ask the user.
 export const CHILD_BLOCKED_TOOLS = new Set(['task', 'task_append', 'todowrite', 'ask_user']);
@@ -12,11 +12,6 @@ const REMINDER_TASKS = 10;
 
 export const isChild = (drive) => drive.ref.threadId !== 'main';
 
-export function withoutChildBlockedTools(drive, tools) {
-  if (!isChild(drive)) return tools;
-  return tools.filter((tool) => !CHILD_BLOCKED_TOOLS.has(tool?.def?.name));
-}
-
 export function callableRefs(agent) {
   const ma = agent?.multiagent;
   if (ma && typeof ma === 'object') {
@@ -27,12 +22,25 @@ export function callableRefs(agent) {
     return [{ type: 'self' }];
   }
   const tools = Array.isArray(agent?.tools) ? agent.tools : [];
-  return tools.some((t) => t?.type === 'multiagent_20261001') ? [{ type: 'self' }] : [];
+  return tools.some((t) => t?.type === 'multiagent_20261001') ? [{ type: 'self' }] : undefined;
 }
 
-export async function resolveCallables(drive, agent) {
+// The shared sandbox cannot make a shell read-only for Explore.
+function nativeRoles(H) {
+  return H.taskRoles.map((role) => role.name === 'explore'
+    ? { ...role, description: 'Read-only investigation using file and search tools, without a shell.', tools: role.tools.filter((name) => name !== 'bash') }
+    : role);
+}
+
+export async function resolveCallables(drive, agent, builtins) {
+  if (!toolEnabled(agent, 'task')) return [];
+  const refs = callableRefs(agent);
+  if (!refs) return nativeRoles(drive.H).map((role) => {
+    const tools = role.tools.filter((name) => builtins.includes(name));
+    return { ...role, description: `${role.description} Available tools — ${tools.join(', ') || 'none'}.` };
+  });
   const out = [];
-  for (const ref of callableRefs(agent)) {
+  for (const ref of refs) {
     let snapshot;
     if (ref?.type === 'self') {
       snapshot = agent?.id ? await drive.ports.agents.getAgent({ id: agent.id, ...(agent.version ? { version: agent.version } : {}) }).catch(() => null) : null;
@@ -47,6 +55,26 @@ export async function resolveCallables(drive, agent) {
     }
   }
   return out;
+}
+
+// A named agent has its own snapshot. A native role stays on the session's
+// agent and model (including a session override), narrowed by the pinned core.
+export async function taskAgent(drive, parent) {
+  const { sessionId, threadId } = drive.ref;
+  if (!threadId.startsWith(CHILD_PREFIX)) return parent;
+  const { body } = await drive.ports.log.events.byDedupe(sessionId, `thr:${threadId}`);
+  if (body.agent) return parent;
+  const role = nativeRoles(drive.H).find((r) => r.name === body.agent_name);
+  if (!role) throw new Error('Unknown native task role');
+  const set = parent.tools.find((t) => t.type === 'agent_toolset_20260401');
+  // The core also offers catalog search to children, even for an empty catalog.
+  const configs = [...role.tools, 'tool_search']
+    .filter((name) => toolEnabled(parent, name))
+    .map((name) => ({ ...set.configs?.find((c) => c.name === name), name, enabled: true }));
+  // Only the role's built-ins. An external tool can share a name with a tool
+  // removed above and would otherwise become callable on the child.
+  const tools = [{ ...set, default_config: { ...set.default_config, enabled: false }, configs }];
+  return { ...parent, name: role.name, system: [parent.system, role.system].filter(Boolean).join('\n\n'), tools };
 }
 
 // The task tool's description with its role directory (the core's explore/worker/verifier lines)
@@ -66,8 +94,10 @@ export function taskDescription(description, callables) {
 
 function findCallable(callables, requested) {
   const name = String(requested || '').trim();
-  const bare = name.toLowerCase().startsWith('agent:') ? name.slice('agent:'.length) : name;
-  return callables.find((c) => c.name === bare) ?? callables.find((c) => c.name.toLowerCase() === bare.toLowerCase());
+  const exactAgent = name.toLowerCase().startsWith('agent:');
+  const bare = exactAgent ? name.slice('agent:'.length) : name;
+  const targets = exactAgent ? callables.filter((c) => c.snapshot) : callables;
+  return targets.find((c) => c.name === bare) ?? targets.find((c) => c.name.toLowerCase() === bare.toLowerCase());
 }
 
 export function statusOf(stopReason) {
@@ -222,7 +252,6 @@ const isForegroundEnd = (c) => c.foreground && (c.task_id || c.tool_use_id) === 
 export async function recordChildCompletions(H, drive, { foregroundCallOpen }) {
   if (isChild(drive)) return;
   const all = (await drive.ports.log.childCompletions()) ?? [];
-  if (all.length > 0) drive.hasChildren = true;
   let terminalTotal = all.filter((c) => !isForegroundEnd(c) && c.recorded).length;
   for (const c of all) {
     if (c.recorded) continue;
@@ -236,7 +265,7 @@ export async function recordChildCompletions(H, drive, { foregroundCallOpen }) {
 export function createBackgroundReminders(drive) {
   return {
     buildBackground: async () => {
-      if (!drive.subagents) return { tasks: [], undeliveredTotal: 0, terminalTotal: 0 };
+      if (!drive.hasChildren) return { tasks: [], undeliveredTotal: 0, terminalTotal: 0 };
       const all = ((await drive.ports.log.childCompletions().catch(() => [])) ?? []).filter((c) => !isForegroundEnd(c));
       const read = await readTaskIds(drive);
       const unread = all.filter((c) => !read.has(c.task_id || c.tool_use_id)).sort((a, b) => a.ended_at - b.ended_at);
@@ -247,7 +276,7 @@ export function createBackgroundReminders(drive) {
       };
     },
     confirmBackgroundTaskReads: async ({ taskIds }) => {
-      if (!drive.subagents) return [];
+      if (!drive.hasChildren) return [];
       const ended = ((await drive.ports.log.childCompletions()) ?? []).filter((c) => !isForegroundEnd(c)).map((c) => c.task_id || c.tool_use_id);
       const read = await readTaskIds(drive);
       return (taskIds ?? []).filter((id) => read.has(id) && ended.includes(id));
@@ -262,7 +291,8 @@ async function readTaskIds(drive) {
     const b = use.body || {};
     if ((b.tool_name || b.name) !== 'task_output' || !b.input?.task_id) continue;
     const res = await drive.ports.log.getToolResult(drive.ref.sessionId, b.tool_use_id).catch(() => null);
-    if (res?.result && !res.result.is_error) read.add(b.input.task_id);
+    // A successful poll may have returned just the child's work so far.
+    if (res?.result && !res.result.is_error && res.result.core?.details?.status !== 'running') read.add(b.input.task_id);
   }
   return read;
 }
@@ -288,7 +318,7 @@ export function createTaskPorts(H, drive, agent, callables) {
     if (!X) return { status: 'failed', requestedAgentName, errorMessage: 'a task call has no id' };
     const callable = findCallable(callables, requestedAgentName);
     if (!callable) return { status: 'failed', requestedAgentName, errorMessage: `Unknown agent: ${requestedAgentName}` };
-    const modelId = callable.snapshot?.model?.id;
+    const modelId = callable.snapshot?.model?.id ?? drive.llm?.model_alias ?? agent.model?.id;
     if (input.model && input.model !== modelId && input.model !== `oac-model/${modelId}`) {
       return { status: 'failed', requestedAgentName, resolvedAgentName: callable.name, errorMessage: `${callable.name} runs on its own model (${modelId}); omit model.` };
     }
@@ -327,6 +357,7 @@ export function createTaskPorts(H, drive, agent, callables) {
       }
       throw err;
     }
+    drive.hasChildren = true;
     maybeCrash('task-child-started');
     return { status: 'started', requestedAgentName, resolvedAgentName: callable.name, agentDisplayName: callable.name, taskId: X, subSessionId: threadId };
   };
@@ -432,8 +463,12 @@ function pick(obj, keys) {
 export function createTaskTools(H, drive, agent, callables) {
   const { taskAdapter, appendAdapter, controlAdapter } = createTaskPorts(H, drive, agent, callables);
   const task = H.toRuntimeTool(new H.LocalTaskTool(taskAdapter));
+  // The runner binds the model and effort. Do not advertise overrides it cannot run.
+  const { schema } = task.def;
+  const { model, effort, ...properties } = schema.properties;
+  const description = taskDescription(task.def.description, callables);
   return [
-    { ...task, def: { ...task.def, description: taskDescription(task.def.description, callables) } },
+    { ...task, def: { ...task.def, description, schema: { ...schema, properties } } },
     H.toRuntimeTool(new H.LocalTaskAppendTool(appendAdapter)),
     H.toRuntimeTool(new H.LocalTaskQueryTool(controlAdapter)),
     H.toRuntimeTool(new H.LocalTaskOutputTool(controlAdapter)),

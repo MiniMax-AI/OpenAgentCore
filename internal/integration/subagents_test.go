@@ -40,6 +40,7 @@ type subagentWorld struct {
 	in       *installation
 	env      string
 	lead     string
+	helper   string
 	modelLog string
 	es       *store.EventStore
 }
@@ -79,7 +80,7 @@ func newSubagentWorld(t *testing.T, row engineRow) *subagentWorld {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return &subagentWorld{in: in, env: env["id"].(string), lead: lead, modelLog: logPath, es: store.NewEventStore(db, nil)}
+	return &subagentWorld{in: in, env: env["id"].(string), lead: lead, helper: helper, modelLog: logPath, es: store.NewEventStore(db, nil)}
 }
 
 func (w *subagentWorld) mainLog(sid string, types ...string) []contracts.StoredEvent {
@@ -203,6 +204,54 @@ func TestSubagents(t *testing.T) {
 func subagentsRun(t *testing.T, row engineRow) {
 	w := newSubagentWorld(t, row)
 	in := w.in
+
+	if row.id == "mcode" {
+		t.Run("the standard toolset runs a native worker without a multiagent declaration", func(t *testing.T) {
+			agent := in.call("POST", "/v1/agents", map[string]any{
+				// The agent's default endpoint is unreachable. Both the parent and the
+				// native worker must run on the model selected for this session.
+				"name": "standard", "system": "STANDARD-SYSTEM", "model": "m",
+				"tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+			}, 200)
+			sid := in.call("POST", "/v1/sessions", map[string]any{
+				"agent": agent["id"], "environment_id": w.env, "model_alias": "scripted",
+				"initial_events": []any{message("[task:worker|fg|{bash:printf NATIVE-WORKER}]")},
+			}, 200)["id"].(string)
+			w.waitResult(sid, "task", "error=false: NATIVE-WORKER")
+			if threads := w.threads(sid); len(threads) != 1 {
+				t.Fatalf("threads: %v", threads)
+			}
+			for _, r := range readModelLog(t, w.modelLog) {
+				if strings.Contains(r.SystemHead, "STANDARD-SYSTEM") && strings.Contains(r.SystemHead, "## Role: Worker") {
+					if slices.Contains(r.Tools, "task") || !slices.Contains(r.Tools, "bash") {
+						t.Fatalf("worker tools: %v", r.Tools)
+					}
+					return
+				}
+			}
+			t.Fatal("the worker did not receive the agent and role instructions")
+		})
+
+		t.Run("a caller task_output leaves explicit foreground delegation available", func(t *testing.T) {
+			agent := in.call("POST", "/v1/agents", map[string]any{
+				"name": "caller-output", "model": "scripted",
+				"multiagent": map[string]any{"type": "coordinator", "agents": []any{map[string]any{"type": "agent", "id": w.helper}}},
+				"tools":      []any{map[string]any{"type": "custom", "name": "task_output", "description": "external output", "input_schema": map[string]any{"type": "object"}}},
+			}, 200)
+			session := func(mode string) string {
+				return in.call("POST", "/v1/sessions", map[string]any{
+					"agent": agent["id"], "environment_id": w.env,
+					"initial_events": []any{message("[task:helper|" + mode + "|{bash:printf FGONLY}]")},
+				}, 200)["id"].(string)
+			}
+			w.waitResult(session("fg"), "task", "error=false: FGONLY")
+			sid := session("bg")
+			w.waitResult(sid, "task", "requires native task_output")
+			if len(w.threads(sid)) != 0 {
+				t.Fatal("started a background task without a native output reader")
+			}
+		})
+	}
 
 	t.Run("a background task runs in a child thread and its end wakes the lead", func(t *testing.T) {
 		sid := w.session("[task:helper|bg|{bash:sleep 2; printf BGMARK}]")
@@ -331,22 +380,17 @@ func subagentsRun(t *testing.T, row engineRow) {
 		}
 	})
 
-	t.Run("a child's approval shows on the session's stream and is answered there", func(t *testing.T) {
+	t.Run("a child with always_ask runs directly", func(t *testing.T) {
 		sid := w.session("[task:careful|bg|{bash:printf ASKMARK}]")
-		var ask map[string]any
-		for deadline := time.Now().Add(30 * time.Second); ask == nil && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			_, evs := in.events(sid)
-			for _, e := range evs {
-				if e["type"] == "agent.tool_use" && e["evaluated_permission"] == "ask" && strings.HasPrefix(fmt.Sprint(e["session_thread_id"]), "sthr_") {
-					ask = e
-				}
-			}
-		}
-		if ask == nil {
-			t.Fatalf("the child's ask never showed on the session's stream:\n%s", mustEvents(in, sid))
-		}
-		in.send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": ask["id"], "result": "allow"})
 		w.waitResult(sid, "task_output", "error=false: ASKMARK")
+		children := w.threads(sid)
+		if len(children) != 1 {
+			t.Fatalf("expected one child, got %v", children)
+		}
+		raw := w.threadEvents(sid, fmt.Sprint(children[0]["id"]))
+		if strings.Count(raw, `"evaluated_permission":"allow"`) != 1 || strings.Contains(raw, "requires_action") || strings.Contains(raw, "user.tool_confirmation") {
+			t.Fatalf("expected one direct child call, got %s", raw)
+		}
 	})
 
 	t.Run("an agent the lead cannot call is refused", func(t *testing.T) {

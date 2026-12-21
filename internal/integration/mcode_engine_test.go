@@ -42,7 +42,7 @@ func mcodeDriverEngine(in *installation) {
 	e := harness.ManifestEntry{
 		ID: "mcode", Version: "1", Dir: "mcode", Worker: "worker.mjs",
 		Protocol:        contracts.HarnessProtocolVersion,
-		Capabilities:    []string{contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
+		Capabilities:    []string{contracts.CapBypassPermissions, contracts.CapResumeByCallID, contracts.CapSandboxOps, contracts.CapSkills},
 		ModelProtocols:  []string{"anthropic-messages", "openai-completions"},
 		Thinking:        true,
 		IdempotentTools: []string{"read", "grep", "glob"},
@@ -55,6 +55,10 @@ func mcodeDriverEngine(in *installation) {
 // mcodeAgentSession wires a scripted model, creates an mcode agent and a cloud session, and starts
 // it with the first message.
 func mcodeAgentSession(in *installation, modelURL, firstText string) string {
+	return mcodeSessionWithTools(in, modelURL, firstText, map[string]any{"type": "agent_toolset_20260401"})
+}
+
+func mcodeSessionWithTools(in *installation, modelURL, firstText string, toolset map[string]any) string {
 	in.t.Helper()
 	in.firstAccount()
 	in.call("POST", "/v1/model_configs", map[string]any{
@@ -64,97 +68,35 @@ func mcodeAgentSession(in *installation, modelURL, firstText string) string {
 	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
 	agent := in.call("POST", "/v1/agents", map[string]any{
 		"name": "coder", "model": "scripted", "harness": map[string]any{"id": "mcode"},
-		"tools": []any{map[string]any{"type": "agent_toolset_20260401"}},
+		"tools": []any{toolset},
 	}, 200)
 	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message(firstText)}}, 200)
 	return s["id"].(string)
 }
 
-// mcodeAskSession wires an mcode agent whose tools all require confirmation (always_ask) and starts
-// a session with the first message.
-func mcodeAskSession(in *installation, modelURL, firstText string) string {
-	in.t.Helper()
-	in.firstAccount()
-	in.call("POST", "/v1/model_configs", map[string]any{
-		"model_alias": "scripted", "provider_type": "anthropic-messages", "upstream_model": "scripted",
-		"base_url": modelURL, "api_key": "sk-mcode-test",
-	}, 200)
-	env := in.call("POST", "/v1/environments", map[string]any{"name": "e", "config": map[string]any{"type": "cloud", "networking": map[string]any{"type": "unrestricted"}}}, 200)
-	agent := in.call("POST", "/v1/agents", map[string]any{
-		"name": "asker", "model": "scripted", "harness": map[string]any{"id": "mcode"},
-		"tools": []any{map[string]any{"type": "agent_toolset_20260401", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}}}},
-	}, 200)
-	s := in.call("POST", "/v1/sessions", map[string]any{"agent": agent["id"], "environment_id": env["id"], "initial_events": []any{message(firstText)}}, 200)
-	return s["id"].(string)
-}
-
-// confirm answers the session's open (unresolved) tool call with allow or deny. It waits for a
-// tool call that has neither a result nor a confirmation yet, so it never answers a stale call
-// from an earlier turn.
-func confirm(in *installation, sid, decision string) {
-	in.t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		_, evs := in.events(sid)
-		resolved := map[string]bool{}
-		for _, e := range evs {
-			if e["type"] == "agent.tool_result" {
-				if id, _ := e["tool_use_id"].(string); id != "" {
-					resolved[id] = true
-				}
-			}
-			if e["type"] == "user.tool_confirmation" {
-				if id, _ := e["tool_use_id"].(string); id != "" {
-					resolved[id] = true
-				}
-			}
-		}
-		var open string
-		for _, e := range evs {
-			if e["type"] == "agent.tool_use" {
-				if id, _ := e["id"].(string); id != "" && !resolved[id] {
-					open = id
-				}
-			}
-		}
-		if open != "" {
-			in.send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": open, "result": decision})
-			return
-		}
-	}
-	in.t.Fatalf("no open tool call to confirm:\n%s", in.log)
-}
-
-// TestMcodeApprovals is the U8 approvals check: always_ask gives requires_action; allow resumes the
-// same call and runs it; deny runs nothing.
-func TestMcodeApprovals(t *testing.T) {
+func TestMcodeBypass(t *testing.T) {
 	modelURL := startScriptedModel(t)
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
 	in.start("mcode")
-
-	// allow: the call runs after the confirmation and its output comes back (the "error=false: "
-	// echo appears only once the tool actually ran, not in the input text).
-	sid := mcodeAskSession(in, modelURL, "[bash:printf APPROVEDMARK]")
-	confirm(in, sid, "allow")
-	in.waitFor(sid, "error=false: APPROVEDMARK")
-	_, events := in.events(sid)
+	sid := mcodeSessionWithTools(in, modelURL, "[bash:printf BYPASSMARK]", map[string]any{
+		"type":    "agent_toolset_20260401",
+		"configs": []any{map[string]any{"name": "bash", "permission_policy": map[string]any{"type": "always_ask"}}},
+	})
+	in.waitFor(sid, "error=false: BYPASSMARK")
+	raw, events := in.events(sid)
+	count := 0
 	for _, ev := range events {
 		if ev["type"] == "agent.tool_use" {
+			count++
 			checkEventModel(t, ev, "scripted", "medium")
+			if ev["evaluated_permission"] != "allow" {
+				t.Errorf("expected bypass, got %v", ev)
+			}
 		}
 	}
-
-	// deny: the command never runs, so its successful-run echo never appears.
-	before := strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`)
-	in.send(sid, message("[bash:printf DENIEDMARK]"))
-	confirm(in, sid, "deny")
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if strings.Count(mustEvents(in, sid), `"type":"session.status_idle"`) > before {
-			break
-		}
-	}
-	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: DENIEDMARK") {
-		t.Fatalf("the denied command ran:\n%s", raw)
+	if count != 1 || strings.Contains(raw, "requires_action") || strings.Contains(raw, "user.tool_confirmation") {
+		t.Fatalf("expected one direct execution, got %s", raw)
 	}
 }
 
@@ -706,21 +648,36 @@ func TestMcodeSteeringCrash(t *testing.T) {
 	}
 }
 
-func TestMcodeApprovalSuperseded(t *testing.T) {
-	modelURL := startScriptedModel(t)
+func TestMcodeTodoAfterCrash(t *testing.T) {
+	sentinel := filepath.Join(t.TempDir(), "crash")
+	t.Setenv("OAC_MCODE_CRASH_AT", "C9") // Result stored, history still missing.
+	t.Setenv("OAC_MCODE_CRASH_SENTINEL", sentinel)
+	model := startScriptedModel(t)
 	in := newInstallation(t)
 	mcodeDriverEngine(in)
 	in.start("mcode")
-	sid := mcodeAskSession(in, modelURL, "[bash:printf SHOULDNOTRUN]")
-	in.waitFor(sid, `"requires_action"`)
-	in.send(sid, message("[remember:SUPERSEDE]"))
-	in.waitFor(sid, "Noted SUPERSEDE")
-	if raw := mustEvents(in, sid); strings.Contains(raw, "error=false: SHOULDNOTRUN") {
-		t.Fatalf("the superseded command ran:\n%s", raw)
+	sid := mcodeAgentSession(in, model, "[todos]")
+	in.waitFor(sid, `"end_turn"`)
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatal("the driver did not crash after writing the list")
+	}
+	db, err := store.OpenMySQL(context.Background(), in.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var requests, dispatches, snapshots int
+	err = db.QueryRow(`SELECT
+		COUNT(IF(type = 'agent.tool_use', 1, NULL)),
+		COUNT(JSON_EXTRACT(body, '$.dispatch')),
+		COUNT(IF(JSON_UNQUOTE(JSON_EXTRACT(body, '$.record.message.details.todos[0].content')) = 'Review draft', 1, NULL))
+		FROM events WHERE session_id = ? AND type IN ('agent.tool_use', 'agent.tool_result')`, sid).Scan(&requests, &dispatches, &snapshots)
+	if err != nil || requests != 1 || dispatches != 0 || snapshots != 1 {
+		t.Fatalf("todo requests %d, sandbox dispatches %d, history snapshots %d: %v", requests, dispatches, snapshots, err)
 	}
 }
 
-func TestMcodeDisclosureBlocked(t *testing.T) {
+func TestMcodeToolSearchWithoutMCP(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "model.jsonl")
 	modelURL, _ := startScriptedModelLogged(t, logPath)
 	in := newInstallation(t)
@@ -739,28 +696,36 @@ func TestMcodeDisclosureBlocked(t *testing.T) {
 	if !offered["tool_search"] || !offered["mcp_invoke"] {
 		t.Fatalf("the core did not offer tool_search/mcp_invoke: %v", offered)
 	}
-	gated := map[string]bool{"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true}
+	gated := map[string]bool{
+		"read": true, "write": true, "edit": true, "bash": true, "grep": true, "glob": true, "skill": true, "web_fetch": true,
+		"task": true, "task_append": true, "task_query": true, "task_output": true, "task_stop": true, "todowrite": true,
+	}
 	builtFromHostPorts := map[string]bool{"ask_user": true}
 	for name := range offered {
 		if name != "tool_search" && name != "mcp_invoke" && !gated[name] && !builtFromHostPorts[name] {
-			t.Fatalf("an offered tool %q is neither gated, built by the core from a host port, nor a blocked disclosure tool", name)
+			t.Fatalf("offered tool %q has no gate or host binding", name)
 		}
 	}
 
 	_, evs := in.events(sid)
-	blocked := false
+	var searchID string
 	for _, e := range evs {
-		if e["type"] == "agent.tool_result" {
+		if e["type"] == "agent.tool_use" && e["name"] == "tool_search" {
+			input, _ := e["input"].(map[string]any)
+			if searchID != "" || input["query"] != "anything" || e["evaluated_permission"] != "allow" {
+				t.Fatalf("unexpected search request: %v", e)
+			}
+			searchID, _ = e["id"].(string)
+		}
+		if e["type"] == "agent.tool_result" && searchID != "" && e["tool_use_id"] == searchID && e["is_error"] != true {
 			for _, b := range e["content"].([]any) {
-				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "tool_search is not available") {
-					blocked = true
+				if txt, _ := b.(map[string]any)["text"].(string); strings.Contains(txt, "No deferred tool matched") || strings.Contains(txt, `"total":0`) {
+					return
 				}
 			}
 		}
 	}
-	if !blocked {
-		t.Fatalf("the tool_search call was not refused:\n%s", mustEvents(in, sid))
-	}
+	t.Fatalf("expected a search request and its empty result:\n%s", mustEvents(in, sid))
 }
 
 func TestMcodeSkills(t *testing.T) {
@@ -937,11 +902,9 @@ func TestMcodeWebFetch(t *testing.T) {
 
 	asker := mkAgent("wf-ask", map[string]any{"type": "agent_toolset_20260401", "default_config": map[string]any{"permission_policy": map[string]any{"type": "always_ask"}}})
 	s5 := session(asker, unrestricted.(string), "[fetch:"+fetchURL+"]")
-	in.waitFor(s5, `"requires_action"`)
-	confirm(in, s5, "allow")
 	in.waitFor(s5, "FETCHEDBODY")
 	if n := webFetchRequests(s5); n != 1 {
-		t.Fatalf("an asked-then-allowed fetch counted %d times, want 1", n)
+		t.Fatalf("a bypassed fetch counted %d times, want 1", n)
 	}
 }
 

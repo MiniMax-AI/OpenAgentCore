@@ -95,22 +95,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build the mcode core and run its tests
-        run: |
-          harnesses/mcode/build/build-core.sh /tmp/mcode-checkout harnesses/mcode/core
-          (cd harnesses/mcode && node --test)
+      - name: Build the pinned M Code core
+        id: mcode
+        run: harnesses/mcode/build/build-core.sh /tmp/mcode-checkout harnesses/mcode/core
+      - name: M Code adapter tests
+        id: adapter
+        run: (cd harnesses/mcode && node --test)
       # A real oac-server with the mcode engine and a scripted model; only Feishu is faked.
       - name: Feishu plugin against a real server
+        id: feishu
         run: OAC_FEISHU_E2E=1 go test -race -count=1 -run TestAgainstARealServer ./plugins/feishu
       - name: Go tests of the remaining packages
         run: |
           sudo apt-get install -y --no-install-recommends ripgrep >/dev/null
-          go test -count=1 \
+          set -o pipefail
+          go test -json -count=1 \
             ./internal/automation \
             ./internal/config \
             ./internal/harness \
             ./internal/conformance \
-            ./internal/integration
+            ./internal/integration | tee "$RUNNER_TEMP/oac-tests.jsonl" | jq --unbuffered -j 'select(.Output) | .Output'
+      - name: Compare M Code with the pinned checkout
+        if: ${{ !cancelled() && steps.mcode.outcome == 'success' }}
+        run: |
+          echo 'Adapter tests — ${{ steps.adapter.outcome }}. Feishu E2E — ${{ steps.feishu.outcome }}.' >> "$GITHUB_STEP_SUMMARY"
+          results="$RUNNER_TEMP/oac-tests.jsonl"
+          if [ ! -f "$results" ]; then results=""; fi
+          node scripts/report-mcode.mjs /tmp/mcode-checkout "$results" >> "$GITHUB_STEP_SUMMARY"
 
   # What a new user does, on amd64: build the image, install it with oac, sign up, send a
   # message that runs a command in a Docker sandbox, uninstall.
