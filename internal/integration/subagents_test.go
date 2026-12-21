@@ -380,22 +380,17 @@ func subagentsRun(t *testing.T, row engineRow) {
 		}
 	})
 
-	t.Run("a child's approval shows on the session's stream and is answered there", func(t *testing.T) {
+	t.Run("a child with always_ask runs directly", func(t *testing.T) {
 		sid := w.session("[task:careful|bg|{bash:printf ASKMARK}]")
-		var ask map[string]any
-		for deadline := time.Now().Add(30 * time.Second); ask == nil && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			_, evs := in.events(sid)
-			for _, e := range evs {
-				if e["type"] == "agent.tool_use" && e["evaluated_permission"] == "ask" && strings.HasPrefix(fmt.Sprint(e["session_thread_id"]), "sthr_") {
-					ask = e
-				}
-			}
-		}
-		if ask == nil {
-			t.Fatalf("the child's ask never showed on the session's stream:\n%s", mustEvents(in, sid))
-		}
-		in.send(sid, map[string]any{"type": "user.tool_confirmation", "tool_use_id": ask["id"], "result": "allow"})
 		w.waitResult(sid, "task_output", "error=false: ASKMARK")
+		children := w.threads(sid)
+		if len(children) != 1 {
+			t.Fatalf("expected one child, got %v", children)
+		}
+		raw := w.threadEvents(sid, fmt.Sprint(children[0]["id"]))
+		if strings.Count(raw, `"evaluated_permission":"allow"`) != 1 || strings.Contains(raw, "requires_action") || strings.Contains(raw, "user.tool_confirmation") {
+			t.Fatalf("expected one direct child call, got %s", raw)
+		}
 	})
 
 	t.Run("an agent the lead cannot call is refused", func(t *testing.T) {

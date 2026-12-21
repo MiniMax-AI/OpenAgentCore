@@ -1,5 +1,5 @@
 import { maybeCrash } from './crash.mjs';
-import { evaluateToolPermission } from './permissions.mjs';
+import { toolEnabled } from './permissions.mjs';
 
 // MiniMax Code's rule for a task child (the core's task-child surface): it does not delegate, keep
 // a todo list or ask the user.
@@ -33,7 +33,7 @@ function nativeRoles(H) {
 }
 
 export async function resolveCallables(drive, agent, builtins) {
-  if (!evaluateToolPermission(agent, 'task').enabled) return [];
+  if (!toolEnabled(agent, 'task')) return [];
   const refs = callableRefs(agent);
   if (!refs) return nativeRoles(drive.H).map((role) => {
     const tools = role.tools.filter((name) => builtins.includes(name));
@@ -69,7 +69,7 @@ export async function taskAgent(drive, parent) {
   const set = parent.tools.find((t) => t.type === 'agent_toolset_20260401');
   // The core also offers catalog search to children, even for an empty catalog.
   const configs = [...role.tools, 'tool_search']
-    .filter((name) => evaluateToolPermission(parent, name).enabled)
+    .filter((name) => toolEnabled(parent, name))
     .map((name) => ({ ...set.configs?.find((c) => c.name === name), name, enabled: true }));
   // Only the role's built-ins. An external tool can share a name with a tool
   // removed above and would otherwise become callable on the child.

@@ -1,4 +1,4 @@
-import { waitForUser, supersededByUser } from './approvals.mjs';
+import { waitForUser, supersededByUser } from './wait-for-user.mjs';
 import { toToolResult } from './calls.mjs';
 
 const SUPERSEDED = 'Tool call superseded by user input.';

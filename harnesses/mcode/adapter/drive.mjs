@@ -34,11 +34,11 @@ export function newDrive(params, peer) {
     capabilities: Array.isArray(params.capabilities) ? params.capabilities : [],
     fence: { state: 'live' },
     // lease aborts the core run (interrupt, cancel, abandon). detach aborts the sandbox-op poll,
-    // the approval wait and the port writes (cancel, abandon) but not an interrupt, so the adapter
+    // the user input wait and the port writes (cancel, abandon) but not an interrupt, so the adapter
     // can still settle the interrupted calls with live ports.
     lease: new AbortController(),
     detach: new AbortController(),
-    waits: { models: 0, ops: 0, approvals: new Set(), children: new Set() },
+    waits: { models: 0, ops: 0, inputs: new Set(), children: new Set() },
     steering: { carried: new Set(), claimed: new Set() },
     inputTypes: new Map(),
     answeredBy: new Map(),
@@ -127,7 +127,6 @@ export async function runDrive(engine, drive, facade) {
     facade,
     compute,
     ledger,
-    approval: engine.approval(drive, ledger),
     logOp: engine.logOp,
   });
 
@@ -151,7 +150,7 @@ export async function runDrive(engine, drive, facade) {
 }
 
 // The supervisor runs while the core runs. It turns a user interrupt into a ports-live abort of the
-// core run, and abandons the drive when only approvals, sandbox operations or foreground sub-agents
+// core run, and abandons the drive when only user input, sandbox operations or foreground sub-agents
 // are in flight past the hold. Both wake on the ring and poll as a backstop.
 function startSupervisor(drive) {
   let holdSince = 0;
@@ -165,7 +164,7 @@ function startSupervisor(drive) {
       wakeBell(drive);
       return;
     }
-    const onlyWaiting = drive.waits.models === 0 && (drive.waits.approvals.size > 0 || drive.waits.ops > 0 || drive.waits.children.size > 0);
+    const onlyWaiting = drive.waits.models === 0 && (drive.waits.inputs.size > 0 || drive.waits.ops > 0 || drive.waits.children.size > 0);
     if (!onlyWaiting) {
       holdSince = 0;
       return;
@@ -192,7 +191,7 @@ function startSupervisor(drive) {
 
 // Abandons the core run with fenced ports.
 async function abandon(drive) {
-  if (drive.waits.approvals.size > 0) {
+  if (drive.waits.inputs.size > 0) {
     drive.heldResult = { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
   } else if (drive.waits.children.size > 0) {
     await drive.ports.writer.append([{ type: 'session.status_yielded', affects: '', body: { wake_at: null } }], {}).catch(() => {});
