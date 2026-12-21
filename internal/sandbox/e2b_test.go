@@ -59,34 +59,88 @@ func TestE2BRetryAfter(t *testing.T) {
 	}
 }
 
+func TestE2BDispatcherStartsDuringCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		cfg := E2BConfig{APIKey: fakeE2BKey, ControlPlaneURL: "http://control.test/rpc"}
+		cfg.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			w := httptest.NewRecorder()
+			if calls == 1 {
+				w.Header().Set("Retry-After", "30")
+				http.Error(w, "no capacity", http.StatusServiceUnavailable)
+			} else {
+				fmt.Fprint(w, "[]")
+			}
+			return w.Result(), nil
+		})}
+		p, err := NewE2BProvider(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.List(t.Context()); e2bStatus(err) != http.StatusServiceUnavailable || calls != 1 {
+			t.Fatalf("startup reconciliation: err=%v calls=%d", err, calls)
+		}
+		_, err = p.Create(t.Context(), e2bOpts("test", 1))
+		if e2bStatus(err) != http.StatusServiceUnavailable || calls != 1 || !WaitForRetry(t.Context(), err, time.Now().Add(time.Minute)) {
+			t.Fatalf("start during cooldown: err=%v calls=%d", err, calls)
+		}
+		if _, err := p.List(t.Context()); err != nil || calls != 2 {
+			t.Fatalf("after cooldown: err=%v calls=%d", err, calls)
+		}
+	})
+}
+
 func TestE2BResumeRespectsCooldownBeforeDiskFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ Memory *bool }
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body.Memory != nil && !*body.Memory {
-			fmt.Fprint(w, `{"sandboxID":"resumed"}`)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var calls []string
+		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body struct{ Memory *bool }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			id := strings.Split(r.URL.Path, "/")[2]
+			w := httptest.NewRecorder()
+			if body.Memory != nil && !*body.Memory {
+				calls = append(calls, id+" disk")
+				fmt.Fprint(w, `{"sandboxID":"resumed"}`)
+			} else {
+				calls = append(calls, id+" memory")
+				switch id {
+				case "busy":
+					w.Header().Set("Retry-After", "61")
+				case "slow":
+					w.Header().Set("Retry-After", "1")
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, `{"error_code":"sandbox_snapshot_guest_agent_unresponsive"}`)
+			}
+			return w.Result(), nil
+		})
+		p := &E2BProvider{cfg: E2BConfig{APIURL: "https://example.test"}, http: &http.Client{Transport: transport}}
+		ctx := WithStartRetries(t.Context())
+		first, cancel := context.WithTimeout(ctx, 60*time.Second)
+		_, err := p.connect(first, "busy")
+		cancel()
+		if e2bStatus(err) != http.StatusTooManyRequests || !WaitForRetry(ctx, err, start.Add(88*time.Second)) {
+			t.Fatalf("expected a retryable capacity error, got %v", err)
 		}
-		if r.URL.Path == "/sandboxes/busy/connect" {
-			w.Header().Set("Retry-After", "1")
+		next, cancel := context.WithDeadline(ctx, start.Add(90*time.Second))
+		defer cancel()
+		for _, id := range []string{"busy", "slow", "ready"} {
+			if sb, err := p.connect(next, id); err != nil || sb.ID != "resumed" {
+				t.Fatalf("%s at %v: %v, calls %v", id, time.Since(start), err, calls)
+			}
 		}
-		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"message":"try later","error_code":"sandbox_snapshot_guest_agent_unresponsive"}`)
-	}))
-	defer srv.Close()
-	p := &E2BProvider{cfg: E2BConfig{APIURL: srv.URL}, http: srv.Client()}
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	if _, err := p.connect(ctx, "busy"); e2bStatus(err) != http.StatusTooManyRequests {
-		t.Fatalf("expected the capacity error, got %v", err)
-	}
-	start := time.Now()
-	if sb, err := p.connect(t.Context(), "busy"); err != nil || sb.ID != "resumed" || time.Since(start) < time.Second {
-		t.Fatalf("disk resume after %v: %v, %v", time.Since(start), sb, err)
-	}
-	if sb, err := p.connect(t.Context(), "ready"); err != nil || sb.ID != "resumed" {
-		t.Fatalf("resume without a cooldown: %v, %v", sb, err)
-	}
+		if _, err := p.connect(WithStartRetries(next), "busy"); e2bStatus(err) != http.StatusTooManyRequests {
+			t.Fatalf("a new start reused a prior decision: %v", err)
+		}
+		want := []string{"busy memory", "busy disk", "slow memory", "slow disk", "ready memory", "ready disk", "busy memory"}
+		if !slices.Equal(calls, want) || time.Since(start) != 62*time.Second {
+			t.Fatalf("calls %v after %v", calls, time.Since(start))
+		}
+	})
 }
 
 type fakeE2BBox struct {
@@ -1066,7 +1120,7 @@ func TestE2BNeedsAKey(t *testing.T) {
 	}
 	srv := httptest.NewServer((&fakeE2B{}).handler())
 	defer srv.Close()
-	if _, err := NewE2BProvider(E2BConfig{APIKey: "wrong", Template: "tpl", APIURL: srv.URL}); e2bStatus(err) != http.StatusUnauthorized {
+	if _, err := NewE2BProvider(E2BConfig{APIKey: "wrong", Template: "tpl", APIURL: srv.URL, ControlPlaneURL: "http://control.test/rpc"}); e2bStatus(err) != http.StatusUnauthorized {
 		t.Fatalf("NewE2BProvider with a bad key err = %v, want the API's 401", err)
 	}
 }

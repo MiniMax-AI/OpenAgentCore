@@ -589,15 +589,16 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	// given to the session, so a doomed start is reported well before the first tool call's
 	// wait rather than a reclaim window per attempt. keepClaim holds the lease throughout.
 	var inst *contracts.SandboxInstance
+	startCtx := sandbox.WithStartRetries(handoffCtx)
 	for attempt := 0; ; attempt++ {
 		attemptTimeout := startTimeout
 		if left := sandboxStartBudget - time.Since(createStart); left < attemptTimeout {
 			attemptTimeout = left
 		}
-		attemptCtx := handoffCtx
+		attemptCtx := startCtx
 		var sbSpan *telemetry.Span
 		if d.cfg.Telemetry != nil {
-			attemptCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(handoffCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
+			attemptCtx, sbSpan = d.cfg.Telemetry.Tracer.StartSpan(startCtx, "ma.sandbox.create", "ma.session_id", work.SessionID)
 		}
 		createCtx, createCancel := context.WithTimeout(attemptCtx, attemptTimeout)
 		got, cErr := d.provider.Create(createCtx, createOpts)
