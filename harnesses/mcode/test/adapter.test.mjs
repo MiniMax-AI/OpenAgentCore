@@ -488,6 +488,70 @@ test('a bare wake on a turn that closed interrupted re-idles interrupted and doe
   assert.deepEqual(idles[0].body.stop_reason, { type: 'interrupted' }, 'interrupted is preserved, not rewritten to end_turn');
 });
 
+async function driveWithInterruptPoll(readInterrupts) {
+  const drive = newDrive({ scope_id: 'scope', session_id: 'session' });
+  const entered = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  const idles = [];
+  let started = false;
+  drive.ports = {
+    agents: { getThreadAgent: async () => ({ name: 'agent', tools: [] }) },
+    log: {
+      context: async () => ({ revision: 0, records: [] }),
+      unconsumedInputs: async () => [{ type: 'user.message', seq: 1, body: { text: 'hello' } }],
+      interrupts: async () => started ? readInterrupts() : [],
+      pendingSandboxRequests: async () => [],
+      events: { threadIds: async () => ['main'], now: async () => 1 },
+    },
+    writer: { append: async (events) => { idles.push(...events); } },
+  };
+  const engine = {
+    H: {}, history: {},
+    harness: { run: () => { started = true; entered.resolve(); return completion.promise; } },
+  };
+  const running = runDrive(engine, drive, { nextAcceptedSequence: () => 1 });
+  await Promise.race([entered.promise, running]);
+  return {
+    drive, idles,
+    ring: () => { for (const listener of [...drive.bell]) listener(); },
+    finish: () => { completion.resolve({ status: 'completed' }); return running; },
+  };
+}
+
+test('the drive supervisor coalesces rings during an interrupt poll and reads again', async () => {
+  const pending = Promise.withResolvers();
+  const interrupt = [{ type: 'user.interrupt', seq: 2, body: {} }];
+  let reads = 0;
+  const run = await driveWithInterruptPoll(() => ++reads === 1 ? pending.promise : interrupt);
+  try {
+    run.ring();
+    run.ring();
+    run.ring();
+    assert.equal(reads, 1, 'overlapping rings must not start parallel reads');
+    pending.resolve([]);
+    await new Promise(setImmediate);
+    assert.equal(reads, 2, 'a wake during a read triggers one fresh read');
+    assert.equal(run.drive.lease.signal.aborted, true, 'the live interrupt aborts the core run');
+  } finally {
+    pending.resolve([]);
+    await run.finish();
+  }
+  assert.deepEqual(run.idles.filter((event) => event.type === 'session.status_idle').map((event) => event.body.stop_reason.type), ['interrupted']);
+});
+
+test('an interrupt poll that resolves after drive completion is ignored', async () => {
+  const pending = Promise.withResolvers();
+  const run = await driveWithInterruptPoll(() => pending.promise);
+  run.ring();
+  const reply = await run.finish();
+  pending.resolve([{ type: 'user.interrupt', seq: 2, body: {} }]);
+  await new Promise(setImmediate);
+  assert.equal(reply.closed, true);
+  assert.equal(run.drive.lease.signal.aborted, false);
+  assert.equal(run.drive.interrupted, false);
+  assert.deepEqual(run.idles.map((event) => event.body.stop_reason.type), ['end_turn']);
+});
+
 test('pendingToolCalls returns open calls of the last assistant record', () => {
   const records = [
     { message: { role: 'user', content: 'go' } },
