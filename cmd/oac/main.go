@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/egress"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/sandbox"
 	"github.com/go-sql-driver/mysql"
 )
@@ -271,6 +272,14 @@ func install(args []string) error {
 		l.Close()
 		if *sandbox != "" && *sandbox != "none" {
 			env.set("OAC_SANDBOX", *sandbox)
+		}
+		if *sandbox == "docker" || *sandbox == "e2b" {
+			if proxy := os.Getenv("OAC_EGRESS_UPSTREAM_PROXY"); proxy != "" {
+				if _, err := egress.UpstreamAddress(proxy); err != nil {
+					return err
+				}
+				env.set("OAC_EGRESS_UPSTREAM_PROXY", proxy)
+			}
 		}
 		if *sandbox == "e2b" {
 			if os.Getenv("E2B_API_KEY") == "" {
@@ -595,6 +604,14 @@ func renderCompose(env *envSet) (string, error) {
 		}
 		egressPort = port
 	}
+	if proxy := env.get("OAC_EGRESS_UPSTREAM_PROXY"); proxy != "" {
+		if _, err := egress.UpstreamAddress(proxy); err != nil {
+			return "", err
+		}
+		if env.get("OAC_SANDBOX") == "e2b" && egressPort == "" {
+			return "", errors.New("OAC_EGRESS_UPSTREAM_PROXY with E2B needs OAC_EGRESS_PUBLIC_ADDR so sandboxes can reach the egress proxy")
+		}
+	}
 	err = tmpl.Execute(&out, map[string]any{
 		"Project":       project,
 		"DockerSandbox": env.get("OAC_SANDBOX") == "docker",
@@ -899,6 +916,9 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"# it from its registry. Empty: the core image, with Python 3, Node.js, git and curl.",
 		"# With e2b this is the name of an E2B template; empty: E2B's base template.",
 		"OAC_SANDBOX_IMAGE=",
+		"# Optional trusted HTTP CONNECT proxy for Docker and E2B sandbox egress.",
+		"# It must block private destinations after DNS resolution. Example: http://proxy.example.com:3128",
+		"OAC_EGRESS_UPSTREAM_PROXY=",
 		"# API key of the E2B account, for OAC_SANDBOX=e2b.",
 		"E2B_API_KEY=",
 		"# With e2b: ip:port at which the sandboxes reach this host. The proxy that puts",

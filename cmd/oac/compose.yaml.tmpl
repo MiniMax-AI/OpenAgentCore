@@ -79,6 +79,9 @@ services:
       OAC_SANDBOX_MAX_MEMORY_MIB: "${OAC_SANDBOX_MAX_MEMORY_MIB:-}"
       OAC_SANDBOX_START_TIMEOUT: "${OAC_SANDBOX_START_TIMEOUT:-}"
       OAC_MODEL_CATALOG_URL: "${OAC_MODEL_CATALOG_URL-https://models.dev/api.json}"
+{{- if or .DockerSandbox .E2B}}
+      OAC_EGRESS_UPSTREAM_PROXY: "${OAC_EGRESS_UPSTREAM_PROXY:-}"
+{{- end}}
 {{- if .E2B}}
       E2B_API_KEY: "${E2B_API_KEY}"
       E2B_API_URL: "${E2B_API_URL:-}"

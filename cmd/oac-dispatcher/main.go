@@ -314,8 +314,9 @@ func envInt(k string, def int) int {
 func serveEgress(listen, public, workerURL, internalKey, rpcURL string) (*sandbox.Egress, func()) {
 	eg, stop, err := sandbox.ServeEgress(sandbox.EgressConfig{
 		Listen: listen, PublicAddr: public, WorkerURL: workerURL, Seed: []byte(strings.TrimSpace(internalKey)),
-		Secrets:      dispatcher.NewRemoteWorkQueue(rpcURL, internalKey, nil),
-		AllowPrivate: strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
+		Secrets:       dispatcher.NewRemoteWorkQueue(rpcURL, internalKey, nil),
+		AllowPrivate:  strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
+		UpstreamProxy: os.Getenv("OAC_EGRESS_UPSTREAM_PROXY"),
 	})
 	if err != nil {
 		log.Printf("the sandbox egress proxy did not start on %s, so sandboxes cannot be given vault secrets: %v", listen, err)

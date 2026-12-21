@@ -1022,7 +1022,8 @@ func startEgress(listen, public, workerURL string, seed []byte, secrets contract
 	}
 	eg, stop, err := sandbox.ServeEgress(sandbox.EgressConfig{
 		Listen: listen, PublicAddr: public, WorkerURL: workerURL, Seed: seed, Secrets: secrets,
-		AllowPrivate: strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
+		AllowPrivate:  strings.EqualFold(os.Getenv("OAC_EGRESS_ALLOW_PRIVATE"), "true"),
+		UpstreamProxy: os.Getenv("OAC_EGRESS_UPSTREAM_PROXY"),
 	})
 	if err != nil {
 		log.Printf("the sandbox egress proxy did not start on %s, so sandboxes cannot be given vault secrets: %v", listen, err)

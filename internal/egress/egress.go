@@ -48,6 +48,9 @@ type Options struct {
 	// runs where the control plane's own services are reachable, so it is off unless the
 	// operator asks for it.
 	AllowPrivate bool
+	// UpstreamProxy is an optional trusted HTTP proxy. It resolves the destination
+	// and must enforce the address policy on the actual connection.
+	UpstreamProxy string
 	// Lookup is asked for a sandbox that has the right password but was never registered
 	// here, which is one that outlived a restart of this process. It returns false for a
 	// sandbox that no longer exists.
@@ -86,7 +89,13 @@ func New(opts Options) (*Proxy, error) {
 		return nil, err
 	}
 	dial := opts.Dial
-	if dial == nil {
+	if opts.UpstreamProxy != "" {
+		addr, err := UpstreamAddress(opts.UpstreamProxy)
+		if err != nil {
+			return nil, err
+		}
+		dial = upstreamProxy{addr: addr, allowPrivate: opts.AllowPrivate, lookup: net.DefaultResolver.LookupIPAddr}.dial
+	} else if dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 		if !opts.AllowPrivate {
 			// Checked on the address actually connected to, so a name cannot resolve to a
@@ -325,6 +334,14 @@ type bufferedConn struct {
 }
 
 func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+
+// Preserve the TCP half-close when a proxy buffered the first tunnel bytes.
+func (c *bufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
 
 // tunnel copies bytes both ways until one side is done, then gives the other a moment.
 func tunnel(client *bufferedConn, upstream net.Conn) {

@@ -132,6 +132,52 @@ func TestDockerSandboxIsOptIn(t *testing.T) {
 	}
 }
 
+func TestEgressUpstreamInstallAndApply(t *testing.T) {
+	const key = "OAC_EGRESS_UPSTREAM_PROXY"
+	const upstream = "http://proxy.example.com:3128"
+	const setting = `OAC_EGRESS_UPSTREAM_PROXY: "${OAC_EGRESS_UPSTREAM_PROXY:-}"`
+	dir := filepath.Join(t.TempDir(), "core")
+	fakeDocker(t, "exit 0")
+	t.Setenv(key, upstream)
+	t.Setenv("E2B_API_KEY", "test")
+	t.Setenv("OAC_EGRESS_PUBLIC_ADDR", "server.example.com:8083")
+	if err := install([]string{"--install-dir", dir, "--image", "example/core:1", "--sandbox", "e2b", "--host", "127.0.0.1", "--web-port", freePort(t)}); err != nil {
+		t.Fatal(err)
+	}
+	env, err := loadInstall(dir)
+	if err != nil || env.get(key) != upstream {
+		t.Fatalf("the initial install did not save the upstream: %v", err)
+	}
+	env.set("OAC_PLUGINS", "feishu")
+	env.set(key, "http://second.example.com:8080")
+	if err := writeFile(filepath.Join(dir, envFile), env.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(dir); err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := os.ReadFile(filepath.Join(dir, composeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, plugin, ok := strings.Cut(string(rendered), "\n  feishu:")
+	if !ok || !strings.Contains(server, setting) || strings.Contains(plugin, key) {
+		t.Error("only the server should receive the upstream from .env")
+	}
+	env.set("OAC_EGRESS_PUBLIC_ADDR", "")
+	if _, err := renderCompose(env); err == nil || !strings.Contains(err.Error(), "OAC_EGRESS_PUBLIC_ADDR") {
+		t.Errorf("missing E2B egress address: %v", err)
+	}
+	env.set("OAC_SANDBOX", "docker")
+	if text, err := renderCompose(env); err != nil || !strings.Contains(text, setting) {
+		t.Errorf("Docker server missing upstream: %v", err)
+	}
+	env.set(key, "http://user:password@proxy:3128")
+	if _, err := renderCompose(env); err == nil || !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "password") {
+		t.Errorf("invalid upstream: %v", err)
+	}
+}
+
 func freePort(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
