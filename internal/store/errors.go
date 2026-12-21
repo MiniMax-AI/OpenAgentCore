@@ -18,6 +18,8 @@ type OwnershipLostError struct {
 	Detail string              `json:"-"`
 }
 
+func (*OwnershipLostError) Unwrap() error { return contracts.ErrOwnershipLost }
+
 func (e *OwnershipLostError) Error() string {
 	detail := e.Detail
 	if detail == "" {

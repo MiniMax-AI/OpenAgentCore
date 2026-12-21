@@ -521,7 +521,7 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		}
 	}
 
-	stopKeep := d.keepClaim(slotCtx, work)
+	stopKeep := d.keepClaim(slotCtx, work, slotCancel)
 	defer stopKeep()
 
 	swCtx, swCancel := context.WithTimeout(slotCtx, envInstallTimeout)
@@ -635,7 +635,9 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		d.reportErr(fmt.Errorf("provider.Create (%s): %w", sbName, cErr))
 		if attempt+1 >= maxCreateAttempts || !sandbox.WaitForRetry(handoffCtx, cErr, createStart.Add(sandboxStartBudget-minStartAttempt)) {
 			handoffCancel()
-			d.startFailed(work, cErr, true)
+			if slotCtx.Err() == nil {
+				d.startFailed(work, cErr, true)
+			}
 			if caps.AssignsInstanceRef {
 				sbName = ""
 			}

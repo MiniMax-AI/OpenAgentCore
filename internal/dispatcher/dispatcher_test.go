@@ -504,6 +504,39 @@ func TestDispatcherRetriesRetryableStartsThenReports(t *testing.T) {
 	}
 }
 
+type renewalQueue struct {
+	failRecorder
+	err error
+}
+
+func (q *renewalQueue) Ack(context.Context, string, string) error { return q.err }
+
+func TestStartRetryStopsWhenTheClaimIsLost(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			table, err := NewFileSandboxTable(filepath.Join(t.TempDir(), "sandboxes.json"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := &renewalQueue{err: errors.New("temporary network failure")}
+			if lost {
+				q.err = fmt.Errorf("renew: %w", &store.OwnershipLostError{})
+			}
+			p := &countingRefuser{err: startCooldown(31 * time.Second)}
+			work := &contracts.WorkItem{WorkID: "work_1_sess_x", SessionID: "sess_x", Generation: 1, Secret: "tok_x"}
+			start := time.Now()
+			NewWithStateStore(Config{}, q, p, table).handleWorkItem(t.Context(), work)
+			if lost {
+				if p.calls.Load() != 1 || len(q.calls) != 0 || time.Since(start) >= 31*time.Second {
+					t.Fatalf("stale holder: attempts=%d failures=%v elapsed=%s", p.calls.Load(), q.calls, time.Since(start))
+				}
+			} else if p.calls.Load() != maxCreateAttempts || len(q.calls) != 1 {
+				t.Fatalf("transient error: attempts=%d failures=%v", p.calls.Load(), q.calls)
+			}
+		})
+	}
+}
+
 func TestFailedE2BLookupDoesNotStopByName(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/contracts"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/store"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/telemetry"
 )
 
@@ -183,6 +185,19 @@ func TestRemoteWorkQueueTraceparentAndRPC(t *testing.T) {
 		}
 		if seenAuths[i] != "Bearer edge_tok_123" {
 			t.Fatalf("unexpected auth header on call %d: %q", i, seenAuths[i])
+		}
+	}
+}
+
+func TestRemoteAckDistinguishesOwnershipLoss(t *testing.T) {
+	for _, cause := range []error{&store.OwnershipLostError{}, errors.New("temporary failure")} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(remoteRPCResponse{Error: store.EncodeJSONRPCError(cause)})
+		}))
+		err := NewRemoteWorkQueue(srv.URL, "", nil).Ack(t.Context(), "work_1_sess_x", "owner")
+		srv.Close()
+		if err == nil || errors.Is(err, contracts.ErrOwnershipLost) != errors.Is(cause, contracts.ErrOwnershipLost) {
+			t.Fatalf("Ack(%v) returned %v", cause, err)
 		}
 	}
 }
