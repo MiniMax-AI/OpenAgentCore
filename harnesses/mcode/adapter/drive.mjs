@@ -255,7 +255,8 @@ function newTurnRequest(drive, inputEvent) {
 }
 
 export async function closingStopReason(ports, seq) {
-  const idles = await ports.log.read(undefined, { types: ['session.status_idle'], afterSeq: seq, order: 'asc' }).catch(() => []);
+  // A failed read leaves the closing state unknown; resuming from the tail could reopen a closed turn.
+  const idles = await ports.log.read(undefined, { types: ['session.status_idle'], afterSeq: seq, order: 'asc' });
   const closing = (Array.isArray(idles) ? idles : []).filter((e) => {
     const type = e?.body?.stop_reason?.type;
     return (e.seq || 0) > seq && type && type !== 'requires_action';

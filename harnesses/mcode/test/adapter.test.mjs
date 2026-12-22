@@ -488,6 +488,60 @@ test('a bare wake on a turn that closed interrupted re-idles interrupted and doe
   assert.deepEqual(idles[0].body.stop_reason, { type: 'interrupted' }, 'interrupted is preserved, not rewritten to end_turn');
 });
 
+test('a failed closing-event read does not resume an interrupted turn', async () => {
+  const readFailure = new Error('temporarily unable to read closing events');
+  const appended = [];
+  let failRead = true;
+  let runs = 0;
+  const peer = {
+    async call(method, params) {
+      switch (method) {
+        case 'runner.agents.getThreadAgent':
+          return { name: 'agent' };
+        case 'runner.log.context':
+          return { revision: 4, records: [{ seq: 4, record: { message: { role: 'assistant', content: [{ type: 'text', text: 'stopped' }] } } }] };
+        case 'runner.log.events.threadIds':
+          return ['main'];
+        case 'runner.log.unconsumedInputs':
+          return [{ type: 'system.message', seq: 6, body: { text: 'the sandbox was restarted' } }];
+        case 'runner.log.read':
+          if (params.opts.types[0] === 'user.interrupt') return [];
+          assert.deepEqual(params.opts, { types: ['session.status_idle'], afterSeq: 4, order: 'asc' });
+          if (failRead) throw readFailure;
+          return [{ seq: 5, body: { stop_reason: { type: 'interrupted' } } }];
+        case 'runner.session.getNetworking':
+          return { type: 'offline' };
+        case 'runner.writer.append':
+          appended.push(...params.events);
+          return [];
+        default:
+          assert.fail(method);
+      }
+    },
+  };
+  const drive = (scope) => {
+    const current = newDrive({ scope_id: scope, session_id: 'sess', thread_id: 'main' });
+    current.ports = createRunnerPorts(peer, current);
+    return current;
+  };
+  const engine = {
+    H: { inspectContinuationHistory: () => 'available' },
+    history: {},
+    harness: { run: async () => { runs++; return { status: 'completed' }; } },
+  };
+  const facade = { nextAcceptedSequence: () => 1 };
+  const error = await runDrive(engine, drive('first'), facade).catch((err) => err);
+  assert.equal(runs, 0, 'a failed read must not restart model sampling');
+  assert.deepEqual(appended, []);
+  assert.equal(error, readFailure);
+
+  failRead = false;
+  const reply = await runDrive(engine, drive('retry'), facade);
+  assert.equal(reply.closed, true);
+  assert.equal(runs, 0, 'the retry observes the recorded interruption');
+  assert.deepEqual(appended.map((ev) => ev.body.stop_reason), [{ type: 'interrupted' }]);
+});
+
 test('pendingToolCalls returns open calls of the last assistant record', () => {
   const records = [
     { message: { role: 'user', content: 'go' } },
