@@ -12,6 +12,7 @@ machines and with your models.
 | Give an agent the credentials it needs | [Credentials](credentials.md) |
 | Save a working agent setup and hand it to someone else | [Templates](templates.md) |
 | Talk to an agent from Feishu or Lark | [Feishu](feishu.md) |
+| Give agents a memory they share across sessions | [PowerContext](powercontext.md) |
 | Run the parts on separate machines | [Deployment modes](deployment-modes.md) |
 | Understand the design | [Architecture](architecture.md) |
 | Look up the API, the storage schema and the harness protocol | [Contracts](contracts.md) |
