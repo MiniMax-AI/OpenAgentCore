@@ -1085,9 +1085,19 @@ func TestNonResumableAllBranchesAndSandboxRPC(t *testing.T) {
 	if hYieldedAfter.LastSeq != hYielded.LastSeq {
 		t.Fatalf("non-resumable runner spun appending duplicate events while waiting: before=%d after=%d", hYielded.LastSeq, hYieldedAfter.LastSeq)
 	}
+	// The runner gives the lease back, and its attempts with it, after the thread has yielded.
 	var attWhileWaiting int
-	if err := st.db.QueryRow(`SELECT attempts FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, liveSID).Scan(&attWhileWaiting); err != nil {
-		t.Fatal(err)
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(35 * time.Millisecond) {
+		var owner sql.NullString
+		if err := st.db.QueryRow(`SELECT owner, attempts FROM run_leases WHERE session_id = ? AND thread_id = 'main'`, liveSID).Scan(&owner, &attWhileWaiting); err != nil {
+			t.Fatal(err)
+		}
+		if !owner.Valid {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the runner %s still holds the lease of a yielded thread", owner.String)
+		}
 	}
 	if attWhileWaiting != 0 {
 		t.Fatalf("expected attempts=0 while yielded waiting for sandbox, got %d", attWhileWaiting)
