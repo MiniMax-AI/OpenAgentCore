@@ -1,0 +1,9 @@
+{
+  "name": "docs-site",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "markdown-it": "14.3.4",
+    "shiki": "3.13.0"
+  }
+}

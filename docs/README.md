@@ -4,17 +4,26 @@ OpenAgentCore is an open-source implementation of Managed Agents. You define an 
 then run it in long sessions that call tools and work in a sandbox of their own, on your
 machines and with your models.
 
-| I want to | Start with |
-| --- | --- |
-| Install, upgrade, connect a model, attach a sandbox, scale out | [Install](install.md) |
-| Give other people access | [Who can do what](access.md) |
-| Use it from a terminal, scripts and other agents | [The `oac` client commands](cli.md) |
-| Give an agent the credentials it needs | [Credentials](credentials.md) |
-| Save a working agent setup and hand it to someone else | [Templates](templates.md) |
-| Talk to an agent from Feishu or Lark | [Feishu](feishu.md) |
-| Give agents a memory they share across sessions | [PowerContext](powercontext.md) |
-| Run the parts on separate machines | [Deployment modes](deployment-modes.md) |
-| Understand the design | [Architecture](architecture.md) |
-| Look up the API, the storage schema and the harness protocol | [Contracts](contracts.md) |
-| Build and run from source | [From source](mode-a-install.md) |
-| Change the code | [AGENTS.md](../AGENTS.md) |
+## Get started
+
+- [Install](install.md): set up the core, connect a model, attach a sandbox, upgrade, scale out
+- [Client commands](cli.md): use it from a terminal, scripts and other agents
+
+## Agents
+
+- [Credentials](credentials.md): give an agent what it needs to sign in elsewhere
+- [Templates](templates.md): save a working agent setup and hand it to someone else
+- [Feishu](feishu.md): talk to an agent from Feishu or Lark
+- [PowerContext](powercontext.md): give agents a memory they share across sessions
+
+## Operate
+
+- [Access](access.md): give other people access, and see who can do what
+- [Deployment modes](deployment-modes.md): run the parts on separate machines
+
+## Reference
+
+- [Architecture](architecture.md): the parts and how a turn runs
+- [Contracts](contracts.md): the API, the storage schema and the harness protocol
+- [From source](mode-a-install.md): build and run a checkout
+- [AGENTS.md](../AGENTS.md): change the code

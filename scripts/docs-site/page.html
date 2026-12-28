@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{summary}}">
+<link rel="canonical" href="https://openagentcore.dev/docs/{{url}}">
+<meta property="og:type" content="article">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{summary}}">
+<meta property="og:url" content="https://openagentcore.dev/docs/{{url}}">
+<meta property="og:image" content="https://openagentcore.dev/og.jpg">
+<meta name="theme-color" content="#f1e0d2">
+<link rel="icon" type="image/svg+xml" href="../mark.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Newsreader:opsz,wght@6..72,400..600&display=swap">
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+</head>
+<body class="docs group-{{group}}">
+
+<header class="top">
+  <a class="brand" href="../"><img src="../mark.svg" alt="">OpenAgentCore</a>
+  <nav>
+    <button type="button" id="search-open" hidden>Search</button>
+    <a href="./" aria-current="true">Docs</a>
+    <a class="wide" href="../ecosystem.html">Ecosystem</a>
+    <a class="wide" href="https://github.com/MiniMax-AI/OpenAgentCore/releases">Releases</a>
+    <a class="wide" href="https://github.com/MiniMax-AI/OpenAgentCore">GitHub</a>
+  </nav>
+</header>
+
+<div class="head"><h1>{{heading}}</h1></div>
+
+<nav class="pages" aria-label="Documentation">
+<details open>
+<summary>{{current}}</summary>
+{{pages}}
+</details>
+</nav>
+
+<main>
+{{body}}
+<nav class="turn" aria-label="Previous and next page">{{turn}}</nav>
+</main>
+
+<nav class="sections" aria-label="On this page">
+{{sections}}
+</nav>
+
+<footer class="wrap">
+  <span>MIT License</span>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore/edit/main/docs/{{file}}">Edit this page</a>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore/issues">Issues</a>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore">GitHub</a>
+</footer>
+
+<dialog id="search" aria-label="Search the documentation">
+  <input type="search" aria-label="Search the documentation" placeholder="Search" autocomplete="off" spellcheck="false">
+  <div class="results"></div>
+</dialog>
+</body>
+</html>

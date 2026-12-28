@@ -1,19 +1,24 @@
 name: Website
 
-# Publishes website/ to GitHub Pages (openagentcore.dev).
+# Publishes website/, with docs/ rendered under /docs, to GitHub Pages (openagentcore.dev).
+# A pull request only builds it, which fails on a broken link.
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - website/**
+      - docs/**
+      - scripts/docs-site/**
       - .github/workflows/website.yml
+  pull_request:
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: website
+  group: website-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -21,10 +26,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: scripts/docs-site/package-lock.json
       - name: Assemble the site
         run: |
           mkdir _site
           cp -r website/* _site/
+          npm ci --ignore-scripts --prefix scripts/docs-site
+          node scripts/docs-site/build.mjs _site
           bash -n _site/install.sh
           bash -n _site/cli.sh
       - uses: actions/upload-pages-artifact@v5
@@ -32,6 +44,7 @@ jobs:
           path: _site
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:

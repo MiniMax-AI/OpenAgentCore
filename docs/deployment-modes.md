@@ -7,7 +7,7 @@ control plane and runner, and also a dispatcher when `-sandbox-provider` is not 
 or runner reads the MySQL DSN from `OAC_MYSQL_DSN` or `-dsn`.
 
 The commands below show the flags that define each mode; run a binary with `-h` to list
-all of them. `oac install` ([`install.md`](./install.md)) sets up Mode A in a container.
+all of them. [`oac install`](./install.md) sets up Mode A in a container.
 
 ## Listeners
 
@@ -91,7 +91,7 @@ Back the secrets up together with the database: stored model keys cannot be read
   `-docker-runtime`, `-docker-socket`, and `-docker-scope`, a name that must differ between
   deployments sharing a Docker host.
 - `microsandbox` in a build from source needs the `microsandbox` tag; see
-  [`mode-a-install.md`](./mode-a-install.md#microsandbox).
+  [building from source](./mode-a-install.md#microsandbox).
 - `e2b` reads `E2B_API_KEY`. For another E2B-compatible service, `-e2b-api-url` and
   `-e2b-sandbox-url` (`E2B_API_URL`, `E2B_SANDBOX_URL`) name its API and the daemons in its
   sandboxes, and `E2B_ACCESS_TOKEN` is sent with the key. The dispatcher carries the
