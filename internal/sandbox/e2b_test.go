@@ -674,6 +674,8 @@ func TestE2BPatchScriptRuns(t *testing.T) {
 	}
 	_ = os.Chmod(in("shared"), os.ModeSticky|0o777)
 	patches := []contracts.RootfsPatch{
+		{Kind: contracts.PatchMkdir, Path: in("fixed"), Replace: true},
+		{Kind: contracts.PatchText, Path: in("fixed/a.md"), Content: "a", Replace: true},
 		{Kind: contracts.PatchMkdir, Path: in("shared")},
 		{Kind: contracts.PatchMkdir, Path: in("a/own"), Mode: 0o750},
 		{Kind: contracts.PatchSymlink, Target: in("data/home"), Link: in("home"), Replace: true},
@@ -726,12 +728,18 @@ func TestE2BPatchScriptRuns(t *testing.T) {
 	if err == nil || !strings.Contains(out, "a/own/run.sh already exists and replace is not set") {
 		t.Errorf("second run on a fresh sandbox: err %v, output %q", err, out)
 	}
-	patches[5].Content = "run-v2"
+	patches[len(patches)-1].Content = "run-v2"
+	if err := os.WriteFile(in("fixed/b.md"), []byte("left from before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := apply(false); err != nil {
 		t.Fatalf("script on a resumed sandbox failed: %v\n%s", err, out)
 	}
 	if got, _ := os.ReadFile(in("a/own/run.sh")); string(got) != "run-v2" {
 		t.Errorf("resumed sandbox kept %q", got)
+	}
+	if left, _ := filepath.Glob(in("fixed/*")); len(left) != 1 || left[0] != in("fixed/a.md") {
+		t.Errorf("a directory to be replaced holds %v on a resumed sandbox", left)
 	}
 }
 
@@ -760,7 +768,10 @@ func TestE2BCreateResumesTheSandboxOfTheVolume(t *testing.T) {
 	}
 
 	opts := e2bOpts("s1", 2)
-	opts.Patches = []contracts.RootfsPatch{{Kind: contracts.PatchText, Path: "/opt/oac/worker.mjs", Content: "v2", Replace: true}}
+	opts.Patches = []contracts.RootfsPatch{
+		{Kind: contracts.PatchText, Path: "/opt/oac/worker.mjs", Content: "v2", Replace: true},
+		{Kind: contracts.PatchText, Path: "/mnt/memory/team/a.md", Content: "v2", Replace: true, NewOnly: true},
+	}
 	second, err := p.Create(ctx, opts)
 	if err != nil {
 		t.Fatalf("second Create: %v", err)
@@ -779,7 +790,7 @@ func TestE2BCreateResumesTheSandboxOfTheVolume(t *testing.T) {
 	if len(f.networks) != 1 || len(f.networks[0].DenyOut) != 0 || !slices.Equal(f.networks[0].AllowOut, []string{"0.0.0.0/0"}) {
 		t.Errorf("network updates = %+v, want one that allows all traffic", f.networks)
 	}
-	if len(f.uploads) != 1 || f.uploads[0]["opt/oac/worker.mjs"].Content != "v2" {
+	if len(f.uploads) != 1 || len(f.uploads[0]) != 1 || f.uploads[0]["opt/oac/worker.mjs"].Content != "v2" {
 		t.Errorf("patches on resume = %v", f.uploads)
 	}
 	// The worker of generation 1 must not run next to the one of generation 2.

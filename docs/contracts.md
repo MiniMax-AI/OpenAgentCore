@@ -332,7 +332,7 @@ edge token on the internal RPC, a work token on the worker RPC.
 A dispatcher in another process uses these internal RPC methods and no others:
 `queue.poll`, `queue.beat`, `queue.ack`, `queue.stop`, `queue.fail`, `queue.inspect`,
 `queue.pendingDeletes`, `queue.confirmDeleted`, `queue.secrets`, `build.claim`,
-`build.report`, `work.reportDegradedRebuild` and `memory.syncFromSession`. An edge token is checked on
+`build.report`, `work.reportDegradedRebuild` and `memory.sync`. An edge token is checked on
 every request. It may call only these, only for sessions and builds of its group that use a
 `self_hosted` environment, and only for memory stores mounted read-write on the session. A
 session that does not exist and one the token may not see get the same `403`.
@@ -381,6 +381,34 @@ builders are in `contracts.go`:
 | `tdone:<thread_id>:<event_id>` | A parent's record of the end of its child's turn |
 | `mr:<call_id>:<attempt>` | A model request's usage span (an engine that meters each physical attempt) |
 | `mrs:<call_id>:<attempt>` | The start span of that model request |
+
+### Memory stores
+
+A sandbox works on a copy of each memory store its session has mounted read-write. The copy and
+the store are brought together every 30 seconds while the sandbox runs, when it stops, and before
+the worker starts in a resumed one. In the server's own process, a result handed in through
+`sandbox.submitResult` is preceded by a sync too. `memory.sync` compares each file with the
+content the two last agreed on, which is recorded beside the copy, as `/mnt/memory/.<name>.json`:
+
+| In the store | In the sandbox | Result |
+| --- | --- | --- |
+| Not changed | Changed, added or deleted | The store takes it over |
+| Changed, added or deleted | Not changed | The sandbox takes it over |
+| Changed | Changed or deleted | The sandbox gets the store's version |
+| Deleted | Changed | The store gets the sandbox's version |
+
+The third row drops what the agent wrote, and the dispatcher logs it. Every version that reached
+the store is in the memory's versions. A file that is too large or not text is not saved, and does
+not count as deleted. When the directory itself is gone, the sandbox gets the whole store again.
+
+The record also holds the store's last version at that time. A sync that finds later versions
+written by its own session takes them as agreed: the store had carried out an earlier sync, but
+the answer did not reach the sandbox.
+
+What the store wants changed in the sandbox is recorded before the files are touched. If that is
+cut short, the next sync does not take the changes that did get made for the agent's own. A
+sandbox that cannot be written to does not hold up the session: the store has what the agent
+saved, and the next sync tries again.
 
 ## Lock order
 

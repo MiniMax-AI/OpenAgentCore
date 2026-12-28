@@ -521,6 +521,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		err = p.restoreWorkspace(ctx, sb.ID, archive)
 	}
 	if err == nil {
+		if !fresh {
+			opts.Patches = slices.DeleteFunc(slices.Clone(opts.Patches), func(pt contracts.RootfsPatch) bool { return pt.NewOnly })
+		}
 		err = p.applyPatches(ctx, sb, opts, fresh && !restored)
 	}
 	if err == nil && len(opts.Secrets) > 0 {
@@ -702,6 +705,9 @@ func e2bPatchPlan(patches []contracts.RootfsPatch, fresh bool) (string, []docker
 		case contracts.PatchMkdir:
 			if pt.Mode == 0 {
 				mode = 0o755
+			}
+			if pt.Replace && !fresh {
+				fmt.Fprintf(&sh, "rm -rf %s\n", q)
 			}
 			fmt.Fprintf(&sh, "[ -d %[1]s ] || mkdir -p -m %[2]o %[1]s\n", q, mode)
 			continue

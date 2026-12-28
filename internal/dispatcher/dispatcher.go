@@ -1,11 +1,9 @@
 package dispatcher
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,21 +22,17 @@ import (
 )
 
 const (
-	defaultMaxSandboxes         = 32
-	defaultBlockMs        int64 = 5_000
-	defaultReclaimMs      int64 = 45_000
-	defaultHandoffMs      int64 = 30_000
-	defaultSweepEvery           = 30 * time.Second
-	defaultBuildPollEvery       = 2 * time.Second
+	defaultMaxSandboxes          = 32
+	defaultBlockMs         int64 = 5_000
+	defaultReclaimMs       int64 = 45_000
+	defaultHandoffMs       int64 = 30_000
+	defaultSweepEvery            = 30 * time.Second
+	defaultMemorySyncEvery       = 30 * time.Second
+	defaultBuildPollEvery        = 2 * time.Second
 )
 
 // RebuildReporter notifies Control Plane when an L0 sandbox is rebuilt for a later generation.
 type RebuildReporter func(ctx context.Context, sessionID string, generation int64, detail string) error
-
-// MemorySyncer reconciles observed read-write mount files from a live sandbox into persistent MemoryStore.
-type MemorySyncer interface {
-	SyncFromSession(ctx context.Context, groupID, sessionID, storeID string, observed map[string]string, preservePaths ...map[string]struct{}) error
-}
 
 // Config configures the Sandbox Dispatcher and Reconciler.
 type Config struct {
@@ -55,14 +49,16 @@ type Config struct {
 	SweepInterval         time.Duration
 	// BuildPollInterval is how often the dispatcher asks for an environment build to run.
 	BuildPollInterval time.Duration
-	WorkerIdleMs      int64
-	ArchiveAfter      time.Duration
-	WorkerWaitMs      int64
-	WorkerBusyWaitMs  int64
-	WorkerHeartbeatMs int64
-	ImageRef          string
-	VolumeQuotaMiB    uint32
-	OutboundProxyAddr string
+	// MemorySyncInterval is how often the memory stores in a running sandbox are synced.
+	MemorySyncInterval time.Duration
+	WorkerIdleMs       int64
+	ArchiveAfter       time.Duration
+	WorkerWaitMs       int64
+	WorkerBusyWaitMs   int64
+	WorkerHeartbeatMs  int64
+	ImageRef           string
+	VolumeQuotaMiB     uint32
+	OutboundProxyAddr  string
 	// CopyWorkerFile stages the worker as a copy of its file instead of inline text.
 	CopyWorkerFile      bool
 	AllowPrivateGitURLs bool
@@ -77,16 +73,16 @@ type Config struct {
 }
 
 type activeSandbox struct {
-	sessionID    string
-	generation   int64
-	groupID      string
-	sandboxID    string
-	instanceRef  string
-	memoryMounts []contracts.SandboxMemoryMount
-	syncMu       sync.Mutex
-	handle       contracts.ExecHandle
-	cancel       context.CancelFunc
-	done         chan struct{}
+	sessionID   string
+	generation  int64
+	groupID     string
+	sandboxID   string
+	instanceRef string
+	memories    []*memoryCopy
+	syncMu      sync.Mutex
+	handle      contracts.ExecHandle
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 // Dispatcher consumes WorkQueue demand, maintains the `sandboxes` desired-state table,
@@ -155,6 +151,9 @@ func NewWithStateStore(cfg Config, wq contracts.WorkQueue, provider contracts.Sa
 	}
 	if cfg.MaxSandboxes <= 0 {
 		cfg.MaxSandboxes = defaultMaxSandboxes
+	}
+	if cfg.MemorySyncInterval <= 0 {
+		cfg.MemorySyncInterval = defaultMemorySyncEvery
 	}
 	if cfg.BlockMs <= 0 {
 		cfg.BlockMs = defaultBlockMs
@@ -693,8 +692,19 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 	delete(d.createFailures, work.SessionID)
 	act.instanceRef = inst.InstanceRef
 	act.groupID = work.Spec.GroupID
-	act.memoryMounts = append([]contracts.SandboxMemoryMount(nil), work.Spec.MemoryMounts...)
+	act.memories = nil
+	for _, m := range work.Spec.MemoryMounts {
+		if writableMemory(m) {
+			act.memories = append(act.memories, &memoryCopy{storeID: m.MemoryStoreID, mountPath: m.MountPath})
+		}
+	}
 	d.mu.Unlock()
+
+	if inst.StartKind != "" && inst.StartKind != contracts.SandboxStartNew {
+		if sErr := d.SyncSessionMemories(handoffCtx, work.SessionID); sErr != nil {
+			d.reportErr(fmt.Errorf("sync session memories (%s): %w", work.SessionID, sErr))
+		}
+	}
 
 	if len(work.Spec.GitRepos) > 0 {
 		if gErr := d.stageGitRepos(handoffCtx, inst.InstanceRef, work.Spec.GitRepos); gErr != nil {
@@ -890,11 +900,25 @@ func (d *Dispatcher) handleWorkItem(parentCtx context.Context, work *contracts.W
 		exitCode, waitErr = handle.Wait(context.Background())
 	}()
 
-	select {
-	case <-waitDone:
-	case <-slotCtx.Done():
-		_ = handle.Kill(context.Background())
-		<-waitDone
+	var syncDue <-chan time.Time
+	if len(act.memories) > 0 {
+		ticker := time.NewTicker(d.cfg.MemorySyncInterval)
+		defer ticker.Stop()
+		syncDue = ticker.C
+	}
+	for running := true; running; {
+		select {
+		case <-waitDone:
+			running = false
+		case <-syncDue:
+			if sErr := d.SyncSessionMemories(slotCtx, work.SessionID); sErr != nil && slotCtx.Err() == nil {
+				d.reportErr(fmt.Errorf("sync session memories (%s): %w", work.SessionID, sErr))
+			}
+		case <-slotCtx.Done():
+			_ = handle.Kill(context.Background())
+			<-waitDone
+			running = false
+		}
 	}
 	_ = handle.Close()
 
@@ -1201,6 +1225,9 @@ func appendMemoryMountPatches(patches []contracts.RootfsPatch, mounts []contract
 			continue
 		}
 		baseMount := path.Clean("/" + strings.TrimLeft(m.MountPath, "/"))
+		// A resumed sandbox may hold changes that no sync has brought to the store yet. It keeps
+		// its copy, and the sync before the worker starts brings that up to date.
+		writable := writableMemory(m)
 		dirMode := uint32(0o755)
 		fileMode := uint32(0o644)
 		if m.Access == "read_only" {
@@ -1213,7 +1240,8 @@ func appendMemoryMountPatches(patches []contracts.RootfsPatch, mounts []contract
 				Kind:    contracts.PatchMkdir,
 				Path:    baseMount,
 				Mode:    dirMode,
-				Replace: false,
+				Replace: !writable,
+				NewOnly: writable,
 			})
 		}
 		for _, f := range m.Files {
@@ -1238,6 +1266,7 @@ func appendMemoryMountPatches(patches []contracts.RootfsPatch, mounts []contract
 							Path:    cur,
 							Mode:    dirMode,
 							Replace: false,
+							NewOnly: writable,
 						})
 					}
 				}
@@ -1248,79 +1277,13 @@ func appendMemoryMountPatches(patches []contracts.RootfsPatch, mounts []contract
 				Content: f.Content,
 				Mode:    fileMode,
 				Replace: true,
+				NewOnly: writable,
 			})
 		}
+		// Last, so that a start cut short does not leave a file it names missing.
+		patches = append(patches, memoryRecordPatch(baseMount, m))
 	}
 	return patches
-}
-
-const memoryScanScript = `const fs=require("fs"),path=require("path");const mp=process.env.OAC_SCAN_MP||"";const fr=process.env.OAC_FAKE_ROOTFS||"";const root=fr?path.join(fr,mp.replace(/^\/+/, "")):mp;let rst;try{rst=fs.lstatSync(root)}catch(e){console.error("lstat root:",e.message);process.exit(1)}if(rst.isSymbolicLink()||!rst.isDirectory()){console.error("root must be regular directory, not symlink/file");process.exit(1)}const files={},oversized=[];function walk(d,p){const ents=fs.readdirSync(d,{withFileTypes:true});for(const e of ents){if(e.isSymbolicLink())continue;const f=path.join(d,e.name);const r=p+"/"+e.name;const st=fs.lstatSync(f);if(st.isSymbolicLink())continue;if(st.isDirectory()){walk(f,r)}else if(st.isFile()){if(st.size<=102400){files[r]=fs.readFileSync(f,"utf8")}else{oversized.push(r)}}}}walk(root,"");process.stdout.write(JSON.stringify({files,oversized}));`
-
-// SyncSessionMemories reads writable memory mount directories from the active sandbox and persists changes.
-func (d *Dispatcher) SyncSessionMemories(ctx context.Context, sessionID string) error {
-	if d == nil || d.cfg.MemorySyncer == nil {
-		return nil
-	}
-	d.mu.Lock()
-	act := d.active[sessionID]
-	if act == nil || act.instanceRef == "" || len(act.memoryMounts) == 0 {
-		d.mu.Unlock()
-		return nil
-	}
-	instRef := act.instanceRef
-	groupID := act.groupID
-	var rwMounts []contracts.SandboxMemoryMount
-	for _, m := range act.memoryMounts {
-		if m.Access == "read_write" && strings.TrimSpace(m.MemoryStoreID) != "" && strings.TrimSpace(m.MountPath) != "" {
-			rwMounts = append(rwMounts, m)
-		}
-	}
-	d.mu.Unlock()
-	if len(rwMounts) == 0 {
-		return nil
-	}
-
-	act.syncMu.Lock()
-	defer act.syncMu.Unlock()
-
-	for _, m := range rwMounts {
-		subCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		var outBuf, errBuf bytes.Buffer
-		h, err := d.provider.ExecStream(subCtx, instRef, contracts.ExecStreamSpec{
-			Cmd:  "node",
-			Args: []string{"-e", memoryScanScript},
-			Env: map[string]string{
-				"OAC_SCAN_MP": m.MountPath,
-			},
-		}, &outBuf, &errBuf)
-		if err != nil {
-			cancel()
-			return fmt.Errorf("exec memory scan (%s): %w", m.MountPath, err)
-		}
-		code, waitErr := h.Wait(subCtx)
-		_ = h.Close()
-		cancel()
-		if waitErr != nil || code != 0 {
-			return fmt.Errorf("memory scan exited code=%d err=%v stderr=%s", code, waitErr, strings.TrimSpace(errBuf.String()))
-		}
-		var scanOut struct {
-			Files     map[string]string `json:"files"`
-			Oversized []string          `json:"oversized"`
-		}
-		if len(bytes.TrimSpace(outBuf.Bytes())) > 0 {
-			if jErr := json.Unmarshal(outBuf.Bytes(), &scanOut); jErr != nil {
-				return fmt.Errorf("decode memory scan output (%s): %w", m.MountPath, jErr)
-			}
-		}
-		preserve := make(map[string]struct{}, len(scanOut.Oversized))
-		for _, op := range scanOut.Oversized {
-			preserve[op] = struct{}{}
-		}
-		if sErr := d.cfg.MemorySyncer.SyncFromSession(ctx, groupID, sessionID, m.MemoryStoreID, scanOut.Files, preserve); sErr != nil {
-			return fmt.Errorf("sync store %s: %w", m.MemoryStoreID, sErr)
-		}
-	}
-	return nil
 }
 
 func appendSkillMountPatches(patches []contracts.RootfsPatch, mounts []contracts.SandboxSkillMount) []contracts.RootfsPatch {

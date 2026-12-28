@@ -47,7 +47,6 @@ var workQueueWriteMethods = map[string]bool{
 	"queue.fail":                 true,
 	"queue.confirmDeleted":       true,
 	"work.reportDegradedRebuild": true,
-	"memory.syncFromSession":     true,
 	"build.claim":                true,
 	"build.report":               true,
 }
@@ -63,7 +62,7 @@ var edgeAllowedRPCMethods = map[string]bool{
 	"queue.pendingDeletes":       true,
 	"queue.confirmDeleted":       true,
 	"work.reportDegradedRebuild": true,
-	"memory.syncFromSession":     true,
+	"memory.sync":     true,
 	"build.claim":                true,
 	"build.report":               true,
 }
@@ -1127,17 +1126,11 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 		}
 		return nil, s.WorkQueue.ReportDegradedRebuild(ctx, req.SessionID, req.Generation, req.Detail)
 
-	case "memory.syncFromSession":
+	case "memory.sync":
 		if s.Memory == nil {
 			return nil, &rpcMethodNotFoundError{Method: method}
 		}
-		req, err := decodeArg[struct {
-			GroupID       string            `json:"group_id"`
-			SessionID     string            `json:"session_id"`
-			StoreID       string            `json:"store_id"`
-			Observed      map[string]string `json:"observed"`
-			PreservePaths []string          `json:"preserve_paths"`
-		}](params, 0, true)
+		req, err := decodeArg[contracts.MemorySync](params, 0, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1160,15 +1153,7 @@ func (s *RPCServer) dispatch(ctx context.Context, method string, params []json.R
 			}
 			req.GroupID = edge.GroupID
 		}
-		var preserveArg []map[string]struct{}
-		if len(req.PreservePaths) > 0 {
-			pset := make(map[string]struct{}, len(req.PreservePaths))
-			for _, p := range req.PreservePaths {
-				pset[p] = struct{}{}
-			}
-			preserveArg = append(preserveArg, pset)
-		}
-		return nil, s.Memory.SyncFromSession(ctx, req.GroupID, req.SessionID, req.StoreID, req.Observed, preserveArg...)
+		return s.Memory.SyncFromSession(ctx, req)
 
 	default:
 		return nil, &rpcMethodNotFoundError{Method: method}

@@ -544,6 +544,11 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner st
 						if access != "read_write" && access != "read_only" {
 							access = "read_write"
 						}
+						// Read before the files, so that no version it counts is missing from them.
+						var memSeq int64
+						if sErr := tx.QueryRowContext(ctx, memoryStoreSeqSQL, groupID, storeID).Scan(&memSeq); sErr != nil {
+							return fmt.Errorf("load memory store version (%s): %w", storeID, sErr)
+						}
 						mRows, mErr := tx.QueryContext(ctx,
 							`SELECT path, content, content_sha256 FROM memories WHERE group_id = ? AND memory_store_id = ? AND deleted_at IS NULL ORDER BY path ASC`,
 							groupID, storeID,
@@ -569,6 +574,7 @@ func (q *MySQLWorkQueue) tryPollSession(ctx context.Context, sessionID, owner st
 							MemoryStoreID: storeID,
 							MountPath:     mp,
 							Access:        access,
+							Seq:           memSeq,
 							Files:         files,
 						})
 					}

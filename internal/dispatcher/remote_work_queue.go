@@ -288,22 +288,16 @@ func (q *RemoteWorkQueue) ReportDegradedRebuild(ctx context.Context, sessionID s
 }
 
 // SyncFromSession satisfies dispatcher.MemorySyncer over HTTP JSON-RPC.
-func (q *RemoteWorkQueue) SyncFromSession(ctx context.Context, groupID, sessionID, storeID string, observed map[string]string, preservePaths ...map[string]struct{}) error {
-	var preserve []string
-	if len(preservePaths) > 0 && len(preservePaths[0]) > 0 {
-		preserve = make([]string, 0, len(preservePaths[0]))
-		for p := range preservePaths[0] {
-			preserve = append(preserve, p)
-		}
+func (q *RemoteWorkQueue) SyncFromSession(ctx context.Context, in contracts.MemorySync) (contracts.MemorySyncResult, error) {
+	var out contracts.MemorySyncResult
+	raw, err := q.callRPC(ctx, "memory.sync", newRPCRequestID(), in)
+	if err != nil {
+		return out, err
 	}
-	_, err := q.callRPC(ctx, "memory.syncFromSession", newRPCRequestID(), map[string]any{
-		"group_id":       groupID,
-		"session_id":     sessionID,
-		"store_id":       storeID,
-		"observed":       observed,
-		"preserve_paths": preserve,
-	})
-	return err
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("decode memory.sync: %w", err)
+	}
+	return out, nil
 }
 
 var (

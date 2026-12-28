@@ -115,7 +115,9 @@ func TestRemoteWorkQueueTraceparentAndRPC(t *testing.T) {
 					Secret:     "sec_1",
 				},
 			})
-		case "queue.ack", "work.reportDegradedRebuild", "memory.syncFromSession", "queue.confirmDeleted":
+		case "memory.sync":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": contracts.MemorySyncResult{Changes: []contracts.MemoryChange{{Path: "/old.md"}}}})
+		case "queue.ack", "work.reportDegradedRebuild", "queue.confirmDeleted":
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": nil})
 		case "queue.stop":
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": true})
@@ -170,8 +172,8 @@ func TestRemoteWorkQueueTraceparentAndRPC(t *testing.T) {
 	if err := rwq.ReportDegradedRebuild(ctx, "sess_1", 2, "rebuilt"); err != nil {
 		t.Fatalf("ReportDegradedRebuild: %v", err)
 	}
-	if err := rwq.SyncFromSession(ctx, "grp_edge", "sess_1", "ms_1", map[string]string{"/memories/a.md": "hi"}); err != nil {
-		t.Fatalf("SyncFromSession: %v", err)
+	if res, err := rwq.SyncFromSession(ctx, contracts.MemorySync{GroupID: "grp_edge", SessionID: "sess_1", StoreID: "ms_1"}); err != nil || len(res.Changes) != 1 {
+		t.Fatalf("SyncFromSession: res=%+v err=%v", res, err)
 	}
 
 	mu.Lock()
