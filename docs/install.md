@@ -130,9 +130,9 @@ token it asks for beside the key. If it cannot make a template of a public image
   or this check is unavailable, OAC pauses the instance again and keeps it.
 - OAC counts from the first time it sees a sandbox paused, including ones already paused
   at upgrade. Using it again resets the clock. A change to the E2B lease end also
-  resets it. If the service omits the lease end or changes it on pause, OAC keeps
-  the sandbox. Access these instances through OAC. An independent client writing
-  between the final check and E2B's unconditional delete could lose its changes.
+  resets it, except the one OAC's own pause makes. If the service omits the lease end,
+  OAC keeps the sandbox. Access these instances through OAC. An independent client writing
+  between OAC's own pause and E2B's unconditional delete could lose its changes.
   Set `OAC_E2B_ARCHIVE_AFTER` to another duration or `0` to keep paused sandboxes.
   Protect and back up the data volume and allow space for the compressed files.
 - Deleting a session deletes its sandbox and any archive. `oac uninstall --purge` deletes

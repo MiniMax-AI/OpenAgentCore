@@ -132,9 +132,6 @@ func (p *E2BProvider) archivePaused(ctx context.Context, a *workspaceArchive, vm
 	}
 	path := "/sandboxes/" + url.PathEscape(id)
 	check := func(state, lease string) (string, error) {
-		if state == "paused" && !current() {
-			return "", errors.New("session changed during archive")
-		}
 		var sb e2bListed
 		if _, err := p.api(ctx, http.MethodGet, path, nil, &sb); err != nil {
 			return "", err
@@ -145,6 +142,10 @@ func (p *E2BProvider) archivePaused(ctx context.Context, a *workspaceArchive, vm
 			return "", errors.Join(errors.New("sandbox changed during archive"), a.resetPause())
 		}
 		return sb.EndAt, nil
+	}
+	changed := errors.New("session changed during archive")
+	if !current() {
+		return changed
 	}
 	if _, err := check("paused", vm.leaseEnd); err != nil {
 		return err
@@ -163,15 +164,25 @@ func (p *E2BProvider) archivePaused(ctx context.Context, a *workspaceArchive, vm
 	}
 	p.envd.Store(id, live)
 	defer p.Detach(id)
-	// Our own reconnect changes the lease. Only release that same lease.
+	// Our own reconnect changes the lease, and so does our own pause: E2B dates a paused
+	// sandbox by its pause. Any other change is somebody else's wake.
 	lease, saveErr := check("running", "")
 	if saveErr == nil {
 		saveErr = p.saveWorkspace(ctx, sessionID, id, a)
+	}
+	if saveErr == nil {
+		_, saveErr = check("running", lease)
 	}
 	pauseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	if err := errors.Join(saveErr, p.Stop(pauseCtx, id)); err != nil {
 		return err
+	}
+	if lease, err = check("paused", ""); err != nil {
+		return err
+	}
+	if !current() {
+		return changed
 	}
 	if _, err := check("paused", lease); err != nil {
 		return err
