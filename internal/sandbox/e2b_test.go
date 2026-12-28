@@ -209,9 +209,10 @@ type fakeE2B struct {
 	// maxUpload, when set, refuses a larger upload as a proxy in front of a service does.
 	maxUpload int
 	// templates are the service's templates by ID; a build ends with buildFails as its
-	// reason when that is set.
+	// reason when that is set, and buildLog as its log.
 	templates  map[string]*fakeE2BTemplate
 	buildFails string
+	buildLog   []string
 	createGate chan struct{}
 }
 
@@ -284,6 +285,10 @@ func (f *fakeE2B) handler() http.Handler {
 	api("POST /sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		var body e2bCreateBody
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.HasPrefix(body.TemplateID, "made") && f.templates[body.TemplateID] == nil {
+			fakeE2BError(w, http.StatusNotFound, "template not found")
+			return
+		}
 		f.created = append(f.created, body)
 		b := &fakeE2BBox{id: "sbx" + strconv.Itoa(len(f.created)), state: "running", meta: body.Metadata, endAt: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}
 		f.boxes[b.id] = b
@@ -556,7 +561,7 @@ func newTestE2B(t *testing.T, cfg E2BConfig) (*E2BProvider, *fakeE2B) {
 func newTestE2BOn(t *testing.T, cfg E2BConfig, serverURL string) *E2BProvider {
 	t.Helper()
 	cfg.APIKey, cfg.APIURL, cfg.SandboxURL = fakeE2BKey, serverURL, serverURL
-	if cfg.Template == "" {
+	if cfg.Template == "" && cfg.Image == "" {
 		cfg.Template = "tpl"
 	}
 	p, err := NewE2BProvider(cfg)
@@ -1195,13 +1200,21 @@ func TestE2BNeedsAKey(t *testing.T) {
 func newRealE2B(t *testing.T, cfg E2BConfig) *E2BProvider {
 	t.Helper()
 	if os.Getenv("OAC_E2B_TEST") != "1" || os.Getenv("E2B_API_KEY") == "" {
-		t.Skip("set OAC_E2B_TEST=1, E2B_API_KEY and OAC_E2B_TEMPLATE to run against the real E2B API; E2B_API_URL, E2B_SANDBOX_URL and E2B_DOMAIN name another E2B service")
+		t.Skip("set OAC_E2B_TEST=1, E2B_API_KEY and OAC_E2B_TEMPLATE, or OAC_E2B_IMAGE to have a template made of it, to run against the real E2B API; E2B_API_URL, E2B_SANDBOX_URL and E2B_DOMAIN name another E2B service")
 	}
 	cfg.APIKey, cfg.Template, cfg.Domain = os.Getenv("E2B_API_KEY"), os.Getenv("OAC_E2B_TEMPLATE"), os.Getenv("E2B_DOMAIN")
 	cfg.APIURL, cfg.SandboxURL, cfg.AccessToken = os.Getenv("E2B_API_URL"), os.Getenv("E2B_SANDBOX_URL"), os.Getenv("E2B_ACCESS_TOKEN")
+	cfg.Image = os.Getenv("OAC_E2B_IMAGE")
 	p, err := NewE2BProvider(cfg)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Template == "" {
+		t.Cleanup(func() {
+			if _, err := p.Purge(context.Background()); err != nil {
+				t.Errorf("remove the template: %v", err)
+			}
+		})
 	}
 	return p
 }
