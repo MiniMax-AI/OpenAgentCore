@@ -8,17 +8,14 @@ Open-source, scalable infrastructure to run AI agents on your own machines. Defi
 
 [Website](https://openagentcore.dev/) · [Documentation](https://openagentcore.dev/docs/) · **English** · [简体中文](README.zh-CN.md)
 
-![A session in the Console](docs/assets/console-session.png)
+<p align="center"><img src="docs/assets/console-session.png" alt="A session in the Console" width="80%"></p>
 
 ## Design
 
-**Scale out.** Runners are stateless: session state lives in one event log. Add nodes as load grows. When a runner fails, another continues from the log.
-
-**Scale up.** Every session has a sandbox of its own, with CPU and memory set per environment.
-
-**Scale agents.** A session splits work among sub-agents. Each has its own lease and runner slot, so they can run on different nodes.
-
-**Pluggable.** Bring any model, harness, sandbox or MCP server.
+- **Scale out.** Runners are stateless: session state lives in one event log. Add nodes as load grows. When a runner fails, another continues from the log.
+- **Scale up.** Every session has a sandbox of its own, with CPU and memory set per environment.
+- **Scale agents.** A session splits work among sub-agents. Each has its own lease and runner slot, so they can run on different nodes.
+- **Pluggable.** Bring any model, harness, sandbox or MCP server.
 
 ## Quickstart
 
@@ -43,28 +40,6 @@ oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --a
 ```
 
 `oac models list` lists the models.
-
-## Works with
-
-| Kind | Supported |
-| --- | --- |
-| Models | Any endpoint that speaks Anthropic Messages or OpenAI Chat Completions, including a local one such as Ollama |
-| Sandboxes | Docker, MicroSandbox, E2B |
-| Harnesses | MiniMax Code |
-| Tools | MCP servers, skills |
-| Channels | Feishu, Lark |
-| Memory | Built-in memory stores, PowerContext |
-
-## How it works
-
-| Part | What it does |
-| --- | --- |
-| Control plane | Serves the API and the Console, and writes every event to MySQL |
-| Runner | Drives the agent loop of each running session against the model |
-| Dispatcher | Starts a sandbox when a session needs one and removes it afterwards |
-| Sandbox | Runs the session's commands and reports the results back |
-
-The installer runs the first three in one container. On more machines they run as separate processes of the same image; see [Deployment modes](docs/deployment-modes.md).
 
 ## Documentation
 

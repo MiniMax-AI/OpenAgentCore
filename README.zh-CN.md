@@ -8,17 +8,14 @@
 
 [官网](https://openagentcore.dev/zh.html) · [在线文档](https://openagentcore.dev/docs/) · [English](README.md) · **简体中文**
 
-![Console 里的一个 session](docs/assets/console-session.png)
+<p align="center"><img src="docs/assets/console-session.png" alt="Console 里的一个 session" width="80%"></p>
 
 ## 设计理念
 
-**Scale out。** Runner 是 stateless 的，session state 统一存放在 event log。负载升高时增加 node，Runner 故障后由其他 Runner 从 event log 继续执行。
-
-**Scale up。** 每个 session 使用独立的 sandbox，CPU 和内存按 environment 配置。
-
-**Scale agents。** 一个 session 可以拆分给多个 sub-agent。每个 sub-agent 有独立的 lease 和 runner slot，可在不同 node 上运行。
-
-**Pluggable。** Model、harness、sandbox、MCP server 任意接入。
+- **Scale out。** Runner 是 stateless 的，session state 统一存放在 event log。负载升高时增加 node，Runner 故障后由其他 Runner 从 event log 继续执行。
+- **Scale up。** 每个 session 使用独立的 sandbox，CPU 和内存按 environment 配置。
+- **Scale agents。** 一个 session 可以拆分给多个 sub-agent。每个 sub-agent 有独立的 lease 和 runner slot，可在不同 node 上运行。
+- **Pluggable。** Model、harness、sandbox、MCP server 任意接入。
 
 ## 快速开始
 
@@ -43,28 +40,6 @@ oac sessions run '写一首俳句到 /workspace/haiku.txt，然后读出来。' 
 ```
 
 `oac models list` 列出可用的模型。
-
-## 支持的组件
-
-| 类别 | 已支持 |
-| --- | --- |
-| 模型 | 任何兼容 Anthropic Messages 或 OpenAI Chat Completions 的服务，包括 Ollama 这样的本地模型 |
-| Sandbox | Docker、MicroSandbox、E2B |
-| Harness | MiniMax Code |
-| 工具 | MCP server、skill |
-| 渠道 | 飞书、Lark |
-| 记忆 | 内置 memory store、PowerContext |
-
-## 组成
-
-| 部分 | 做什么 |
-| --- | --- |
-| 控制面 | 提供 API 和 Console，把每个事件写进 MySQL |
-| Runner | 驱动每个运行中 session 的 agent loop，调用模型 |
-| Dispatcher | session 需要 sandbox 时启动一个，用完后清理 |
-| Sandbox | 执行 session 的命令，把结果报回去 |
-
-安装器把前三个放在一个容器里。机器多了以后，它们可以作为同一个镜像的不同进程分开部署，见[部署模式](docs/deployment-modes.md)。
 
 ## 文档
 
