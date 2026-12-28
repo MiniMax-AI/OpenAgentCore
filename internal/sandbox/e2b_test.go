@@ -353,7 +353,7 @@ func (f *fakeE2B) handler() http.Handler {
 			fakeE2BError(w, http.StatusConflict, "already paused")
 			return
 		}
-		b.state = "paused"
+		b.state, b.endAt = "paused", time.Now().UTC().Format(time.RFC3339Nano)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	api("POST /sandboxes/{id}/timeout", func(w http.ResponseWriter, _ *http.Request) {
