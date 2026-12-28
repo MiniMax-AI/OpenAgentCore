@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenAgentCore: an open-source implementation of Managed Agents</title>
-<meta name="description" content="An open-source implementation of Managed Agents. Run agents in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.">
+<title>OpenAgentCore: scalable infrastructure for AI agents</title>
+<meta name="description" content="Scalable infrastructure for AI agents. Start on one machine. When work piles up, add more.">
 <link rel="canonical" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="en" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="zh-CN" href="https://openagentcore.dev/zh.html">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenAgentCore">
-<meta property="og:description" content="An open-source implementation of Managed Agents. Run agents in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.">
+<meta property="og:description" content="Scalable infrastructure for AI agents. Start on one machine. When work piles up, add more.">
 <meta property="og:url" content="https://openagentcore.dev/">
 <meta property="og:image" content="https://openagentcore.dev/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -36,7 +36,7 @@
   <div class="top">
     <a class="brand" href="./"><img src="mark.svg" alt="">OpenAgentCore</a>
     <nav>
-      <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md">Docs</a>
+      <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/README.md">Docs</a>
       <a class="wide" href="https://github.com/MiniMax-AI/OpenAgentCore/releases">Releases</a>
       <a href="https://github.com/MiniMax-AI/OpenAgentCore">GitHub</a>
       <a href="zh.html" lang="zh-CN" hreflang="zh-CN">中文</a>
@@ -44,13 +44,13 @@
   </div>
   <div class="hero-copy">
     <h1><span>One core.</span><span>Many agents.</span></h1>
-    <p class="lede">OpenAgentCore is an open-source implementation of Managed Agents. Define an agent once, then run it in long sessions that call tools and work in a sandbox of their own, on your machines and with your models.</p>
+    <p class="lede">Scalable infrastructure for AI agents. Start on one machine. When work piles up, add more.</p>
     <div class="install">
       <span><span class="prompt">$ </span>curl -fsSL https://openagentcore.dev/install.sh |</span>
       <span>bash -s -- --sandbox docker</span>
       <button type="button" id="copy" data-done="Copied">Copy</button>
     </div>
-    <p class="note">Needs Docker on Linux. It starts the server and MySQL, then prints the address of the Console.</p>
+    <p class="note">Needs Linux with Docker.</p>
   </div>
   <div class="hero-art" data-live="coast">
     <picture>
@@ -61,74 +61,32 @@
 </header>
 
 <main>
-  <div class="wrap">
-    <figure class="shot">
-      <img src="console-session.png" width="2560" height="1920" alt="The Console showing a session: the agent writes fib.py, runs it in its sandbox and reports the output.">
-    </figure>
-  </div>
-
   <section class="wrap">
-    <h2>What you get</h2>
+    <h2>Designed to scale</h2>
     <div class="plates">
       <figure>
         <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A stone aqueduct of many arches crossing a valley, painted in oils."></div>
-        <figcaption><h3>Sessions that keep going</h3><p>Every event of a session is stored in MySQL. A session survives a restart of the server, can be interrupted or given a new message while it works, and can be read back or streamed at any time.</p></figcaption>
-      </figure>
-      <figure>
-        <div class="frame" data-live="garden"><img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A small walled garden on a cliff above the sea, painted in oils."></div>
-        <figcaption><h3>A sandbox per session</h3><p>Commands and file edits run in a container, a microVM or an E2B sandbox, with a <code>/workspace</code> that outlives it. An idle sandbox is stopped and its files are kept.</p></figcaption>
-      </figure>
-      <figure>
-        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Five different sailing ships along one stone quay, painted in oils."></div>
-        <figcaption><h3>Your models</h3><p>Any endpoint that speaks Anthropic Messages or OpenAI Chat Completions, including a local one such as Ollama.</p></figcaption>
+        <figcaption><h3>One log at the core</h3><p>Every message, tool call and result is an event in one log. The log is the session.</p></figcaption>
       </figure>
       <figure>
         <div class="frame" data-live="arcades"><img src="art/arcades-900.webp" srcset="art/arcades-900.webp 900w, art/arcades-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Stone arcades climbing a hillside in tiers, the top one still under scaffolding, painted in oils."></div>
-        <figcaption><h3>One container to start</h3><p>The control plane, the runners and the sandbox dispatchers are roles of the same binary and share only the database. Add processes when one machine is not enough.</p></figcaption>
+        <figcaption><h3>Everything around it scales</h3><p>Control planes, runners and dispatchers keep no session state of their own. Add more of whichever is busy.</p></figcaption>
+      </figure>
+      <figure>
+        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Five different sailing ships along one stone quay, painted in oils."></div>
+        <figcaption><h3>Any runner can take over</h3><p>A runner holds a turn on a lease. When it stops, another one goes on from the log.</p></figcaption>
+      </figure>
+      <figure>
+        <div class="frame" data-live="garden"><img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A small walled garden on a cliff above the sea, painted in oils."></div>
+        <figcaption><h3>A sandbox for every session</h3><p>An agent thinks on a runner and works in a sandbox of its own, started when it is needed and stopped when it is idle.</p></figcaption>
       </figure>
     </div>
-  </section>
-
-  <section class="wrap">
-    <h2>From install to the first reply</h2>
-    <ol class="steps">
-      <li><strong>Connect a model</strong><span>Paste an endpoint and a key, or point it at Ollama on the same machine.</span></li>
-      <li><strong>Create an agent</strong><span>A name, a model, instructions, and whether it may run commands and edit files.</span></li>
-      <li><strong>Send the first message</strong><span>Watch the session work in the Console.</span></li>
-    </ol>
-  </section>
-
-  <section class="wrap code">
-    <div>
-      <h2>Command line</h2>
-      <p>From any machine, with an <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/access.md">API key</a>. <code>oac models list</code> lists the models.</p>
-    </div>
-    <pre><code>curl -fsSL https://openagentcore.dev/cli.sh | bash
-oac login --api-url http://&lt;server&gt;:8080 --with-api-key
-oac agents create -f name=helper -f model=&lt;model&gt; \
-  -f system='You are terse.' \
-  -f tools:='[{"type":"agent_toolset_20260401"}]'
-oac environments create -f name=helper
-oac sessions run \
-  'Write a haiku to /workspace/haiku.txt, then read it back.' \
-  --agent helper --environment helper</code></pre>
-  </section>
-
-  <section class="wrap">
-    <h2>Documentation</h2>
-    <ul class="docs">
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/install.md">Install</a><span>Install, upgrade, attach a sandbox, scale out</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/access.md">Who can do what</a><span>Give other people access</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/cli.md">The oac client commands</a><span>Use it from a terminal, scripts and other agents</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/feishu.md">Feishu</a><span>Talk to an agent from Feishu or Lark</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/deployment-modes.md">Deployment modes</a><span>Run the parts on separate machines</span></li>
-      <li><a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/architecture.md">Architecture</a><span>Understand the design</span></li>
-    </ul>
   </section>
 </main>
 
 <footer class="wrap">
   <span>MIT License</span>
+  <a href="https://github.com/MiniMax-AI/OpenAgentCore/blob/main/docs/README.md">Documentation</a>
   <a href="https://github.com/MiniMax-AI/OpenAgentCore/issues">Issues</a>
   <a href="https://github.com/MiniMax-AI/OpenAgentCore">GitHub</a>
 </footer>

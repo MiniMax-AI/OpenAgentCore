@@ -48,6 +48,18 @@ oac space list
 oac space use 'Data team' # by name or id; kept in the profile
 ```
 
+## From nothing to a reply
+
+With a model connected, this creates an agent that may run commands and edit files, an
+environment for its sandbox, and a first session:
+
+```bash
+oac models list
+oac agents create -f name=helper -f model=<model> -f system='You are terse.' -f tools:='[{"type":"agent_toolset_20260401"}]'
+oac environments create -f name=helper
+oac sessions run 'Write a haiku to /workspace/haiku.txt, then read it back.' --agent helper --environment helper
+```
+
 ## Run a session
 
 ```bash
