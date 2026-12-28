@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -231,10 +232,13 @@ func TestSessionMemoryMountWorkQueueAndSyncFromSession(t *testing.T) {
 	}
 
 	// SyncFromSession: update seed.md, create learned.md, and check session_actor attribution.
-	if err := ms.SyncFromSession(ctx, "grp_a", sess.SessionID, st1.MemoryStoreID, map[string]string{
-		"/seed.md":    "updated seed\n",
-		"/learned.md": "new knowledge\n",
-	}); err != nil {
+	sync := contracts.MemorySync{
+		GroupID: "grp_a", SessionID: sess.SessionID, StoreID: st1.MemoryStoreID,
+		Base:  map[string]string{"/seed.md": work.Spec.MemoryMounts[0].Files[0].SHA256},
+		Files: map[string]string{"/seed.md": "updated seed\n", "/learned.md": "new knowledge\n"},
+	}
+	res, err := ms.SyncFromSession(ctx, sync)
+	if err != nil {
 		t.Fatalf("SyncFromSession: %v", err)
 	}
 	files, err := ms.ListAllActiveFiles(ctx, "grp_a", st1.MemoryStoreID)
@@ -250,9 +254,8 @@ func TestSessionMemoryMountWorkQueueAndSyncFromSession(t *testing.T) {
 	}
 
 	// SyncFromSession removes missing files (soft delete).
-	if err := ms.SyncFromSession(ctx, "grp_a", sess.SessionID, st1.MemoryStoreID, map[string]string{
-		"/learned.md": "new knowledge\n",
-	}); err != nil {
+	sync.Base, sync.Files = res.Base, map[string]string{"/learned.md": "new knowledge\n"}
+	if _, err := ms.SyncFromSession(ctx, sync); err != nil {
 		t.Fatalf("SyncFromSession delete: %v", err)
 	}
 	files, err = ms.ListAllActiveFiles(ctx, "grp_a", st1.MemoryStoreID)
@@ -311,15 +314,92 @@ func TestMemoryNFCValidationDefaultAccessAndOversizedPreserve(t *testing.T) {
 		t.Fatalf("expected default access=read_write, got %+v err=%v", resList, err)
 	}
 
-	// Oversized file preservePaths prevents soft-deleting existing memory during SyncFromSession.
-	if _, err := ms.CreateMemory(ctx, "grp_nfc", st.MemoryStoreID, "/big.md", "small\n", "basic", nil); err != nil {
+	if _, err := ms.CreateMemory(ctx, "grp_nfc", st.MemoryStoreID, "/notes/big.md", "small\n", "basic", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := ms.SyncFromSession(ctx, "grp_nfc", sess.SessionID, st.MemoryStoreID, map[string]string{}, map[string]struct{}{"/big.md": {}}); err != nil {
-		t.Fatalf("SyncFromSession with preservePaths: %v", err)
+	// A file grown too large to be a memory, or no longer text, is still there: the store keeps
+	// what it has.
+	for _, in := range []contracts.MemorySync{{Unread: []string{"/notes"}}, {Files: map[string]string{"/notes/big.md": "\xff"}}} {
+		in.GroupID, in.SessionID, in.StoreID = "grp_nfc", sess.SessionID, st.MemoryStoreID
+		in.Base = map[string]string{"/notes/big.md": sha256Hex("small\n")}
+		if _, err := ms.SyncFromSession(ctx, in); err != nil {
+			t.Fatalf("SyncFromSession: %v", err)
+		}
+		files, err := ms.ListAllActiveFiles(ctx, "grp_nfc", st.MemoryStoreID)
+		if err != nil || len(files) != 1 || files[0].Content != "small\n" {
+			t.Fatalf("expected /notes/big.md kept, got %+v err=%v", files, err)
+		}
 	}
-	files, err := ms.ListAllActiveFiles(ctx, "grp_nfc", st.MemoryStoreID)
-	if err != nil || len(files) != 1 || files[0].Path != "/big.md" {
-		t.Fatalf("expected /big.md preserved when listed in oversized preservePaths, got %+v err=%v", files, err)
+}
+
+// Two sandboxes hold copies of one store. What one of them did not change must not undo what
+// the other did, and a file both changed settles as the managed service settles it.
+func TestSyncFromSessionKeepsOtherWritersChanges(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openScratchMySQL(t)
+	defer db.Close()
+	ms := NewMemoryStore(db, nil)
+
+	const gone = "-" // no such file
+	for _, tc := range []struct {
+		name                 string
+		base, store, sandbox string // what they agreed on, and what each side has now
+		wantStore, wantPull  string // the store afterwards; what the sandbox is told, "" for nothing
+	}{
+		{"nobody changed it", "v1", "v1", "v1", "v1", ""},
+		{"changed in the sandbox", "v1", "v1", "v2", "v2", ""},
+		{"deleted in the sandbox", "v1", "v1", gone, gone, ""},
+		{"created in the sandbox", gone, gone, "v1", "v1", ""},
+		{"changed in the store", "v1", "v2", "v1", "v2", "v2"},
+		{"deleted in the store", "v1", gone, "v1", gone, gone},
+		{"created in the store", gone, "v1", gone, "v1", "v1"},
+		{"changed in both", "v1", "v2", "v3", "v2", "v2"},
+		{"changed alike in both", "v1", "v2", "v2", "v2", ""},
+		{"created in both", gone, "v1", "v2", "v1", "v1"},
+		{"changed in the store, deleted in the sandbox", "v1", "v2", gone, "v2", "v2"},
+		{"deleted in the store, changed in the sandbox", "v1", gone, "v2", "v2", ""},
+		{"deleted in both", "v1", gone, gone, gone, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := ms.CreateStore(ctx, "grp_a", tc.name, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := contracts.MemorySync{GroupID: "grp_a", SessionID: "sess_b", StoreID: st.MemoryStoreID,
+				Base: map[string]string{}, Files: map[string]string{}}
+			if tc.store != gone {
+				if _, err := ms.CreateMemory(ctx, "grp_a", st.MemoryStoreID, "/a.md", tc.store, "basic", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.base != gone {
+				in.Base["/a.md"] = sha256Hex(tc.base)
+			}
+			if tc.sandbox != gone {
+				in.Files["/a.md"] = tc.sandbox
+			}
+			// The second round is a sandbox that could not carry out the first one's result.
+			for round := 1; round <= 2; round++ {
+				res, err := ms.SyncFromSession(ctx, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files, err := ms.ListAllActiveFiles(ctx, "grp_a", st.MemoryStoreID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotStore, gotPull := gone, ""
+				if len(files) > 0 {
+					gotStore = files[0].Content
+				}
+				if len(res.Changes) > 0 {
+					gotPull = cmp.Or(res.Changes[0].Content, gone)
+				}
+				if gotStore != tc.wantStore || gotPull != tc.wantPull {
+					t.Fatalf("round %d: store has %q and the sandbox is told %q; want %q and %q", round, gotStore, gotPull, tc.wantStore, tc.wantPull)
+				}
+				in.Base = res.Base
+			}
+		})
 	}
 }

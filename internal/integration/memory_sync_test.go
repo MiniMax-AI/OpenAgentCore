@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -277,4 +279,292 @@ await rpc("sandbox.submitResult", [callId, { type: "tool_result", tool_use_id: c
 	// Also verify DriverClient SessionSystemSuffix works cleanly against harness package check.
 	_ = json.Valid
 	_ = harness.HostCallbacks{SessionSystemSuffix: func(c context.Context, sid string) string { return "" }}
+}
+
+// sharedMemory is a store with two memories, /plan.md and /old/note.md, and a dispatcher that runs
+// sandboxes for sessions that have it mounted read-write.
+type sharedMemory struct {
+	*store.MemoryStore
+	storeID      string
+	disp         *dispatcher.Dispatcher
+	beforeCreate func()
+	loseAnswer   bool                    // the store carries out the next sync, but nobody learns of it
+	open         func() (string, string) // starts a session's sandbox: the session and its copy
+}
+
+func (m *sharedMemory) SyncFromSession(ctx context.Context, in contracts.MemorySync) (contracts.MemorySyncResult, error) {
+	res, err := m.MemoryStore.SyncFromSession(ctx, in)
+	if m.loseAnswer {
+		m.loseAnswer = false
+		return contracts.MemorySyncResult{}, errors.New("answer lost")
+	}
+	return res, err
+}
+
+func newSharedMemory(t *testing.T, interval time.Duration) *sharedMemory {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	st := newTestStack(t, nil)
+	u, _, err := st.builtin.CreateUser(ctx, "mem-share@example.com", "pass1234", "grp_mem_share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := st.builtin.CreateAPIKey(ctx, "grp_mem_share", u.UserID, "k", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connectModel(t, st, "grp_mem_share", "m")
+	create := func(path string, body map[string]any) string {
+		t.Helper()
+		code, _, obj, raw := httpJSON(t, "POST", st.srv.URL+path, k.PlainKey, nil, body)
+		if code != http.StatusOK {
+			t.Fatalf("POST %s: %d %s", path, code, raw)
+		}
+		return obj["id"].(string)
+	}
+	m := &sharedMemory{MemoryStore: st.memory, beforeCreate: func() {}}
+	agentID := create("/v1/agents", map[string]any{"name": "a", "model": "m"})
+	envID := create("/v1/environments", map[string]any{"name": "e", "config_type": "cloud"})
+	m.storeID = create("/v1/memory_stores", map[string]any{"name": "Team"})
+	create("/v1/memory_stores/"+m.storeID+"/memories", map[string]any{"path": "/plan.md", "content": "v1"})
+	create("/v1/memory_stores/"+m.storeID+"/memories", map[string]any{"path": "/old/note.md", "content": "old"})
+
+	worker := []byte("setInterval(() => {}, 1000);\n")
+	workerPath := filepath.Join(t.TempDir(), "worker.mjs")
+	if err := os.WriteFile(workerPath, worker, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(worker)
+	secret := []byte("mem-share-work-secret-0123456789")
+	wq := store.NewWorkQueue(st.db, st.es, st.sl, st.bell, store.WorkQueueOptions{
+		WorkSecret: secret,
+		HarnessResolver: func(b contracts.HarnessBinding) (contracts.HarnessDeclaration, error) {
+			return contracts.HarnessDeclaration{ID: b.ID, Version: b.Version, WorkerArtifactPath: workerPath, WorkerArtifactSHA256: hex.EncodeToString(sum[:])}, nil
+		},
+	})
+	root := t.TempDir()
+	fp, err := sandbox.NewFakeSandboxProvider(sandbox.FakeSandboxOptions{
+		WorkerPath: workerPath, BaseDir: root, StartKind: contracts.SandboxStartResumedPaused,
+		BeforeCreate: func(context.Context, contracts.SandboxCreateOptions) error { m.beforeCreate(); return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fp.Close() })
+	rpc := httptest.NewServer(api.NewWorkerRPCServer(st.db, st.es, st.sl, st.bell, wq, secret))
+	t.Cleanup(rpc.Close)
+	m.disp = dispatcher.New(dispatcher.Config{
+		Owner: "mem-share", WorkerRPCURL: rpc.URL, WorkerPort: 8082, MaxSandboxes: 3, BlockMs: 100,
+		MemorySyncer: m, MemorySyncInterval: interval,
+		OnError: func(e error) { t.Logf("dispatcher: %v", e) },
+	}, wq, fp, dispatcher.NewSandboxTable(st.db, nil))
+	stopped := make(chan struct{})
+	go func() { _ = m.disp.Start(ctx); close(stopped) }()
+	t.Cleanup(func() { cancel(); <-stopped })
+
+	m.open = func() (string, string) {
+		t.Helper()
+		id := create("/v1/sessions", map[string]any{"agent": agentID, "environment_id": envID, "resources": []map[string]any{
+			{"type": "memory_store", "memory_store_id": m.storeID}}})
+		if wrote, err := st.sl.Bind(contracts.ThreadRef{SessionID: id, ThreadID: contracts.MainThreadID}, nil).RequestTool(ctx, contracts.NewEvent{
+			Type: "agent.tool_use",
+			Body: contracts.RawJSON(`{"tool_use_id":"tu_1","name":"bash","tool_name":"bash","input":{"command":"true"},"evaluated_permission":"allow","dispatch":{"kind":"sandbox"}}`),
+		}); err != nil || !wrote {
+			t.Fatalf("RequestTool: wrote=%v err=%v", wrote, err)
+		}
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			var state string
+			_ = st.db.QueryRow(`SELECT state FROM sandboxes WHERE session_id = ?`, id).Scan(&state)
+			dirs, _ := filepath.Glob(filepath.Join(root, "*", "*"+id+"*", "mnt/memory/team"))
+			if state == "running" && len(dirs) == 1 {
+				return id, dirs[0]
+			}
+		}
+		t.Fatalf("no sandbox for session %s", id)
+		return "", ""
+	}
+	return m
+}
+
+// Two live sandboxes share a memory store. Each gets what the other changed, and neither puts
+// back what it was started with.
+func TestSessionsShareAMemoryStore(t *testing.T) {
+	ctx := context.Background()
+	m := newSharedMemory(t, time.Hour)
+	sync := func(id string) {
+		t.Helper()
+		if err := m.disp.SyncSessionMemories(ctx, id); err != nil {
+			t.Fatalf("sync %s: %v", id, err)
+		}
+	}
+	write := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(dir, name, content string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if (content == "") != os.IsNotExist(err) || string(got) != content {
+			t.Fatalf("%s in %s: %q, %v; want %q", name, filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(dir)))), got, err, content)
+		}
+	}
+
+	a, dirA := m.open()
+	b, dirB := m.open()
+
+	// A changes one file, adds one and deletes one. B, which changed nothing, takes that over.
+	write(dirA, "plan.md", "v2 by A")
+	if err := os.MkdirAll(filepath.Join(dirA, "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(dirA, "new/a.md", "from A")
+	if err := os.Remove(filepath.Join(dirA, "old/note.md")); err != nil {
+		t.Fatal(err)
+	}
+	sync(a)
+	sync(b)
+	want(dirB, "plan.md", "v2 by A")
+	want(dirB, "new/a.md", "from A")
+	want(dirB, "old/note.md", "")
+
+	// Both change one file: the first to reach the store wins, in both sandboxes.
+	write(dirA, "plan.md", "v3 by A")
+	write(dirB, "plan.md", "v3 by B")
+	write(dirB, "b.md", "from B")
+	sync(a)
+	sync(b)
+	sync(a)
+	for _, dir := range []string{dirA, dirB} {
+		want(dir, "plan.md", "v3 by A")
+		want(dir, "b.md", "from B")
+	}
+
+	// A file takes the place of a directory, and of a file that is linked from outside the mount.
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("not a memory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dirA, "new")); err != nil {
+		t.Fatal(err)
+	}
+	write(dirA, "new", "a file now")
+	sync(a)
+	if err := os.Link(outside, filepath.Join(dirB, "linked.md")); err != nil {
+		t.Fatal(err)
+	}
+	sync(b)
+	want(dirB, "new", "a file now")
+	sync(a)
+	write(dirA, "linked.md", "changed by A")
+	sync(a)
+	sync(b)
+	want(dirB, "linked.md", "changed by A")
+	want(filepath.Dir(outside), "outside", "not a memory")
+
+	// What is not text is no memory, and the store keeps the one it has.
+	write(dirB, "plan.md", "\x89PNG\xff")
+	sync(b)
+	sync(a)
+	want(dirA, "plan.md", "v3 by A")
+
+	// A copy that is gone as a whole, or that is one of something else, is filled again. A sync
+	// that fails on the way does not make it look emptied.
+	if err := os.RemoveAll(dirB); err != nil {
+		t.Fatal(err)
+	}
+	m.loseAnswer = true
+	if err := m.disp.SyncSessionMemories(ctx, b); err == nil {
+		t.Fatal("the sync did not fail")
+	}
+	sync(b)
+	want(dirB, "plan.md", "v3 by A")
+	write(dirB, "leftover.md", "of another store")
+	write(filepath.Dir(dirB), ".team.json", `{"store":""}`)
+	sync(b)
+	want(dirB, "plan.md", "v3 by A")
+	want(dirB, "leftover.md", "")
+
+	// The store's changes reached the sandbox, but the script was stopped before it recorded them:
+	// they are not the agent's, whatever the store does next.
+	recordB := filepath.Join(filepath.Dir(dirB), ".team.json")
+	before, err := os.ReadFile(recordB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(dirA, "cut.md", "from A")
+	if err := os.Remove(filepath.Join(dirA, "linked.md")); err != nil {
+		t.Fatal(err)
+	}
+	sync(a)
+	sync(b)
+	fromA := sha256.Sum256([]byte("from A"))
+	cut := strings.TrimSuffix(string(before), "}") + `,"changes":[{"path":"/linked.md","sha256":""},{"path":"/cut.md","sha256":"` + hex.EncodeToString(fromA[:]) + `"}]}`
+	write(filepath.Dir(dirB), ".team.json", cut)
+	write(dirA, "linked.md", "changed by A")
+	if err := os.Remove(filepath.Join(dirA, "cut.md")); err != nil {
+		t.Fatal(err)
+	}
+	sync(a)
+	sync(b)
+	want(dirB, "linked.md", "changed by A")
+	want(dirB, "cut.md", "")
+
+	// The store took these changes, but the sandbox never learned of it: what follows them is
+	// still a change of A alone.
+	write(dirA, "b.md", "v2 by A")
+	write(dirA, "short.md", "from A")
+	m.loseAnswer = true
+	if err := m.disp.SyncSessionMemories(ctx, a); err == nil {
+		t.Fatal("the sync did not fail")
+	}
+	sync(b)
+	want(dirB, "short.md", "from A")
+	if err := os.Remove(filepath.Join(dirB, "short.md")); err != nil {
+		t.Fatal(err)
+	}
+	sync(b)
+	write(dirA, "b.md", "v3 by A")
+	sync(a)
+	want(dirA, "b.md", "v3 by A")
+	want(dirA, "short.md", "")
+
+	// A resumed sandbox is up to date before its worker starts.
+	m.beforeCreate = func() {
+		write(dirA, "plan.md", "v4 by A")
+		sync(a)
+	}
+	_, dirC := m.open()
+	want(dirC, "plan.md", "v4 by A")
+
+	files, err := m.ListAllActiveFiles(ctx, "grp_mem_share", m.storeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		got[f.Path] = f.Content
+	}
+	if !maps.Equal(got, map[string]string{"/b.md": "v3 by A", "/linked.md": "changed by A", "/new": "a file now", "/plan.md": "v4 by A"}) {
+		t.Fatalf("store afterwards: %v", got)
+	}
+}
+
+func TestRunningSandboxesAreSynced(t *testing.T) {
+	m := newSharedMemory(t, 200*time.Millisecond)
+	_, dirA := m.open()
+	_, dirB := m.open()
+	if err := os.WriteFile(filepath.Join(dirA, "plan.md"), []byte("v2 by A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		got, _ := os.ReadFile(filepath.Join(dirB, "plan.md"))
+		if string(got) == "v2 by A" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the other sandbox still has %q", got)
+		}
+	}
 }

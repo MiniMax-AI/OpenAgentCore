@@ -209,8 +209,8 @@ func TestRPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
 	if err := edgeRWQ.ReportDegradedRebuild(ctx, sessASelf, item.Generation, "rebuilt"); err != nil {
 		t.Fatalf("edge ReportDegradedRebuild: %v", err)
 	}
-	if err := edgeRWQ.SyncFromSession(ctx, "grp_a", sessASelf, storeID, map[string]string{"/notes.md": "edge sync"}); err != nil {
-		t.Fatalf("edge SyncFromSession: %v", err)
+	if res, err := edgeRWQ.SyncFromSession(ctx, contracts.MemorySync{GroupID: "grp_a", SessionID: sessASelf, StoreID: storeID, Files: map[string]string{"/notes.md": "edge sync"}}); err != nil || res.Base["/notes.md"] == "" {
+		t.Fatalf("edge SyncFromSession: res=%+v err=%v", res, err)
 	}
 	if ins, err := edgeRWQ.Inspect(ctx, []string{sessASelf, "sess_nonexistent_orphan"}); err != nil || len(ins) != 1 {
 		t.Fatalf("edge Inspect: ins=%+v err=%v", ins, err)
@@ -236,9 +236,9 @@ func TestRPCEdgeAuthAndStrictTenantSelfHostedIsolation(t *testing.T) {
 		{"ack-cloud", "queue.ack", []any{store.WorkID(sessACloud, 1), "edge-owner-a"}},
 		{"ack-other-group", "queue.ack", []any{store.WorkID(sessBSelf, 1), "edge-owner-a"}},
 		{"rebuild-other-group", "work.reportDegradedRebuild", []any{map[string]any{"session_id": sessBSelf, "generation": 1, "detail": "x"}}},
-		{"sync-other-group", "memory.syncFromSession", []any{map[string]any{"group_id": "grp_b", "session_id": sessBSelf, "store_id": storeID, "observed": map[string]string{}}}},
-		{"sync-unmounted-same-group", "memory.syncFromSession", []any{map[string]any{"group_id": "grp_a", "session_id": sessASelf, "store_id": unmountedStoreID, "observed": map[string]string{"/p.md": "x"}}}},
-		{"sync-readonly-same-group", "memory.syncFromSession", []any{map[string]any{"group_id": "grp_a", "session_id": sessASelf, "store_id": roStoreID, "observed": map[string]string{"/p.md": "x"}}}},
+		{"sync-other-group", "memory.sync", []any{map[string]any{"group_id": "grp_b", "session_id": sessBSelf, "store_id": storeID, "files": map[string]string{}}}},
+		{"sync-unmounted-same-group", "memory.sync", []any{map[string]any{"group_id": "grp_a", "session_id": sessASelf, "store_id": unmountedStoreID, "files": map[string]string{"/p.md": "x"}}}},
+		{"sync-readonly-same-group", "memory.sync", []any{map[string]any{"group_id": "grp_a", "session_id": sessASelf, "store_id": roStoreID, "files": map[string]string{"/p.md": "x"}}}},
 		{"stop-cloud", "queue.stop", []any{store.WorkID(sessACloud, 1), "tok"}},
 		{"stop-other-group", "queue.stop", []any{store.WorkID(sessBSelf, 1), "tok"}},
 		{"secrets-cloud", "queue.secrets", []any{sessACloud, 1}},

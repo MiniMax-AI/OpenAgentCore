@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -1114,161 +1115,260 @@ func (s *MemoryStore) ListAllActiveFiles(ctx context.Context, groupID, storeID s
 	return out, rows.Err()
 }
 
-// SyncFromSession reconciles files observed in a session's read_write sandbox memory directory
-// back into MySQL memories + memory_versions with created_by={type:"session_actor", session_id}.
-func (s *MemoryStore) SyncFromSession(ctx context.Context, groupID, sessionID, storeID string, observed map[string]string, preservePaths ...map[string]struct{}) error {
-	groupID = normGroup(groupID)
+// memoryPullMaxBytes is about how much content one sync carries to a sandbox. A dispatcher in
+// another process reads at most 4 MiB of an RPC response.
+const memoryPullMaxBytes = 1 << 20
+
+const memoryStoreSeqSQL = `SELECT COALESCE(MAX(seq), 0) FROM memory_versions WHERE group_id = ? AND memory_store_id = ?`
+
+// SyncFromSession brings the store and a session's sandbox together. A file only one side
+// changed since they last agreed is carried to the other. When both changed it the store's
+// version stands, except that a file changed in the sandbox outlives its deletion in the store.
+func (s *MemoryStore) SyncFromSession(ctx context.Context, in contracts.MemorySync) (contracts.MemorySyncResult, error) {
+	groupID, storeID := normGroup(in.GroupID), in.StoreID
+	out := contracts.MemorySyncResult{Base: make(map[string]string, len(in.Files))}
 	now, err := s.nowMs(ctx)
 	if err != nil {
-		return err
+		return out, err
 	}
-	actorStr := encodeActorJSON(map[string]any{"type": "session_actor", "session_id": sessionID})
+	actor := encodeActorJSON(map[string]any{"type": "session_actor", "session_id": in.SessionID})
 
-	// Normalize valid observed paths first so bad agent filenames never fail healthy ones.
-	validObs := make(map[string]string, len(observed))
-	obsPaths := make([]string, 0, len(observed))
-	for rawP, content := range observed {
-		cp, perr := contracts.ValidateMemoryPath(rawP)
-		if perr != nil || validateMemoryContent(content) != nil {
+	unread := make(map[string]bool, len(in.Unread))
+	for _, p := range in.Unread {
+		unread[p] = true
+	}
+	held := make(map[string]string, len(in.Files))
+	for raw, content := range in.Files {
+		p, err := contracts.ValidateMemoryPath(raw)
+		if err != nil {
+			out.Skipped++
 			continue
 		}
-		validObs[cp] = content
-		obsPaths = append(obsPaths, cp)
+		if validateMemoryContent(content) != nil {
+			unread[p] = true
+			continue
+		}
+		held[p] = content
 	}
-	sort.Strings(obsPaths)
+	out.Skipped += len(unread)
 
-	return withTx(ctx, s.db, func(tx *sql.Tx) error {
+	err = withTx(ctx, s.db, func(tx *sql.Tx) error {
 		if err := lockActiveStoreTx(ctx, tx, groupID, storeID, false); err != nil {
 			if errors.As(err, new(*ResourceNotFoundError)) || errors.As(err, new(*InvalidInputError)) {
+				out.Base, out.Seq = in.Base, in.Seq
 				return nil
 			}
 			return err
 		}
-		type existingRow struct {
-			id      string
-			content string
-			sha     string
-		}
-		existingByPath := make(map[string]existingRow)
+		type row struct{ id, sha string }
+		stored := make(map[string]row)
 		rows, err := tx.QueryContext(ctx,
-			`SELECT memory_id, path, content, content_sha256 FROM memories
+			`SELECT memory_id, path, content_sha256 FROM memories
 			 WHERE group_id = ? AND memory_store_id = ? AND deleted_at IS NULL FOR UPDATE`,
 			groupID, storeID,
 		)
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var p string
-			var r existingRow
-			if err := rows.Scan(&r.id, &p, &r.content, &r.sha); err != nil {
-				_ = rows.Close()
+			var r row
+			if err := rows.Scan(&r.id, &p, &r.sha); err != nil {
 				return err
 			}
-			existingByPath[p] = r
+			stored[p] = r
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
 
-		preserve := make(map[string]struct{})
-		for _, pm := range preservePaths {
-			for p := range pm {
-				preserve[p] = struct{}{}
+		// What this session has written since the sandbox made its record, "" for a deletion: the
+		// answer to an earlier sync that never arrived. The record is brought up to date with it,
+		// or the session's own change would look like another writer's.
+		own := make(map[string]string)
+		versions, err := tx.QueryContext(ctx,
+			`SELECT path, COALESCE(content_sha256, '') FROM memory_versions
+			 WHERE group_id = ? AND memory_store_id = ? AND seq > ? AND created_by_json = ? AND path IS NOT NULL ORDER BY seq`,
+			groupID, storeID, in.Seq, actor,
+		)
+		if err != nil {
+			return err
+		}
+		defer versions.Close()
+		for versions.Next() {
+			var p, sha string
+			if err := versions.Scan(&p, &sha); err != nil {
+				return err
+			}
+			own[p] = sha
+		}
+		if err := versions.Err(); err != nil {
+			return err
+		}
+		isUnread := func(p string) bool {
+			for ; p != "/" && p != "."; p = path.Dir(p) {
+				if unread[p] {
+					return true
+				}
+			}
+			return false
+		}
+
+		// Decide each path first; the store's rows change only below.
+		seen := make(map[string]bool, len(stored))
+		var pull, remove, drop, put []string
+		decide := func(p string) {
+			if seen[p] {
+				return
+			}
+			seen[p] = true
+			base, agreed := in.Base[p]
+			if isUnread(p) {
+				if agreed {
+					out.Base[p] = base
+				}
+				return
+			}
+			content, here := held[p]
+			r, there := stored[p]
+			sha := ""
+			if here {
+				sha = sha256Hex(content)
+			}
+			// A file that is still as recorded is left as the store has it: the write may have come
+			// from an earlier sandbox of the session.
+			if last, wrote := own[p]; wrote && (sha != base || last == "") {
+				base, agreed = last, last != ""
+			}
+			switch {
+			case here && there && sha == r.sha:
+				out.Base[p] = sha
+			case there && r.sha != base:
+				pull = append(pull, p)
+				if agreed {
+					out.Base[p] = base
+				}
+				if sha != base {
+					out.Conflicts++
+				}
+			case here && sha != base:
+				put = append(put, p)
+			case here:
+				remove = append(remove, p)
+				out.Base[p] = base
+			case there:
+				drop = append(drop, p)
 			}
 		}
-		// 1. Delete memories no longer present on sandbox filesystem first so ancestor renames never collide.
-		var delPaths []string
-		for p := range existingByPath {
-			if _, stillThere := validObs[p]; stillThere {
-				continue
-			}
-			if _, kept := preserve[p]; kept {
-				continue
-			}
-			delPaths = append(delPaths, p)
+		for p := range stored {
+			decide(p)
 		}
-		sort.Strings(delPaths)
-		for _, p := range delPaths {
-			ex := existingByPath[p]
+		for p := range held {
+			decide(p)
+		}
+		for p := range unread {
+			decide(p)
+		}
+		sort.Strings(pull)
+		sort.Strings(remove)
+		sort.Strings(drop)
+		sort.Strings(put)
+
+		addVersion := func(verID, memID, op, p string, content, size, sha any) error {
+			_, err := tx.ExecContext(ctx,
+				`INSERT INTO memory_versions
+				 (memory_version_id, memory_id, memory_store_id, group_id, operation, path, content, content_size_bytes, content_sha256, created_by_json, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				verID, memID, storeID, groupID, op, p, content, size, sha, actor, now,
+			)
+			return err
+		}
+		// Deletions go first, so that a file can take the place of a directory.
+		for _, p := range drop {
+			id := stored[p].id
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE memories SET deleted_at = ?, active_guard = ?, updated_at = ?
 				 WHERE group_id = ? AND memory_store_id = ? AND memory_id = ?`,
-				now, ex.id, now, groupID, storeID, ex.id,
+				now, id, now, groupID, storeID, id,
 			); err != nil {
 				return err
 			}
-			verID := newRandomID("memver")
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO memory_versions
-				 (memory_version_id, memory_id, memory_store_id, group_id, operation, path, content, content_size_bytes, content_sha256, created_by_json, created_at)
-				 VALUES (?, ?, ?, ?, 'deleted', ?, NULL, NULL, NULL, ?, ?)`,
-				verID, ex.id, storeID, groupID, p, actorStr, now,
-			); err != nil {
+			if err := addVersion(newRandomID("memver"), id, "deleted", p, nil, nil, nil); err != nil {
 				return err
 			}
-			delete(existingByPath, p)
+			delete(stored, p)
 		}
-
-		// 2. Modify changed files or create newly written files.
-		for _, p := range obsPaths {
-			content := validObs[p]
-			cSHA := sha256Hex(content)
-			if ex, exists := existingByPath[p]; exists {
-				if ex.sha == cSHA {
-					continue
-				}
-				verID := newRandomID("memver")
+	put:
+		for _, p := range put {
+			content, size := held[p], int64(len(held[p]))
+			sha, verID := sha256Hex(content), newRandomID("memver")
+			if r, there := stored[p]; there {
 				if _, err := tx.ExecContext(ctx,
 					`UPDATE memories
 					 SET content = ?, content_size_bytes = ?, content_sha256 = ?, current_version_id = ?, updated_at = ?
 					 WHERE group_id = ? AND memory_store_id = ? AND memory_id = ?`,
-					content, int64(len(content)), cSHA, verID, now, groupID, storeID, ex.id,
+					content, size, sha, verID, now, groupID, storeID, r.id,
 				); err != nil {
 					return err
 				}
-				if _, err := tx.ExecContext(ctx,
-					`INSERT INTO memory_versions
-					 (memory_version_id, memory_id, memory_store_id, group_id, operation, path, content, content_size_bytes, content_sha256, created_by_json, created_at)
-					 VALUES (?, ?, ?, ?, 'modified', ?, ?, ?, ?, ?, ?)`,
-					verID, ex.id, storeID, groupID, p, content, int64(len(content)), cSHA, actorStr, now,
-				); err != nil {
+				if err := addVersion(verID, r.id, "modified", p, content, size, sha); err != nil {
 					return err
 				}
+				out.Base[p] = sha
 				continue
 			}
-
-			// Guard against hypothetical overlap before insert
-			overlap := false
-			for ep := range existingByPath {
-				if memoryPathsOverlap(p, ep) {
-					overlap = true
-					break
+			for other := range stored {
+				if memoryPathsOverlap(p, other) {
+					out.Skipped++
+					continue put
 				}
-			}
-			if overlap {
-				continue
 			}
 			memID := newRandomID("mem")
-			verID := newRandomID("memver")
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO memories
 				 (memory_id, memory_store_id, group_id, path, path_sha256, content, content_size_bytes, content_sha256, current_version_id, active_guard, created_at, updated_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
-				memID, storeID, groupID, p, sha256Hex(p), content, int64(len(content)), cSHA, verID, now, now,
+				memID, storeID, groupID, p, sha256Hex(p), content, size, sha, verID, now, now,
 			); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO memory_versions
-				 (memory_version_id, memory_id, memory_store_id, group_id, operation, path, content, content_size_bytes, content_sha256, created_by_json, created_at)
-				 VALUES (?, ?, ?, ?, 'created', ?, ?, ?, ?, ?, ?)`,
-				verID, memID, storeID, groupID, p, content, int64(len(content)), cSHA, actorStr, now,
-			); err != nil {
+			if err := addVersion(verID, memID, "created", p, content, size, sha); err != nil {
 				return err
 			}
-			existingByPath[p] = existingRow{id: memID, content: content, sha: cSHA}
+			stored[p] = row{id: memID, sha: sha}
+			out.Base[p] = sha
+		}
+		// The sandbox too deletes first.
+		for _, p := range remove {
+			out.Changes = append(out.Changes, contracts.MemoryChange{Path: p, Was: sha256Hex(held[p])})
+		}
+		room := memoryPullMaxBytes
+		for _, p := range pull {
+			if out.More = room <= 0; out.More {
+				break
+			}
+			c := contracts.MemoryChange{Path: p, SHA256: stored[p].sha}
+			if content, here := held[p]; here {
+				c.Was = sha256Hex(content)
+			}
+			if err := tx.QueryRowContext(ctx,
+				`SELECT content FROM memories WHERE group_id = ? AND memory_store_id = ? AND memory_id = ?`,
+				groupID, storeID, stored[p].id,
+			).Scan(&c.Content); err != nil {
+				return err
+			}
+			wire, err := json.Marshal(c.Content)
+			if err != nil {
+				return err
+			}
+			room -= len(wire)
+			out.Changes = append(out.Changes, c)
+		}
+		if err := tx.QueryRowContext(ctx, memoryStoreSeqSQL, groupID, storeID).Scan(&out.Seq); err != nil {
+			return err
 		}
 		return nil
 	})
+	return out, err
 }

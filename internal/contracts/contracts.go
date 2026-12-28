@@ -502,7 +502,7 @@ var sandboxVariables = map[string]bool{
 	"LD_PRELOAD": true, "LD_LIBRARY_PATH": true, "NODE_OPTIONS": true, "MSB_HOME": true,
 	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "NODE_USE_ENV_PROXY": true,
 	"NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "GIT_SSL_CAINFO": true,
-	"OAC_SECRET_ENV_NAMES": true, "OAC_TRACEPARENT": true, "OAC_EXEC_ID": true, "OAC_FAKE_ROOTFS": true, "OAC_SCAN_MP": true,
+	"OAC_SECRET_ENV_NAMES": true, "OAC_TRACEPARENT": true, "OAC_EXEC_ID": true, "OAC_FAKE_ROOTFS": true, "OAC_MEMORY_MOUNT": true, "OAC_MEMORY_STORE": true, "OAC_MEMORY_APPLY": true,
 }
 
 // SandboxSetsVariable reports whether a sandbox sets the variable name itself, in any case.
@@ -1752,10 +1752,49 @@ type SandboxMemoryFile struct {
 	SHA256  string `json:"sha256"`
 }
 
+// MemorySync is what a sandbox holds of a memory store that a session has mounted read-write.
+type MemorySync struct {
+	GroupID   string `json:"group_id"`
+	SessionID string `json:"session_id"`
+	StoreID   string `json:"store_id"`
+	// Base is the content, path to SHA-256, that the sandbox and the store last agreed on, as
+	// recorded in the sandbox when the store's versions had reached Seq.
+	Base map[string]string `json:"base"`
+	Seq  int64             `json:"seq"`
+	// Files is what the sandbox has now, path to content.
+	Files map[string]string `json:"files"`
+	// Unread names what is there but cannot be a memory: too large, not text, or a symlink.
+	Unread []string `json:"unread,omitempty"`
+}
+
+// MemorySyncResult is what a sync leaves for the sandbox to do.
+type MemorySyncResult struct {
+	// Base is what the two agree on before Changes are carried out, at version Seq.
+	Base    map[string]string `json:"base"`
+	Seq     int64             `json:"seq"`
+	Changes []MemoryChange    `json:"changes,omitempty"`
+	// Conflicts counts the files that both sides changed, where the store's version stood, and
+	// Skipped the sandbox's files that the store cannot hold.
+	Conflicts int `json:"conflicts,omitempty"`
+	Skipped   int `json:"skipped,omitempty"`
+	// More says that the store has changes left for another sync to bring.
+	More bool `json:"more,omitempty"`
+}
+
+// MemoryChange is a file to write in the sandbox, or to delete when SHA256 is empty. Was is the
+// SHA-256 of the file it replaces, empty for none.
+type MemoryChange struct {
+	Path    string `json:"path"`
+	Was     string `json:"was"`
+	SHA256  string `json:"sha256"`
+	Content string `json:"content,omitempty"`
+}
+
 type SandboxMemoryMount struct {
 	MemoryStoreID string              `json:"memoryStoreId"`
 	MountPath     string              `json:"mountPath"`
 	Access        string              `json:"access"` // "read_write" | "read_only"
+	Seq           int64               `json:"seq"`    // the store's last version when Files were read
 	Files         []SandboxMemoryFile `json:"files,omitempty"`
 }
 
@@ -2289,6 +2328,8 @@ type RootfsPatch struct {
 	RawBytes []byte         `json:"raw_bytes,omitempty"`
 	Mode     uint32         `json:"mode,omitempty"`
 	Replace  bool           `json:"replace,omitempty"`
+	// NewOnly leaves a resumed sandbox what it has.
+	NewOnly bool `json:"newOnly,omitempty"`
 }
 
 type SandboxCreateOptions struct {
