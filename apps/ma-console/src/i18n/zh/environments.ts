@@ -1,5 +1,7 @@
 // Filled in with the page's texts.
 const environments: Record<string, string> = {
+  'Limited is not available: {sandbox} sandboxes cannot restrict network access.': '“受限”不可选：{sandbox} 沙箱无法限制网络访问。',
+  'Base image (Node.js 22 or later)': '基础镜像（需 Node.js 22 及以上）',
   // list
   'New Environment': '新建环境',
   Runtime: '运行方式',
@@ -18,9 +20,7 @@ const environments: Record<string, string> = {
   'Failed to delete environment': '删除环境失败',
   // form
   'Edit {name}': '编辑 {name}',
-  'Edge Pool (optional)': '边缘调度器池（可选）',
   'Sessions in this environment will not start: {sandbox} sandboxes cannot restrict network access. Choose unrestricted, or run MicroSandbox.': '这个环境里的会话启动不了：{sandbox} 沙箱无法限制网络访问。请改选“不受限”，或换用 MicroSandbox。',
-  'Limited is not available: {sandbox} sandboxes cannot restrict network access.': '“受限”不可选：{sandbox} 沙箱无法限制网络访问。',
   'Allow remote MCP servers': '允许访问远程 MCP 服务器',
   'Allowed Hosts (comma or newline separated)': '允许访问的主机（用逗号或换行分隔）',
   'Allow package managers at runtime': '允许运行时使用包管理器',
@@ -37,12 +37,8 @@ const environments: Record<string, string> = {
   'Failed to start the build': '启动构建失败',
   'Failed to make the build active': '设为当前构建失败',
   'Failed to load build logs': '加载构建日志失败',
-  'Sandboxes run by this installation.': '沙箱由当前部署运行。',
-  'Sandboxes run by an edge dispatcher.': '沙箱由边缘调度器运行。',
   Software: '软件',
   'Base image': '基础镜像',
-  'Needs Node.js 22 or later. Empty: the image of this installation.': '需要带 Node.js 22 或更高版本。留空则用当前部署的镜像。',
-  'Saving a change to the software starts a build.': '保存对软件的改动会启动一次构建。',
   'Run in each new sandbox': '新沙箱启动时运行',
   'Edge Pool': '边缘调度器池',
   'Active build': '当前构建',

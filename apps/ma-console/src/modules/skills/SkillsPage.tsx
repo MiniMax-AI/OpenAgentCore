@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type SkillHead } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions } from '../ui/controls';
 import { t } from '../../core/i18n';
-
-const SOURCE_LABEL: Record<string, string> = { custom: t('custom') };
 
 export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
   const { api, canEdit, workspaceEpoch } = useAuth();
@@ -96,11 +94,10 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
 
   return (
     <div>
-      <PageHead title={t('Skills')} />
-      <Toolbar>
+      <PageHead title={t('Skills')}>
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-skill')}
-      </Toolbar>
+        {canEdit && skills.length > 0 && newButton('btn-new-skill')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -110,7 +107,6 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
             <tr>
               <th>{t('Name')}</th>
               <th>{t('Latest Version')}</th>
-              <th>{t('Source')}</th>
               <th>{t('Updated')}</th>
               <th className="cell-actions" />
             </tr>
@@ -121,12 +117,9 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
                 <td>
                   <div className="cell-main">
                     <button type="button" className="text-link" data-testid={`skill-open-${sk.id}`} onClick={() => navigate(`/skills/${sk.id}`)}>{sk.display_name}</button>
-                    <IdChip id={sk.id} />
-                    {sk.name && sk.name !== sk.display_name && <span className="cell-sub mono">{sk.name}</span>}
                   </div>
                 </td>
                 <td><span className="badge is-mono">v{sk.latest_version_id}</span></td>
-                <td>{SOURCE_LABEL[sk.source?.type || 'custom'] ?? sk.source?.type}</td>
                 <td>{new Date(sk.updated_at).toLocaleString()}</td>
                 <td className="cell-actions">
                   <RowActions
@@ -164,18 +157,17 @@ export const SkillsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
                 />
               </div>
               <div className="field">
-                <label htmlFor="sk-disp">{t('Name (optional)')}</label>
+                <label htmlFor="sk-disp">{t('Name')}</label>
                 <input
                   id="sk-disp"
                   data-testid="skill-display-name"
                   className="input"
-                  placeholder={t('Derived from SKILL.md if blank')}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                 />
               </div>
               <div className="field">
-                <label htmlFor="sk-files">{t('Files (optional; used instead of the SKILL.md below)')}</label>
+                <label htmlFor="sk-files">{t('Files')}</label>
                 <input
                   id="sk-files"
                   data-testid="skill-file-input"

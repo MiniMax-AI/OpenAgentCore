@@ -9,8 +9,6 @@ const skills: Record<string, string> = {
   Versions: '版本',
   // upload
   'Slug (top-level dir name)': '标识名（顶层目录名）',
-  'Derived from SKILL.md if blank': '留空则取自 SKILL.md',
-  'Files (optional; used instead of the SKILL.md below)': '文件（可选；选了文件就不用下面的 SKILL.md）',
   'Uploading...': '上传中…',
   'Skill slug is required.': '请填写技能标识名。',
   // versions

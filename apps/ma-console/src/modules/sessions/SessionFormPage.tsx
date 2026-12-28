@@ -2,10 +2,11 @@ import React, { useRef, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type BudgetLimit } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { FormCard, FormPage, FormPart, FormRow } from '../ui/forms';
+import { Fold, FormCard, FormPage, FormPart, FormRow } from '../ui/forms';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
+import { environmentFor, titleOf } from './start';
 
-/** Start a session: who runs it and where, then what it may spend and reach. */
+/** Start a session: with whom, and the first message; the rest is folded away. */
 export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: boolean) => void }> = ({ navigate }) => {
   const { api, workspaceEpoch } = useAuth();
   const epochRef = useRef(workspaceEpoch);
@@ -23,6 +24,7 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
   const [pickedAgent, setAgentId] = useState<string | null>(null);
   const [pickedEnv, setEnvId] = useState<string | null>(null);
   const [modelAlias, setModelAlias] = useState('');
+  const [message, setMessage] = useState('');
   const [title, setTitle] = useState('');
   const [parentSessionId, setParentSessionId] = useState('');
   const [budgetTokens, setBudgetTokens] = useState('');
@@ -59,10 +61,8 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!agentId || !envId) {
-      setFormError(t('Select both an Agent and an Environment first.'));
-      return;
-    }
+    const agent = agents.find((a) => a.id === agentId);
+    if (!agent) return;
     const opEpoch = epochRef.current;
     setSaving(true);
     setFormError('');
@@ -131,10 +131,11 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
       }
       const created = await api.createSession({
         agent: { id: agentId },
-        environment_id: envId,
+        environment_id: envId || (await environmentFor(api, envs, agent)),
         parent_session_id: parentSessionId.trim() || undefined,
         model_alias: modelAlias.trim() || undefined,
-        title: title.trim() || undefined,
+        title: title.trim() || titleOf(message.trim()) || undefined,
+        initial_events: message.trim() ? [{ type: 'user.message', content: [{ type: 'text', text: message.trim() }] }] : undefined,
         budget: budgetPayload,
         resources: resources.length > 0 ? resources : undefined,
         vault_ids: selectedVaults.length > 0 ? selectedVaults : undefined,
@@ -158,32 +159,36 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
       title={t('New Session')}
       onCancel={() => navigate('/sessions')}
       onSubmit={submit}
-      submitLabel={saving ? t('Creating...') : t('Create & Open')}
+      submitLabel={saving ? t('Creating...') : t('Start')}
       submitTestId="session-submit"
       busy={saving}
       error={formError}
     >
-      <FormCard n={1} title={t('Basic info')}>
+      <FormCard>
         <FormRow label={t('Agent')} htmlFor="sess-agent" required>
           <select id="sess-agent" data-testid="session-agent" className="select" required value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-            <option value="" disabled />
             {agents.map((a) => (
-              <option key={a.id} value={a.id}>{a.name} ({a.id} v{a.version})</option>
+              <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
         </FormRow>
-        <FormRow label={t('Environment')} htmlFor="sess-env" required>
-          <select id="sess-env" data-testid="session-env" className="select" required value={envId} onChange={(e) => setEnvId(e.target.value)}>
-            <option value="" disabled />
+        <FormRow label={t('Message')} htmlFor="sess-message">
+          <textarea id="sess-message" data-testid="session-message" className="textarea" style={{ minHeight: 120 }} value={message} onChange={(e) => setMessage(e.target.value)} />
+        </FormRow>
+      </FormCard>
+
+      <Fold testId="session-advanced">
+        <FormRow label={t('Environment')} htmlFor="sess-env">
+          <select id="sess-env" data-testid="session-env" className="select" value={envId} onChange={(e) => setEnvId(e.target.value)}>
             {envs.map((env) => (
-              <option key={env.id} value={env.id}>{env.name} ({env.id})</option>
+              <option key={env.id} value={env.id}>{env.name}</option>
             ))}
           </select>
         </FormRow>
         <FormRow label={t('Title')} htmlFor="sess-title">
           <input id="sess-title" data-testid="session-title" className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
         </FormRow>
-        <FormRow label={t('Model (optional)')} htmlFor="sess-model">
+        <FormRow label={t('Model')} htmlFor="sess-model">
           <select id="sess-model" data-testid="session-model-alias" className="select" style={{ maxWidth: 320 }} value={modelAlias} onChange={(e) => setModelAlias(e.target.value)}>
             <option value="">{t('Agent default')}</option>
             {models.map((m) => (
@@ -191,21 +196,18 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
             ))}
           </select>
         </FormRow>
-        <FormRow label={t('Parent Session ID (optional)')} htmlFor="sess-parent">
+        <FormRow label={t('Parent session ID')} htmlFor="sess-parent">
           <input id="sess-parent" data-testid="session-parent-id" className="input mono" value={parentSessionId} onChange={(e) => setParentSessionId(e.target.value)} />
         </FormRow>
-      </FormCard>
-
-      <FormCard n={2} title={t('Limits & access')}>
-        <FormPart title={t('Budget Limit (optional; cannot be added later)')}>
+        <FormPart title={t('Budget (cannot be added later)')}>
           <div className="form-inline">
-            <input data-testid="session-budget-tokens" className="input" type="number" min="1" placeholder="max_tokens" aria-label="max_tokens" value={budgetTokens} onChange={(e) => setBudgetTokens(e.target.value)} />
-            <input data-testid="session-budget-seconds" className="input" type="number" min="0" step="any" placeholder="max_active_seconds" aria-label="max_active_seconds" value={budgetSeconds} onChange={(e) => setBudgetSeconds(e.target.value)} />
-            <input data-testid="session-budget-usd" className="input" type="number" min="0" step="any" placeholder={t('max USD')} aria-label={t('max USD')} disabled={!priced} value={priced ? budgetUsd : ''} onChange={(e) => setBudgetUsd(e.target.value)} />
+            <input data-testid="session-budget-tokens" className="input" type="number" min="1" placeholder={t('Tokens')} aria-label={t('Tokens')} value={budgetTokens} onChange={(e) => setBudgetTokens(e.target.value)} />
+            <input data-testid="session-budget-seconds" className="input" type="number" min="0" step="any" placeholder={t('Seconds')} aria-label={t('Seconds')} value={budgetSeconds} onChange={(e) => setBudgetSeconds(e.target.value)} />
+            <input data-testid="session-budget-usd" className="input" type="number" min="0" step="any" placeholder="USD" aria-label="USD" disabled={!priced} value={priced ? budgetUsd : ''} onChange={(e) => setBudgetUsd(e.target.value)} />
           </div>
         </FormPart>
         {vaults.length > 0 && (
-          <FormPart title={t('Vaults (optional)')}>
+          <FormPart title={t('Vaults')}>
             <div className="form-list">
             {vaults.map((v) => (
               <label key={v.id} className="form-list-row check-row">
@@ -219,14 +221,14 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
                     )
                   }
                 />
-                <span>{v.display_name} <span className="mono">({v.id})</span></span>
+                <span>{v.display_name}</span>
               </label>
             ))}
             </div>
           </FormPart>
         )}
         {memoryStores.length > 0 && (
-          <FormPart title={t('Mount Memory Stores into /mnt/memory/')}>
+          <FormPart title={t('Memory Stores')}>
             <div className="form-list">
             {memoryStores.map((ms) => {
               const entry = selectedMemoryStores[ms.id] || { selected: false, access: 'read_write' as const, instructions: '' };
@@ -244,7 +246,7 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
                         }))
                       }
                     />
-                    <span>{ms.name} <span className="mono">({ms.id})</span></span>
+                    <span>{ms.name}</span>
                   </label>
                   {entry.selected && (
                     <>
@@ -267,7 +269,7 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
                         type="text"
                         data-testid={`session-memory-instr-${ms.id}`}
                         className="input"
-                        placeholder={t('Instructions (optional)')}
+                        placeholder={t('Instructions')}
                         value={entry.instructions}
                         onChange={(e) =>
                           setSelectedMemoryStores((prev) => ({
@@ -284,25 +286,25 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
             </div>
           </FormPart>
         )}
-        <FormPart title={t('Clone GitHub Repository into /workspace/ (optional)')}>
+        <FormPart title={t('GitHub repository')}>
           <input data-testid="session-git-url" className="input mono" placeholder="https://github.com/org/repo" aria-label="URL" value={gitRepoUrl} onChange={(e) => setGitRepoUrl(e.target.value)} />
           <div className="form-inline">
-            <input data-testid="session-git-mount" className="input mono" placeholder={t('/workspace/repo (optional)')} aria-label={t('/workspace/repo (optional)')} value={gitRepoMount} onChange={(e) => setGitRepoMount(e.target.value)} />
-            <input data-testid="session-git-branch" className="input mono" placeholder={t('branch (optional)')} aria-label={t('branch (optional)')} value={gitRepoBranch} onChange={(e) => setGitRepoBranch(e.target.value)} />
+            <input data-testid="session-git-mount" className="input mono" placeholder="/workspace/repo" aria-label={t('Path')} value={gitRepoMount} onChange={(e) => setGitRepoMount(e.target.value)} />
+            <input data-testid="session-git-branch" className="input mono" placeholder={t('Branch')} aria-label={t('Branch')} value={gitRepoBranch} onChange={(e) => setGitRepoBranch(e.target.value)} />
           </div>
           <input
             type="password"
             autoComplete="new-password"
             data-testid="session-git-token"
             className="input mono"
-            placeholder={t('authorization_token (optional; encrypted at rest)')}
-            aria-label={t('authorization_token (optional; encrypted at rest)')}
+            placeholder={t('Access token')}
+            aria-label={t('Access token')}
             value={gitRepoToken}
             onChange={(e) => setGitRepoToken(e.target.value)}
           />
         </FormPart>
         {files.length > 0 && (
-          <FormPart title={t('Mount Files into /mnt/session/uploads/')}>
+          <FormPart title={t('Files')}>
             <div className="form-list">
             {files.map((f) => {
               const entry = selectedFiles[f.id] || { selected: false, mountPath: `/mnt/session/uploads/${f.id}-${f.filename}` };
@@ -320,14 +322,14 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
                         }))
                       }
                     />
-                    <span>{f.filename} <span className="mono">({f.id})</span></span>
+                    <span>{f.filename}</span>
                   </label>
                   {entry.selected && (
                     <input
                       type="text"
                       data-testid={`session-file-path-${f.id}`}
                       className="input mono"
-                  aria-label={t('Mount Files into /mnt/session/uploads/')}
+                  aria-label={t('Path')}
                       value={entry.mountPath}
                       onChange={(e) =>
                         setSelectedFiles((prev) => ({
@@ -343,7 +345,7 @@ export const SessionFormPage: React.FC<{ navigate: (subpath: string, replace?: b
             </div>
           </FormPart>
         )}
-      </FormCard>
+      </Fold>
     </FormPage>
   );
 };

@@ -142,7 +142,7 @@ export const TracesPage: React.FC<{
                   key={st}
                   type="button"
                   className={`trace-chip ${statusFilter === st ? 'is-active' : ''}`}
-                  style={{ padding: '0 7px', fontSize: 11.5, height: 24 }}
+                  style={{ padding: '0 7px', fontSize: 14, height: 24 }}
                   onClick={() => setStatusFilter(st)}
                 >
                   {STATUS_LABEL[st]}
@@ -167,21 +167,21 @@ export const TracesPage: React.FC<{
                   onClick={() => selectSession(s.id)}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, width: '100%' }}>
-                    <span style={{ fontWeight: 600, fontSize: 12.5, lineHeight: '17px', textAlign: 'left', minWidth: 0, overflowWrap: 'anywhere' }} title={s.title || s.id}>
+                    <span style={{ fontWeight: 600, fontSize: 14, lineHeight: '17px', textAlign: 'left', minWidth: 0, overflowWrap: 'anywhere' }} title={s.title || s.id}>
                       {s.title || s.id}
                     </span>
                     <span className={`pill pill-${s.status === 'terminated' ? 'terminated' : s.status === 'running' ? 'running' : 'idle'}`} style={{ flexShrink: 0 }}>
                       {STATUS_LABEL[s.status] || s.status}
                     </span>
                   </div>
-                  <div className="mono" style={{ color: 'var(--ink-3)', fontSize: 11 }}>{compactSessionId(s.id)}</div>
+                  <div className="mono" style={{ color: 'var(--ink-3)', fontSize: 14 }}>{compactSessionId(s.id)}</div>
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost trace-session-open"
                   title={t('Open session')}
                   aria-label={t('Open session {name}', { name: s.title || s.id })}
-                  style={{ height: 24, padding: '0 6px', fontSize: 12, flexShrink: 0 }}
+                  style={{ height: 24, padding: '0 6px', fontSize: 14, flexShrink: 0 }}
                   onClick={() => navigate(`/sessions/${encodeURIComponent(s.id)}`)}
                 >
                   ↗

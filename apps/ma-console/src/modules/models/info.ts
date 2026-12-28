@@ -8,7 +8,7 @@ import type { DiscoveredModel, ModelConfig, ModelInfo } from '../../core/types';
 export type InfoKind = 'text' | 'tokens' | 'price' | 'list' | 'flag';
 
 export const INFO_FIELDS: Array<{ key: string; label: string; kind: InfoKind }> = [
-  { key: 'name', label: t('Name'), kind: 'text' },
+  { key: 'name', label: t('Display name'), kind: 'text' },
   { key: 'family', label: t('Family'), kind: 'text' },
   { key: 'release_date', label: t('Released'), kind: 'text' },
   { key: 'knowledge', label: t('Knowledge cutoff'), kind: 'text' },
@@ -88,17 +88,17 @@ export function priceText(info?: ModelInfo | null): string {
   return info?.cost ? `$${info.cost.input} / $${info.cost.output}` : '—';
 }
 
-/** The models the endpoint at an address lists, asked for a moment after the address and key stop changing. */
-export function useDiscovered(api: ConsoleAPI, providerType: ModelConfig['provider_type'], baseUrl: string, apiKey: string, on = true): DiscoveredModel[] {
-  const [found, setFound] = useState<DiscoveredModel[]>([]);
+/** The models the endpoint at an address lists, or why it lists none, asked for a moment after the address and key stop changing. */
+export function useDiscovered(api: ConsoleAPI, providerType: ModelConfig['provider_type'], baseUrl: string, apiKey: string, on: boolean): { models: DiscoveredModel[]; reason?: string } {
+  const [found, setFound] = useState<{ models: DiscoveredModel[]; reason?: string }>({ models: [] });
   useEffect(() => {
-    setFound([]);
+    setFound({ models: [] });
     const address = baseUrl.trim();
     if (!on || !/^https?:\/\/[^/\s]+/.test(address)) return undefined;
     let stale = false;
     const timer = window.setTimeout(() => {
       api.discoverModels({ provider_type: providerType, base_url: address, ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}) })
-        .then((res) => { if (!stale) setFound(res.data || []); })
+        .then((res) => { if (!stale) setFound({ models: res.data || [], reason: res.reason }); })
         .catch(() => undefined); // an endpoint that lists nothing leaves the name to be typed
     }, 500);
     return () => { stale = true; window.clearTimeout(timer); };

@@ -1,5 +1,6 @@
 // Vaults page. Also holds what it shares with the Memory and Skills pages.
 const vaults: Record<string, string> = {
+  'Redirect URI': '重定向 URI',
   // vault list
   'New Vault': '新建凭据库',
   'No vaults yet.': '还没有凭据库。',
@@ -22,7 +23,6 @@ const vaults: Record<string, string> = {
   'Metadata must be a JSON object of string values.': '元数据必须是 JSON 对象，且值都是字符串。',
   'Metadata key "{k}" must have a string value.': '元数据中“{k}”的值必须是字符串。',
   // add credential
-  'Name (optional)': '名称（可选）',
   'Variable name': '变量名',
   Value: '值',
   'Secret Value (write-only)': '密钥值（保存后不可查看）',
@@ -37,9 +37,6 @@ const vaults: Record<string, string> = {
   'Authorization link (valid for 10 minutes):': '授权链接（10 分钟内有效）：',
   'Unsafe authorization URL scheme rejected: {url}': '授权链接的协议不安全，已拦截：{url}',
   'Open the link to authorize, then refresh the credentials of this vault.': '打开链接完成授权，然后刷新这个凭据库的凭据。',
-  'Client ID (optional if statically registered)': 'Client ID（已预先注册的可不填）',
-  'Redirect URI (optional)': '重定向 URI（可选）',
-  'Scopes (optional space-separated)': '权限范围（可选，用空格分隔）',
   'Start OAuth': '开始授权',
   // errors
   'Failed to load vaults': '加载凭据库失败',

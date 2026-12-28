@@ -14,7 +14,7 @@ An administrator sees the whole installation: the cluster, edge dispatchers, mod
 spaces. Only an administrator can connect a model, create, rename or delete a
 space, add or remove a member or change their role, or create and revoke API keys.
 
-Models are connected under **Model Configs**: any endpoint that speaks the
+Models are connected under **Models**: any endpoint that speaks the
 `anthropic-messages` or `openai-completions` protocol, with
 [what is known of the model](contracts.md#model-info).
 

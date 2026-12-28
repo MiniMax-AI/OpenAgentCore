@@ -1,5 +1,6 @@
 // Texts that many pages share. A page's own file does not repeat these.
 const common: Record<string, string> = {
+  Advanced: '高级',
   Status: '状态',
   Refresh: '刷新',
   Close: '关闭',

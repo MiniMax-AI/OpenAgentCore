@@ -1,13 +1,12 @@
 // Files page.
 const files: Record<string, string> = {
+  'Expires in (seconds)': '有效期（秒）',
   'Upload File': '上传文件',
   Filename: '文件名',
   Size: '大小',
   'No files yet.': '还没有文件。',
   Download: '下载',
   File: '文件',
-  'Expires In Seconds (optional)': '有效期（秒，可选）',
-  'No expiry': '不过期',
   Upload: '上传',
   'Select a file to upload.': '请选择要上传的文件。',
   'Expiry must be a positive whole number of seconds.': '有效期必须是正整数（单位：秒）。',

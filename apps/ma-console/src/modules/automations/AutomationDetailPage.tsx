@@ -153,7 +153,7 @@ export const AutomationDetailPage: React.FC<{ automationId: string; runs?: boole
             </div>
           </div>
           <code className="mono reveal-value">{secrets.trigger}</code>
-          {copyError && <div style={{ fontSize: 12, color: 'var(--red)' }}>{copyError}</div>}
+          {copyError && <div style={{ fontSize: 14, color: 'var(--red)' }}>{copyError}</div>}
           <div className="cell-sub">
             {tn('Trigger endpoint: {endpoint} (headers {timestamp}, {eventId}, and {signature} over {payload})', {
               endpoint: <code className="mono">POST /v1/hooks/triggers/{dep.id}</code>,
@@ -181,7 +181,6 @@ export const AutomationDetailPage: React.FC<{ automationId: string; runs?: boole
         <>
           <Panel title={t('Basic info')}>
             <Pairs>
-              <Pair label={t('Name')} testId="auto-detail-name">{dep.name}</Pair>
               {dep.paused_reason && <Pair label={STATUS_LABEL[dep.status] ?? dep.status} testId="auto-detail-paused">{dep.paused_reason}</Pair>}
               {dep.description && <Pair label={t('Description')} wide>{dep.description}</Pair>}
               <Pair label={t('Agent')} testId="auto-detail-agent">

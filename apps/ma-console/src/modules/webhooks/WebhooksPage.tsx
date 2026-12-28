@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t, tn } from '../../core/i18n';
 import { APIRequestError, type WebhookDelivery, type WebhookEndpoint } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { copyText, CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
+import { copyText, CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions } from '../ui/controls';
 
 const COMMON_EVENT_TYPES = [
   'session.status_run_started',
@@ -164,11 +164,10 @@ export const WebhooksPage: React.FC = () => {
 
   return (
     <div>
-      <PageHead title={t('Webhook Endpoints')} />
-      <Toolbar>
+      <PageHead title={t('Webhook Endpoints')}>
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-webhook')}
-      </Toolbar>
+        {canEdit && endpoints.length > 0 && newButton('btn-new-webhook')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -218,7 +217,7 @@ export const WebhooksPage: React.FC = () => {
                   </span>
                   {ep.disabled_reason && (
                     <div className="cell-sub mono" style={{ color: 'var(--danger)' }}>
-                      {t('reason: {reason}', { reason: ep.disabled_reason })}
+                      {ep.disabled_reason}
                     </div>
                   )}
                 </td>

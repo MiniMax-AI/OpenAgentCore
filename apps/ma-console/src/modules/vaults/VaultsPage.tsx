@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Vault } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Switch } from '../ui/controls';
 import { t } from '../../core/i18n';
 
 export const VaultsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
@@ -102,11 +102,11 @@ export const VaultsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
 
   return (
     <div>
-      <PageHead title={t('Vaults')} />
-      <Toolbar left={<Switch testId="vault-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+      <PageHead title={t('Vaults')}>
+        <Switch testId="vault-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-vault')}
-      </Toolbar>
+        {canEdit && vaults.length > 0 && newButton('btn-new-vault')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -115,7 +115,6 @@ export const VaultsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('Status')}</th>
               <th>{t('Updated')}</th>
               <th className="cell-actions" />
             </tr>
@@ -126,13 +125,8 @@ export const VaultsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
                 <td>
                   <div className="cell-main">
                     <button type="button" className="text-link" data-testid={`vault-open-${v.id}`} onClick={() => navigate(`/vaults/${v.id}`)}>{v.display_name}</button>
-                    <IdChip id={v.id} />
+                    {v.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
                   </div>
-                </td>
-                <td>
-                  <span className={`pill ${v.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                    {v.archived_at ? t('archived') : t('active##in-use')}
-                  </span>
                 </td>
                 <td>{new Date(v.updated_at).toLocaleString()}</td>
                 <td className="cell-actions">

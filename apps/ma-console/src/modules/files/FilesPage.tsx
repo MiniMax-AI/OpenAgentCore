@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type FileMetadata } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, fileSize } from '../ui/controls';
 import { t } from '../../core/i18n';
 
 export const FilesPage: React.FC = () => {
@@ -105,11 +105,10 @@ export const FilesPage: React.FC = () => {
 
   return (
     <div>
-      <PageHead title={t('Files')} />
-      <Toolbar>
+      <PageHead title={t('Files')}>
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-file')}
-      </Toolbar>
+        {canEdit && files.length > 0 && newButton('btn-new-file')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -118,7 +117,6 @@ export const FilesPage: React.FC = () => {
           <thead>
             <tr>
               <th>{t('Filename')}</th>
-              <th>{t('Type')}</th>
               <th>{t('Size')}</th>
               <th>{t('Created')}</th>
               <th className="cell-actions" />
@@ -133,8 +131,7 @@ export const FilesPage: React.FC = () => {
                     <IdChip id={f.id} />
                   </div>
                 </td>
-                <td className="mono">{f.mime_type}</td>
-                <td className="mono">{f.size_bytes} B</td>
+                <td className="mono">{fileSize(f.size_bytes)}</td>
                 <td>{new Date(f.created_at).toLocaleString()}</td>
                 <td className="cell-actions">
                   <RowActions
@@ -171,14 +168,13 @@ export const FilesPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="f-ttl">{t('Expires In Seconds (optional)')}</label>
+                <label htmlFor="f-ttl">{t('Expires in (seconds)')}</label>
                 <input
                   id="f-ttl"
                   data-testid="file-ttl-input"
                   className="input mono"
                   type="number"
                   min={1}
-                  placeholder={t('No expiry')}
                   value={ttlSeconds}
                   onChange={(e) => setTtlSeconds(e.target.value)}
                 />

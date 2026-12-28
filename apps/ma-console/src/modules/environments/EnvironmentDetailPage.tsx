@@ -138,7 +138,7 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
         under={
           <>
             <IdChip id={env.id} />
-            <span className={`pill ${env.archived_at ? 'pill-warn' : 'pill-success'}`}>{env.archived_at ? t('archived') : t('active##in-use')}</span>
+            {env.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
           </>
         }
       >
@@ -187,7 +187,6 @@ export const EnvironmentDetailPage: React.FC<{ envId: string; builds?: boolean; 
         <>
           <Panel title={t('Basic info')}>
             <Pairs>
-              <Pair label={t('Name')} testId="env-detail-name">{env.name}</Pair>
               <Pair label={t('Runtime')} testId="env-detail-type">{selfHosted ? t('self_hosted') : t('cloud')}</Pair>
               {selfHosted && env.config?.edge_pool && <Pair label={t('Edge Pool')}><span className="mono">{env.config.edge_pool}</span></Pair>}
               {env.description && <Pair label={t('Description')} wide>{env.description}</Pair>}

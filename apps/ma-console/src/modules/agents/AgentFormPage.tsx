@@ -4,11 +4,11 @@ import { t } from '../../core/i18n';
 import { hasSelectedTools, supportsToolPolicy } from './toolPolicy';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { AddButton, FormCard, FormEmpty, FormPage, FormPart, FormRow } from '../ui/forms';
+import { AddButton, Fold, FormCard, FormPage, FormPart, FormRow } from '../ui/forms';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 
-/** Create an agent, or save a new version of one: a page of numbered cards. */
+/** Create an agent, or save a new version of one: what it needs, and the rest folded away. */
 export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: string, replace?: boolean) => void }> = ({ agentId, navigate }) => {
   const { api, workspaceEpoch } = useAuth();
   const workspaceEpochRef = useRef(workspaceEpoch);
@@ -281,29 +281,37 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
       busy={saving}
       error={formError}
     >
-      <FormCard n={1} title={t('Basic info')}>
+      <FormCard>
         <FormRow label={t('Name')} htmlFor="ag-name" required>
           <input id="ag-name" data-testid="agent-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
         </FormRow>
+        <FormRow label={t('Model')} htmlFor="ag-model" required>
+          {models.length === 0 && !modelId ? (
+            <button type="button" className="btn" data-testid="agent-connect-model" onClick={() => navigate('/models')}>{t('Connect a model')}</button>
+          ) : (
+            <select id="ag-model" data-testid="agent-model" className="select" required value={modelId} onChange={(e) => setModelId(e.target.value)}>
+              {[...new Set([...models.map((m) => m.model_alias), modelId])].map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+            </select>
+          )}
+        </FormRow>
+        <FormRow label={t('Instructions')} htmlFor="ag-system">
+          <textarea
+            id="ag-system"
+            data-testid="agent-system"
+            className="textarea"
+            style={{ minHeight: 120 }}
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+          />
+        </FormRow>
+        <FormRow label={t('Run commands and edit files')} htmlFor="ag-toolset">
+          <Switch id="ag-toolset" testId="agent-toolset" checked={enableToolset} onChange={setEnableToolset} />
+        </FormRow>
+      </FormCard>
+
+      <Fold testId="agent-advanced">
         <FormRow label={t('Description')} htmlFor="ag-desc">
           <textarea id="ag-desc" data-testid="agent-desc" className="textarea" style={{ minHeight: 56 }} value={description} onChange={(e) => setDescription(e.target.value)} />
-        </FormRow>
-        <FormRow label={t('Model')} htmlFor="ag-model" required>
-          <input
-            id="ag-model"
-            data-testid="agent-model"
-            list="model-alias-list"
-            className="input"
-            style={{ maxWidth: 320 }}
-            required
-            value={modelId}
-            onChange={(e) => setModelId(e.target.value)}
-          />
-          <datalist id="model-alias-list">
-            {models.map((m) => (
-              <option key={m.model_alias} value={m.model_alias} />
-            ))}
-          </datalist>
         </FormRow>
         <FormRow label={t('Harness')} htmlFor="ag-harness">
           <select
@@ -324,22 +332,6 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
             ))}
           </select>
         </FormRow>
-        <FormRow label={t('System Prompt')} htmlFor="ag-system">
-          <textarea
-            id="ag-system"
-            data-testid="agent-system"
-            className="textarea mono"
-            style={{ minHeight: 120 }}
-            value={systemPrompt}
-            onChange={(e) => setSystemPrompt(e.target.value)}
-          />
-        </FormRow>
-      </FormCard>
-
-      <FormCard n={2} title={t('Tools')}>
-        <FormRow label={t('Built-in tools')} htmlFor="ag-toolset">
-          <Switch id="ag-toolset" testId="agent-toolset" checked={enableToolset} onChange={setEnableToolset} />
-        </FormRow>
         {enableToolset && showPolicy && (
           <FormRow label={t('Tool permission')} htmlFor="ag-policy">
             <select
@@ -356,7 +348,7 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
           </FormRow>
         )}
         {enableToolset && (
-          <FormRow label={<span className="mono">web_fetch</span>} htmlFor="ag-web-fetch">
+          <FormRow label={t('Read web pages')} htmlFor="ag-web-fetch">
             <Switch id="ag-web-fetch" testId="agent-web-fetch" checked={enableWebFetch} onChange={setEnableWebFetch} />
           </FormRow>
         )}
@@ -442,23 +434,8 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
             />
           </div>
         </FormPart>
-        <FormPart title={t('Custom Tools JSON (optional array)')}>
-          <textarea
-            id="ag-custom-tools"
-            data-testid="agent-custom-tools"
-            aria-label={t('Custom Tools JSON (optional array)')}
-            className="textarea mono"
-            placeholder='[{"type":"custom","name":"lookup","description":"...","input_schema":{"type":"object"}}]'
-            value={customToolsJson}
-            onChange={(e) => setCustomToolsJson(e.target.value)}
-          />
-        </FormPart>
-      </FormCard>
-
-      <FormCard n={3} title={t('Skills')}>
-        {skillsList.length === 0 ? (
-          <FormEmpty>{t('No skills yet.')}</FormEmpty>
-        ) : (
+        {skillsList.length > 0 && (
+          <FormPart title={t('Skills')}>
           <div className="form-list">
             {skillsList.map((sk) => {
               const existing = selectedSkills.find((s) => s.skill_id === sk.id);
@@ -480,8 +457,20 @@ export const AgentFormPage: React.FC<{ agentId?: string; navigate: (subpath: str
               );
             })}
           </div>
+          </FormPart>
         )}
-      </FormCard>
+        <FormPart title={t('Custom tools (JSON)')}>
+          <textarea
+            id="ag-custom-tools"
+            data-testid="agent-custom-tools"
+            aria-label={t('Custom tools (JSON)')}
+            className="textarea mono"
+            placeholder='[{"type":"custom","name":"lookup","description":"...","input_schema":{"type":"object"}}]'
+            value={customToolsJson}
+            onChange={(e) => setCustomToolsJson(e.target.value)}
+          />
+        </FormPart>
+      </Fold>
     </FormPage>
   );
 };

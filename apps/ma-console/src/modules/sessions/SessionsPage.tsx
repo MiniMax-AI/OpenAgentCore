@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type Session } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Switch } from '../ui/controls';
 
 const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), terminated: t('terminated') };
 
@@ -64,11 +64,11 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
 
   return (
     <div>
-      <PageHead title={t('Sessions')} />
-      <Toolbar left={<Switch testId="session-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+      <PageHead title={t('Sessions')}>
+        <Switch testId="session-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-session')}
-      </Toolbar>
+        {canEdit && sessions.length > 0 && newButton('btn-new-session')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -79,7 +79,6 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
               <th>{t('Session')}</th>
               <th>{t('Status')}</th>
               <th>{t('Agent')}</th>
-              <th>{t('Environment')}</th>
               <th>{t('Updated')}</th>
               <th className="cell-actions" />
             </tr>
@@ -92,16 +91,13 @@ export const SessionsPage: React.FC<{ navigate: (subpath: string) => void }> = (
                     <button type="button" className="text-link" onClick={() => navigate(`/sessions/${s.id}`)}>
                       {s.title || s.id}
                     </button>
-                    {s.title && <IdChip id={s.id} />}
-                    {s.parent_session_id && <span className="cell-sub mono">{t('child of {id}', { id: s.parent_session_id })}</span>}
                   </div>
                 </td>
                 <td>
                   <span className={`pill pill-${s.status}`}>{STATUS_LABEL[s.status] ?? s.status}</span>
                   {s.archived_at && <span className="pill pill-warn" style={{ marginLeft: 8 }}>{t('archived')}</span>}
                 </td>
-                <td>{s.agent ? <>{s.agent.name || s.agent.id} <span className="badge is-mono">v{s.agent.version}</span></> : '—'}</td>
-                <td className="mono">{s.environment_id}</td>
+                <td>{s.agent ? s.agent.name || s.agent.id : '—'}</td>
                 <td>{new Date(s.updated_at).toLocaleString()}</td>
                 <td className="cell-actions">
                   <RowActions

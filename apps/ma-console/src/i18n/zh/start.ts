@@ -1,22 +1,17 @@
 // The Quick Start page: connect a model, create an agent, send the first message.
 const start: Record<string, string> = {
+  'No sandbox is attached yet. {link}': '还没有接入沙箱。{link}',
   'Quick Start': '快速上手',
   // step 1
   'Connect a model': '连接模型',
-  '{model} at {address}': '{model}（{address}）',
   'Model provider': '模型供应商',
-  'OpenAI-compatible': 'OpenAI 兼容',
-  'Ollama on this machine': '本机 Ollama',
   'API key': 'API 密钥',
   'API address': '接口地址',
-  'Connecting...': '连接中…',
   Connect: '连接',
-  'Could not save the model. Check the address and key, then try again.': '模型保存失败。请检查接口地址和密钥后重试。',
   // step 2
   'Create an agent': '创建智能体',
   Instructions: '提示词',
-  'Let it run commands and edit files': '允许它运行命令、编辑文件',
-  'This needs a sandbox, and none is attached yet. {link}': '这需要沙箱，目前还没有接入。{link}',
+  Assistant: '助手',
   'How to attach a sandbox': '如何接入沙箱',
   'Could not create the agent.': '智能体创建失败。',
   // step 3

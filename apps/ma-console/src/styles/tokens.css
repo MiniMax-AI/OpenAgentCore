@@ -178,6 +178,10 @@ html, body, #root {
   background: transparent;
 }
 
+button {
+  font-family: inherit;
+}
+
 button:not(:disabled),
 [role="button"]:not([aria-disabled="true"]),
 a {

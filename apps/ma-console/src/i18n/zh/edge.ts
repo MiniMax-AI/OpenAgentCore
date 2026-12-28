@@ -1,4 +1,5 @@
 const edge: Record<string, string> = {
+  'Labels (one key=value per line)': '标签（每行一个 key=value）',
   // list
   'Register Edge Dispatcher': '注册边缘调度器',
   Labels: '标签',
@@ -20,7 +21,6 @@ const edge: Record<string, string> = {
   'The worker RPC listens on {addr} only.': 'Worker RPC 只监听 {addr}。',
   'Open them to dispatchers': '向调度器开放',
   // register
-  'Labels (optional, one key=value per line)': '标签（可选，每行一个 key=value）',
   'Registering...': '注册中…',
   Register: '注册',
   'Dispatcher name is required and must be at most 128 characters.': '请填写调度器名称，最长 128 个字符。',

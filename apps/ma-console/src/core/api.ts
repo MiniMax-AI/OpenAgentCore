@@ -144,7 +144,7 @@ export class ConsoleAPI {
   }
 
   // The models an endpoint lists, with what it and the catalog say of each.
-  discoverModels(input: Pick<ModelConfigInput, 'provider_type' | 'base_url' | 'api_key'>): Promise<{ data: DiscoveredModel[] }> {
+  discoverModels(input: Pick<ModelConfigInput, 'provider_type' | 'base_url' | 'api_key'>): Promise<{ data: DiscoveredModel[]; reason?: string }> {
     return this.http.request('POST', `${this.aBase}/model_configs/discover`, input);
   }
 

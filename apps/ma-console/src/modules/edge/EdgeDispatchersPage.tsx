@@ -3,7 +3,7 @@ import { t, tn } from '../../core/i18n';
 import { useSandbox } from '../../core/sandbox';
 import { APIRequestError, type EdgeDispatcher } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Toolbar } from '../ui/controls';
+import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions } from '../ui/controls';
 
 const RESERVED_LABEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -231,11 +231,10 @@ export const EdgeDispatchersPage: React.FC = () => {
 
   return (
     <div>
-      <PageHead title={t('Edge Dispatchers')} />
-      <Toolbar>
+      <PageHead title={t('Edge Dispatchers')}>
         <RefreshButton onClick={() => void load()} />
-        {newButton('btn-new-edge-dispatcher')}
-      </Toolbar>
+        {items.length > 0 && newButton('btn-new-edge-dispatcher')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -270,7 +269,7 @@ export const EdgeDispatchersPage: React.FC = () => {
           <code className="mono reveal-value" data-testid="edge-revealed-token">
             {revealedToken.token}
           </code>
-          {copyError && <div style={{ fontSize: 12, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
+          {copyError && <div style={{ fontSize: 14, color: 'var(--danger, #b91c1c)' }}>{copyError}</div>}
           {listeners && (rpcURL && workerURL ? (
             <>
               <div className="cell-sub">
@@ -390,7 +389,7 @@ export const EdgeDispatchersPage: React.FC = () => {
                 />
               </div>
               <div className="field">
-                <label htmlFor="edge-labels">{t('Labels (optional, one key=value per line)')}</label>
+                <label htmlFor="edge-labels">{t('Labels (one key=value per line)')}</label>
                 <textarea
                   id="edge-labels"
                   data-testid="edge-labels"

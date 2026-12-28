@@ -45,7 +45,7 @@
   height: 28px;
   padding: 0 11px;
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: 14px;
   font-family: var(--font-mono);
   background: var(--field);
   border: 0;
@@ -76,7 +76,7 @@
   border: 0;
   background: transparent;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 500;
   height: 24px;
   padding: 0 12px;
@@ -128,7 +128,7 @@
 }
 
 .trace-kpi-label {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--ink-2);
   margin-bottom: 4px;
@@ -149,7 +149,7 @@
 
 .trace-kpi-sub {
   margin-top: 5px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -203,7 +203,7 @@
   padding: 0 8px;
   line-height: 20px;
   border-radius: var(--radius-pill);
-  font-size: 11.5px;
+  font-size: 14px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   background: var(--field);
@@ -234,7 +234,7 @@
   height: 26px;
   padding: 0 11px;
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   background: transparent;
   border: 0;
@@ -265,7 +265,7 @@
   border-radius: var(--radius-pill);
   background: var(--field);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 14px;
   font-family: inherit;
   transition: background-color 150ms var(--ease-out-strong), box-shadow 150ms var(--ease-out-strong);
 }
@@ -281,13 +281,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-2);
 }
 
 .trace-zoom-badge {
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: 14px;
   font-family: var(--font-mono);
   color: var(--ink-3);
 }
@@ -313,7 +313,7 @@
   top: 0;
   z-index: 2;
   background: var(--inset);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--ink-2);
   padding: 8px 16px;
@@ -324,7 +324,7 @@
   display: flex;
   justify-content: space-between;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 14px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -365,7 +365,7 @@
   background: transparent;
   color: var(--ink-3);
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 14px;
   padding: 0;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -384,7 +384,7 @@
 
 .trace-wf-title {
   min-width: 84px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--ink);
   white-space: nowrap;
@@ -393,7 +393,7 @@
 }
 
 .trace-wf-tag {
-  font-size: 10.5px;
+  font-size: 14px;
   padding: 0 7px;
   line-height: 18px;
   max-width: 78px;
@@ -432,7 +432,7 @@
 
 .trace-wf-dur-col {
   text-align: right;
-  font-size: 12px;
+  font-size: 14px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-2);
@@ -470,7 +470,7 @@
   border-radius: 10px;
   background: var(--red-tint);
   color: var(--red);
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -484,7 +484,7 @@
   display: grid;
   grid-template-columns: 112px minmax(0, 1fr);
   gap: 8px 12px;
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 .trace-kv-key {
@@ -495,7 +495,7 @@
 .trace-kv-val {
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 14px;
   word-break: break-all;
   font-variant-numeric: tabular-nums;
 }
@@ -507,7 +507,7 @@
   background: var(--inset);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 14px;
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 220px;

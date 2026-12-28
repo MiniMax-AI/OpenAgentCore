@@ -1,4 +1,8 @@
 const automations: Record<string, string> = {
+  'Schedule (cron)': '定时（cron）',
+  'Session title': '会话标题',
+  'Time zone': '时区',
+  'Overlapping runs': '重叠运行',
   // list
   'New Automation': '新建触发器',
   Schedule: '定时计划',
@@ -6,8 +10,6 @@ const automations: Record<string, string> = {
   'Last Run': '上次运行',
   'No automations yet.': '还没有触发器。',
   'manual / trigger only': '仅手动或外部触发',
-  'overlap: {policy}': '并发：{policy}',
-  'overlap: {policy} • webhook trigger': '并发：{policy} • Webhook 触发',
   'Run Now': '立即运行',
   Pause: '暂停',
   Resume: '恢复',
@@ -39,15 +41,12 @@ const automations: Record<string, string> = {
   // create and edit
   'Edit {name}': '编辑 {name}',
   '{id} (archived / unlisted)': '{id}（已归档或不在列表中）',
-  'Session Title (optional)': '会话标题（可选）',
-  'Cron (5 fields; empty = no schedule)': 'Cron（5 段；留空则不定时）',
   'IANA Timezone': 'IANA 时区',
   'Checking...': '检查中…',
   'Preview Next 3': '预览后 3 次',
   'Next 3 runs: {times}': '接下来 3 次运行：{times}',
   'Invalid cron or timezone': 'Cron 表达式或时区无效',
   Overlap: '并发',
-  'Webhook callback (optional)': 'Webhook 回调（可选）',
   '+ New Webhook Endpoint': '+ 新建 Webhook 端点',
   'Callback URL': '回调 URL',
   'Enable Inbound HMAC Webhook Trigger': '启用入站 HMAC Webhook 触发',
@@ -64,9 +63,6 @@ const automations: Record<string, string> = {
   'Session Title': '会话标题',
   'Inbound trigger': '入站触发',
   'Webhook callback': 'Webhook 回调',
-  'Skip if the previous session is still running.': '上一个会话还在运行时跳过这一次。',
-  'Concurrent sessions permitted.': '允许多个会话同时运行。',
-  Webhooks: 'Webhook',
 };
 
 export default automations;

@@ -73,7 +73,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
           <>
             <IdChip id={agent.id} />
             <span className="badge is-mono" data-testid="agent-detail-version">v{agent.version}</span>
-            <span className={`pill ${agent.archived_at ? 'pill-warn' : 'pill-success'}`}>{agent.archived_at ? t('archived') : t('active##in-use')}</span>
+            {agent.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
           </>
         }
       >
@@ -118,11 +118,9 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
         <>
           <Panel title={t('Basic info')}>
             <Pairs>
-              <Pair label={t('Name')} testId="agent-detail-name">{agent.name}</Pair>
               <Pair label={t('Model')} testId="agent-detail-model"><span className="mono">{modelOf(agent)}</span></Pair>
               {agent.fallback_model?.id && <Pair label={t('Fallback model')} testId="agent-detail-fallback-model"><span className="mono">{agent.fallback_model.id}</span></Pair>}
               <Pair label={t('Harness')}><span className="mono">{harnessOf(agent) || t('Default')}</span></Pair>
-              <Pair label={t('Version')}><span className="mono">v{agent.version}</span></Pair>
               {agent.description && <Pair label={t('Description')} wide>{agent.description}</Pair>}
               <Pair label={t('Created')}>{new Date(agent.created_at).toLocaleString()}</Pair>
               <Pair label={t('Updated')}>{new Date(agent.updated_at).toLocaleString()}</Pair>
@@ -130,7 +128,7 @@ export const AgentDetailPage: React.FC<{ agentId: string; navigate: (subpath: st
           </Panel>
 
           {agent.system && (
-            <Panel title={t('System Prompt')}>
+            <Panel title={t('Instructions')}>
               <pre className="text-block" data-testid="agent-detail-system">{agent.system}</pre>
             </Panel>
           )}

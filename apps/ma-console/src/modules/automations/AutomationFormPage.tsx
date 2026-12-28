@@ -3,7 +3,7 @@ import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Automation, type WebhookEndpoint } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { Choice, FormCard, FormPage, FormRow } from '../ui/forms';
+import { Choice, Fold, FormCard, FormPage, FormRow } from '../ui/forms';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 import { WEBHOOK_STATUS_LABEL, holdSecrets, type OnceSecrets } from './labels';
 
@@ -23,7 +23,7 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
   const [sessionTitle, setSessionTitle] = useState('');
   const [initialMessageText, setInitialMessageText] = useState('');
   const [scheduleCron, setScheduleCron] = useState('');
-  const [scheduleTimezone, setScheduleTimezone] = useState('UTC');
+  const [scheduleTimezone, setScheduleTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   const [overlapPolicy, setOverlapPolicy] = useState<'forbid' | 'allow'>('forbid');
   const [webhookEndpointId, setWebhookEndpointId] = useState('');
   const [newWebhookUrl, setNewWebhookUrl] = useState('');
@@ -242,12 +242,9 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
         )
       }
     >
-      <FormCard n={1} title={t('Basic info')}>
+      <FormCard>
         <FormRow label={t('Name')} htmlFor="auto-name" required>
           <input id="auto-name" data-testid="auto-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
-        </FormRow>
-        <FormRow label={t('Description')} htmlFor="auto-desc">
-          <input id="auto-desc" data-testid="auto-desc" className="input" value={description} onChange={(e) => setDescription(e.target.value)} />
         </FormRow>
         <FormRow label={t('Agent')} htmlFor="auto-agent" required>
           <select id="auto-agent" data-testid="auto-agent" className="select" required value={agentId} onChange={(e) => setAgentId(e.target.value)}>
@@ -256,7 +253,7 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
               <option value={agentId}>{t('{id} (archived / unlisted)', { id: agentId })}</option>
             )}
             {agents.map((a) => (
-              <option key={a.id} value={a.id}>{a.name} ({a.id})</option>
+              <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
         </FormRow>
@@ -267,20 +264,14 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
               <option value={envId}>{t('{id} (archived / unlisted)', { id: envId })}</option>
             )}
             {envs.map((ev) => (
-              <option key={ev.id} value={ev.id}>{ev.name} ({ev.id})</option>
+              <option key={ev.id} value={ev.id}>{ev.name}</option>
             ))}
           </select>
-        </FormRow>
-        <FormRow label={t('Session Title (optional)')} htmlFor="auto-sess-title">
-          <input id="auto-sess-title" data-testid="auto-sess-title" className="input" value={sessionTitle} onChange={(e) => setSessionTitle(e.target.value)} />
         </FormRow>
         <FormRow label={t('Message')} htmlFor="auto-init-msg" required>
           <textarea id="auto-init-msg" data-testid="auto-init-msg" className="textarea" required rows={3} value={initialMessageText} onChange={(e) => setInitialMessageText(e.target.value)} />
         </FormRow>
-      </FormCard>
-
-      <FormCard n={2} title={t('Schedule')}>
-        <FormRow label={t('Cron (5 fields; empty = no schedule)')} htmlFor="auto-cron">
+        <FormRow label={t('Schedule (cron)')} htmlFor="auto-cron">
           <div className="form-inline">
             <input id="auto-cron" data-testid="auto-cron" className="input mono" value={scheduleCron} onChange={(e) => setScheduleCron(e.target.value)} placeholder="0 9 * * mon-fri" />
             <button type="button" data-testid="btn-preview-cron" className="btn" disabled={previewing || saving || !scheduleCron.trim()} onClick={() => void handlePreviewSchedule()}>
@@ -292,24 +283,30 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
             <p className="field-note mono" data-testid="auto-preview-times">{t('Next 3 runs: {times}', { times: previewTimes.join(' | ') })}</p>
           )}
         </FormRow>
-        <FormRow label={t('IANA Timezone')} htmlFor="auto-tz">
+      </FormCard>
+
+      <Fold testId="auto-advanced">
+        <FormRow label={t('Description')} htmlFor="auto-desc">
+          <input id="auto-desc" data-testid="auto-desc" className="input" value={description} onChange={(e) => setDescription(e.target.value)} />
+        </FormRow>
+        <FormRow label={t('Session title')} htmlFor="auto-sess-title">
+          <input id="auto-sess-title" data-testid="auto-sess-title" className="input" value={sessionTitle} onChange={(e) => setSessionTitle(e.target.value)} />
+        </FormRow>
+        <FormRow label={t('Time zone')} htmlFor="auto-tz">
           <input id="auto-tz" data-testid="auto-tz" className="input mono" style={{ maxWidth: 320 }} value={scheduleTimezone} onChange={(e) => setScheduleTimezone(e.target.value)} />
         </FormRow>
-        <FormRow label={t('Overlap')}>
+        <FormRow label={t('Overlapping runs')}>
           <Choice
-            label={t('Overlap')}
+            label={t('Overlapping runs')}
             value={overlapPolicy}
             onChange={setOverlapPolicy}
             options={[
-              { value: 'forbid', title: t('forbid'), note: t('Skip if the previous session is still running.'), testId: 'auto-overlap-forbid' },
-              { value: 'allow', title: t('allow'), note: t('Concurrent sessions permitted.'), testId: 'auto-overlap-allow' },
+              { value: 'forbid', title: t('forbid'), testId: 'auto-overlap-forbid' },
+              { value: 'allow', title: t('allow'), testId: 'auto-overlap-allow' },
             ]}
           />
         </FormRow>
-      </FormCard>
-
-      <FormCard n={3} title={t('Webhooks')}>
-        <FormRow label={t('Webhook callback (optional)')} htmlFor="auto-wh">
+        <FormRow label={t('Webhook callback')} htmlFor="auto-wh">
           <select id="auto-wh" data-testid="auto-webhook" className="select" value={webhookEndpointId} onChange={(e) => setWebhookEndpointId(e.target.value)}>
             <option value="">{t('None')}</option>
             {webhookEndpointId && webhookEndpointId !== '__create__' && !webhooks.some((w) => w.id === webhookEndpointId) && (
@@ -335,7 +332,7 @@ export const AutomationFormPage: React.FC<{ automationId?: string; navigate: (su
             <Switch id="auto-trigger" testId="auto-rotate-trigger" checked={rotateTrigger} onChange={setRotateTrigger} />
           </FormRow>
         )}
-      </FormCard>
+      </Fold>
     </FormPage>
   );
 };

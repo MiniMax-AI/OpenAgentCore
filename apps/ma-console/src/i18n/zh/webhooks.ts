@@ -5,7 +5,6 @@ const webhooks: Record<string, string> = {
   'Event Types': '事件类型',
   'No webhook endpoints yet.': '还没有 Webhook 端点。',
   'all supported events': '所有支持的事件',
-  'reason: {reason}': '原因：{reason}',
   Disable: '停用',
   'Re-enable': '重新启用',
   'Signing secret for {id}, shown once:': '{id} 的签名密钥，只显示这一次：',

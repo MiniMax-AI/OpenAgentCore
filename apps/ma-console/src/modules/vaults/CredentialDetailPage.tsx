@@ -54,9 +54,7 @@ export const CredentialDetailPage: React.FC<{ vaultId: string; credId: string; n
               <span className="pill pill-warn">{t('archived')}</span>
             ) : auth.needs_reauth ? (
               <span className="pill pill-terminated">{t('needs reauth')}</span>
-            ) : (
-              <span className="pill pill-success">{t('active##valid')}</span>
-            )}
+            ) : null}
           </>
         }
       >
@@ -91,7 +89,6 @@ export const CredentialDetailPage: React.FC<{ vaultId: string; credId: string; n
 
       <Panel title={t('Basic info')}>
         <Pairs>
-          <Pair label={t('Name')} testId="cred-detail-name">{credName(cred)}</Pair>
           <Pair label={t('Type')} testId="cred-detail-type">{CRED_TYPE_LABEL[auth.type] ?? auth.type}</Pair>
           {auth.type === 'environment_variable' ? (
             <>

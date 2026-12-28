@@ -40,7 +40,7 @@
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -68,7 +68,7 @@
 
 .st-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 500;
   line-height: 22px;
   color: var(--ink);
@@ -82,7 +82,7 @@
 .st-summary {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -93,37 +93,6 @@
   margin-top: 12px;
 }
 
-.st-seg {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 16px;
-}
-
-.st-seg-btn {
-  height: 32px;
-  padding: 0 13px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--ink-2);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.st-seg-btn:hover {
-  background: var(--hover);
-}
-
-.st-seg-btn.is-on {
-  border-color: var(--accent);
-  background: var(--accent-tint);
-  color: var(--accent-ink);
-  font-weight: 500;
-}
-
-.st-seg-btn:focus-visible,
 .st-example:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -137,7 +106,7 @@
 
 .st-note {
   margin: 0 0 16px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   color: var(--ink-2);
 }
@@ -156,7 +125,7 @@
   background: none;
   color: var(--ink-2);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
 }

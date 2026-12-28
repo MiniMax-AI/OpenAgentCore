@@ -68,7 +68,7 @@ export const VaultDetailPage: React.FC<{ vaultId: string; navigate: (subpath: st
         under={
           <>
             <IdChip id={vault.id} />
-            <span className={`pill ${vault.archived_at ? 'pill-warn' : 'pill-success'}`}>{vault.archived_at ? t('archived') : t('active##in-use')}</span>
+            {vault.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
           </>
         }
       >
@@ -88,7 +88,6 @@ export const VaultDetailPage: React.FC<{ vaultId: string; navigate: (subpath: st
 
       <Panel title={t('Basic info')}>
         <Pairs>
-          <Pair label={t('Name')} testId="vault-detail-name">{vault.display_name}</Pair>
           <Pair label={t('Created')}>{new Date(vault.created_at).toLocaleString()}</Pair>
           {metadata.length > 0 && (
             <Pair label={t('Metadata')} testId="vault-detail-meta">

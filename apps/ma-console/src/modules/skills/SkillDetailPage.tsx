@@ -96,10 +96,8 @@ export const SkillDetailPage: React.FC<{ skillId: string; navigate: (subpath: st
 
       <Panel title={t('Basic info')}>
         <Pairs>
-          <Pair label={t('Name')} testId="skill-detail-name">{skill.display_name}</Pair>
           <Pair label={t('Source')}>{SOURCE_LABEL[skill.source?.type || 'custom'] ?? skill.source?.type}</Pair>
           {skill.name && <Pair label={t('Slug')} testId="skill-detail-slug"><span className="mono">{skill.name}</span></Pair>}
-          <Pair label={t('Latest Version')}><span className="mono">v{skill.latest_version_id}</span></Pair>
           <Pair label={t('Created')}>{new Date(skill.created_at).toLocaleString()}</Pair>
           <Pair label={t('Updated')}>{new Date(skill.updated_at).toLocaleString()}</Pair>
         </Pairs>

@@ -15,6 +15,7 @@ export type IconName =
   | 'back'
   | 'updown'
   | 'down'
+  | 'up'
   | 'signout'
   | 'sun'
   | 'moon'
@@ -65,6 +66,7 @@ const PATHS: Record<IconName, React.ReactNode> = {
   back: <path d="m14.5 6-6 6 6 6" />,
   updown: (<><path d="m8 9 4-4 4 4" /><path d="m8 15 4 4 4-4" /></>),
   down: <path d="m6 9 6 6 6-6" />,
+  up: <path d="m6 15 6-6 6 6" />,
   signout: (
     <>
       <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4" />

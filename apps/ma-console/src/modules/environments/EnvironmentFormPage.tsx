@@ -4,7 +4,7 @@ import { t } from '../../core/i18n';
 import { useSandbox } from '../../core/sandbox';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { AddButton, Choice, FormAlert, FormCard, FormPage, FormRow } from '../ui/forms';
+import { AddButton, Choice, Fold, FormAlert, FormCard, FormPage, FormPart, FormRow } from '../ui/forms';
 import { Icon } from '../ui/icons';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 
@@ -169,39 +169,15 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
       busy={saving}
       error={formError}
     >
-      <FormCard n={1} title={t('Basic info')}>
+      {noLimited && netType === 'limited' && (
+        <FormAlert testId="env-net-note">
+          {t('Sessions in this environment will not start: {sandbox} sandboxes cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })}
+        </FormAlert>
+      )}
+      <FormCard>
         <FormRow label={t('Name')} htmlFor="env-name" required>
           <input id="env-name" data-testid="env-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} />
         </FormRow>
-        <FormRow label={t('Description')} htmlFor="env-desc">
-          <textarea id="env-desc" data-testid="env-desc" className="textarea" style={{ minHeight: 56 }} value={description} onChange={(e) => setDescription(e.target.value)} />
-        </FormRow>
-        <FormRow label={t('Runtime')}>
-          <Choice
-            label={t('Runtime')}
-            value={envType}
-            onChange={setEnvType}
-            options={[
-              { value: 'cloud', title: t('cloud'), note: t('Sandboxes run by this installation.'), testId: 'env-type-cloud' },
-              { value: 'self_hosted', title: t('self_hosted'), note: t('Sandboxes run by an edge dispatcher.'), testId: 'env-type-self_hosted' },
-            ]}
-          />
-        </FormRow>
-        {envType === 'self_hosted' && (
-          <FormRow label={t('Edge Pool (optional)')} htmlFor="env-edge-pool">
-            <input id="env-edge-pool" data-testid="env-edge-pool" className="input" maxLength={128} value={edgePool} onChange={(e) => setEdgePool(e.target.value)} />
-          </FormRow>
-        )}
-      </FormCard>
-
-      <FormCard n={2} title={t('Software')}>
-        {/* An E2B sandbox starts from a template of the account, not from an image. */}
-        {(sandbox?.provider !== 'e2b' || envType !== 'cloud' || baseImage) && (
-          <FormRow label={t('Base image')} htmlFor="env-base-image">
-            <input id="env-base-image" data-testid="env-base-image" className="input mono" placeholder="python:3.12" value={baseImage} onChange={(e) => setBaseImage(e.target.value)} />
-            <p className="field-note">{t('Needs Node.js 22 or later. Empty: the image of this installation.')}</p>
-          </FormRow>
-        )}
         {(['apt', 'npm', 'pip'] as const).map((mgr) => (
           <FormRow key={mgr} label={<span className="mono">{mgr}</span>} htmlFor={`env-pkg-${mgr}`}>
             <input
@@ -212,24 +188,46 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
               value={mgr === 'apt' ? aptText : mgr === 'npm' ? npmText : pipText}
               onChange={(e) => (mgr === 'apt' ? setAptText : mgr === 'npm' ? setNpmText : setPipText)(e.target.value)}
             />
-            {mgr === 'pip' && <p className="field-note">{t('Saving a change to the software starts a build.')}</p>}
           </FormRow>
         ))}
+      </FormCard>
+
+      <Fold testId="env-advanced">
+        <FormRow label={t('Description')} htmlFor="env-desc">
+          <textarea id="env-desc" data-testid="env-desc" className="textarea" style={{ minHeight: 56 }} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </FormRow>
+        <FormRow label={t('Runtime')}>
+          <Choice
+            label={t('Runtime')}
+            value={envType}
+            onChange={setEnvType}
+            options={[
+              { value: 'cloud', title: t('cloud'), testId: 'env-type-cloud' },
+              { value: 'self_hosted', title: t('self_hosted'), testId: 'env-type-self_hosted' },
+            ]}
+          />
+        </FormRow>
+        {envType === 'self_hosted' && (
+          <FormRow label={t('Edge Pool')} htmlFor="env-edge-pool">
+            <input id="env-edge-pool" data-testid="env-edge-pool" className="input" maxLength={128} value={edgePool} onChange={(e) => setEdgePool(e.target.value)} />
+          </FormRow>
+        )}
+        {/* An E2B sandbox starts from a template of the account, not from an image. */}
+        {(sandbox?.provider !== 'e2b' || envType !== 'cloud' || baseImage) && (
+          <FormRow label={t('Base image (Node.js 22 or later)')} htmlFor="env-base-image">
+            <input id="env-base-image" data-testid="env-base-image" className="input mono" placeholder="python:3.12" value={baseImage} onChange={(e) => setBaseImage(e.target.value)} />
+          </FormRow>
+        )}
         <FormRow label={t('Run in each new sandbox')} htmlFor="env-setup">
           <textarea id="env-setup" data-testid="env-setup" className="textarea mono" spellCheck={false} value={setup} onChange={(e) => setSetup(e.target.value)} />
         </FormRow>
-      </FormCard>
-
-      <FormCard n={3} title={t('Resources##sandbox')}>
         <FormRow label={t('CPUs')} htmlFor="env-cpus">
           <input id="env-cpus" data-testid="env-cpus" className="input" type="number" min={1} max={sandbox?.maxResources?.cpus} step={1} placeholder={t('Default')} value={cpus} onChange={(e) => setCpus(e.target.value)} />
         </FormRow>
         <FormRow label={t('Memory (MiB)')} htmlFor="env-memory">
           <input id="env-memory" data-testid="env-memory" className="input" type="number" min={1} max={sandbox?.maxResources?.memory_mib} step={1} placeholder={t('Default')} value={memory} onChange={(e) => setMemory(e.target.value)} />
         </FormRow>
-      </FormCard>
-
-      <FormCard n={4} title={t('Environment variables')}>
+        <FormPart title={t('Environment variables')}>
         {vars.length > 0 && (
           <div className="form-list">
             {vars.map((v, idx) => (
@@ -271,14 +269,11 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
         <div>
           <AddButton testId="env-add-var" label={t('Add')} onClick={() => setVars((prev) => [...prev, { id: nextVarId.current++, name: '', value: '' }])} />
         </div>
-      </FormCard>
-
-      <FormCard n={5} title={t('Networking')}>
-        {noLimited && (
-          <FormAlert testId="env-net-note">
-            {netType === 'limited'
-              ? t('Sessions in this environment will not start: {sandbox} sandboxes cannot restrict network access. Choose unrestricted, or run MicroSandbox.', { sandbox: sandbox.label })
-              : t('Limited is not available: {sandbox} sandboxes cannot restrict network access.', { sandbox: sandbox.label })}
+        </FormPart>
+        <FormPart title={t('Networking')}>
+        {noLimited && netType !== 'limited' && (
+          <FormAlert testId="env-net-off">
+            {t('Limited is not available: {sandbox} sandboxes cannot restrict network access.', { sandbox: sandbox.label })}
           </FormAlert>
         )}
         <Choice
@@ -311,7 +306,8 @@ export const EnvironmentFormPage: React.FC<{ envId?: string; navigate: (subpath:
         <FormRow label={t('Allow package managers at runtime')} htmlFor="env-allow-pkg">
           <Switch id="env-allow-pkg" testId="env-allow-pkg-managers" checked={allowPkgManagers} onChange={setAllowPkgManagers} />
         </FormRow>
-      </FormCard>
+        </FormPart>
+      </Fold>
     </FormPage>
   );
 };

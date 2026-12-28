@@ -13,49 +13,29 @@ export interface NavEntry {
   only?: 'admin' | 'account';
 }
 
-interface NavGroup {
-  id: string;
-  label: string;
-  items: NavEntry[];
-}
+const NAV: NavEntry[] = [
+  { path: '/quick-start', label: t('Quick Start'), testId: 'nav-quick-start', only: 'admin' },
+  { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
+  { path: '/agents', label: t('Agents'), testId: 'nav-agents' },
+  { path: '/models', label: t('Models'), testId: 'nav-models', only: 'admin' },
+];
 
-const NAV_GROUPS: NavGroup[] = [
-  {
-    id: 'resources',
-    label: t('Resources'),
-    items: [
-      { path: '/quick-start', label: t('Quick Start'), testId: 'nav-quick-start', only: 'admin' },
-      { path: '/templates', label: t('Templates'), testId: 'nav-templates' },
-      { path: '/agents', label: t('Agents'), testId: 'nav-agents' },
-      { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
-      { path: '/skills', label: t('Skills'), testId: 'nav-skills' },
-      { path: '/files', label: t('Files'), testId: 'nav-files' },
-      { path: '/vaults', label: t('Vaults'), testId: 'nav-vaults' },
-      { path: '/memory-stores', label: t('Memory Stores'), testId: 'nav-memory' },
-      { path: '/sessions', label: t('Sessions'), testId: 'nav-sessions' },
-      { path: '/webhooks', label: t('Webhook Endpoints'), testId: 'nav-webhooks' },
-      { path: '/automations', label: t('Automations'), testId: 'nav-automations' },
-      { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
-    ],
-  },
-  {
-    id: 'space',
-    label: t('Space Management'),
-    items: [
-      { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
-      { path: '/usage', label: t('Usage'), testId: 'nav-usage' },
-    ],
-  },
-  {
-    id: 'system',
-    label: t('System'),
-    items: [
-      { path: '/models', label: t('Model Configs'), testId: 'nav-models', only: 'admin' },
-      { path: '/spaces', label: t('Spaces'), testId: 'nav-workspaces', only: 'admin' },
-      { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster', only: 'admin' },
-      { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge', only: 'admin' },
-    ],
-  },
+// Behind More: what a first agent does without.
+const NAV_MORE: NavEntry[] = [
+  { path: '/templates', label: t('Templates'), testId: 'nav-templates' },
+  { path: '/environments', label: t('Environments'), testId: 'nav-environments' },
+  { path: '/skills', label: t('Skills'), testId: 'nav-skills' },
+  { path: '/files', label: t('Files'), testId: 'nav-files' },
+  { path: '/vaults', label: t('Vaults'), testId: 'nav-vaults' },
+  { path: '/memory-stores', label: t('Memory Stores'), testId: 'nav-memory' },
+  { path: '/automations', label: t('Automations'), testId: 'nav-automations' },
+  { path: '/webhooks', label: t('Webhook Endpoints'), testId: 'nav-webhooks' },
+  { path: '/traces', label: t('Traces & Map'), testId: 'nav-traces' },
+  { path: '/usage', label: t('Usage'), testId: 'nav-usage' },
+  { path: '/account', label: t('Account & Keys'), testId: 'nav-account', only: 'account' },
+  { path: '/spaces', label: t('Spaces'), testId: 'nav-workspaces', only: 'admin' },
+  { path: '/cluster', label: t('Cluster'), testId: 'nav-cluster', only: 'admin' },
+  { path: '/edge', label: t('Edge Dispatchers'), testId: 'nav-edge', only: 'admin' },
 ];
 
 type ThemePref = 'light' | 'dark' | 'system';
@@ -303,6 +283,44 @@ export const ConsoleShell: React.FC<{
   }, [wsOpen]);
 
   const cleanRoute = route.split('?')[0];
+  const isAt = (item: NavEntry) => cleanRoute === item.path || cleanRoute.startsWith(item.path + '/');
+
+  // More stays as it was left, and opens for a page that is in it.
+  const inMore = NAV_MORE.some(isAt);
+  const [moreOpen, setMoreOpen] = useState(() => {
+    try {
+      return inMore || localStorage.getItem('oac.nav.more') === '1';
+    } catch {
+      return inMore;
+    }
+  });
+  useEffect(() => {
+    if (inMore) setMoreOpen(true);
+  }, [inMore]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('oac.nav.more', moreOpen ? '1' : '0');
+    } catch {
+      // storage is blocked; More starts closed next time
+    }
+  }, [moreOpen]);
+
+  const navItem = (item: NavEntry) => (
+    <button
+      key={item.path}
+      type="button"
+      data-testid={item.testId}
+      aria-current={isAt(item) ? 'page' : undefined}
+      className={`nav-item ${isAt(item) ? 'active' : ''}`}
+      onClick={() => {
+        setNavOpen(false);
+        navigate(item.path);
+      }}
+    >
+      <NavIcon path={item.path} />
+      <span>{item.label}</span>
+    </button>
+  );
   const roleLabel = ROLE_LABEL[currentRole] || currentRole;
 
   return (
@@ -384,38 +402,14 @@ export const ConsoleShell: React.FC<{
         </div>
 
         <nav className="nav-list" aria-label={t('Main navigation')}>
-          {NAV_GROUPS.map((group) => {
-            const visibleItems = group.items.filter(
-              (item) => canSee(item) && (item.path !== '/automations' || config.automations_enabled !== false),
-            );
-            if (visibleItems.length === 0) return null;
-            return (
-              <div className="nav-group" key={group.id} role="group" aria-labelledby={`nav-group-${group.id}`}>
-                <p className="nav-group-label" id={`nav-group-${group.id}`}>
-                  {group.label}
-                </p>
-                {visibleItems.map((item) => {
-                  const active = cleanRoute === item.path || cleanRoute.startsWith(item.path + '/');
-                  return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      data-testid={item.testId}
-                      aria-current={active ? 'page' : undefined}
-                      className={`nav-item ${active ? 'active' : ''}`}
-                      onClick={() => {
-                        setNavOpen(false);
-                        navigate(item.path);
-                      }}
-                    >
-                      <NavIcon path={item.path} />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
+          {NAV.filter(canSee).map(navItem)}
+          <details className="nav-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+            <summary className="nav-item" data-testid="nav-more">
+              <Icon name="down" />
+              <span>{t('More')}</span>
+            </summary>
+            {NAV_MORE.filter((item) => canSee(item) && (item.path !== '/automations' || config.automations_enabled !== false)).map(navItem)}
+          </details>
         </nav>
 
         <div className="sidebar-footer">

@@ -4,7 +4,8 @@ import { t, tn } from '../../core/i18n';
 import { SSEError, subscribeSessionStream } from '../../core/sse';
 import { APIRequestError, type BudgetLimit, type OutcomeEvaluation, type Session, type SessionEvent, type SessionThread } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { IdChip, PageHead, Tabs } from '../ui/controls';
+import { IdChip, PageHead, RowActions, Tabs } from '../ui/controls';
+import { Icon } from '../ui/icons';
 import { DistributedTraceView } from '../traces/DistributedTraceView';
 
 const STATUS_LABEL: Record<string, string> = { running: t('running'), idle: t('idle'), rescheduling: t('rescheduling'), terminated: t('terminated') };
@@ -98,6 +99,8 @@ export const SessionDetailPage: React.FC<{
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<'timeline' | 'threads' | 'outcomes' | 'budget' | 'trace'>('timeline');
+  // What is beside the conversation: threads, outcomes, the budget, the trace, what it runs with.
+  const [advanced, setAdvanced] = useState(false);
   const [threads, setThreads] = useState<SessionThread[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [threadEvents, setThreadEvents] = useState<SessionEvent[]>([]);
@@ -603,43 +606,42 @@ export const SessionDetailPage: React.FC<{
             {streamLost && (
               <span className="pill pill-idle" data-testid="sse-status">{t('Reconnecting…')}</span>
             )}
-            {session?.agent && <span>{session.agent.name} <span className="badge is-mono">v{session.agent.version}</span></span>}
-            {session?.environment_id && <span className="mono">{session.environment_id}</span>}
-            {session?.parent_session_id && <span className="mono">{t('parent={id}', { id: session.parent_session_id })}</span>}
+            {session?.agent && <span>{session.agent.name}</span>}
           </>
         }
       >
-          <button
-            type="button"
-            data-testid="btn-interrupt-session"
-            className="btn"
-            disabled={!session || session.status !== 'running'}
-            onClick={() => void interrupt()}
-          >
-            {t('Interrupt')}
-          </button>
-          {!session?.archived_at && (
-            <button
-              type="button"
-              data-testid="btn-archive-current-session"
-              className="btn"
-              onClick={() => void archiveSession()}
-            >
-              {t('Archive')}
+          {session?.status === 'running' && (
+            <button type="button" data-testid="btn-interrupt-session" className="btn" onClick={() => void interrupt()}>
+              {t('Interrupt')}
             </button>
           )}
           <button
             type="button"
-            data-testid="btn-delete-current-session"
-            className="btn btn-danger"
-            onClick={() => void deleteSession()}
+            data-testid="btn-session-advanced"
+            className="btn"
+            aria-expanded={advanced}
+            onClick={() => {
+              setAdvanced(!advanced);
+              setActiveTab('timeline');
+            }}
           >
-            {t('Delete')}
+            <Icon name={advanced ? 'up' : 'down'} />
+            {t('Advanced')}
           </button>
+          <RowActions
+            testId="session-actions"
+            actions={[
+              !session?.archived_at && { label: t('Archive'), icon: 'archive', testId: 'btn-archive-current-session', onClick: () => void archiveSession() },
+              { label: t('Delete'), icon: 'trash', danger: true, testId: 'btn-delete-current-session', onClick: () => void deleteSession() },
+            ]}
+          />
       </PageHead>
 
-      {((session?.resources && session.resources.length > 0) || (session?.vault_ids && session.vault_ids.length > 0)) && (
-        <div className="row-gap" data-testid="session-attachments" style={{ margin: '-8px 0 12px', flexWrap: 'wrap' }}>
+      {advanced && (
+        <div className="row-gap" data-testid="session-attachments" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
+          {session?.agent && <span className="badge is-mono">{t('agent: {name} v{version}', { name: session.agent.name || session.agent.id, version: session.agent.version })}</span>}
+          {session?.environment_id && <span className="badge is-mono">{t('environment: {id}', { id: session.environment_id })}</span>}
+          {session?.parent_session_id && <span className="badge is-mono">{t('parent={id}', { id: session.parent_session_id })}</span>}
           {(session?.resources || []).map((r) =>
             r.type === 'memory_store' ? (
               <span key={r.id} className="badge is-mono" title={r.memory_store_id}>
@@ -665,19 +667,21 @@ export const SessionDetailPage: React.FC<{
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div style={{ marginBottom: 12 }}>
-        <Tabs
-          value={activeTab}
-          onChange={setActiveTab}
-          tabs={[
-            { id: 'timeline', label: t('Timeline'), testId: 'tab-btn-timeline' },
-            { id: 'threads', label: t('Threads ({n})', { n: threads.length }), testId: 'tab-btn-threads' },
-            { id: 'outcomes', label: t('Outcomes ({n})', { n: outcomes.length }), testId: 'tab-btn-outcomes' },
-            { id: 'budget', label: t('Budget & Stats'), testId: 'tab-btn-budget' },
-            { id: 'trace', label: t('Trace & Map'), testId: 'tab-btn-trace' },
-          ]}
-        />
-      </div>
+      {advanced && (
+        <div style={{ marginBottom: 12 }}>
+          <Tabs
+            value={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              { id: 'timeline', label: t('Timeline'), testId: 'tab-btn-timeline' },
+              { id: 'threads', label: t('Threads ({n})', { n: threads.length }), testId: 'tab-btn-threads' },
+              { id: 'outcomes', label: t('Outcomes ({n})', { n: outcomes.length }), testId: 'tab-btn-outcomes' },
+              { id: 'budget', label: t('Budget & Stats'), testId: 'tab-btn-budget' },
+              { id: 'trace', label: t('Trace & Map'), testId: 'tab-btn-trace' },
+            ]}
+          />
+        </div>
+      )}
 
       {activeTab === 'trace' && (
         <div data-testid="tab-trace" style={{ marginBottom: 14 }}>
@@ -803,7 +807,6 @@ export const SessionDetailPage: React.FC<{
               const blocks = Array.isArray(ev.content) ? ev.content : [];
               return (
                 <div key={key} className="msg msg-user" data-testid="event-user-message">
-                  <div className="msg-who">{t('You')}</div>
                   <div style={{ whiteSpace: 'pre-wrap' }}>{renderTextBlocks(blocks.filter((blk) => !imageSource(blk)))}</div>
                   {blocks.map(imageSource).filter(Boolean).map((src, i) => (
                     <img key={i} className="msg-image" src={src} alt="" />

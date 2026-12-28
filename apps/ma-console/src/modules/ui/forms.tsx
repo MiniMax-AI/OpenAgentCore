@@ -4,7 +4,7 @@ import { PageHead } from './controls';
 import { Icon } from './icons';
 
 /**
- * A form that is a page of its own: a column of numbered cards, and a bar at the bottom of
+ * A form that is a page of its own: a column of cards, and a bar at the bottom of
  * the page that stays in sight with Cancel and the button that saves.
  */
 export const FormPage: React.FC<{
@@ -41,15 +41,20 @@ export const FormPage: React.FC<{
   </form>
 );
 
-/** One numbered card of a form page. */
-export const FormCard: React.FC<{ n: number; title: string; children: React.ReactNode }> = ({ n, title, children }) => (
+/** One card of a form page. What the form is about needs no title: the page has it. */
+export const FormCard: React.FC<{ title?: string; children: React.ReactNode }> = ({ title, children }) => (
   <section className="form-card">
-    <h2 className="form-card-title">
-      <span className="form-num">{String(n).padStart(2, '0')}</span>
-      {title}
-    </h2>
+    {title && <h2 className="form-card-title">{title}</h2>}
     <div className="form-rows">{children}</div>
   </section>
+);
+
+/** What most people never need, closed until asked for, or until a field in it needs mending. */
+export const Fold: React.FC<{ children: React.ReactNode; testId?: string }> = ({ children, testId }) => (
+  <details className="fold" data-testid={testId} onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
+    <summary>{t('Advanced')}</summary>
+    <div className="fold-body">{children}</div>
+  </details>
 );
 
 /** A part of a card with a heading of its own, set off by a rule. */
@@ -84,7 +89,7 @@ export function Choice<T extends string>({ label, value, onChange, options }: {
   label: string;
   value: T;
   onChange: (next: T) => void;
-  options: Array<{ value: T; title: string; note?: string; disabled?: boolean; testId?: string }>;
+  options: Array<{ value: T; title: string; disabled?: boolean; testId?: string }>;
 }): React.ReactElement {
   const name = React.useId();
   return (
@@ -101,7 +106,6 @@ export function Choice<T extends string>({ label, value, onChange, options }: {
             onChange={() => onChange(opt.value)}
           />
           <span className="choice-title">{opt.title}</span>
-          {opt.note && <span className="choice-note">{opt.note}</span>}
           {value === opt.value && (
             <span className="choice-tick" aria-hidden="true">
               <Icon name="check" size={12} />
@@ -138,7 +142,7 @@ export const Suggest: React.FC<{
   testId?: string;
   value: string;
   onChange: (value: string) => void;
-  options: Array<{ value: string; note?: string }>;
+  options: Array<{ value: string }>;
   required?: boolean;
   className?: string;
 }> = ({ id, testId, value, onChange, options, required, className = 'input mono' }) => {
@@ -147,7 +151,7 @@ export const Suggest: React.FC<{
   const typed = value.trim().toLowerCase();
   // A value that is one of the options has been picked: the whole list is offered again.
   const picked = options.some((o) => o.value === value);
-  const shown = options.filter((o) => picked || `${o.value} ${o.note || ''}`.toLowerCase().includes(typed)).slice(0, 50);
+  const shown = options.filter((o) => picked || o.value.toLowerCase().includes(typed)).slice(0, 50);
   const pick = (v: string) => {
     onChange(v);
     setOpen(false);
@@ -180,7 +184,6 @@ export const Suggest: React.FC<{
               // Before the field loses focus and the list closes under the pointer.
               onMouseDown={(e) => { e.preventDefault(); pick(o.value); }}>
               <span className="mono">{o.value}</span>
-              {o.note && <span className="suggest-note">{o.note}</span>}
             </button>
           ))}
         </div>

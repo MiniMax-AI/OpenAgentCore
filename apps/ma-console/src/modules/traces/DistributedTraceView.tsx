@@ -919,7 +919,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 4 }}>
                   <span className="trace-svc-dot" style={{ background: serviceColor(selectedSpan.service) }} />
-                  <span style={{ fontSize: 12.5, color: 'var(--ink-2)', fontWeight: 500 }}>
+                  <span style={{ fontSize: 14, color: 'var(--ink-2)', fontWeight: 500 }}>
                     {FRIENDLY_SERVICE_LABELS[selectedSpan.service] || selectedSpan.service} · {selectedSpan.component}
                   </span>
                 </div>
@@ -968,7 +968,7 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm btn-ghost"
-                    style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
+                    style={{ height: 22, padding: '0 8px', fontSize: 14 }}
                     onClick={() => copyText('span', selectedSpan.span_id)}
                   >
                     {copiedKey === 'span' ? t('Copied') : t('Copy')}
@@ -1020,21 +1020,21 @@ export const DistributedTraceView: React.FC<DistributedTraceViewProps> = ({
 
             {selectedSpan.input_preview && (
               <div className="trace-drawer-section">
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>{t('Input')}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink-2)' }}>{t('Input')}</div>
                 <pre className="trace-pre">{selectedSpan.input_preview}</pre>
               </div>
             )}
 
             {selectedSpan.output_preview && selectedSpan.status !== 'error' && (
               <div className="trace-drawer-section">
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>{t('Output')}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink-2)' }}>{t('Output')}</div>
                 <pre className="trace-pre">{selectedSpan.output_preview}</pre>
               </div>
             )}
 
             {selectedSpan.attributes && Object.keys(selectedSpan.attributes).length > 0 && (
               <div className="trace-drawer-section">
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 8 }}>
+                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 8 }}>
                   {t('Attributes')}
                 </div>
                 <div className="trace-kv-grid">

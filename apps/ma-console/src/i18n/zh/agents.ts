@@ -1,5 +1,8 @@
 // Filled in with the page's texts.
 const agents: Record<string, string> = {
+  'Run commands and edit files': '运行命令、编辑文件',
+  'Read web pages': '读取网页',
+  'Custom tools (JSON)': '自定义工具（JSON）',
   // list
   'New Agent': '新建智能体',
   Harness: 'Harness',
@@ -27,7 +30,6 @@ const agents: Record<string, string> = {
   'Sent only to {hosts}': '只会发给 {hosts}',
   // form
   'Edit {name} (v{version})': '编辑 {name}（v{version}）',
-  'System Prompt': '系统提示词',
   'Built-in tools': '内置工具',
   'Tool permission': '工具权限',
   always_allow: '始终允许',
@@ -35,7 +37,6 @@ const agents: Record<string, string> = {
   'MCP servers': 'MCP 服务器',
   'pinned v{version}': '固定 v{version}',
   'latest v{version}': '最新 v{version}',
-  'Custom Tools JSON (optional array)': '自定义工具 JSON（数组，可选）',
   'Save New Version': '保存为新版本',
   // form checks
   'MCP server #{n}: name is required.': '第 {n} 个 MCP 服务器没有填名称。',

@@ -150,7 +150,7 @@ export const MemoryStoreDetailPage: React.FC<{ storeId: string; navigate: (subpa
         under={
           <>
             <IdChip id={store.id} />
-            <span className={`pill ${store.archived_at ? 'pill-warn' : 'pill-success'}`}>{store.archived_at ? t('archived') : t('active##in-use')}</span>
+            {store.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
           </>
         }
       >
@@ -178,7 +178,6 @@ export const MemoryStoreDetailPage: React.FC<{ storeId: string; navigate: (subpa
 
       <Panel title={t('Basic info')}>
         <Pairs>
-          <Pair label={t('Name')} testId="memory-store-detail-name">{store.name}</Pair>
           <Pair label={t('Created')}>{new Date(store.created_at).toLocaleString()}</Pair>
           {store.description && <Pair label={t('Description')} testId="memory-store-detail-desc">{store.description}</Pair>}
           <Pair label={t('Updated')}>{new Date(store.updated_at).toLocaleString()}</Pair>

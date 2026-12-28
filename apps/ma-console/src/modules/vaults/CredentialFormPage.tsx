@@ -3,7 +3,7 @@ import { APIRequestError, type VaultOAuthConnectResult } from '../../core/types'
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 import { IdChip, Switch } from '../ui/controls';
-import { Choice, FormCard, FormPage, FormRow } from '../ui/forms';
+import { Choice, Fold, FormCard, FormPage, FormRow } from '../ui/forms';
 import { useLeaveOnSpaceChange, useLoad } from '../ui/useLoad';
 import { CRED_TYPE_LABEL, NET_LABEL } from './credentials';
 
@@ -94,7 +94,7 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
       busy={savingCred}
       error={credFormErr}
     >
-      <FormCard n={1} title={t('Basic info')}>
+      <FormCard>
         <FormRow label={t('Type')} htmlFor="c-type">
           <select
             id="c-type"
@@ -109,14 +109,14 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
             <option value="mcp_oauth">{CRED_TYPE_LABEL.mcp_oauth}</option>
           </select>
         </FormRow>
-        <FormRow label={t('Name (optional)')} htmlFor="c-disp">
+        <FormRow label={t('Name')} htmlFor="c-disp">
           <input id="c-disp" data-testid="cred-display-name" className="input" value={credDisplayName} onChange={(e) => setCredDisplayName(e.target.value)} />
         </FormRow>
       </FormCard>
 
       {credType === 'environment_variable' ? (
         <>
-          <FormCard n={2} title={CRED_TYPE_LABEL.environment_variable}>
+          <FormCard title={CRED_TYPE_LABEL.environment_variable}>
             <FormRow label={t('Variable name')} htmlFor="c-sname" required>
               <input id="c-sname" data-testid="cred-secret-name" className="input mono" required value={secretName} onChange={(e) => setSecretName(e.target.value)} />
             </FormRow>
@@ -137,7 +137,7 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
               </>
             )}
           </FormCard>
-          {isSecret && <FormCard n={3} title={t('Networking')}>
+          {isSecret && <FormCard title={t('Networking')}>
             <Choice
               label={t('Networking')}
               value={netType}
@@ -155,7 +155,7 @@ export const CredentialFormPage: React.FC<{ vaultId: string; navigate: Nav }> = 
           </FormCard>}
         </>
       ) : (
-        <FormCard n={2} title={t('MCP server')}>
+        <FormCard title={t('MCP server')}>
           <FormRow label={t('MCP Server URL')} htmlFor="c-url" required>
             <input id="c-url" data-testid="cred-mcp-url" className="input mono" required value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} />
           </FormRow>
@@ -271,19 +271,19 @@ export const OAuthConnectPage: React.FC<{ vaultId: string; fromCredId?: string; 
         )
       }
     >
-      <FormCard n={1} title={t('MCP server')}>
+      <FormCard>
         <FormRow label={t('MCP Server URL')} htmlFor="oa-url" required>
           <input id="oa-url" data-testid="oauth-mcp-url" className="input mono" type="url" required value={oauthUrl} onChange={(e) => setOauthUrl(e.target.value)} />
         </FormRow>
-        <FormRow label={t('Name (optional)')} htmlFor="oa-disp">
+        <FormRow label={t('Name')} htmlFor="oa-disp">
           <input id="oa-disp" data-testid="oauth-display-name" className="input" value={oauthDisplayName} onChange={(e) => setOauthDisplayName(e.target.value)} />
         </FormRow>
       </FormCard>
-      <FormCard n={2} title="OAuth">
-        <FormRow label={t('Client ID (optional if statically registered)')} htmlFor="oa-cid">
+      <Fold testId="oauth-advanced">
+        <FormRow label={t('Client ID')} htmlFor="oa-cid">
           <input id="oa-cid" data-testid="oauth-client-id" className="input mono" value={oauthClientId} onChange={(e) => setOauthClientId(e.target.value)} />
         </FormRow>
-        <FormRow label={t('Redirect URI (optional)')} htmlFor="oa-redir">
+        <FormRow label={t('Redirect URI')} htmlFor="oa-redir">
           <input
             id="oa-redir"
             className="input mono"
@@ -292,10 +292,10 @@ export const OAuthConnectPage: React.FC<{ vaultId: string; fromCredId?: string; 
             onChange={(e) => setOauthRedirectUri(e.target.value)}
           />
         </FormRow>
-        <FormRow label={t('Scopes (optional space-separated)')} htmlFor="oa-scopes">
+        <FormRow label={t('Scopes')} htmlFor="oa-scopes">
           <input id="oa-scopes" data-testid="oauth-scopes" className="input mono" value={oauthScopes} onChange={(e) => setOauthScopes(e.target.value)} />
         </FormRow>
-      </FormCard>
+      </Fold>
     </FormPage>
   );
 };

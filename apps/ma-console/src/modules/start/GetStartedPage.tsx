@@ -3,28 +3,12 @@ import { t, tn } from '../../core/i18n';
 import { APIRequestError, type Agent, type Environment, type ModelConfig } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
 import { PageHead } from '../ui/controls';
-import { Suggest } from '../ui/forms';
-import { useDiscovered } from '../models/info';
+import { ModelForm } from '../models/ModelForm';
+import { environmentFor, titleOf } from '../sessions/start';
 
 // The shortest path from a fresh install to an agent's first reply: connect a model,
 // create an agent, send a message. Each step is skipped once the workspace has what it makes.
 // Only administrators get this page.
-
-interface Provider {
-  id: string;
-  label: string;
-  type: ModelConfig['provider_type'];
-  baseUrl: string;
-  // A hosted provider needs a key, an endpoint of your own may, a local model server has none.
-  key: 'required' | 'optional' | 'none';
-}
-
-const PROVIDERS: Provider[] = [
-  { id: 'minimax', label: 'MiniMax', type: 'anthropic-messages', baseUrl: 'https://api.minimax.io/anthropic', key: 'required' },
-  { id: 'anthropic', label: 'Anthropic', type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', key: 'required' },
-  { id: 'openai', label: t('OpenAI-compatible'), type: 'openai-completions', baseUrl: '', key: 'optional' },
-  { id: 'ollama', label: t('Ollama on this machine'), type: 'openai-completions', baseUrl: 'http://host.docker.internal:11434/v1', key: 'none' },
-];
 
 const EXAMPLES = [
   t('Introduce yourself and list what you can do here.'),
@@ -51,13 +35,7 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [providerId, setProviderId] = useState(PROVIDERS[0].id);
-  const provider = PROVIDERS.find((p) => p.id === providerId) || PROVIDERS[0];
-  const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
-  const [modelName, setModelName] = useState('');
-  const [apiKey, setApiKey] = useState('');
-
-  const [agentName, setAgentName] = useState('');
+  const [agentName, setAgentName] = useState(t('Assistant'));
   const [instructions, setInstructions] = useState('');
   const [withTools, setWithTools] = useState(false);
 
@@ -92,17 +70,8 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   }, [load, workspaceEpoch]);
 
   const usable = useMemo(() => models.filter((m) => m.enabled), [models]);
-  // A provider that needs a key is asked for its models once the key is there.
-  const discovered = useDiscovered(api, provider.type, baseUrl, provider.key === 'none' ? '' : apiKey,
-    loaded && usable.length === 0 && (provider.key !== 'required' || apiKey.trim() !== ''));
   const model = usable.find((m) => m.model_alias === agentModel) || usable[0] || null;
   const current: StepId | 'done' = !model ? 'model' : agents.length === 0 ? 'agent' : !hasSession ? 'message' : 'done';
-
-  const pickProvider = (p: Provider) => {
-    setProviderId(p.id);
-    setBaseUrl(p.baseUrl);
-    setError(null);
-  };
 
   const act = async (fn: () => Promise<void>, fallback: string) => {
     setBusy(true);
@@ -114,22 +83,6 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
     } finally {
       setBusy(false);
     }
-  };
-
-  const connectModel = (ev: React.FormEvent) => {
-    ev.preventDefault();
-    void act(async () => {
-      await api.createModel({
-        // Agents name the model by what it is called; a path in front of the name is dropped.
-        model_alias: modelName.trim().split('/').pop() || '',
-        provider_type: provider.type,
-        upstream_model: modelName.trim(),
-        base_url: baseUrl.trim().replace(/\/+$/, ''),
-        ...(provider.key !== 'none' && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
-      });
-      setApiKey('');
-      await load();
-    }, t('Could not save the model. Check the address and key, then try again.'));
   };
 
   const createAgent = (ev: React.FormEvent) => {
@@ -150,15 +103,12 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
   const startSession = (ev: React.FormEvent) => {
     ev.preventDefault();
     void act(async () => {
-      // A session runs in an environment; a space without one gets one named after the agent.
       const agent = agents.find((a) => a.id === agentId) || agents[0];
-      const environment =
-        environments[0] || (await api.createEnvironment({ name: agent.name, networking: { type: 'unrestricted' } }));
       const text = message.trim();
       const session = await api.createSession({
         agent: agent.id,
-        environment_id: environment.id,
-        title: text.length > 60 ? `${text.slice(0, 57)}...` : text,
+        environment_id: await environmentFor(api, environments, agent),
+        title: titleOf(text),
         initial_events: [{ type: 'user.message', content: [{ type: 'text', text }] }],
       });
       navigate(`/sessions/${encodeURIComponent(session.id)}`);
@@ -186,40 +136,9 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
 
       <ol className="st-steps card">
         <Step n={1} state={stateOf('model')} title={t('Connect a model')}
-          summary={model ? t('{model} at {address}', { model: model.upstream_model, address: model.base_url.replace(/^https?:\/\//, '') }) : ''}
-          action={{ label: t('Model Configs'), go: () => navigate('/models') }}>
-          <form onSubmit={connectModel} data-testid="start-model-form">
-            <div className="st-seg" role="radiogroup" aria-label={t('Model provider')}>
-              {PROVIDERS.map((p) => (
-                <button key={p.id} type="button" role="radio" aria-checked={p.id === providerId}
-                  className={`st-seg-btn ${p.id === providerId ? 'is-on' : ''}`} onClick={() => pickProvider(p)}>
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            {provider.key !== 'none' && (
-              <div className="field">
-                <label htmlFor="st-key">{t('API key')}</label>
-                <input id="st-key" data-testid="start-api-key" className="input mono" type="password" autoComplete="off"
-                  value={apiKey} onChange={(e) => setApiKey(e.target.value)} required={provider.key === 'required'} />
-              </div>
-            )}
-            <div className="grid-2">
-              <div className="field">
-                <label htmlFor="st-model">{t('Model')}</label>
-                <Suggest id="st-model" testId="start-model-name" value={modelName} onChange={setModelName} required
-                  options={discovered.map((d) => ({ value: d.id, note: d.info.name || undefined }))} />
-              </div>
-              <div className="field">
-                <label htmlFor="st-url">{t('API address')}</label>
-                <input id="st-url" data-testid="start-base-url" className="input mono" value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)} required />
-              </div>
-            </div>
-            <button type="submit" className="btn btn-primary" data-testid="start-connect" disabled={busy}>
-              {busy ? t('Connecting...') : t('Connect')}
-            </button>
-          </form>
+          summary={model ? model.model_alias : ''}
+          action={{ label: t('Models'), go: () => navigate('/models') }}>
+          <ModelForm taken={models.map((m) => m.model_alias)} onSaved={load} />
         </Step>
 
         <Step n={2} state={stateOf('agent')} title={t('Create an agent')}
@@ -246,11 +165,11 @@ export const GetStartedPage: React.FC<{ navigate: (subpath: string) => void }> =
             </div>
             <label className="check-row st-check">
               <input type="checkbox" checked={withTools} onChange={(e) => setWithTools(e.target.checked)} />
-              {t('Let it run commands and edit files')}
+              {t('Run commands and edit files')}
             </label>
             {!sandboxOnline && (
               <p className="st-note">
-                {tn('This needs a sandbox, and none is attached yet. {link}', {
+                {tn('No sandbox is attached yet. {link}', {
                   link: <a className="text-link" href={SANDBOX_DOCS} target="_blank" rel="noreferrer">{t('How to attach a sandbox')}</a>,
                 })}
               </p>

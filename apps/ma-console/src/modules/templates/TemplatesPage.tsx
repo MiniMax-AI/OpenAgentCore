@@ -3,7 +3,7 @@ import { APIRequestError, type EnvironmentPackages, type Template } from '../../
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
 import { MANAGERS } from '../environments/SoftwarePanel';
-import { CreateButton, EmptyBox, PageHead, RefreshButton, Toolbar } from '../ui/controls';
+import { CreateButton, EmptyBox, PageHead, RefreshButton } from '../ui/controls';
 import { Icon } from '../ui/icons';
 import { useLoad } from '../ui/useLoad';
 import { SaveTemplateDialog } from './SaveTemplateDialog';
@@ -42,8 +42,7 @@ export const TemplatesPage: React.FC<{ navigate: (subpath: string) => void }> = 
 
   return (
     <div>
-      <PageHead title={t('Templates')} />
-      <Toolbar>
+      <PageHead title={t('Templates')}>
         <RefreshButton onClick={() => void reload()} />
         {canEdit && (
           <>
@@ -63,10 +62,10 @@ export const TemplatesPage: React.FC<{ navigate: (subpath: string) => void }> = 
               <Icon name="upload" />
               {t('Import')}
             </button>
-            {newButton}
+            {templates.length > 0 && newButton}
           </>
         )}
-      </Toolbar>
+      </PageHead>
 
       {error && <div className="alert alert-error" data-testid="templates-error">{error}</div>}
       {saving && <SaveTemplateDialog onClose={() => setSaving(false)} onSaved={(tpl) => navigate(`/templates/${tpl.id}`)} />}

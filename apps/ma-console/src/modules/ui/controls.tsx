@@ -311,3 +311,9 @@ export const Pair: React.FC<{ label: React.ReactNode; children: React.ReactNode;
     <dd data-testid={testId}>{children}</dd>
   </div>
 );
+
+/** A file's size in the unit it is read in. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}

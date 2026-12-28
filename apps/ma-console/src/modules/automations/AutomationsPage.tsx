@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../core/i18n';
 import { APIRequestError, type Automation } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
-import { OVERLAP_LABEL, STATUS_LABEL, statusPillClass } from './labels';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Switch } from '../ui/controls';
+import { STATUS_LABEL, statusPillClass } from './labels';
 
 export const AutomationsPage: React.FC<{
   navigate: (subpath: string) => void;
@@ -75,11 +75,11 @@ export const AutomationsPage: React.FC<{
 
   return (
     <div>
-      <PageHead title={t('Automations')} />
-      <Toolbar left={<Switch testId="auto-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+      <PageHead title={t('Automations')}>
+        <Switch testId="auto-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-automation')}
-      </Toolbar>
+        {canEdit && items.length > 0 && newButton('btn-new-automation')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -101,17 +101,10 @@ export const AutomationsPage: React.FC<{
                 <td>
                   <div className="cell-main">
                     <button type="button" className="text-link" data-testid={`auto-open-${dep.id}`} onClick={() => navigate(`/automations/${dep.id}`)}>{dep.name}</button>
-                    <IdChip id={dep.id} />
-                    {dep.description && <span className="cell-sub">{dep.description}</span>}
                   </div>
                 </td>
                 <td>
                   <div className="mono">{dep.schedule_cron ? `${dep.schedule_cron} (${dep.schedule_timezone})` : t('manual / trigger only')}</div>
-                  <div className="cell-sub">
-                    {dep.trigger_enabled
-                      ? t('overlap: {policy} • webhook trigger', { policy: OVERLAP_LABEL[dep.overlap_policy] ?? dep.overlap_policy })
-                      : t('overlap: {policy}', { policy: OVERLAP_LABEL[dep.overlap_policy] ?? dep.overlap_policy })}
-                  </div>
                 </td>
                 <td>{dep.next_fire_at ? new Date(dep.next_fire_at).toLocaleString() : '-'}</td>
                 <td>
@@ -130,8 +123,8 @@ export const AutomationsPage: React.FC<{
                       '-'
                     )}
                     {dep.last_session_id && (
-                      <button type="button" className="text-link mono" onClick={() => navigate('/sessions/' + encodeURIComponent(dep.last_session_id!))}>
-                        {dep.last_session_id}
+                      <button type="button" className="text-link" onClick={() => navigate('/sessions/' + encodeURIComponent(dep.last_session_id!))}>
+                        {t('Open')}
                       </button>
                     )}
                   </div>

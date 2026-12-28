@@ -1,4 +1,13 @@
 const sessions: Record<string, string> = {
+  'agent: {name} v{version}': '智能体：{name} v{version}',
+  'environment: {id}': '环境：{id}',
+  Seconds: '秒数',
+  Branch: '分支',
+  'Access token': '访问令牌',
+  Start: '开始',
+  'Parent session ID': '父会话 ID',
+  'Budget (cannot be added later)': '预算（创建后不能再加）',
+  'GitHub repository': 'GitHub 仓库',
   // statuses and other server values shown as labels
   running: '运行中',
   idle: '空闲',
@@ -23,28 +32,14 @@ const sessions: Record<string, string> = {
   'New Session': '新建会话',
   'No sessions yet.': '还没有会话。',
   'Quick Start': '快速上手',
-  'child of {id}': '父会话：{id}',
   Open: '打开',
   'Failed to load sessions': '加载会话失败',
   'Failed to create session': '创建会话失败',
   'Failed to archive session': '归档会话失败',
   'Failed to delete session': '删除会话失败',
   // new session
-  'Parent Session ID (optional)': '父会话 ID（可选）',
-  'Budget Limit (optional; cannot be added later)': '预算上限（可选，创建后不能补加）',
-  'max USD': '美元上限',
   Title: '标题',
-  'Model (optional)': '模型（可选）',
   'Agent default': '智能体默认',
-  'Mount Files into /mnt/session/uploads/': '挂载文件到 /mnt/session/uploads/',
-  'Mount Memory Stores into /mnt/memory/': '挂载记忆库到 /mnt/memory/',
-  'Instructions (optional)': '使用说明（可选）',
-  'Clone GitHub Repository into /workspace/ (optional)': '克隆 GitHub 仓库到 /workspace/（可选）',
-  '/workspace/repo (optional)': '/workspace/repo（可选）',
-  'branch (optional)': '分支（可选）',
-  'authorization_token (optional; encrypted at rest)': 'authorization_token（可选，加密存储）',
-  'Vaults (optional)': '凭据库（可选）',
-  'Create & Open': '创建并打开',
   'Select both an Agent and an Environment first.': '请先选择智能体和环境。',
   'Invalid mount path "{path}": it must be a file path under /mnt/session/uploads/': '挂载路径“{path}”无效：必须是 /mnt/session/uploads/ 下的文件路径',
   'budget.max_tokens must be a positive integer': 'budget.max_tokens 必须是正整数',
@@ -102,7 +97,6 @@ const sessions: Record<string, string> = {
   'Failed to update budget': '更新预算失败',
   // timeline
   'No events yet': '还没有事件',
-  You: '你',
   Thinking: '思考',
   'Thinking…': '思考中…',
   '(redacted)': '（已隐藏）',
@@ -127,7 +121,6 @@ const sessions: Record<string, string> = {
   'Sending...': '发送中…',
   Send: '发送',
   'Failed to send message': '发送消息失败',
-  'Limits & access': '限额与访问',
 };
 
 export default sessions;

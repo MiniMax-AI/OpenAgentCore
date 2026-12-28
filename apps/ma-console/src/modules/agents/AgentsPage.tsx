@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type Agent } from '../../core/types';
 import { t } from '../../core/i18n';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Switch } from '../ui/controls';
 
 export const AgentsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ navigate }) => {
   const { api, canEdit, workspaceEpoch } = useAuth();
@@ -45,24 +45,20 @@ export const AgentsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
 
   return (
     <div>
-      <PageHead title={t('Agents')} />
-      <Toolbar left={<Switch testId="agent-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+      <PageHead title={t('Agents')}>
+        <Switch testId="agent-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />
         <RefreshButton onClick={() => void load()} />
-        {canEdit && newButton('btn-new-agent')}
-      </Toolbar>
+        {canEdit && agents.length > 0 && newButton('btn-new-agent')}
+      </PageHead>
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <ListBody loading={loading} count={agents.length} empty={t('No agents yet.')} action={canEdit && newButton('btn-new-agent')}>
+      <ListBody loading={loading} count={agents.length} empty={t('No agents yet.')} action={canEdit && newButton('btn-new-agent-empty')}>
         <table data-testid="agents-table">
           <thead>
             <tr>
               <th>{t('Name')}</th>
-              <th>{t('Version')}</th>
               <th>{t('Model')}</th>
-              <th>{t('Harness')}</th>
-              <th>{t('Tools')}</th>
-              <th>{t('Status')}</th>
               <th>{t('Updated')}</th>
               <th className="cell-actions" />
             </tr>
@@ -70,32 +66,15 @@ export const AgentsPage: React.FC<{ navigate: (subpath: string) => void }> = ({ 
           <tbody>
             {agents.map((a) => {
               const mLabel = typeof a.model === 'string' ? a.model : a.model?.id || '—';
-              const hLabel = [a.harness?.id, a.harness?.version].filter(Boolean).join('@') || t('Default');
               return (
                 <tr key={a.id} data-testid={`agent-row-${a.name}`}>
                   <td>
                     <div className="cell-main">
                       <button type="button" className="text-link" data-testid={`agent-open-${a.name}`} onClick={() => navigate(`/agents/${a.id}`)}>{a.name}</button>
-                      <IdChip id={a.id} />
-                      {a.description && <span className="cell-sub">{a.description}</span>}
+                      {a.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
                     </div>
                   </td>
-                  <td data-testid={`agent-version-${a.name}`}><span className="badge is-mono">v{a.version}</span></td>
-                  <td className="mono">{mLabel}</td>
-                  <td className="mono">{hLabel}</td>
-                  <td>
-                    {(a.tools || []).length}
-                    {(a.mcp_servers || []).length > 0 && (
-                      <span className="badge" style={{ marginLeft: 6 }}>
-                        {(a.mcp_servers || []).length} MCP
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <span className={`pill ${a.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                      {a.archived_at ? t('archived') : t('active##in-use')}
-                    </span>
-                  </td>
+                  <td>{mLabel}</td>
                   <td>{new Date(a.updated_at).toLocaleString()}</td>
                   <td className="cell-actions">
                     {!a.archived_at && (

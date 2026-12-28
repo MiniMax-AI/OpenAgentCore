@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { APIRequestError, type MemoryStore } from '../../core/types';
 import { useAuth } from '../auth/AuthContext';
-import { CreateButton, IdChip, ListBody, PageHead, RefreshButton, RowActions, Switch, Toolbar } from '../ui/controls';
+import { CreateButton, ListBody, PageHead, RefreshButton, RowActions, Switch } from '../ui/controls';
 import { t } from '../../core/i18n';
 import { StoreDialog } from './StoreDialog';
 
@@ -74,11 +74,11 @@ export const MemoryStoresPage: React.FC<{ navigate: (subpath: string) => void }>
 
   return (
     <div>
-      <PageHead title={t('Memory Stores')} />
-      <Toolbar left={<Switch testId="memory-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />}>
+      <PageHead title={t('Memory Stores')}>
+        <Switch testId="memory-include-archived" checked={includeArchived} onChange={setIncludeArchived} label={t('Include archived')} />
         <RefreshButton onClick={() => void loadStores()} />
-        {canEdit && newButton('btn-create-memory-store')}
-      </Toolbar>
+        {canEdit && stores.length > 0 && newButton('btn-create-memory-store')}
+      </PageHead>
 
       {error && <div className="alert alert-error" data-testid="memory-error">{error}</div>}
 
@@ -88,7 +88,6 @@ export const MemoryStoresPage: React.FC<{ navigate: (subpath: string) => void }>
             <tr>
               <th>{t('Name')}</th>
               <th>{t('Description')}</th>
-              <th>{t('Status')}</th>
               <th>{t('Updated')}</th>
               <th className="cell-actions" />
             </tr>
@@ -101,15 +100,10 @@ export const MemoryStoresPage: React.FC<{ navigate: (subpath: string) => void }>
                     <button type="button" className="text-link" data-testid={`select-memory-store-${st.id}`} onClick={() => navigate(`/memory-stores/${st.id}`)}>
                       {st.name}
                     </button>
-                    <IdChip id={st.id} />
+                    {st.archived_at && <span className="pill pill-warn">{t('archived')}</span>}
                   </div>
                 </td>
                 <td>{st.description || '—'}</td>
-                <td>
-                  <span className={`pill ${st.archived_at ? 'pill-warn' : 'pill-success'}`}>
-                    {st.archived_at ? t('archived') : t('active##in-use')}
-                  </span>
-                </td>
                 <td>{new Date(st.updated_at).toLocaleString()}</td>
                 <td className="cell-actions">
                   <RowActions
