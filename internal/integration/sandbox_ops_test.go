@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -134,7 +135,7 @@ type splitInstallation struct {
 	url      string
 	env      []string
 	procs    []*exec.Cmd
-	logs     []*bytes.Buffer
+	logs     []*processLog
 	adminKey string
 }
 
@@ -177,10 +178,28 @@ func stopGroup(cmd *exec.Cmd, grace time.Duration) {
 	_ = syscall.Kill(group, syscall.SIGKILL)
 }
 
+// processLog is what a process printed, read while it still prints.
+type processLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *processLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *processLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 func (s *splitInstallation) spawn(name string, env []string, args ...string) {
 	s.t.Helper()
 	cmd := exec.Command(s.bin, args...)
-	buf := &bytes.Buffer{}
+	buf := &processLog{}
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = buf, buf
 	if err := startInGroup(cmd); err != nil {
