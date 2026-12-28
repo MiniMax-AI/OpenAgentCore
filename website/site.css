@@ -68,6 +68,18 @@ h2 { margin: 0 0 clamp(28px, 3.2vw, 52px); font: 500 clamp(32px, 3.3vw, 52px)/1.
 .plates h3 { margin: 22px 0 8px; font: 500 clamp(24px, 2vw, 31px)/1.15 var(--serif); font-variation-settings: "opsz" 36; letter-spacing: -0.012em; }
 .plates p { max-width: 32em; }
 
+/* Ecosystem: a list of what plugs in, one badge each. */
+.page { background: var(--sky); padding-bottom: clamp(36px, 4.4vw, 76px); }
+.page h1 { padding: clamp(28px, 4.6vw, 78px) var(--side) 0; }
+.eco { padding-top: clamp(48px, 5.6vw, 92px); }
+.eco dl { margin: 0; border-bottom: 1px solid var(--line); }
+.eco dl div { display: grid; grid-template-columns: minmax(5.5em, 1fr) 4fr; padding: 28px 0; border-top: 1px solid var(--line); }
+.eco dt { line-height: 54px; }
+.eco dd { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; }
+.eco dd a { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 22px 0 14px; border: 1px solid var(--line); border-radius: 27px; background: #fff; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.eco dd a:hover { border-color: currentColor; }
+.eco dd img { flex: none; object-fit: contain; }
+
 footer.wrap { margin-top: clamp(80px, 9vw, 144px); padding-top: 26px; padding-bottom: 52px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 30px; color: var(--ink-2); font-size: 16px; }
 footer span { margin-right: auto; }
 
@@ -111,4 +123,9 @@ footer span { margin-right: auto; }
   h1 { font-size: clamp(46px, 13vw, 84px); }
   .plates { grid-template-columns: 1fr; }
   .plates figure:nth-child(even) { margin-top: 0; }
+}
+
+@media (max-width: 480px) {
+  .eco dl div { grid-template-columns: 1fr; gap: 14px; }
+  .eco dt { line-height: 1.4; }
 }
