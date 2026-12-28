@@ -33,6 +33,14 @@ Flags go after `bash -s --`, as in `bash -s -- --web-port 9000`:
 | `--version` | the release the script came from | Release tag to install |
 | `--image` | | Run this core image instead of the released one |
 
+## First session
+
+With the account created, the Console shows three steps: connect a model, create an agent,
+send the first message.
+A model is any endpoint that speaks Anthropic Messages or OpenAI Chat Completions,
+including a local one such as Ollama. The same from a terminal is in
+[the client commands](cli.md#from-nothing-to-a-reply).
+
 ## Manage
 
 The installation directory holds `.env` (settings and the
