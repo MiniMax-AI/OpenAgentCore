@@ -1,5 +1,6 @@
 **/node_modules
 **/package-lock.json
+!scripts/docs-site/package-lock.json
 **/vendor/
 **/.msb-home/
 *.so
