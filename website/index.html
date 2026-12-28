@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenAgentCore: scalable infrastructure for AI agents</title>
-<meta name="description" content="Scalable infrastructure for AI agents. Deploy on one machine, then scale out by adding processes.">
+<meta name="description" content="Open-source, scalable infrastructure to run AI agents on your own machines.">
 <link rel="canonical" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="en" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="zh-CN" href="https://openagentcore.dev/zh.html">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenAgentCore">
-<meta property="og:description" content="Scalable infrastructure for AI agents. Deploy on one machine, then scale out by adding processes.">
+<meta property="og:description" content="Open-source, scalable infrastructure to run AI agents on your own machines.">
 <meta property="og:url" content="https://openagentcore.dev/">
 <meta property="og:image" content="https://openagentcore.dev/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -44,7 +44,7 @@
   </div>
   <div class="hero-copy">
     <h1><span>One core.</span><span>Many agents.</span></h1>
-    <p class="lede">Scalable infrastructure for AI agents. Deploy on one machine, then scale out by adding processes.</p>
+    <p class="lede">Open-source, scalable infrastructure to run AI agents on your own machines.</p>
     <div class="install">
       <span><span class="prompt">$ </span>curl -fsSL https://openagentcore.dev/install.sh |</span>
       <span>bash -s -- --sandbox docker</span>
@@ -65,20 +65,20 @@
     <h2>Designed to scale</h2>
     <div class="plates">
       <figure>
-        <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A stone aqueduct of many arches crossing a valley, painted in oils."></div>
-        <figcaption><h3>One log at the core</h3><p>Messages, tool calls and results are written as events to one log. Session state is read from it.</p></figcaption>
-      </figure>
-      <figure>
         <div class="frame" data-live="arcades"><img src="art/arcades-900.webp" srcset="art/arcades-900.webp 900w, art/arcades-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Stone arcades climbing a hillside in tiers, the top one still under scaffolding, painted in oils."></div>
-        <figcaption><h3>Components scale independently</h3><p>Control planes, runners and dispatchers keep no session state. Add instances of each as load grows.</p></figcaption>
-      </figure>
-      <figure>
-        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Five different sailing ships along one stone quay, painted in oils."></div>
-        <figcaption><h3>Runners fail over</h3><p>A runner claims a turn with a lease. If it fails, another runner takes over and continues from the log.</p></figcaption>
+        <figcaption><h3>Scale out</h3><p>Runners are stateless: session state lives in one event log. Add nodes as load grows. When a runner fails, another continues from the log.</p></figcaption>
       </figure>
       <figure>
         <div class="frame" data-live="garden"><img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A small walled garden on a cliff above the sea, painted in oils."></div>
-        <figcaption><h3>A sandbox for every session</h3><p>The agent loop runs on a runner. Commands and file operations run in the session's own sandbox, started on demand and stopped when idle.</p></figcaption>
+        <figcaption><h3>Scale up</h3><p>Every session has a sandbox of its own, with CPU and memory set per environment.</p></figcaption>
+      </figure>
+      <figure>
+        <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="A stone aqueduct of many arches crossing a valley, painted in oils."></div>
+        <figcaption><h3>Scale agents</h3><p>A session splits work among sub-agents. Each has its own lease and runner slot, so they can run on different nodes.</p></figcaption>
+      </figure>
+      <figure>
+        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="Five different sailing ships along one stone quay, painted in oils."></div>
+        <figcaption><h3>Pluggable</h3><p>Bring any model, harness, sandbox or MCP server.</p></figcaption>
       </figure>
     </div>
   </section>

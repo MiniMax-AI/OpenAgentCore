@@ -2,7 +2,7 @@
 
 # OpenAgentCore
 
-可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。
+开源的 scalable agent infra，在自己的服务器上运行 agent。
 
 [![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
@@ -10,13 +10,13 @@
 
 ## 设计理念
 
-**以事件日志为核心。** 消息、工具调用和执行结果都以事件形式写入同一份日志，会话状态从日志读取。
+**Scale out。** Runner 是 stateless 的，session state 统一存放在 event log。负载升高时增加 node，Runner 故障后由其他 Runner 从 event log 继续执行。
 
-**组件独立扩容。** 控制面、Runner 和调度器均不保存会话状态，可按负载分别增加实例。
+**Scale up。** 每个 session 使用独立的 sandbox，CPU 和内存按 environment 配置。
 
-**Runner 故障接管。** Runner 通过租约领取任务。实例故障后，其他实例接管任务，从日志继续执行。
+**Scale agents。** 一个 session 可以拆分给多个 sub-agent。每个 sub-agent 有独立的 lease 和 runner slot，可在不同 node 上运行。
 
-**每个会话独立沙箱。** Agent loop 运行在 Runner 中，命令和文件操作在会话自己的沙箱中执行。沙箱按需启动，空闲时停止。
+**Pluggable。** Model、harness、sandbox、MCP server 任意接入。
 
 ## 快速开始
 

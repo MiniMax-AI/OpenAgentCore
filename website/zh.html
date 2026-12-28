@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenAgentCore：可扩展的智能体基础设施</title>
-<meta name="description" content="可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。">
+<title>OpenAgentCore：开源的 scalable agent infra</title>
+<meta name="description" content="开源的 scalable agent infra，在自己的服务器上运行 agent。">
 <link rel="canonical" href="https://openagentcore.dev/zh.html">
 <link rel="alternate" hreflang="en" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="zh-CN" href="https://openagentcore.dev/zh.html">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenAgentCore">
-<meta property="og:description" content="可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。">
+<meta property="og:description" content="开源的 scalable agent infra，在自己的服务器上运行 agent。">
 <meta property="og:url" content="https://openagentcore.dev/zh.html">
 <meta property="og:image" content="https://openagentcore.dev/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -44,7 +44,7 @@
   </div>
   <div class="hero-copy">
     <h1><span>一个核心</span><span>众多智能体</span></h1>
-    <p class="lede">可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。</p>
+    <p class="lede">开源的 scalable agent infra，在自己的服务器上运行 agent。</p>
     <div class="install">
       <span><span class="prompt">$ </span>curl -fsSL https://openagentcore.dev/install.sh |</span>
       <span>bash -s -- --sandbox docker</span>
@@ -65,20 +65,20 @@
     <h2>为扩展而设计</h2>
     <div class="plates">
       <figure>
-        <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：一座多孔石砌引水渠横跨山谷。"></div>
-        <figcaption><h3>以事件日志为核心</h3><p>消息、工具调用和执行结果都以事件形式写入同一份日志，会话状态从日志读取。</p></figcaption>
-      </figure>
-      <figure>
         <div class="frame" data-live="arcades"><img src="art/arcades-900.webp" srcset="art/arcades-900.webp 900w, art/arcades-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：石砌拱廊沿山坡层层向上，最高一层还搭着脚手架。"></div>
-        <figcaption><h3>组件独立扩容</h3><p>控制面、Runner 和调度器均不保存会话状态，可按负载分别增加实例。</p></figcaption>
-      </figure>
-      <figure>
-        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：五艘样式各异的帆船停在同一道石码头边。"></div>
-        <figcaption><h3>Runner 故障接管</h3><p>Runner 通过租约领取任务。实例故障后，其他实例接管任务，从日志继续执行。</p></figcaption>
+        <figcaption><h3>Scale out</h3><p>Runner 是 stateless 的，session state 统一存放在 event log。负载升高时增加 node，Runner 故障后由其他 Runner 从 event log 继续执行。</p></figcaption>
       </figure>
       <figure>
         <div class="frame" data-live="garden"><img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：海边悬崖上一座有围墙的小花园。"></div>
-        <figcaption><h3>每个会话独立沙箱</h3><p>Agent loop 运行在 Runner 中，命令和文件操作在会话自己的沙箱中执行。沙箱按需启动，空闲时停止。</p></figcaption>
+        <figcaption><h3>Scale up</h3><p>每个 session 使用独立的 sandbox，CPU 和内存按 environment 配置。</p></figcaption>
+      </figure>
+      <figure>
+        <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：一座多孔石砌引水渠横跨山谷。"></div>
+        <figcaption><h3>Scale agents</h3><p>一个 session 可以拆分给多个 sub-agent。每个 sub-agent 有独立的 lease 和 runner slot，可在不同 node 上运行。</p></figcaption>
+      </figure>
+      <figure>
+        <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：五艘样式各异的帆船停在同一道石码头边。"></div>
+        <figcaption><h3>Pluggable</h3><p>Model、harness、sandbox、MCP server 任意接入。</p></figcaption>
       </figure>
     </div>
   </section>
