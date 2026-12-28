@@ -2,7 +2,7 @@
 
 # OpenAgentCore
 
-Scalable infrastructure for AI agents. Start on one machine. When work piles up, add more.
+Scalable infrastructure for AI agents. Deploy on one machine, then scale out by adding processes.
 
 [![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
@@ -10,13 +10,13 @@ Scalable infrastructure for AI agents. Start on one machine. When work piles up,
 
 ## Design
 
-**One log at the core.** Every message, tool call and result is an event in one log. The log is the session.
+**One log at the core.** Messages, tool calls and results are written as events to one log. Session state is read from it.
 
-**Everything around it scales.** Control planes, runners and dispatchers keep no session state of their own. Add more of whichever is busy.
+**Components scale independently.** Control planes, runners and dispatchers keep no session state. Add instances of each as load grows.
 
-**Any runner can take over.** A runner holds a turn on a lease. When it stops, another one goes on from the log.
+**Runners fail over.** A runner claims a turn with a lease. If it fails, another runner takes over and continues from the log.
 
-**A sandbox for every session.** An agent thinks on a runner and works in a sandbox of its own, started when it is needed and stopped when it is idle.
+**A sandbox for every session.** The agent loop runs on a runner. Commands and file operations run in the session's own sandbox, started on demand and stopped when idle.
 
 ## Quickstart
 

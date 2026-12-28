@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenAgentCore：可扩展的智能体基础设施</title>
-<meta name="description" content="可扩展的智能体基础设施。从一台机器开始，忙不过来就加。">
+<meta name="description" content="可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。">
 <link rel="canonical" href="https://openagentcore.dev/zh.html">
 <link rel="alternate" hreflang="en" href="https://openagentcore.dev/">
 <link rel="alternate" hreflang="zh-CN" href="https://openagentcore.dev/zh.html">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OpenAgentCore">
-<meta property="og:description" content="可扩展的智能体基础设施。从一台机器开始，忙不过来就加。">
+<meta property="og:description" content="可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。">
 <meta property="og:url" content="https://openagentcore.dev/zh.html">
 <meta property="og:image" content="https://openagentcore.dev/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -44,7 +44,7 @@
   </div>
   <div class="hero-copy">
     <h1><span>一个核心</span><span>众多智能体</span></h1>
-    <p class="lede">可扩展的智能体基础设施。从一台机器开始，忙不过来就加。</p>
+    <p class="lede">可水平扩展的智能体基础设施。单机即可部署，按负载增加实例。</p>
     <div class="install">
       <span><span class="prompt">$ </span>curl -fsSL https://openagentcore.dev/install.sh |</span>
       <span>bash -s -- --sandbox docker</span>
@@ -66,19 +66,19 @@
     <div class="plates">
       <figure>
         <div class="frame" data-live="aqueduct"><img src="art/aqueduct-900.webp" srcset="art/aqueduct-900.webp 900w, art/aqueduct-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：一座多孔石砌引水渠横跨山谷。"></div>
-        <figcaption><h3>核心是一份日志</h3><p>每条消息、每次工具调用、每个结果，都是同一份日志里的一个事件。日志就是会话本身。</p></figcaption>
+        <figcaption><h3>以事件日志为核心</h3><p>消息、工具调用和执行结果都以事件形式写入同一份日志，会话状态从日志读取。</p></figcaption>
       </figure>
       <figure>
         <div class="frame" data-live="arcades"><img src="art/arcades-900.webp" srcset="art/arcades-900.webp 900w, art/arcades-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：石砌拱廊沿山坡层层向上，最高一层还搭着脚手架。"></div>
-        <figcaption><h3>其余的都能扩</h3><p>控制面、Runner 和调度器都不保存会话状态。哪里忙，就在哪里加。</p></figcaption>
+        <figcaption><h3>组件独立扩容</h3><p>控制面、Runner 和调度器均不保存会话状态，可按负载分别增加实例。</p></figcaption>
       </figure>
       <figure>
         <div class="frame" data-live="harbor"><img src="art/harbor-900.webp" srcset="art/harbor-900.webp 900w, art/harbor-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：五艘样式各异的帆船停在同一道石码头边。"></div>
-        <figcaption><h3>谁停了都有人接</h3><p>Runner 靠租约领取一轮任务。它停了，另一个就从日志接着做。</p></figcaption>
+        <figcaption><h3>Runner 故障接管</h3><p>Runner 通过租约领取任务。实例故障后，其他实例接管任务，从日志继续执行。</p></figcaption>
       </figure>
       <figure>
         <div class="frame" data-live="garden"><img src="art/garden-900.webp" srcset="art/garden-900.webp 900w, art/garden-1600.webp 1600w" sizes="(max-width: 860px) 92vw, 46vw" width="1600" height="1189" loading="lazy" alt="油画：海边悬崖上一座有围墙的小花园。"></div>
-        <figcaption><h3>每个会话一个沙箱</h3><p>智能体在 Runner 里思考，在自己的沙箱里动手。沙箱要用时才启动，闲下来就停掉。</p></figcaption>
+        <figcaption><h3>每个会话独立沙箱</h3><p>Agent loop 运行在 Runner 中，命令和文件操作在会话自己的沙箱中执行。沙箱按需启动，空闲时停止。</p></figcaption>
       </figure>
     </div>
   </section>
