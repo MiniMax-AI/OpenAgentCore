@@ -2,7 +2,7 @@
 
 # OpenAgentCore
 
-可扩展的智能体基础设施。从一台机器开始，忙不过来就加。
+开源的 scalable agent infra，在自己的服务器上运行 agent。
 
 [![Release](https://img.shields.io/github/v/release/MiniMax-AI/OpenAgentCore)](https://github.com/MiniMax-AI/OpenAgentCore/releases/latest) [![License](https://img.shields.io/github/license/MiniMax-AI/OpenAgentCore)](LICENSE)
 
@@ -10,13 +10,13 @@
 
 ## 设计理念
 
-**核心是一份日志。** 每条消息、每次工具调用、每个结果，都是同一份日志里的一个事件。日志就是会话本身。
+**Scale out。** Runner 是 stateless 的，session state 统一存放在 event log。负载升高时增加 node，Runner 故障后由其他 Runner 从 event log 继续执行。
 
-**其余的都能扩。** 控制面、Runner 和调度器都不保存会话状态。哪里忙，就在哪里加。
+**Scale up。** 每个 session 使用独立的 sandbox，CPU 和内存按 environment 配置。
 
-**谁停了都有人接。** Runner 靠租约领取一轮任务。它停了，另一个就从日志接着做。
+**Scale agents。** 一个 session 可以拆分给多个 sub-agent。每个 sub-agent 有独立的 lease 和 runner slot，可在不同 node 上运行。
 
-**每个会话一个沙箱。** 智能体在 Runner 里思考，在自己的沙箱里动手。沙箱要用时才启动，闲下来就停掉。
+**Pluggable。** Model、harness、sandbox、MCP server 任意接入。
 
 ## 快速开始
 
@@ -26,7 +26,7 @@
 curl -fsSL https://github.com/MiniMax-AI/OpenAgentCore/releases/latest/download/install.sh | bash -s -- --sandbox docker
 ```
 
-打开它打印的 Console 地址，跟着步骤走就行。
+安装完成后会输出 Console 地址，打开后按页面步骤完成配置。
 
 ## 文档
 
