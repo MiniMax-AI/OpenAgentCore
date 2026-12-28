@@ -92,7 +92,10 @@ Back the secrets up together with the database: stored model keys cannot be read
   deployments sharing a Docker host.
 - `microsandbox` in a build from source needs the `microsandbox` tag; see
   [building from source](./mode-a-install.md#microsandbox).
-- `e2b` reads `E2B_API_KEY`. For another E2B-compatible service, `-e2b-api-url` and
+- `e2b` reads `E2B_API_KEY`. Its sandboxes start from the template `-e2b-template`
+  (`OAC_E2B_TEMPLATE`) names. Without one, the dispatcher makes a template of the public image
+  `-e2b-image` (`OAC_E2B_IMAGE`, default `node:22-bookworm-slim`) in the account when it first
+  starts. For another E2B-compatible service, `-e2b-api-url` and
   `-e2b-sandbox-url` (`E2B_API_URL`, `E2B_SANDBOX_URL`) name its API and the daemons in its
   sandboxes, and `E2B_ACCESS_TOKEN` is sent with the key. The dispatcher carries the
   worker's calls to the control plane.

@@ -110,7 +110,13 @@ func (p *E2BProvider) BuildEnvironmentImage(ctx context.Context, req EnvImageReq
 	if req.Spec.FromImage != "" {
 		return nil, &EnvBuildError{Step: "base", Message: "An e2b sandbox does not start from an image named by the environment. Remove the base image from this environment."}
 	}
-	base := cmp.Or(req.BaseImage, p.cfg.Template)
+	base := req.BaseImage
+	if base == "" {
+		var err error
+		if base, err = p.defaultTemplate(ctx); err != nil {
+			return nil, err
+		}
+	}
 	plan := EnvPlan(req.Spec)
 	digest := EnvDigest(req.BaseImage, plan)
 	name := p.envTemplateName(req.EnvironmentID, digest)
@@ -124,7 +130,7 @@ func (p *E2BProvider) BuildEnvironmentImage(ctx context.Context, req EnvImageReq
 		}
 		t = nil
 	}
-	img := &EnvImage{Base: base, Digest: digest}
+	img := &EnvImage{Base: cmp.Or(req.BaseImage, p.cfg.Template, p.cfg.Image), Digest: digest}
 	if img.ID, _ = t.build(); t != nil {
 		img.Ref = t.TemplateID
 	}
@@ -133,9 +139,9 @@ func (p *E2BProvider) BuildEnvironmentImage(ctx context.Context, req EnvImageReq
 		case "ready":
 			fmt.Fprintf(log, "The template %s has this software.\n", name)
 			return 0, nil
-		case "", "error":
+		case "", "error", "waiting": // waiting: asked for, but nobody started its build
 			var err error
-			if img.Ref, img.ID, err = p.startTemplateBuild(ctx, name, base, script); err != nil {
+			if img.Ref, img.ID, err = p.startBuildFrom(ctx, name, base, script); err != nil {
 				return 0, err
 			}
 			fmt.Fprintf(log, "Building the template %s from %s.\n", name, base)
@@ -144,8 +150,12 @@ func (p *E2BProvider) BuildEnvironmentImage(ctx context.Context, req EnvImageReq
 		if err != nil || reason == "" {
 			return 0, err
 		}
-		// The service reports a step that failed with what it wrote to stderr, which is
-		// where the script writes. The next build of the name makes a new template.
+		if !strings.Contains(reason, "stderr: ") {
+			if printed := p.templateBuildOutput(ctx, img.Ref, img.ID); printed != "" {
+				reason += "; stderr: " + printed
+			}
+		}
+		// The next build of the name makes a new template.
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		_ = p.deleteTemplate(dctx, img.Ref)
@@ -165,38 +175,91 @@ func (p *E2BProvider) BuildEnvironmentImage(ctx context.Context, req EnvImageReq
 	return img, p.checkTemplate(ctx, img.Ref, plan, log)
 }
 
-// startTemplateBuild asks for a template named name, at the size of base, that runs
-// script on base. Another dispatcher may have asked first: the service then gives the
-// same template, whose build is already running.
-func (p *E2BProvider) startTemplateBuild(ctx context.Context, name, base, script string) (id, buildID string, err error) {
-	from, err := p.template(ctx, base)
-	if err == nil && from == nil {
-		err = fmt.Errorf("the template %s was not found", base)
+// ownTemplateEnv stands for no environment in the name of the deployment's own template.
+const ownTemplateEnv = "own"
+
+// defaultTemplate is what a sandbox starts from when nothing names a template: the one
+// configured, or the deployment's own, made of cfg.Image if it is not there yet.
+func (p *E2BProvider) defaultTemplate(ctx context.Context) (string, error) {
+	if p.cfg.Template != "" {
+		return p.cfg.Template, nil
 	}
+	select {
+	case p.ownTurn <- struct{}{}:
+		defer func() { <-p.ownTurn }()
+	case <-ctx.Done():
+		return "", fmt.Errorf("wait for the template of %s: %w", p.cfg.Image, ctx.Err())
+	}
+	if id, _ := p.own.Load().(string); id != "" {
+		return id, nil
+	}
+	name := p.envTemplateName(ownTemplateEnv, EnvDigest(p.cfg.Image, nil))
+	t, err := p.template(ctx, name)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
+	buildID, status := t.build()
+	var id string
+	if t != nil {
+		id = t.TemplateID
+	}
+	if status == "" || status == "error" || status == "waiting" {
+		if id, buildID, err = p.startTemplateBuild(ctx, map[string]any{"name": name},
+			map[string]any{"fromImage": p.cfg.Image, "steps": []e2bBuildStep{}}); err != nil {
+			return "", err
+		}
+	}
+	if status != "ready" {
+		reason, err := p.waitTemplateBuild(ctx, id, buildID)
+		if err != nil {
+			return "", err
+		}
+		if reason != "" {
+			return "", fmt.Errorf("the service could not make a template of the image %s: %s. The image must be public; or name a template of your account for the sandboxes to start from", p.cfg.Image, reason)
+		}
+	}
+	p.own.Store(id)
+	return id, nil
+}
+
+// startBuildFrom asks for a template named name, at the size of base, that runs script on
+// base.
+func (p *E2BProvider) startBuildFrom(ctx context.Context, name, base, script string) (id, buildID string, err error) {
+	from, err := p.template(ctx, base)
+	switch {
+	case e2bStatus(err) == http.StatusForbidden:
+		// Another team's, such as E2B's own base: it can be built from, but not looked at.
+		from = &e2bTemplate{}
+	case err != nil:
+		return "", "", err
+	case from == nil:
+		return "", "", fmt.Errorf("the template %s was not found", base)
+	}
+	ask := map[string]any{"name": name}
 	// A build from a template keeps its size.
-	var size struct{ cpu, mem int }
 	for _, b := range from.Builds {
 		if b.Status == "ready" {
-			size.cpu, size.mem = b.CPUCount, b.MemoryMB
+			ask["cpuCount"], ask["memoryMB"] = b.CPUCount, b.MemoryMB
 			break
 		}
 	}
+	return p.startTemplateBuild(ctx, ask, map[string]any{
+		"fromTemplate": base,
+		"steps":        []e2bBuildStep{{Type: "RUN", Args: []string{"/bin/sh -c " + shellQuote(script) + " 1>&2", "root"}}},
+	})
+}
+
+// startTemplateBuild asks for a template and starts its build. Another dispatcher may have
+// asked first: the service then gives the same template, whose build is already running.
+func (p *E2BProvider) startTemplateBuild(ctx context.Context, ask, build map[string]any) (id, buildID string, err error) {
 	var made struct {
 		TemplateID string `json:"templateID"`
 		BuildID    string `json:"buildID"`
 	}
-	if _, err := p.api(ctx, http.MethodPost, "/v3/templates", map[string]any{
-		"name": name, "cpuCount": size.cpu, "memoryMB": size.mem,
-	}, &made); err != nil {
-		return "", "", fmt.Errorf("ask for the template %s: %w", name, err)
+	if _, err := p.api(ctx, http.MethodPost, "/v3/templates", ask, &made); err != nil {
+		return "", "", fmt.Errorf("ask for the template %s: %w", ask["name"], err)
 	}
-	_, err = p.api(ctx, http.MethodPost, "/v2/templates/"+url.PathEscape(made.TemplateID)+"/builds/"+url.PathEscape(made.BuildID), map[string]any{
-		"fromTemplate": base,
-		"steps":        []e2bBuildStep{{Type: "RUN", Args: []string{"/bin/sh -c " + shellQuote(script) + " 1>&2"}}},
-	}, nil)
+	_, err = p.api(ctx, http.MethodPost, "/v2/templates/"+url.PathEscape(made.TemplateID)+"/builds/"+url.PathEscape(made.BuildID), build, nil)
 	if e2bStatus(err) == http.StatusBadRequest {
 		if t, tErr := p.template(ctx, made.TemplateID); tErr == nil {
 			if _, status := t.build(); status == "building" || status == "ready" {
@@ -205,7 +268,7 @@ func (p *E2BProvider) startTemplateBuild(ctx context.Context, name, base, script
 		}
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("start the build of the template %s: %w", name, err)
+		return "", "", fmt.Errorf("start the build of the template %s: %w", ask["name"], err)
 	}
 	return made.TemplateID, made.BuildID, nil
 }
@@ -233,6 +296,29 @@ func (p *E2BProvider) waitTemplateBuild(ctx context.Context, id, buildID string)
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-time.After(e2bBuildPoll):
+		}
+	}
+}
+
+// templateBuildOutput is what the step of a build wrote to stderr, which is where the script
+// writes. Some services give it with the reason a build failed; E2B logs it.
+func (p *E2BProvider) templateBuildOutput(ctx context.Context, id, buildID string) string {
+	var out strings.Builder
+	for offset := 0; ; {
+		var st struct {
+			LogEntries []struct {
+				Message string `json:"message"`
+			} `json:"logEntries"`
+		}
+		_, err := p.api(ctx, http.MethodGet, "/templates/"+url.PathEscape(id)+"/builds/"+url.PathEscape(buildID)+"/status?logsOffset="+strconv.Itoa(offset), nil, &st)
+		if err != nil || len(st.LogEntries) == 0 {
+			return strings.TrimSpace(out.String())
+		}
+		offset += len(st.LogEntries)
+		for _, e := range st.LogEntries {
+			if _, line, ok := strings.Cut(e.Message, "[stderr]: "); ok {
+				out.WriteString(line + "\n")
+			}
 		}
 	}
 }

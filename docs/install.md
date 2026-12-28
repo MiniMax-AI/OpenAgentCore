@@ -72,7 +72,7 @@ install with `--sandbox`:
 |---|---|---|---|
 | A session runs in | a container on this host | a microVM on this host, with its own kernel | a sandbox in your [E2B](https://e2b.dev) account |
 | Needs | any Linux with Docker | Linux on amd64 with `/dev/kvm` | an E2B API key |
-| Starts from | the core image: Debian with Python 3, Node.js and npm, git and curl | the core image, pulled from its registry: the first session waits for the download | E2B's `base` template |
+| Starts from | the core image: Debian with Python 3, Node.js and npm, git and curl | the core image, pulled from its registry: the first session waits for the download | the core image: the server makes a template of it in your account, which takes about a minute at the first start of each release |
 | `OAC_SANDBOX_IMAGE` names | another image, with Node.js 22 | another image, with Node.js 22 | another template of your account, with Node.js, `sh` and `tar` |
 | Limited networking (`allowed_hosts`) | no | yes | yes |
 | [Vault secrets](credentials.md#what-reaches-the-sandbox), kept out of the sandbox | yes, for programs that use the proxy variables | yes | yes, with `OAC_EGRESS_PUBLIC_ADDR`, for programs that use the proxy variables |
@@ -82,6 +82,8 @@ install with `--sandbox`:
 A custom `OAC_SANDBOX_IMAGE` for an agent on the `mcode` engine needs `bash` and `rg`
 (ripgrep) on its `PATH`: the engine runs its `bash` tool through `bash` and its `grep` and
 `glob` through `rg`. The core image has both. Without `rg`, those two tools return an error.
+The same goes for an E2B template: E2B's own `base` has no `rg`, and its Node.js is too old to
+[build an environment](#an-environments-software) on.
 
 An environment with limited networking reaches the hosts in `allowed_hosts` on ports 80
 and 443 and nothing else. Where the table says no, the Console says so where the setting
@@ -110,7 +112,7 @@ in front of `bash -s -- --sandbox e2b`. The other settings below can be put ther
 
 For another E2B-compatible service, `E2B_API_URL` is its API, `E2B_SANDBOX_URL` the address
 of the daemons in its sandboxes when it routes to them by header, and `E2B_ACCESS_TOKEN` a
-token it asks for beside the key. Such a service may have no `base` template: set
+token it asks for beside the key. If it cannot make a template of a public image, set
 `OAC_SANDBOX_IMAGE` to one of its own.
 
 - The sandboxes do not connect to this server, so it can stay on a private network. The

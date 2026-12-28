@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +23,7 @@ import (
 type fakeE2BTemplate struct {
 	id, name, status, reason string
 	cpu, mem                 int
-	from                     string
+	from, image              string
 	steps                    []e2bBuildStep
 }
 
@@ -41,6 +44,10 @@ func (f *fakeE2B) templateRoutes(api func(string, func(http.ResponseWriter, *htt
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	api("GET /templates/aliases/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("name") == "base" {
+			fakeE2BError(w, http.StatusForbidden, "You don't have access to this template alias")
+			return
+		}
 		if t := byName(r.PathValue("name")); t != nil {
 			reply(w, http.StatusOK, map[string]any{"templateID": t.id, "public": false})
 			return
@@ -70,7 +77,7 @@ func (f *fakeE2B) templateRoutes(api func(string, func(http.ResponseWriter, *htt
 			if t != nil {
 				delete(f.templates, t.id)
 			}
-			t = &fakeE2BTemplate{id: fmt.Sprintf("tpl%d", len(f.calls)), name: body.Name, status: "waiting", cpu: body.CPUCount, mem: body.MemoryMB}
+			t = &fakeE2BTemplate{id: fmt.Sprintf("made%d", len(f.calls)), name: body.Name, status: "waiting", cpu: body.CPUCount, mem: body.MemoryMB}
 			f.templates[t.id] = t
 		}
 		reply(w, http.StatusAccepted, map[string]any{"templateID": t.id, "buildID": t.id, "names": []string{t.name}})
@@ -83,11 +90,16 @@ func (f *fakeE2B) templateRoutes(api func(string, func(http.ResponseWriter, *htt
 		}
 		var body struct {
 			FromTemplate string         `json:"fromTemplate"`
+			FromImage    string         `json:"fromImage"`
 			Steps        []e2bBuildStep `json:"steps"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		t.from, t.steps, t.status = body.FromTemplate, body.Steps, "building"
-		if base := byName(body.FromTemplate); base == nil || base.cpu != t.cpu || base.mem != t.mem {
+		t.from, t.image, t.steps, t.status = body.FromTemplate, body.FromImage, body.Steps, "building"
+		base := byName(body.FromTemplate)
+		if base == nil {
+			base = f.templates[body.FromTemplate]
+		}
+		if known := body.FromImage != "" || body.FromTemplate == "base"; !known && (base == nil || base.cpu != t.cpu || base.mem != t.mem) {
 			t.status, t.reason = "error", "snapshot-based build cannot change CPU or memory because it resumes from a committed snapshot"
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -107,6 +119,9 @@ func (f *fakeE2B) templateRoutes(api func(string, func(http.ResponseWriter, *htt
 		st := map[string]any{"templateID": t.id, "buildID": t.id, "status": t.status, "logs": []string{}}
 		if t.reason != "" {
 			st["reason"] = map[string]any{"message": t.reason}
+		}
+		if offset, _ := strconv.Atoi(r.URL.Query().Get("logsOffset")); t.status == "error" && offset < len(f.buildLog) {
+			st["logEntries"] = []map[string]any{{"level": "info", "message": f.buildLog[offset]}}
 		}
 		reply(w, http.StatusOK, st)
 	})
@@ -167,8 +182,8 @@ func TestE2BBuildsAnEnvironmentIntoATemplate(t *testing.T) {
 	if built == nil || built.name != "oac-env-s1_env-1-"+digest[:16] || built.from != "tpl" || built.status != "ready" {
 		t.Fatalf("template = %+v (image %+v)", built, img)
 	}
-	if want := "/bin/sh -c " + shellQuote(EnvScript(plan, digest)) + " 1>&2"; len(built.steps) != 1 || built.steps[0].Type != "RUN" || len(built.steps[0].Args) != 1 || built.steps[0].Args[0] != want {
-		t.Fatalf("steps = %+v\nwant one RUN of the plan's script, marked with its digest", built.steps)
+	if want := "/bin/sh -c " + shellQuote(EnvScript(plan, digest)) + " 1>&2"; len(built.steps) != 1 || built.steps[0].Type != "RUN" || !slices.Equal(built.steps[0].Args, []string{want, "root"}) {
+		t.Fatalf("steps = %+v\nwant one RUN of the plan's script as root, marked with its digest", built.steps)
 	}
 	if img.Base != "tpl" || img.Digest != digest {
 		t.Fatalf("image = %+v", img)
@@ -216,7 +231,14 @@ func TestE2BTemplateBuildFailure(t *testing.T) {
 		t.Fatalf("log %q, templates %d", log.String(), len(f.templates))
 	}
 
-	f.buildFails = "the build node is gone"
+	// E2B itself gives the output in the build's log only.
+	f.buildFails = "failed to run command: exit status 100"
+	f.buildLog = []string{"FROM TEMPLATE tpl", "[builder 1/1] [stderr]: ==> [2/4] npm install -g semver", "[builder 1/1] [stderr]: npm error 404 Not Found"}
+	if _, err = p.BuildEnvironmentImage(context.Background(), req, &log); !errors.As(err, &be) || be.Step != "packages.npm" || be.Message != "npm error 404 Not Found" {
+		t.Fatalf("err = %v", err)
+	}
+
+	f.buildFails, f.buildLog = "the build node is gone", nil
 	if _, err = p.BuildEnvironmentImage(context.Background(), req, &log); !errors.As(err, &be) || be.Step != "base" || be.Message != "the build node is gone" {
 		t.Fatalf("err = %v", err)
 	}
@@ -226,6 +248,77 @@ func TestE2BTemplateBuildFailure(t *testing.T) {
 	withImage.Spec.FromImage = "python:3.12"
 	if _, err = p.BuildEnvironmentImage(context.Background(), withImage, &log); !errors.As(err, &be) || be.Step != "base" || !strings.Contains(be.Message, "does not start from an image named by the environment") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Without a template of the account to start from, the sandboxes and the environments of a
+// deployment share one that is made of its image, once.
+func TestE2BMakesATemplateOfTheImage(t *testing.T) {
+	ctx := context.Background()
+	p, f := newTestE2B(t, E2BConfig{Scope: "s1", Image: "example/core:1"})
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.Create(ctx, e2bOpts(fmt.Sprintf("sess_%d", i), 1)); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	own, _ := p.own.Load().(string)
+	if tpl := f.templates[own]; f.count("POST /v3/templates") != 1 || tpl == nil || tpl.image != "example/core:1" || !strings.HasPrefix(tpl.name, p.envTemplatePrefix()) {
+		t.Fatalf("templates = %+v after %d requests", f.templates, f.count("POST /v3/templates"))
+	}
+	for _, c := range f.created {
+		if c.TemplateID != own {
+			t.Fatalf("a sandbox started from %q, want %q", c.TemplateID, own)
+		}
+	}
+	img, err := p.BuildEnvironmentImage(ctx, EnvImageRequest{EnvironmentID: "env_1", Spec: semverEnv}, io.Discard)
+	if err != nil || f.templates[img.Ref].from != own || img.Base != "example/core:1" {
+		t.Fatalf("the environment's template: %+v, %v", img, err)
+	}
+
+	// Another process finds the template. One that was asked for and never built is built.
+	next := newTestE2BOn(t, E2BConfig{Scope: "s1", Image: "example/core:1"}, p.cfg.APIURL)
+	if id, err := next.defaultTemplate(ctx); err != nil || id != own {
+		t.Fatalf("another process starts from %q, %v; want %q", id, err, own)
+	}
+	f.mu.Lock()
+	f.templates[own].status = "waiting"
+	f.mu.Unlock()
+	next = newTestE2BOn(t, E2BConfig{Scope: "s1", Image: "example/core:1"}, p.cfg.APIURL)
+	if id, err := next.defaultTemplate(ctx); err != nil || f.templates[id].status != "ready" {
+		t.Fatalf("an unbuilt template: %q, %v", id, err)
+	}
+
+	// A template deleted in the account costs one start.
+	f.mu.Lock()
+	delete(f.templates, own)
+	f.mu.Unlock()
+	if _, err := p.Create(ctx, e2bOpts("sess_new", 1)); e2bStatus(err) != http.StatusNotFound {
+		t.Fatalf("err = %v, want the service's 404", err)
+	}
+	if _, err := p.Create(ctx, e2bOpts("sess_new", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	bad, bf := newTestE2B(t, E2BConfig{Scope: "s1", Image: "example/private:1"})
+	bf.buildFails = "cannot pull"
+	if _, err := bad.Create(ctx, e2bOpts("sess_a", 1)); err == nil || !strings.Contains(err.Error(), "example/private:1: cannot pull") {
+		t.Fatalf("err = %v, want why there is no template", err)
+	}
+}
+
+// An environment can be built from a template of another team, which the service does not
+// describe.
+func TestE2BBuildsFromATemplateItCannotSee(t *testing.T) {
+	p, f := newTestE2B(t, E2BConfig{Template: "base"})
+	img, err := p.BuildEnvironmentImage(context.Background(), EnvImageRequest{EnvironmentID: "env_1", BaseImage: "base", Spec: semverEnv}, io.Discard)
+	if err != nil || f.templates[img.Ref].from != "base" {
+		t.Fatalf("%+v, %v", img, err)
 	}
 }
 

@@ -171,7 +171,7 @@ func migrateImport(home string, env *envSet) error {
 	if env.get("OAC_SANDBOX") == "e2b" {
 		// Sandboxes are written in the scope of the source's secrets, where the server looks
 		// once .env holds them.
-		flags = []string{"-sandbox-provider=e2b", "-e2b-scope=" + e2bScope(next), "-e2b-template=" + firstOf(env.get("OAC_SANDBOX_IMAGE"), "base")}
+		flags = []string{"-sandbox-provider=e2b", "-e2b-scope=" + e2bScope(next), "-e2b-template=" + env.get("OAC_SANDBOX_IMAGE"), "-e2b-image=" + next.get("OAC_IMAGE")}
 	}
 	cmd := runInServer(home, "import", flags...)
 	cmd.Stdout = stdout

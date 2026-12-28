@@ -914,7 +914,7 @@ func newEnv(image, host, port, dsn string) (*envSet, error) {
 		"OAC_SANDBOX=",
 		"# Image the sandboxes start from. It must contain Node.js 22, and microsandbox pulls",
 		"# it from its registry. Empty: the core image, with Python 3, Node.js, git and curl.",
-		"# With e2b this is the name of an E2B template; empty: E2B's base template.",
+		"# With e2b this is the name of an E2B template; empty: one made of the core image.",
 		"OAC_SANDBOX_IMAGE=",
 		"# Optional trusted HTTP CONNECT proxy for Docker and E2B sandbox egress.",
 		"# It must block private destinations after DNS resolution. Example: http://proxy.example.com:3128",

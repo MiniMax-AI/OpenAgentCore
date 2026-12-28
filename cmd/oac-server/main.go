@@ -88,7 +88,8 @@ func main() {
 	pollScopeGroup := flag.String("poll-scope-group", os.Getenv("OAC_POLL_SCOPE_GROUP"), "optional group_id filter for dispatcher polling")
 	pollScopeEnvType := flag.String("poll-scope-env-type", os.Getenv("OAC_POLL_SCOPE_ENV_TYPE"), "optional environment type filter (cloud|self_hosted) for dispatcher polling")
 	e2bArchiveAfter := flag.String("e2b-archive-after", envOr("OAC_E2B_ARCHIVE_AFTER", "48h"), "built-in E2B dispatcher with -data-dir: archive /workspace and delete the sandbox after this long paused (0 = keep)")
-	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: base); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
+	e2bTemplate := flag.String("e2b-template", os.Getenv("OAC_E2B_TEMPLATE"), "e2b provider: template every sandbox starts from (default: one made of -e2b-image); it needs Node.js, sh and tar. The API key is read from E2B_API_KEY")
+	e2bImage := flag.String("e2b-image", envOr("OAC_E2B_IMAGE", "node:22-bookworm-slim"), "e2b provider: public image that this deployment's own template is made of, once, when -e2b-template names none")
 	e2bDomain := flag.String("e2b-domain", os.Getenv("E2B_DOMAIN"), "e2b provider: E2B deployment (default e2b.app)")
 	e2bAPIURL := flag.String("e2b-api-url", os.Getenv("E2B_API_URL"), "e2b provider: API of another E2B-compatible service (default https://api.<e2b-domain>); E2B_ACCESS_TOKEN, when set, is sent with the key")
 	e2bSandboxURL := flag.String("e2b-sandbox-url", os.Getenv("E2B_SANDBOX_URL"), "e2b provider: address of the daemons inside its sandboxes, for a service that routes to them by header (default https://49983-<sandbox>.<e2b-domain>)")
@@ -111,6 +112,7 @@ func main() {
 		APIKey:      os.Getenv("E2B_API_KEY"),
 		AccessToken: os.Getenv("E2B_ACCESS_TOKEN"),
 		Template:    strings.TrimSpace(*e2bTemplate),
+		Image:       strings.TrimSpace(*e2bImage),
 		Domain:      strings.TrimSpace(*e2bDomain),
 		APIURL:      strings.TrimSpace(*e2bAPIURL),
 		SandboxURL:  strings.TrimSpace(*e2bSandboxURL),

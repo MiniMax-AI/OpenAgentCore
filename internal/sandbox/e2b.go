@@ -28,13 +28,11 @@ import (
 )
 
 const (
-	defaultE2BDomain = "e2b.app"
-	// E2B's own base template has what the worker needs: sh, tar and Node.js.
-	defaultE2BTemplate = "base"
-	defaultE2BTimeout  = 10 * time.Minute
-	e2bEnvdPort        = "49983"
-	e2bAllTraffic      = "0.0.0.0/0"
-	e2bPatchTar        = "/tmp/oac-patches.tar"
+	defaultE2BDomain  = "e2b.app"
+	defaultE2BTimeout = 10 * time.Minute
+	e2bEnvdPort       = "49983"
+	e2bAllTraffic     = "0.0.0.0/0"
+	e2bPatchTar       = "/tmp/oac-patches.tar"
 	// e2bExecTag marks the processes this provider starts, so a later Create can
 	// tell them from whatever the template itself runs.
 	e2bExecTag    = "oac-exec"
@@ -59,12 +57,16 @@ type E2BConfig struct {
 	AccessToken string
 	// Template is the E2B template ID or name a sandbox starts from when
 	// SandboxCreateOptions.ImageRef names none: on E2B the template is the image. It needs
-	// sh, tar and the Node.js the worker runs on. Empty means E2B's base template.
+	// sh, tar and the Node.js the worker runs on. Empty means one of the deployment's own,
+	// made of Image.
 	// MemoryMiB and CPUs are asked of E2B for a new sandbox, which gives them only within
 	// what the template allows: a template of a fixed size takes only its own.
 	Template string
-	Domain   string // E2B deployment; empty means e2b.app
-	APIURL   string // empty means https://api.<Domain>
+	// Image is a public container image. The service makes the deployment's own template of
+	// it once, before the first sandbox starts.
+	Image  string
+	Domain string // E2B deployment; empty means e2b.app
+	APIURL string // empty means https://api.<Domain>
 	// SandboxURL replaces https://49983-<sandbox>.<domain> as the address of the daemon
 	// inside a sandbox, for deployments that route by header and for tests.
 	SandboxURL string
@@ -104,6 +106,10 @@ type E2BProvider struct {
 	keepAlive time.Duration
 	// A busy startup probe also governs the dispatcher's first reconciliation.
 	startupBackoff *e2bError
+	// own is the ID of the template made of cfg.Image, once it is ready. Who holds ownTurn
+	// makes it.
+	own     atomic.Value
+	ownTurn chan struct{}
 	// envd remembers the daemon credentials Create got, by sandbox ID.
 	envd sync.Map
 	// relays holds the exec that carries worker calls, by sandbox ID.
@@ -130,9 +136,6 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 	if cfg.APIKey == "" {
 		return nil, errors.New("the e2b provider needs an API key (E2B_API_KEY)")
 	}
-	if cfg.Template == "" {
-		cfg.Template = defaultE2BTemplate
-	}
 	if cfg.Domain == "" {
 		cfg.Domain = defaultE2BDomain
 	}
@@ -157,7 +160,7 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 	if cfg.PausedRetention != 0 && cfg.PausedRetention < time.Hour {
 		return nil, errors.New("E2B keeps a paused sandbox for at least one hour; set a longer retention or none")
 	}
-	p := &E2BProvider{cfg: cfg, home: home + ":" + cfg.Scope, http: cfg.HTTPClient, keepAlive: cfg.Timeout / 3}
+	p := &E2BProvider{cfg: cfg, home: home + ":" + cfg.Scope, http: cfg.HTTPClient, keepAlive: cfg.Timeout / 3, ownTurn: make(chan struct{}, 1)}
 	if p.http == nil {
 		p.http = &http.Client{}
 	}
@@ -171,6 +174,15 @@ func NewE2BProvider(cfg E2BConfig) (*E2BProvider, error) {
 			return nil, fmt.Errorf("reach E2B API: %w", err)
 		}
 		p.startupBackoff = busy
+	}
+	if cfg.ControlPlaneURL != "" && cfg.Template == "" && p.startupBackoff == nil {
+		// Make the template now, so that the first session does not wait for it. If this
+		// fails, that session tries again and reports why.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			_, _ = p.defaultTemplate(ctx)
+		}()
 	}
 	return p, nil
 }
@@ -487,8 +499,14 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		if source != "" {
 			meta["oac.restore_from"] = source
 		}
+		template := opts.ImageRef
+		if template == "" {
+			if template, err = p.defaultTemplate(ctx); err != nil {
+				return nil, err
+			}
+		}
 		body := e2bCreateBody{
-			TemplateID: cmp.Or(opts.ImageRef, p.cfg.Template),
+			TemplateID: template,
 			Timeout:    p.timeoutBody().Timeout,
 			// Without this a sandbox that times out is killed, or thrown back to its
 			// last pause, and the session's files with it.
@@ -506,6 +524,9 @@ func (p *E2BProvider) Create(ctx context.Context, opts contracts.SandboxCreateOp
 		// this volume's label, so the next Create for the session finds and resumes it, and
 		// RemoveVolume kills it on delete; nothing extra is needed here.
 		_, err = p.api(ctx, http.MethodPost, "/sandboxes", body, &sb)
+		if e2bStatus(err) == http.StatusNotFound {
+			p.own.CompareAndSwap(template, "") // deleted there: the next sandbox looks again
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("start sandbox for %s: %w", volName, err)

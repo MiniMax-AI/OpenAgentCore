@@ -179,7 +179,7 @@ func TestMigrateImportWritesTheSettingsOnceTheDataIsIn(t *testing.T) {
 	calls, _ := os.ReadFile(log)
 	composeFile, _ := os.ReadFile(filepath.Join(home, composeFile))
 	if !strings.Contains(string(calls), "compose -p oac-core -f compose.yaml stop server\n") ||
-		!strings.Contains(string(calls), "run --rm -T server oac-server -migrate=import -sandbox-provider=e2b -e2b-scope="+newScope+" -e2b-template=base\n") ||
+		!strings.Contains(string(calls), "run --rm -T server oac-server -migrate=import -sandbox-provider=e2b -e2b-scope="+newScope+" -e2b-template= -e2b-image=example/core:1\n") ||
 		!strings.Contains(string(composeFile), "-e2b-scope="+newScope+`"`) || newScope == oldScope {
 		t.Errorf("scope %s, docker calls:\n%s", newScope, calls)
 	}
