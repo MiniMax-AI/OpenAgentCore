@@ -71,32 +71,53 @@ function interruptConsume(threadId, seq) {
 // context. Returns the driver's closed reply.
 export async function settleInterrupted(drive) {
   const ports = drive.ports;
-  const head = await ports.log.context().catch(() => ({ records: [] }));
+  const head = await ports.log.context();
   const records = Array.isArray(head?.records) ? head.records.map((r) => r.record) : [];
   const byId = new Map();
-  for (const w of await ports.log.pendingSandboxRequests().catch(() => [])) {
+  for (const w of await ports.log.pendingSandboxRequests()) {
     if (w?.toolUseId) byId.set(w.toolUseId, { id: w.toolUseId, name: w.name || 'tool' });
   }
   for (const call of pendingToolCalls(records)) byId.set(call.id, call);
   const open = [...byId.values()];
   const nowMs = await ports.log.events.now().catch(() => Date.now());
   for (const call of open) {
-    const type = drive.mcpCalls?.has(call.id) ? 'agent.mcp_tool_result' : 'agent.tool_result';
-    const result = { content: [{ type: 'text', text: INTERRUPT_TEXT }], isError: true, is_error: true };
-    await recordToolResult(drive, call.id, result).catch(() => {});
-    await ports.writer
-      .appendContext(await currentRevision(ports), [{ type, affects: 'context', toolUseId: call.id, body: { record: toolResultRecord(call.id, call.name, result, nowMs) } }])
-      .catch(() => {});
+    let type = drive.mcpCalls?.has(call.id) ? 'agent.mcp_tool_result' : 'agent.tool_result';
+    let result = { content: [{ type: 'text', text: INTERRUPT_TEXT }], isError: true, is_error: true };
+    let inputEventId;
+    if (await recordToolResult(drive, call.id, result) === false) {
+      // A tool result can be committed before its context record. Keep that
+      // result, including a client answer's consumption link, on a retry.
+      const [stored, event] = await Promise.all([
+        ports.log.getToolResult(drive.ref.sessionId, call.id),
+        ports.log.events.byDedupe(drive.ref.sessionId, `res:${call.id}`),
+      ]);
+      if (!stored || !event) throw new Error('Committed tool result is missing during interrupt settlement');
+      result = stored.result;
+      if (event.type === 'user.custom_tool_result') {
+        type = event.type;
+        inputEventId = `sevt_${event.seq}`;
+      }
+    }
+    await ports.writer.appendContext(await currentRevision(ports), [
+      {
+        type, affects: 'context', toolUseId: call.id,
+        body: { ...(inputEventId ? { input_event_id: inputEventId } : {}), record: toolResultRecord(call.id, call.name, result, nowMs) },
+      },
+    ]);
   }
-  const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
+  // Leave the input pending if any settlement write fails. Finish by consuming
+  // the interrupt in the same transaction that records the idle status.
+  const interrupt = pendingInterrupt(await ports.log.interrupts());
+  const events = [];
   if (interrupt) {
-    await ports.writer.append([interruptConsume(drive.ref.threadId, interrupt.seq)], {}).catch(() => {});
+    events.push(interruptConsume(drive.ref.threadId, interrupt.seq));
   }
-  await ports.writer.append([{ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'interrupted' } } }], {}).catch(() => {});
+  events.push({ type: 'session.status_idle', affects: '', body: { stop_reason: { type: 'interrupted' } } });
+  await ports.writer.append(events, {});
   return { closed: true, yielded: false, waitingSandbox: false, wakeAt: null };
 }
 
 async function currentRevision(ports) {
-  const head = await ports.log.context().catch(() => ({ revision: 0 }));
+  const head = await ports.log.context();
   return Number(head?.revision ?? 0);
 }

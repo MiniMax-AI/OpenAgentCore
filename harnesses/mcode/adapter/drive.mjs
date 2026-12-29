@@ -80,15 +80,16 @@ export async function runDrive(engine, drive, facade) {
   const contextRevision = Number(ctxHead?.revision) || 0;
   const inputs = await ports.log.unconsumedInputs();
 
-  const interrupt = pendingInterrupt(await ports.log.interrupts().catch(() => []));
-  const firstMessage = inputs.find((e) => startsTurn(e));
-
-  // DECIDE.
-  let request;
-  if (interrupt && pending.length === 0) {
-    // An interrupt with nothing running: settle any open calls and idle interrupted.
+  const interrupt = pendingInterrupt(await ports.log.interrupts());
+  if (interrupt) {
+    // A replacement drive must settle an input already on the log before
+    // resuming any pending calls from the interrupted turn.
     return settleInterrupted(drive);
   }
+
+  // DECIDE.
+  const firstMessage = inputs.find((e) => startsTurn(e));
+  let request;
   if (pending.length > 0) {
     request = continuationRequest(drive, { resumeFrom: 'pending-tool-calls' });
   } else if (firstMessage) {
