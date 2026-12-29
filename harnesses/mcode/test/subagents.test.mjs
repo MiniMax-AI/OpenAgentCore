@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { callableRefs, resolveCallables, taskAgent, taskDescription, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
+import { callableRefs, resolveCallables, taskAgent, taskDescription, createTaskPorts, createTaskTools, statusOf, recordChildCompletions, createBackgroundReminders } from '../adapter/subagents.mjs';
 import { buildRunScope } from '../adapter/scope.mjs';
 import { createPermissions } from '../adapter/permissions.mjs';
 import { newDrive } from '../adapter/drive.mjs';
 import { createOpsCompute } from '../adapter/compute.mjs';
+import { createRunnerPorts } from '../adapter/runner-ports.mjs';
 
 const coreEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'harness.mjs');
 
@@ -264,6 +266,117 @@ function stubDrive({ completions = [], results = {}, uses = [], startThread } = 
 }
 
 const end = (over) => ({ thread_id: 'sthr_t1', event_id: 'sevt_9', seq: 9, ended_at: 1000, stop_reason: { type: 'end_turn' }, task_id: 't1', tool_use_id: 't1', agent_name: 'helper', description: 'look', foreground: false, dedupe_key: 'tdone:sthr_t1:sevt_9', recorded: false, ...over });
+
+async function taskOutputWithDelayedCompletion() {
+  const H = await import(coreEntry);
+  const drive = newDrive({ scope_id: 's', session_id: 'sess', thread_id: 'main' });
+  const started = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const pendingSignals = [];
+  let completionReads = 0;
+  let completed;
+  drive.ports = createRunnerPorts({
+    async call(method, params, signal) {
+      switch (method) {
+        case 'runner.log.childCompletions':
+          // The core's get and readOutput first look up the existing running task independently.
+          if (++completionReads <= 2) return [];
+          if (completed) return completed;
+          pendingSignals.push(signal);
+          started.resolve();
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(signal.reason);
+            signal.addEventListener('abort', abort, { once: true });
+            void response.promise.then((value) => {
+              signal.removeEventListener('abort', abort);
+              resolve(value);
+            });
+          });
+        case 'runner.log.events.threadIds':
+          return ['sthr_t1'];
+        case 'runner.log.events.byDedupe':
+          return { body: { agent_name: 'helper' } };
+        case 'runner.log.events.head':
+          return {};
+        case 'runner.log.read':
+          if (params.opts.types.includes('agent.thread_message_received')) {
+            return [{ seq: 2, dedupeKey: 'tmsg:t1', body: { task_id: 't1' } }];
+          }
+          return [{ seq: 3, body: { record: { message: { role: 'assistant', content: 'work so far' } } } }];
+        default:
+          throw new Error(`unexpected method ${method}`);
+      }
+    },
+  }, drive);
+  const { controlAdapter } = createTaskPorts(H, drive, {}, []);
+  const tool = new H.LocalTaskOutputTool(controlAdapter);
+  const ctx = { sessionId: 'sess', turnId: 'turn1', toolCallId: 'output1' };
+  return {
+    drive,
+    pendingSignals,
+    started: started.promise,
+    read: (waitMs, signal) => tool.execute(ctx, { task_id: 't1', wait_ms: waitMs }, signal),
+    release: (value) => { completed = value; response.resolve(value); },
+    ring: () => { for (const listener of drive.bell) listener(); },
+  };
+}
+
+test('task_output reaches its wait deadline during a held completion RPC', async (t) => {
+  const task = await taskOutputWithDelayedCompletion();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+  const run = task.read(25);
+  await task.started;
+  t.mock.timers.tick(25);
+  const pending = Symbol('still waiting');
+  try {
+    const result = await Promise.race([run, setImmediate(pending)]);
+    assert.notEqual(result, pending, 'the wait deadline must not depend on the RPC response');
+    assert.equal(result.details.timed_out, true);
+    assert.equal(result.details.status, 'running');
+    assert.equal(result.details.next_offset, Buffer.byteLength('work so far'));
+    assert.match(result.text, /work so far/);
+    assert.equal(task.pendingSignals[0].aborted, true);
+    assert.equal(task.drive.detach.signal.aborted, false);
+    assert.equal(task.drive.bell.size, 0);
+  } finally {
+    task.release([]);
+    await run;
+  }
+});
+
+test('task_output coalesces overlapping completion reads and still returns a completed task', async () => {
+  const task = await taskOutputWithDelayedCompletion();
+  const run = task.read(30_000);
+  await task.started;
+  task.ring();
+  task.ring();
+  const countWhileHeld = task.pendingSignals.length;
+  task.release([end()]);
+  const result = await run;
+  assert.equal(countWhileHeld, 1);
+  assert.equal(result.details.status, 'succeeded');
+  assert.equal(result.details.timed_out, false);
+  assert.equal(task.drive.bell.size, 0);
+});
+
+test('an aborted task_output releases its pending completion request without waiting for a bell', async () => {
+  const task = await taskOutputWithDelayedCompletion();
+  const stop = new AbortController();
+  const run = task.read(30_000, stop.signal);
+  await task.started;
+  stop.abort();
+  const pending = Symbol('still waiting');
+  try {
+    assert.notEqual(await Promise.race([run, setImmediate(pending)]), pending);
+    assert.equal(task.pendingSignals[0].aborted, true);
+    assert.equal(task.drive.detach.signal.aborted, false);
+    assert.equal(task.drive.bell.size, 0);
+  } finally {
+    task.release([]);
+    task.ring();
+    await run;
+  }
+});
 
 test("a child's end is recorded once: a background task's as the core's delivery, a foreground one's when its call is not open", async () => {
   const H = await import(coreEntry);
