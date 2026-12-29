@@ -395,9 +395,10 @@ export function createTaskPorts(H, drive, agent, callables) {
       const tasks = await loadTasks(drive);
       const t = tasks.find((x) => x.taskId === taskId);
       if (!t) throw failure('TASK_NOT_FOUND', 404, `No task ${taskId} of this conversation.`);
-      if (t.archived) throw failure('TASK_ARCHIVED', 409, `The sub-agent of task ${taskId} is archived.`);
+      // A retry acknowledges an existing delivery even if the child has since been archived.
       const prior = await ports.log.events.byDedupe(sid, `tmsg:${X}`);
       if (prior) return { taskId: prior.body?.task_id ?? X, mode: 'duplicate', subSessionId: t.threadId };
+      if (t.archived) throw failure('TASK_ARCHIVED', 409, `The sub-agent of task ${taskId} is archived.`);
       const running = tasks.filter((x) => x.threadId === t.threadId && !x.end).sort((a, b) => b.input.seq - a.input.seq)[0];
       const into = running ? running.taskId : X;
       await ports.log.postEventTo(t.ref, {

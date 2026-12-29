@@ -265,6 +265,48 @@ function stubDrive({ completions = [], results = {}, uses = [], startThread } = 
 
 const end = (over) => ({ thread_id: 'sthr_t1', event_id: 'sevt_9', seq: 9, ended_at: 1000, stop_reason: { type: 'end_turn' }, task_id: 't1', tool_use_id: 't1', agent_name: 'helper', description: 'look', foreground: false, dedupe_key: 'tdone:sthr_t1:sevt_9', recorded: false, ...over });
 
+test('task_append acknowledges a saved delivery when replayed after the child was archived', async () => {
+  const H = await import(coreEntry);
+  const completions = [end()];
+  const { drive } = stubDrive({ completions });
+  const inputs = [
+    { seq: 2, dedupeKey: 'tmsg:t1', body: { task_id: 't1', execution_mode: 'background' } },
+  ];
+  let archivedAt = null;
+  drive.ports.log.events = {
+    threadIds: async () => ['sthr_t1'],
+    head: async () => ({ archivedAt }),
+    byDedupe: async (_sessionId, key) => key === 'thr:sthr_t1'
+      ? { body: { agent_name: 'helper', parent_thread_id: 'main' } }
+      : inputs.find((input) => input.dedupeKey === key),
+  };
+  drive.ports.log.read = async () => inputs;
+  drive.ports.log.postEventTo = async (ref, event) => {
+    assert.equal(ref.threadId, 'sthr_t1');
+    inputs.push({ ...event, seq: 10, threadId: ref.threadId });
+  };
+
+  const [, append] = createTaskTools(H, drive, { name: 'lead' }, []);
+  const ctx = { sessionId: 's', toolCallId: 'append_1' };
+  const input = { task_id: 't1', content: 'follow up' };
+  const first = await append.impl.execute(ctx, input);
+  assert.deepEqual(first.details, {
+    task_id: 'append_1', mode: 'activated', accepted: true, sub_session_id: 'sthr_t1', sub_turn_id: 'append_1',
+  });
+
+  completions.push(end({ seq: 13, task_id: 'append_1' }));
+  archivedAt = 2000;
+  const fresh = await append.impl.execute({ ...ctx, toolCallId: 'append_2' }, input);
+  assert.equal(fresh.details.code, 'TASK_ARCHIVED');
+  assert.equal(fresh.details.accepted, false);
+
+  const replay = await append.impl.execute(ctx, input);
+  assert.equal(replay.details.accepted, true);
+  assert.equal(replay.details.mode, 'duplicate');
+  assert.equal(replay.details.task_id, 'append_1');
+  assert.equal(inputs.length, 2);
+});
+
 test("a child's end is recorded once: a background task's as the core's delivery, a foreground one's when its call is not open", async () => {
   const H = await import(coreEntry);
   const { drive, posted } = stubDrive({
