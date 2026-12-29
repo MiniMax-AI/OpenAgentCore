@@ -45,6 +45,32 @@ func TestCronScheduleParsingAndTimezones(t *testing.T) {
 	}
 }
 
+func TestCronSteppedWildcardsUseORSemantics(t *testing.T) {
+	after := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC) // Thursday
+	wantMonday := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		expr string
+		want time.Time
+	}{
+		{"0 0 */1 * 1", wantMonday},
+		{"0 0 1 * */1", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, tc := range cases {
+		schedule, err := ParseCron(tc.expr, "UTC")
+		if err != nil {
+			t.Fatalf("ParseCron(%q): %v", tc.expr, err)
+		}
+		got, ok := schedule.Next(after)
+		if !ok {
+			t.Fatalf("ParseCron(%q) returned no next firing", tc.expr)
+		}
+		if !got.Equal(tc.want) {
+			t.Errorf("ParseCron(%q) next firing = %s, want %s", tc.expr, got, tc.want)
+		}
+	}
+}
+
 func TestTriggerHMACAndJitterBounds(t *testing.T) {
 	secret := "whsec_trig_test_0123456789"
 	now := time.Unix(1700000000, 0).UTC()
