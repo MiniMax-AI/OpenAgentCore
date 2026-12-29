@@ -33,8 +33,8 @@ function nodeError(info) {
   return e;
 }
 
-function abortError() {
-  const e = new Error('The sandbox operation was detached because the drive was fenced');
+function abortError(message = 'The sandbox operation was detached because the drive was fenced') {
+  const e = new Error(message);
   e.name = 'AbortError';
   return e;
 }
@@ -45,13 +45,18 @@ export function createOpsCompute(drive, network = 'none') {
     const req = { tool_use_id: c?.toolUseId ?? '', seq: c ? c.run.seq++ : 0, kind, args };
     logOperation(req);
     drive.waits.ops += 1;
-    let cancelledAt = 0;
+    const interruptDeadline = new AbortController();
+    const pollSignal = AbortSignal.any([drive.detach.signal, interruptDeadline.signal]);
+    let cancelTimer;
     const onAbort = () => {
       // A fenced drive detaches (the op keeps running; the next drive re-attaches, no cancel). A
       // user interrupt, with the drive still live, cancels the op; the poll then returns its killed
       // result, which the adapter settles.
-      if (cancelledAt || drive.fence.state !== 'live') return;
-      cancelledAt = Date.now();
+      if (cancelTimer || drive.fence.state !== 'live') return;
+      // Bound the current long poll too, even if the worker never posts a killed result.
+      cancelTimer = setTimeout(() => {
+        interruptDeadline.abort(abortError('The sandbox operation did not settle after interruption'));
+      }, 5_000);
       void drive.ports.sandbox.cancelOp(req.tool_use_id, req.seq).catch(() => {});
     };
     if (signal) {
@@ -63,11 +68,10 @@ export function createOpsCompute(drive, network = 'none') {
       if (req.seq === 0 && req.tool_use_id) maybeCrash('C6');
       for (;;) {
         if (drive.fence.state === 'fenced') throw abortError();
-        // After a cancel, wait at most 5 s for the killed result before giving up on it.
-        if (cancelledAt && Date.now() - cancelledAt > 5_000) throw abortError();
+        interruptDeadline.signal.throwIfAborted();
         let r;
         try {
-          r = await drive.ports.sandbox.op(req, cancelledAt ? 1_000 : 20_000, drive.detach.signal);
+          r = await drive.ports.sandbox.op(req, cancelTimer ? 1_000 : 20_000, pollSignal);
         } catch (err) {
           if (drive.fence.state === 'fenced') throw abortError();
           throw err;
@@ -91,6 +95,7 @@ export function createOpsCompute(drive, network = 'none') {
       }
     } finally {
       drive.waits.ops -= 1;
+      clearTimeout(cancelTimer);
       signal?.removeEventListener('abort', onAbort);
     }
   };
