@@ -155,34 +155,54 @@ export async function runDrive(engine, drive, facade) {
 function startSupervisor(drive) {
   let holdSince = 0;
   let abandoning = false;
+  let checking = false;
+  let checkAgain = false;
+  let stopped = false;
+  const inactive = () => stopped || drive.interrupted || drive.fence.state === 'fenced' || abandoning;
   const check = async () => {
-    if (drive.interrupted || drive.fence.state === 'fenced' || abandoning) return;
-    const interrupt = pendingInterrupt(await drive.ports.log.interrupts().catch(() => []));
-    if (interrupt) {
-      drive.interrupted = true;
-      drive.lease.abort(new Error('user interrupt')); // ports (detach) stay live to settle
-      wakeBell(drive);
-      return;
-    }
-    const onlyWaiting = drive.waits.models === 0 && (drive.waits.inputs.size > 0 || drive.waits.ops > 0 || drive.waits.children.size > 0);
-    if (!onlyWaiting) {
-      holdSince = 0;
-      return;
-    }
-    if (!holdSince) {
-      holdSince = Date.now();
-      return;
-    }
-    if (Date.now() - holdSince >= drive.holdMs) {
-      abandoning = true;
-      await abandon(drive);
+    if (checking || inactive()) return;
+    checking = true;
+    try {
+      const interrupt = pendingInterrupt(await drive.ports.log.interrupts().catch(() => []));
+      // The drive can finish or lose ownership while the poll is in flight.
+      if (inactive()) return;
+      if (interrupt) {
+        drive.interrupted = true;
+        drive.lease.abort(new Error('user interrupt')); // ports (detach) stay live to settle
+        wakeBell(drive);
+        return;
+      }
+      const onlyWaiting = drive.waits.models === 0 && (drive.waits.inputs.size > 0 || drive.waits.ops > 0 || drive.waits.children.size > 0);
+      if (!onlyWaiting) {
+        holdSince = 0;
+        return;
+      }
+      if (!holdSince) {
+        holdSince = Date.now();
+        return;
+      }
+      if (Date.now() - holdSince >= drive.holdMs) {
+        abandoning = true;
+        await abandon(drive);
+      }
+    } finally {
+      checking = false;
+      if (checkAgain) {
+        checkAgain = false;
+        void check();
+      }
     }
   };
-  const onBell = () => void check();
+  const onBell = () => {
+    // A wake can arrive after the in-flight read took its snapshot.
+    if (checking) checkAgain = true;
+    else void check();
+  };
   drive.bell.add(onBell);
   const timer = setInterval(() => void check(), 150);
   return {
     stop: () => {
+      stopped = true;
       clearInterval(timer);
       drive.bell.delete(onBell);
     },
