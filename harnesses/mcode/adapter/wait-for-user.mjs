@@ -15,19 +15,39 @@ export async function waitForUser(drive, X, answer) {
         clearInterval(timer);
         fn(v);
       };
-      const check = async () => {
-        if (done) return;
-        if (drive.fence.state === 'fenced' || drive.cancelled) {
+      let checking = false;
+      let checkQueued = false;
+      const stopped = () => {
+        if (!done && (drive.fence.state === 'fenced' || drive.cancelled)) {
           finish(reject, new Error('drive fenced while waiting on the user'));
-          return;
-        }
-        if (drive.interrupted) {
+        } else if (!done && drive.interrupted) {
           finish(resolve, { interrupted: true });
+        }
+        return done;
+      };
+      const check = async () => {
+        if (stopped()) return;
+        if (checking) {
+          checkQueued = true;
           return;
         }
-        const v = await answer().catch(() => undefined);
-        if (v !== undefined) finish(resolve, { value: v });
-        else if (await supersededByUser(drive.ports).catch(() => false)) finish(resolve, { superseded: true });
+        checking = true;
+        do {
+          checkQueued = false;
+          const value = await answer().catch(() => undefined);
+          if (stopped()) return;
+          if (value !== undefined) {
+            finish(resolve, { value });
+            return;
+          }
+          const superseded = await supersededByUser(drive.ports).catch(() => false);
+          if (stopped()) return;
+          if (superseded) {
+            finish(resolve, { superseded: true });
+            return;
+          }
+        } while (checkQueued);
+        checking = false;
       };
       const onBell = () => void check();
       drive.bell.add(onBell);

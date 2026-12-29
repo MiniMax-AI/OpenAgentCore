@@ -568,6 +568,64 @@ test('a custom tool call records its use, waits on the user listing it, and retu
   assert.equal(appended[2].type, 'session.status_running', 'the turn runs on once the user answered');
 });
 
+test('a waiting custom tool coalesces wake-ups while checking for the result', async () => {
+  const { drive } = clientCallDrive();
+  const waiting = Promise.withResolvers();
+  const stalled = Promise.withResolvers();
+  const posted = { requested: true, result: { content: [{ type: 'text', text: 'sunny' }] } };
+  let reads = 0;
+  const ledger = {
+    async facts() {
+      reads += 1;
+      if (reads === 1) return { requested: true };
+      if (reads === 2) {
+        waiting.resolve();
+        return stalled.promise;
+      }
+      return posted;
+    },
+  };
+  const run = createClientTool(weather, drive, ledger).impl.execute({ toolCallId: 'tu_1' }, {});
+  await waiting.promise;
+  try {
+    for (const ring of [...drive.bell]) ring();
+    for (const ring of [...drive.bell]) ring();
+    assert.equal(reads, 2, 'one result lookup may be in flight');
+    stalled.resolve({ requested: true });
+    const result = await run;
+    assert.equal(result.text, 'sunny');
+    assert.equal(reads, 3);
+    assert.equal(drive.bell.size, 0);
+  } finally {
+    stalled.resolve(posted);
+    await run;
+  }
+});
+
+test('a waiting custom tool discards a late result after the user interrupts', async () => {
+  const { drive, appended } = clientCallDrive();
+  const waiting = Promise.withResolvers();
+  const stalled = Promise.withResolvers();
+  let reads = 0;
+  const ledger = {
+    async facts() {
+      if (++reads === 1) return { requested: true };
+      waiting.resolve();
+      return stalled.promise;
+    },
+  };
+  const run = createClientTool(weather, drive, ledger).impl.execute({ toolCallId: 'tu_1' }, {});
+  await waiting.promise;
+  drive.interrupted = true;
+  stalled.resolve({ requested: true, result: { content: [{ type: 'text', text: 'sunny' }] } });
+  const result = await run;
+  assert.equal(result.isError, true);
+  assert.equal(result.text, 'Tool call interrupted by user.');
+  assert.deepEqual(appended.map(event => event.type), ['session.status_idle']);
+  assert.equal(drive.waits.inputs.size, 0);
+  assert.equal(drive.bell.size, 0);
+});
+
 test('a custom tool call with a committed result returns it without asking again', async () => {
   const { drive, ledger, facts, appended } = clientCallDrive();
   facts.requested = true;
