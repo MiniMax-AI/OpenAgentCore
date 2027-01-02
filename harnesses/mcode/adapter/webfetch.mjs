@@ -39,7 +39,7 @@ export function createWebFetchAdapter({ domainPolicy, allowedDomains }) {
           finalUrl: r.finalUrl,
           contentType: r.contentType,
           bytes: Buffer.byteLength(content, 'utf8'),
-          truncated: false,
+          truncated: r.truncated,
           base_resp: { status_code: 0 },
         };
       } catch (err) {

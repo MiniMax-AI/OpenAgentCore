@@ -252,13 +252,14 @@ function readStreamCapped(res, maxBytes, signal) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (buf.byteLength === 0) return;
       const remaining = maxBytes - total;
-      if (buf.byteLength >= remaining) {
+      // At the exact cap, wait for EOF or one more byte to distinguish truncation.
+      if (buf.byteLength > remaining) {
         chunks.push(buf.subarray(0, remaining));
         total += remaining;
         done = true;
         cleanup();
         res.destroy();
-        resolve(Buffer.concat(chunks, total));
+        resolve({ bytes: Buffer.concat(chunks, total), truncated: true });
         return;
       }
       chunks.push(buf);
@@ -268,14 +269,14 @@ function readStreamCapped(res, maxBytes, signal) {
       if (!done) {
         done = true;
         cleanup();
-        resolve(Buffer.concat(chunks, total));
+        resolve({ bytes: Buffer.concat(chunks, total), truncated: false });
       }
     });
     res.on('close', () => {
       if (!done) {
         done = true;
         cleanup();
-        resolve(Buffer.concat(chunks, total));
+        resolve({ bytes: Buffer.concat(chunks, total), truncated: false });
       }
     });
     res.on('error', (err) => {
@@ -334,14 +335,15 @@ export async function safeWebFetch(reqOrUrl, extraOpts = {}) {
     }
     const rawCT = res.headers['content-type'];
     const contentType = (Array.isArray(rawCT) ? rawCT[0] : rawCT) || 'text/plain';
-    const sliced = await readStreamCapped(res, maxBytes, sig);
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(sliced);
+    const { bytes, truncated } = await readStreamCapped(res, maxBytes, sig);
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     return {
       url: req.url,
       finalUrl: curResolved.url.href,
       status,
       contentType,
       content: text,
+      truncated,
       retrievedAt: new Date().toISOString(),
     };
   }
